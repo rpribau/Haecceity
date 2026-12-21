@@ -5,6 +5,14 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- CI: the Linux runner frees its unused preinstalled toolchains and builds the tests without debug info and without
+  incremental caches (workflow only; local profiles unchanged), and prints the disk before and after the build.
+- Four timing-sensitive tests no longer depend on the runner's speed: the trust tests of T31 and T32 wait for the
+  ask on the screen (and for hae's 750 ms approve wait) and end when the turn is over; the LSP fake publishes its
+  two diagnostics in one burst and the crash test waits for the status. No product change.
+
 ## [0.3.0] - 2026-12-21
 
 Haecceity 0.3.0 is the first public release, and it is alpha. Haecceity (the command `hae`) is an agent harness for

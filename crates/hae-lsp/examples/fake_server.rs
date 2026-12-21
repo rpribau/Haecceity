@@ -4,7 +4,7 @@
 //! unless the answer is `[null, null]`. On `didSave` it publishes one diagnostic per line of
 //! the document containing `ERROR` (severity 1), `WARN` (2) or `NOSEV` (no severity).
 //! `FAKE_LSP_MODE` changes that: `twice` (first publish has only the first error, the full set
-//! follows 50 ms later), `stale` (a wrong-version publish first), `silent` (never publishes),
+//! follows at once, in the same write burst: no gap that a slow runner can stretch past the debounce), `stale` (a wrong-version publish first), `silent` (never publishes),
 //! `crash` (exits on `didOpen`), `badinit` (`initialize` fails), `hang` (ignores `shutdown`
 //! and `exit`). `FAKE_LSP_PID=<file>` writes the process id there; `FAKE_LSP_REPORT_ENV=<name>`
 //! adds the error `<name> is set` when that variable is in the environment.
@@ -134,7 +134,6 @@ fn main() {
                 "silent" => {}
                 "twice" => {
                     publish(&doc["uri"], Some(version), diagnostics(&text, true));
-                    std::thread::sleep(std::time::Duration::from_millis(50));
                     publish(&doc["uri"], Some(version), diagnostics(&text, false));
                 }
                 "stale" => {

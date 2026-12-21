@@ -151,10 +151,14 @@ async fn server_crash_marks_it_failed() {
     let m = LspManager::new(config("crash"), dir.path(), approve_all());
     assert_eq!(started(&m, dir.path()).await, LspStatus::Running);
     assert_eq!(write(&m, dir.path(), "a.fk", "ERROR\n").await, None);
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let failed = LspStatus::Failed {
         error: "server exited".into(),
     };
+    // The exit is seen when the reader task runs: wait for the status, not a fixed time.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while status(&m) != failed && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(status(&m), failed);
     // Not restarted.
     assert_eq!(write(&m, dir.path(), "a.fk", "ERROR\n").await, None);

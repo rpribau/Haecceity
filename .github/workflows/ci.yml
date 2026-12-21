@@ -11,6 +11,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
+  # 313 test binaries with debug info and incremental caches do not fit the Linux runner's disk.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   gate:
@@ -23,6 +27,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Free the runner's unused preinstalled toolchains (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install
@@ -32,7 +42,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo test --workspace --locked --no-fail-fast
+        run: |
+          df -h /
+          cargo test --workspace --locked --no-fail-fast
+      - name: Disk after the build
+        if: always()
+        run: df -h /
       - name: install.sh
         run: sh scripts/test-install.sh
       - name: The public-tree export and its scan

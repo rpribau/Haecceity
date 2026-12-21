@@ -33,13 +33,56 @@ fn bash(command: &str) -> Reply {
     calls(&[("b", "bash", json!({"command": command, "description": "x"}))])
 }
 
+/// When a key entry of a pty test is written: after a fixed delay, or once `text` is on the screen
+/// (a wait for the condition: a slow runner takes a varying time to draw it).
+#[derive(Clone, Copy)]
+enum Gate {
+    After(Duration),
+    Screen(&'static str),
+    /// Once `text` is on the screen, then a pause past hae's approve wait (750 ms with no key,
+    /// `APPROVE_WAIT`): the ask ignores approve keys until then, so an earlier `o` is lost.
+    Asked(&'static str),
+}
+
+/// Poll `cond` every 50 ms until it holds (true) or `limit` has passed (false).
+fn until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while !cond() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// The turn is over: the answer is drawn and the busy hint (`esc stops`) is gone. hae runs the
+/// `turn_end` hooks before it reports the turn finished, so a hook that would run has run.
+fn turn_over(screen: &str) -> bool {
+    screen.contains("done") && !screen.contains("esc stops")
+}
+
 /// A TUI in a `rows`×`cols` pty; each `(delay, keys)` is written in one piece after its delay,
 /// and the raw output is returned after `total`.
 fn tui(
     p: &Project,
     config: &serde_json::Value,
-    (rows, cols): (u16, u16),
+    size: (u16, u16),
     keys: &[(Duration, &str)],
+    total: Duration,
+) -> String {
+    let keys: Vec<_> = keys.iter().map(|(d, k)| (Gate::After(*d), *k)).collect();
+    tui_gated(p, config, size, &keys, |_| false, total)
+}
+
+/// As [`tui`], each entry gated by [`Gate`], and it ends when `done` holds for the screen (or
+/// `total` has passed since the start), not after a fixed time.
+fn tui_gated(
+    p: &Project,
+    config: &serde_json::Value,
+    (rows, cols): (u16, u16),
+    keys: &[(Gate, &str)],
+    done: impl Fn(&str) -> bool,
     total: Duration,
 ) -> String {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -85,11 +128,24 @@ fn tui(
     std::thread::sleep(Duration::from_millis(300));
     writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
     writer.flush().unwrap();
-    for (delay, text) in keys {
-        std::thread::sleep(*delay);
+    let on_screen = || screen_text(&raw.lock().unwrap(), (rows, cols));
+    for (gate, text) in keys {
+        match gate {
+            Gate::After(delay) => std::thread::sleep(*delay),
+            Gate::Screen(what) | Gate::Asked(what) => {
+                assert!(
+                    until(Duration::from_secs(30), || on_screen().contains(what)),
+                    "{what:?} never on screen:\n{}",
+                    on_screen()
+                );
+                if matches!(gate, Gate::Asked(_)) {
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+            }
+        }
         send_keys(&mut writer, &raw, (rows, cols), text);
     }
-    std::thread::sleep(total.saturating_sub(start.elapsed()));
+    until(total.saturating_sub(start.elapsed()), || done(&on_screen()));
     let _ = child.kill();
     let _ = child.wait();
     String::from_utf8_lossy(&raw.lock().unwrap()).into_owned()
@@ -205,18 +261,19 @@ async fn t31_an_approved_hook_does_not_run_a_script_changed_after_approval() {
     let server = MockNvidia::start(vec![calls(&[("w", "write", write)]), answer("done")]).await;
     let cfg = config(&server, json!({}));
     let output = tokio::task::block_in_place(|| {
-        tui(
+        tui_gated(
             &p,
             &cfg,
             (40, 120),
             &[
-                (Duration::from_millis(2500), TRUST_SESSION),
-                (Duration::from_millis(1500), "go\r"),
-                // approves the write's ask: the model edits a file the approved hook runs (T32-003);
-                // an ordinary one-key ask since TR2 (§4.5)
-                (Duration::from_millis(1500), "o"),
+                (Gate::Screen("/trust"), TRUST_SESSION),
+                (Gate::After(Duration::from_millis(500)), "go\r"),
+                // approves the write's ask once it is drawn: the model edits a file the approved
+                // hook runs (T32-003); an ordinary one-key ask since TR2 (§4.5)
+                (Gate::Asked("edit of"), "o"),
             ],
-            Duration::from_secs(10),
+            turn_over,
+            Duration::from_secs(90),
         )
     });
     assert!(output.contains("hook fmt"), "{output}");
