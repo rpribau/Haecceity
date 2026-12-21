@@ -1,0 +1,52 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "format!(\"{list}\\n{item}\")"
+---
+  Trust                                 1 wait - 1 refused  
+                                                            
+  These come from the project's own files. None of them     
+  runs until you say so; a change to one asks again.        
+                                                            
+> ? hook  fmt   hae.jsonc  not run yet                      
+  x hook  lint  hae.jsonc  you said no                      
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+  up/down an item - enter reads it - esc chat               
+  manual - nemotron-3-ultra-550b-a55b        1 waits   hae  
+  Trust                                           esc list  
+                                                            
+  ? hook     fmt - from hae.jsonc                           
+    runs     | hook fmt (turn_end) from hae.jsonc           
+             | project_code: sh fmt.sh                      
+    read     all 2 lines shown; the choice is open          
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+> don't run it                                              
+  run for this session                                      
+  approve and remember                                      
+  left/right choose - enter decides - esc back to the list  
+  manual - nemotron-3-ultra-550b-a55b        1 waits   hae

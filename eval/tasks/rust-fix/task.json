@@ -1,0 +1,9 @@
+{
+  "language": "Rust",
+  "kind": "fix",
+  "title": "fix roman numeral conversion",
+  "requires": ["cargo"],
+  "protected": ["tests/roman.rs"],
+  "prompt": "The tests in tests/roman.rs fail. Find and fix the bugs in src/lib.rs. Do not modify the tests. Verify with: cargo test --offline",
+  "check": "cargo test --offline"
+}

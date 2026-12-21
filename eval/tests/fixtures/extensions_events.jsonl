@@ -1,0 +1,26 @@
+{"type":"session_started","protocol_version":3,"session_id":"ses_1","agent":"build","model":"nvidia/nemotron-3-ultra-550b-a55b"}
+{"type":"turn_started"}
+{"type":"step_started","step":1}
+{"type":"tool_call_started","call":{"id":"c1","name":"skill","arguments":"{\"name\":\"billing-conventions\"}"}}
+{"type":"tool_call_finished","call_id":"c1","title":"billing-conventions","output":"<skill name=\"billing-conventions\">...</skill>","is_error":false,"metadata":{"skill":"billing-conventions"}}
+{"type":"usage_updated","usage":{"prompt_tokens":100,"completion_tokens":10,"reasoning_tokens":5,"total_tokens":110},"context_window":262144}
+{"type":"step_started","step":2}
+{"type":"tool_call_started","call":{"id":"c2","name":"task","arguments":"{\"subagent_type\":\"explore\",\"prompt\":\"find it\"}"}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"turn_started"}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"step_started","step":1}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"tool_call_started","call":{"id":"k1","name":"grep","arguments":"{}"}}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"tool_call_started","call":{"id":"k2","name":"webfetch","arguments":"{}"}}}
+{"type":"permission_requested","request":{"id":"perm_1","session_id":"ses_2","tool_call_id":"k2","permission":"webfetch","patterns":["https://example.com"],"always":[],"metadata":null}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"tool_call_finished","call_id":"k1","title":"grep","output":"a.py:3: x","is_error":false,"metadata":null}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"usage_updated","usage":{"prompt_tokens":999,"completion_tokens":9,"reasoning_tokens":0,"total_tokens":1008},"context_window":262144}}
+{"type":"subagent","parent_call_id":"c2","session_id":"ses_2","agent":"explore","event":{"type":"turn_finished","reason":{"type":"completed"}}}
+{"type":"tool_call_finished","call_id":"c2","title":"explore: find it","output":"<task agent=\"explore\" status=\"completed\">\na.py:3\n</task>","is_error":false,"metadata":{}}
+{"type":"usage_updated","usage":{"prompt_tokens":200,"completion_tokens":20,"reasoning_tokens":0,"total_tokens":220},"context_window":262144}
+{"type":"step_started","step":3}
+{"type":"tool_call_started","call":{"id":"c3","name":"edit","arguments":"{}"}}
+{"type":"tool_call_finished","call_id":"c3","title":"a.py","output":"Edit applied.\n\nErrors reported by pyright for a.py (1):\n<diagnostics>\na.py:3:1 x is undefined\n</diagnostics>\n\n<system-reminder>\nHook ruff: E501\n</system-reminder>","is_error":false,"metadata":{}}
+{"type":"reminder","kind":"hook"}
+{"type":"usage_updated","usage":{"prompt_tokens":300,"completion_tokens":30,"reasoning_tokens":0,"total_tokens":330},"context_window":262144}
+{"type":"step_started","step":4}
+{"type":"reminder","kind":"hook"}
+{"type":"turn_finished","reason":{"type":"completed"}}

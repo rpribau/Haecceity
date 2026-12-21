@@ -1,0 +1,19 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Empty app
+canonical: https://golden.fixture.test/spa-empty.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Body)
+shell: ["empty-root", "noscript"] recovered None twins ["https://golden.fixture.test/page.md", "https://golden.fixture.test/amp/page"] md Some("https://golden.fixture.test/spa-empty.html.md")
+hidden: {} (0 chars)
+dropped: {"noscript": 1, "script": 1}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+
+--- passages

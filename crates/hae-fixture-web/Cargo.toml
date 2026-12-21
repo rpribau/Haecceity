@@ -1,0 +1,34 @@
+[package]
+name = "hae-fixture-web"
+description = "Dev-only: the fixture web of the web engine tests (TLS virtual hosts on loopback, test resolver, request recorder). Only ever a dev-dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+hae-net = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
+# the same pins as hae-mcp's test servers (all already in Cargo.lock)
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio-rustls = "0.26"
+futures.workspace = true
+bytes.workspace = true
+url.workspace = true
+serde_json.workspace = true
+httpdate.workspace = true
+flate2.workspace = true
+brotli.workspace = true
+zstd.workspace = true
+encoding_rs.workspace = true
+# `FixtureWeb::client()`: a plain client pinned to the listeners, for tests that bypass `Net`
+reqwest.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "europepmc",
+    "title": "protein folding lease",
+    "url": "https://europepmc.org/article/MED/38000000",
+    "snippet": "Fixture A, Example B.",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "europepmc",
+    "title": "protein folding encode",
+    "url": "https://europepmc.org/article/MED/38000001",
+    "snippet": "Fixture A, Example B.",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "europepmc",
+    "title": "protein folding guard",
+    "url": "https://europepmc.org/article/MED/38000002",
+    "snippet": "Fixture A, Example B.",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

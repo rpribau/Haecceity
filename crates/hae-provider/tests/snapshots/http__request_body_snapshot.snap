@@ -1,0 +1,73 @@
+---
+source: crates/hae-provider/tests/http.rs
+assertion_line: 75
+expression: body
+---
+{
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are terse."
+    },
+    {
+      "role": "user",
+      "content": "Weather in Madrid?"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call-1",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\":\"Madrid\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Need the weather tool."
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call-1",
+      "content": "22C, sunny"
+    }
+  ],
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get weather for a city",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": false,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 20,
+  "max_tokens": 9000,
+  "chat_template_kwargs": {
+    "enable_thinking": true
+  },
+  "reasoning_budget": 4096,
+  "seed": 42
+}

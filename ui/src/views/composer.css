@@ -1,0 +1,528 @@
+/* The composer, its queue and key hints, the slash popup and the pickers (UI-DESIGN-2 §6.6, §4.6), from
+   docs/design/ui-mock-2/app.css. Tokens only. */
+
+/* "Next: …": prompts sent while a turn runs or waits, in order, above the composer. */
+.next {
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.next li {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  color: var(--ink-3);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.next-word {
+  flex: none;
+}
+
+.next-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-wrap {
+  position: relative;
+}
+
+.composer {
+  position: relative;
+  border-radius: var(--r-l);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    var(--shadow);
+}
+
+.composer:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--edge-strong),
+    var(--shadow);
+}
+
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  max-height: 240px;
+  padding: var(--space-3-5) var(--space-4) var(--space-1-5);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  resize: none;
+  field-sizing: content; /* grows with the draft, then scrolls */
+  font-size: var(--t-body);
+  line-height: 1.5;
+}
+
+.composer textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.composer textarea:focus-visible {
+  outline: none; /* the composer's edge shows the focus */
+}
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2) var(--space-2);
+}
+
+.composer-row .grow {
+  flex: 1;
+}
+
+/* A picker button: the value in ink, its meaning in ink-2. */
+.pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  white-space: nowrap;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.pick:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+  transition: none;
+}
+
+.pick:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pick .v {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.pick .long {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pick .long::before {
+  content: attr(data-line);
+}
+
+/* Auto runs without asking: amber; YOLO approves everything: red (each with its words). */
+.pick.attn .v {
+  color: var(--attn);
+}
+
+.pick.fail .v {
+  color: var(--fail);
+}
+
+.pick .chev {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--ink-3);
+}
+
+.model-pick .v {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx {
+  padding: 0 var(--space-1-5);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.send:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.send:disabled {
+  background: var(--press);
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.send .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.send .stop {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* ── Popovers over the composer: slash popup, pickers, mode menu ── */
+.composer-wrap .popover,
+.composer .popover {
+  border-radius: var(--r-l);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    var(--shadow);
+}
+
+.slash-popup {
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--space-2));
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 50vh);
+}
+
+.slash-popup .popover-scroll {
+  margin: 0;
+  padding: var(--space-1-5);
+  list-style: none;
+}
+
+.slash-row {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: var(--space-2) 10px;
+  border-radius: var(--r-s);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+  cursor: pointer;
+}
+
+.slash-row:hover {
+  background: var(--hover);
+}
+
+.slash-row[aria-selected="true"] {
+  background: var(--press);
+}
+
+.slash-cmd {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash-name {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.slash-name mark {
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+.slash-args {
+  color: var(--ink-3);
+  font-weight: var(--weight-regular);
+}
+
+.slash-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash-project {
+  color: var(--attn);
+  font-size: var(--t-meta);
+}
+
+.picker,
+.agent-menu,
+.mode-menu {
+  bottom: calc(100% + var(--space-2));
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-width: 100%;
+  max-height: min(60vh, 520px);
+}
+
+.picker {
+  right: 0;
+  width: 400px;
+  /* Never past the top of the window: `--room` is the space above the opener (Pickers.tsx `fitAbove`). */
+  max-height: min(60vh, 520px, var(--room, 100vh));
+}
+
+/* The model picker scrolls as one, its search on top and the thinking control at the bottom held in view. */
+.picker .popover-scroll {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.picker .picker-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 calc(-1 * var(--space-1-5));
+  background: var(--raised);
+}
+
+.picker-section + .picker-section {
+  margin-top: var(--space-1);
+}
+
+.picker .menu-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.picker-note {
+  padding: var(--space-2) 10px 0;
+}
+
+.picker .picker-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-0-5);
+}
+
+.picker .picker-row > .pick-model {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The star: quiet until starred or pointed at; filled when starred. */
+.picker-row > .star {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-top: var(--space-1);
+  border-radius: var(--r-s);
+  color: var(--ink-3);
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.picker-row > .star:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.picker-row > .star[aria-pressed="true"] {
+  color: var(--attn);
+}
+
+.picker-row > .star[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+.picker .menu-label .icon {
+  color: var(--attn);
+  fill: currentColor;
+}
+
+.picker-thinking {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  margin: var(--space-1) calc(-1 * var(--space-1-5)) 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.picker-thinking .levels {
+  margin: 0;
+}
+
+.agent-menu,
+.mode-menu {
+  left: 0;
+}
+
+.picker .popover-scroll,
+.agent-menu .popover-scroll,
+.mode-menu .popover-scroll {
+  padding: var(--space-1-5);
+}
+
+.picker-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.picker-list .menu-label {
+  padding: var(--space-1-5) 10px var(--space-0-5);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-regular);
+}
+
+/* A row: the tick, the name, its line under it (Design §4.6 Row). */
+.picker-row > button {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) 10px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+  font-size: var(--t-ui);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.picker-row > button:hover {
+  background: var(--hover);
+  transition: none;
+}
+
+.picker-row .tick {
+  grid-row: 1;
+  grid-column: 1;
+  width: 14px;
+  height: 14px;
+  align-self: center;
+  color: var(--ink);
+  visibility: hidden;
+}
+
+.picker-row > button[aria-pressed="true"] .tick {
+  visibility: visible;
+}
+
+.picker-name {
+  grid-column: 2;
+  min-width: 0;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.picker-meta {
+  grid-column: 2;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+
+/* A model of a provider that has no key: dimmed, with what to set; still choosable (the page cannot be sure). */
+.picker-row.no-key .picker-name {
+  color: var(--ink-2);
+}
+
+.picker-row.no-key .picker-meta {
+  color: var(--attn);
+}
+
+.picker-row .yolo {
+  color: var(--fail);
+}
+
+/* The thinking levels of a model: a segmented control under its row. */
+.levels {
+  display: inline-flex;
+  gap: 2px;
+  margin: var(--space-0-5) 0 var(--space-2) 36px;
+  padding: 2px;
+  border-radius: var(--r-m);
+  background: var(--sunk);
+}
+
+.levels button {
+  min-height: 24px;
+  padding: var(--space-0-5) 10px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.levels button:hover {
+  color: var(--ink);
+}
+
+.levels button[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-1);
+}
+
+.popover-cap {
+  margin: var(--space-1-5) var(--space-1) 0;
+  padding: var(--space-2) 6px var(--space-1);
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+
+/* Narrow (Design §7): the mode's description, the thinking level, the context use and the key hints go; each is
+   one tap away in its picker. */
+@media (max-width: 860px) {
+  .pick .long,
+  .model-pick .level,
+  .ctx,
+  .hide-narrow {
+    display: none;
+  }
+
+  .picker,
+  .agent-menu,
+  .mode-menu {
+    left: 0;
+    right: 0;
+    width: auto;
+  }
+
+  .slash-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .slash-summary {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}

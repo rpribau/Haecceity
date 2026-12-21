@@ -1,0 +1,645 @@
+/* The shell of design 2 (UI-DESIGN-2 §4.1, ui-mock-2/app.css "Shell", "Header", "Banner", "Empty", "Popovers,
+   palette", "Narrow"): the sidebar on --sunk, the place on --paper; no rail, no status bar, no inset frame. Tokens
+   only; sizes are the design's (264 sidebar, 48 header, 744 column, 696 composer). */
+.shell {
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* ── Sidebar ── */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 8px 8px;
+  background: var(--sunk);
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px 12px;
+}
+
+.project-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-where {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.side-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  text-align: left;
+  text-decoration: none;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.side-row:hover:not(:disabled) {
+  background: var(--hover);
+  transition: none;
+}
+
+.side-row[aria-current="page"] {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.side-row:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.side-row > .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-3);
+}
+
+.side-key {
+  margin-left: auto;
+}
+
+.side-count {
+  margin-left: auto;
+  color: var(--attn);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.session-scroll {
+  flex: 1;
+  min-height: 0;
+  margin: 4px -8px 0;
+  padding: 0 8px;
+  overflow-y: auto;
+}
+
+.sidebar-group {
+  margin: 0;
+  padding: 16px 8px 4px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.sidebar-empty {
+  margin: 0;
+  padding: 16px 8px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.session-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row[aria-current="page"] .session-title {
+  color: var(--ink);
+}
+
+.sidebar-foot {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+/* A chat's state: waits for you (amber with a halo), running (a ring), failed (red). Always with its words. */
+.state-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.state-dot.state-waiting {
+  background: var(--attn);
+  box-shadow: 0 0 0 3px var(--attn-bg);
+}
+
+.state-dot.state-running {
+  border: 1.5px solid var(--ink-3);
+  border-right-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
+
+.state-dot.state-failed {
+  background: var(--fail);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .state-dot.state-running {
+    border-style: dotted;
+    border-right-color: var(--ink-3);
+    animation: none;
+  }
+}
+
+/* ── The open place ── */
+.stage,
+.place {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--paper);
+}
+
+.stage[hidden] {
+  display: none;
+}
+
+.place-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.place-inner {
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 24px 32px 64px;
+}
+
+/* ── Header ── */
+.band {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 16px 0 24px;
+}
+
+.band-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-button {
+  max-width: 60ch;
+  margin-left: -6px;
+  padding: 4px 6px;
+  overflow: hidden;
+  border-radius: var(--r-s);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.title-button:hover:not(:disabled) {
+  background: var(--hover);
+  transition: none;
+}
+
+.title-button:disabled {
+  opacity: 1; /* the title is still the title; only renaming waits for the connection */
+  cursor: default;
+}
+
+.title-input {
+  min-width: 16rem;
+  height: 32px;
+  margin-left: -6px;
+  font-weight: 600;
+}
+
+.sheet-button {
+  display: none;
+}
+
+/* ── Reconnecting: the one banner, only while the connection is down ── */
+.connection-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  margin: 0 24px;
+  padding: 8px 12px;
+  border-radius: var(--r-m);
+  background: var(--attn-bg);
+  color: var(--ink);
+  font-size: var(--t-ui);
+}
+
+.connection-banner b {
+  font-weight: 600;
+}
+
+.banner-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--attn);
+}
+
+/* ── The transcript column (744 = 696 of text + its gutters) and the dock ── */
+.transcript {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+
+.column {
+  max-width: 744px;
+  margin: 0 auto;
+  padding: 24px 24px 32px;
+}
+
+.dock {
+  position: relative;
+  z-index: var(--z-sticky);
+  flex: none;
+  padding: 0 24px 16px;
+}
+
+.dock-inner {
+  position: relative;
+  max-width: 696px;
+  margin: 0 auto;
+}
+
+/* The keys, once, where they act (UI-DESIGN-2 §6.6). */
+.key-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 8px 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.key-hints kbd,
+.side-key,
+.palette-foot kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* ── An empty chat: the project, what Haecceity knows here, what waits (§6.1) ── */
+.empty-state {
+  max-width: 696px;
+  margin: 0 auto;
+  padding: 14vh 0 0;
+}
+
+.stage:has(.empty-ready) .transcript {
+  flex: 0 1 auto;
+  margin-top: auto;
+}
+
+.stage:has(.empty-ready) .dock {
+  margin-bottom: auto;
+  padding-bottom: 14vh;
+}
+
+.stage:has(.empty-ready) .empty-state {
+  padding-top: 0;
+}
+
+.hero {
+  margin: 0 0 6px;
+  font-size: var(--t-hero);
+  font-weight: 600;
+  letter-spacing: var(--tracking-hero);
+  line-height: var(--lh-hero);
+}
+
+.known {
+  margin: 0 0 4px;
+  color: var(--ink-2);
+  font-size: var(--t-body);
+}
+
+.link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+.link:hover {
+  text-decoration-color: var(--ink);
+}
+
+.after {
+  margin-top: 24px;
+}
+
+.after h3 {
+  margin: 0 0 6px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.after .side-row {
+  margin-left: -8px;
+  width: calc(100% + 16px);
+}
+
+.after-where {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* ── Toasts: ink inverted, bottom centre, above the composer ── */
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--r-m);
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: var(--shadow);
+  font-size: var(--t-ui);
+  pointer-events: auto;
+}
+
+.toast > .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.toast-dismiss {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-s);
+  color: inherit;
+  opacity: 0.7;
+}
+
+.toast-dismiss:hover {
+  opacity: 1;
+}
+
+.toast-dismiss:focus-visible {
+  outline-color: var(--on-primary);
+}
+
+/* ── The palette (⌘K) ── */
+.palette {
+  width: min(640px, calc(100vw - 32px));
+  max-height: none;
+  margin: 14vh auto auto;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-xl);
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    var(--shadow);
+}
+
+.palette::backdrop {
+  background: var(--scrim);
+}
+
+.palette-input {
+  width: 100%;
+  padding: 16px 18px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.palette-input::placeholder {
+  color: var(--ink-3);
+}
+
+.palette-input:focus-visible {
+  outline: none;
+}
+
+.palette-list {
+  max-height: 52vh;
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.palette-group {
+  padding: 10px 12px 4px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.palette-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--r-m);
+  cursor: pointer;
+}
+
+.palette-row[aria-selected="true"] {
+  background: var(--press);
+}
+
+/* --ink-3 falls under 4.5:1 on the pressed fill in dark: the selected row's place steps up one ink. */
+.palette-row[aria-selected="true"] .palette-where {
+  color: var(--ink-2);
+}
+
+.palette-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-label::first-letter {
+  text-transform: uppercase;
+}
+
+.palette-where {
+  max-width: 50%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-empty {
+  margin: 0;
+  padding: 10px 18px 14px;
+  color: var(--ink-3);
+}
+
+.palette-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* Status words: always with a word or a glyph, never colour alone */
+.state-ok {
+  color: var(--ok);
+}
+
+.state-warn {
+  color: var(--attn);
+}
+
+.state-danger {
+  color: var(--fail);
+}
+
+.state-quiet {
+  color: var(--ink-3);
+}
+
+/* Behind the sidebar sheet on narrow widths: a dim, never a blur; a tap closes the sheet. */
+.sheet-scrim {
+  display: none;
+}
+
+/* ── Narrow (≤ 860 px): the sidebar is a sheet from the header's menu button ── */
+@media (max-width: 860px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: var(--z-sheet);
+    width: min(300px, 86vw);
+    box-shadow: var(--shadow);
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition:
+      transform var(--move) var(--ease),
+      visibility 0s linear var(--move);
+  }
+  .sidebar.sheet-open {
+    transform: none;
+    visibility: visible;
+    transition: transform var(--move) var(--ease);
+  }
+  .sheet-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-sheet) - 1);
+    background: var(--scrim);
+  }
+  .sheet-button {
+    display: inline-grid;
+  }
+  .band {
+    padding: 0 8px;
+  }
+  .title-button {
+    margin-left: 0;
+  }
+  .connection-banner {
+    margin: 0 16px;
+  }
+  .transcript {
+    scrollbar-gutter: auto; /* touch screens overlay their scrollbar; a reserved gutter only shifts the text */
+  }
+  .column {
+    padding: 16px 16px 24px;
+  }
+  .dock {
+    padding: 0 10px 10px;
+  }
+  .key-hints {
+    display: none;
+  }
+  .stage:has(.empty-ready) .dock {
+    padding-bottom: 6vh;
+  }
+  .empty-state {
+    padding: 6vh 0 0;
+  }
+  .place-inner {
+    padding: 20px 16px 48px;
+  }
+}

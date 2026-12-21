@@ -1,0 +1,22 @@
+---
+source: crates/hae-team/tests/proposer.rs
+expression: out
+---
+ses:s:04
+card:github.com/acme/billing#1 share 0.54 score 8.87: same file crates/billing/src/export/mod.rs; same file crates/billing/src/export/writer.rs; title matches csv, invoice; same folder crates/billing/src/export
+ses:s:09
+card:github.com/acme/billing#2 share 0.36 score 8.92: same file crates/billing/src/net/retry.rs; same file crates/billing/src/net/timeout.rs; same file crates/auth/src/login.rs; same folder crates/billing/src/net
+card:github.com/acme/billing#3 share 0.33 score 8.18: same file crates/auth/src/token.rs; same file crates/auth/src/session.rs; same file crates/auth/src/login.rs; same folder crates/auth
+ses:s:14
+card:github.com/acme/billing#3 share 0.68 score 8.78: same file crates/auth/src/session.rs; same symbol Token::refresh; same file crates/auth/src/login.rs; similar words: expiry
+ses:s:19
+card:github.com/acme/billing#4 share 0.62 score 6.63: same file docs/api/errors.md; same file docs/guide/start.md; similar words: guide; same folder docs/api
+ses:s:24
+card:github.com/acme/billing#5 share 0.42 score 9.44: same file crates/db/migrations/0042_discounts.sql; same file crates/db/src/migrate.rs; title matches migration, schema; same folder crates/db/src
+card:github.com/acme/billing#4 share 0.36 score 8.04: same file docs/api/errors.md; same file docs/guide/start.md; same file crates/db/migrations/0042_discounts.sql; same file crates/db/src/migrate.rs
+ses:s:29
+card:github.com/acme/billing#6 share 0.53 score 11.03: same file ui/src/table/columns.ts; same symbol SortKey; same file ui/src/table/Table.tsx; same file .github/workflows/release.yml
+ses:s:34
+card:github.com/acme/billing#7 share 0.66 score 7.44: same file scripts/release/sign.sh; same file scripts/release/notes.sh; title matches artifacts; same folder scripts/release
+ses:s:39
+card:github.com/acme/billing#8 share 0.38 score 8.29: same file crates/metrics/src/counter.rs; same file crates/metrics/src/histogram.rs; title matches metrics; similar words: metrics

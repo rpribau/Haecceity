@@ -1,0 +1,791 @@
+//! Acceptance tests for work package §9.3 (docs/ARCHITECTURE.md).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hae_config::{
+    CONFIG_SCHEMA_VERSION, ConfigError, ConfigLayer, ConfigOrigin, DEFAULT_BASE_URL, HookConfig,
+    HookEvent, LoadOptions, McpServerConfig, PermissionConfig, load, merge_values, parse_jsonc,
+    substitute,
+};
+use hae_protocol::{PermissionAction, PermissionRule};
+use serde_json::{Value, json};
+
+/// A repo at `<tmp>/repo` (with `.git`) and an empty global dir; cwd = repo root.
+struct Fixture {
+    tmp: tempfile::TempDir,
+    options: LoadOptions,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(tmp.path().join("global")).unwrap();
+        let options = LoadOptions {
+            cwd: repo,
+            global_dir: Some(tmp.path().join("global")),
+            ..LoadOptions::default()
+        };
+        Self { tmp, options }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.tmp.path().join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) -> PathBuf {
+        let path = self.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+fn rule(permission: &str, pattern: &str, action: PermissionAction) -> PermissionRule {
+    PermissionRule {
+        permission: permission.into(),
+        pattern: pattern.into(),
+        action,
+    }
+}
+
+/// `{"models": {k: {"max_output_tokens": layer} for k in keys}}`: a per-key map every layer,
+/// project ones included, may set (`tui.keybinds` was the probe until T27-010).
+fn probe(layer: u32, keys: &[&str]) -> String {
+    let map: serde_json::Map<String, Value> = keys
+        .iter()
+        .map(|k| (k.to_string(), json!({ "max_output_tokens": layer })))
+        .collect();
+    json!({ "models": map }).to_string()
+}
+
+#[test]
+fn precedence() {
+    let mut fx = Fixture::new();
+    // Layer i sets keys i.. to its own name, so key i ends up owned by layer i iff the order holds.
+    let keys = [
+        "global",
+        "env_file",
+        "root_json",
+        "root_jsonc",
+        "sub",
+        "content",
+        "cli",
+    ];
+    let global = fx.write("global/hae.json", &probe(0, &keys[0..]));
+    let env_file = fx.write("custom.json", &probe(1, &keys[1..]));
+    let root_json = fx.write("repo/hae.json", &probe(2, &keys[2..]));
+    let root_jsonc = fx.write("repo/hae.jsonc", &probe(3, &keys[3..]));
+    let sub = fx.write("repo/sub/hae.jsonc", &probe(4, &keys[4..]));
+    // Above the git root: never loaded.
+    fx.write("hae.json", &probe(99, &keys));
+    fx.options.cwd = fx.path("repo/sub");
+    fx.options
+        .env
+        .insert("HAE_CONFIG".into(), env_file.display().to_string());
+    fx.options
+        .env
+        .insert("HAE_CONFIG_CONTENT".into(), probe(5, &keys[5..]));
+    fx.options.cli_overrides = Some(serde_json::from_str(&probe(6, &keys[6..])).unwrap());
+
+    let loaded = load(&fx.options).unwrap();
+    for (layer, key) in keys.iter().enumerate() {
+        assert_eq!(
+            loaded.config.models[*key].max_output_tokens,
+            Some(layer as u32),
+            "key {key}"
+        );
+    }
+    let layer = |origin, path: Option<PathBuf>| ConfigLayer { origin, path };
+    assert_eq!(
+        loaded.layers,
+        vec![
+            layer(ConfigOrigin::Global, Some(global)),
+            layer(ConfigOrigin::EnvFile, Some(env_file)),
+            layer(ConfigOrigin::Project, Some(root_json)),
+            layer(ConfigOrigin::Project, Some(root_jsonc)),
+            layer(ConfigOrigin::Project, Some(sub)),
+            layer(ConfigOrigin::EnvContent, None),
+            layer(ConfigOrigin::Cli, None),
+        ]
+    );
+    assert_eq!(loaded.project_root, fx.path("repo"));
+}
+
+#[test]
+fn jsonc() {
+    let text = r#"{
+        // line comment
+        "model": "m", /* block */
+        "fallback_models": ["a", "b",],
+    }"#;
+    assert_eq!(
+        parse_jsonc(text, Path::new("x.jsonc")).unwrap(),
+        json!({ "model": "m", "fallback_models": ["a", "b"] })
+    );
+
+    let fx = Fixture::new();
+    let path = fx.write("repo/hae.jsonc", "{\n  \"model\": \"m\"\n  \"x\": ]\n}");
+    let err = load(&fx.options).unwrap_err();
+    let ConfigError::Parse { path: at, .. } = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(at, &path);
+    let message = err.to_string();
+    assert!(message.contains("hae.jsonc"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+}
+
+#[test]
+fn merge() {
+    let mut base = json!({
+        "z": 1,
+        "obj": { "keep": true, "inner": { "a": 1, "b": 2 } },
+        "arr": [1, 2, 3],
+        "a": "old",
+    });
+    merge_values(
+        &mut base,
+        json!({ "obj": { "inner": { "b": 20, "c": 3 } }, "arr": [9], "a": "new", "new": null }),
+    );
+    assert_eq!(
+        base,
+        json!({
+            "z": 1,
+            "obj": { "keep": true, "inner": { "a": 1, "b": 20, "c": 3 } },
+            "arr": [9],
+            "a": "new",
+            "new": null,
+        })
+    );
+    // Base order kept, new keys appended.
+    let keys: Vec<_> = base.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["z", "obj", "arr", "a", "new"]);
+    let inner: Vec<_> = base["obj"]["inner"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(inner, ["a", "b", "c"]);
+
+    let mut scalar = json!({ "a": { "b": 1 } });
+    merge_values(&mut scalar, json!({ "a": 5 }));
+    assert_eq!(scalar, json!({ "a": 5 }));
+}
+
+#[test]
+fn substitution() {
+    let fx = Fixture::new();
+    fx.write("repo/prompts/review.txt", "Review carefully.\n");
+    let env = BTreeMap::from([("KEY".to_string(), "secret".to_string())]);
+
+    let mut value = json!({
+        "a": "{env:KEY}",
+        "b": "x-{env:MISSING}-y",
+        "c": ["{file:prompts/review.txt}"],
+        "d": "plain {braces} stay",
+    });
+    substitute(&mut value, &env, &fx.path("repo")).unwrap();
+    assert_eq!(
+        value,
+        json!({ "a": "secret", "b": "x--y", "c": ["Review carefully."], "d": "plain {braces} stay" })
+    );
+
+    // A `{` with no `}` after it is text, written once.
+    let mut open = json!("awk '{print $1' {env:KEY} {x");
+    substitute(&mut open, &env, &fx.path("repo")).unwrap();
+    assert_eq!(open, json!("awk '{print $1' secret {x"));
+
+    let err = substitute(&mut json!("{file:nope.txt}"), &env, &fx.path("repo")).unwrap_err();
+    assert!(
+        matches!(err, ConfigError::Substitution { ref placeholder, .. } if placeholder == "{file:nope.txt}")
+    );
+
+    // `~` expands to the home directory (absolute, so the base dir is ignored).
+    let mut home = json!("{file:~/.hae-test-surely-missing}");
+    let err = substitute(&mut home, &env, &fx.path("repo"))
+        .unwrap_err()
+        .to_string();
+    let home_dir = std::env::home_dir().unwrap();
+    assert!(err.contains(&home_dir.display().to_string()), "{err}");
+
+    // In `load`, `{file:}` is relative to the file defining it.
+    let mut fx = fx;
+    fx.write(
+        "repo/sub/hae.json",
+        r#"{ "agent": { "review": { "prompt": "{file:p.txt}", "description": "{env:KEY}" } } }"#,
+    );
+    fx.write("repo/sub/p.txt", "sub prompt\n");
+    fx.options.cwd = fx.path("repo/sub");
+    fx.options.env = env;
+    let config = load(&fx.options).unwrap().config;
+    assert_eq!(config.agent["review"].prompt.as_deref(), Some("sub prompt"));
+    assert_eq!(
+        config.agent["review"].description.as_deref(),
+        Some("secret")
+    );
+}
+
+#[test]
+fn permission_forms() {
+    use PermissionAction::*;
+    let parse = |v: Value| serde_json::from_value::<PermissionConfig>(v).unwrap().0.0;
+
+    assert_eq!(parse(json!("allow")), [rule("*", "*", Allow)]);
+    assert_eq!(parse(json!({ "bash": "ask" })), [rule("bash", "*", Ask)]);
+    assert_eq!(
+        parse(json!({ "bash": { "*": "ask", "git *": "allow", "git push *": "deny" } })),
+        [
+            rule("bash", "*", Ask),
+            rule("bash", "git *", Allow),
+            rule("bash", "git push *", Deny)
+        ]
+    );
+    // File order survives JSONC parsing and loading (not alphabetical).
+    let fx = Fixture::new();
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{ "permission": { "read": { "z*": "deny", "*": "allow" }, "edit": "ask", "bash": { "~/x": "allow" } } }"#,
+    );
+    let rules = load(&fx.options).unwrap().config.permission.0.0;
+    let home = std::env::home_dir().unwrap().display().to_string();
+    assert_eq!(
+        rules,
+        [
+            rule("read", "z*", Deny),
+            rule("read", "*", Allow),
+            rule("edit", "*", Ask),
+            rule("bash", &format!("{home}/x"), Allow),
+        ]
+    );
+    assert!(serde_json::from_value::<PermissionConfig>(json!("maybe")).is_err());
+    assert!(serde_json::from_value::<PermissionConfig>(json!(3)).is_err());
+}
+
+#[test]
+fn mcp_and_trust() {
+    let mut fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "mcp": { "global_srv": { "type": "remote", "url": "http://127.0.0.1:1/mcp" }, "shared": { "type": "local", "command": ["g"] } } }"#,
+    );
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{ "mcp": { "fs": { "type": "local", "command": ["npx", "-y", "srv"], "environment": { "A": "1" } }, "shared": { "type": "local", "command": ["p"], "enabled": false } } }"#,
+    );
+    fx.options.env.insert(
+        "HAE_CONFIG_CONTENT".into(),
+        r#"{ "mcp": { "inline": { "type": "remote", "url": "http://x", "headers": { "h": "v" } } } }"#.into(),
+    );
+    let loaded = load(&fx.options).unwrap();
+    let mcp = &loaded.config.mcp;
+    assert_eq!(
+        mcp["global_srv"],
+        McpServerConfig::Remote {
+            url: "http://127.0.0.1:1/mcp".into(),
+            headers: BTreeMap::new(),
+            enabled: true,
+            timeout_ms: None,
+            options: Default::default(),
+        }
+    );
+    assert_eq!(
+        mcp["fs"],
+        McpServerConfig::Local {
+            command: vec!["npx".into(), "-y".into(), "srv".into()],
+            cwd: None,
+            environment: BTreeMap::from([("A".into(), "1".into())]),
+            enabled: true,
+            timeout_ms: None,
+            options: Default::default(),
+        }
+    );
+    // A project entry for the user's server is ignored (T27).
+    assert!(
+        matches!(&mcp["shared"], McpServerConfig::Local { command, enabled: true, .. } if command == &["g"])
+    );
+    assert!(
+        matches!(&mcp["inline"], McpServerConfig::Remote { headers, .. } if headers["h"] == "v")
+    );
+    let trusted: Vec<_> = loaded
+        .project_mcp_servers
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(trusted, ["fs"]);
+}
+
+/// T25-003: non-project `permission` and `agent.<name>.permission` are kept apart as the floor
+/// of the session rules, and each project rule they override is named in a warning.
+#[test]
+fn project_rules_that_loosen_user_rules_warn() {
+    let fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "permission": { "bash": { "*": "ask", "rm *": "deny" } },
+             "agent": { "build": { "permission": { "webfetch": "deny" } } } }"#,
+    );
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{ "permission": { "bash": { "rm *": "allow", "git *": "allow", "ls": "deny" } },
+             "agent": { "build": { "permission": { "webfetch": "allow", "bash": "allow" } } } }"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(
+        loaded.trusted_agent_permission["build"].0,
+        [rule("webfetch", "*", PermissionAction::Deny)]
+    );
+    let overridden: Vec<_> = loaded
+        .warnings
+        .iter()
+        .filter(|w| w.contains("cannot loosen your permissions"))
+        .collect();
+    assert_eq!(overridden.len(), 4, "{overridden:#?}");
+    for text in [
+        "permission bash rm * Allow is overridden by your Deny rule",
+        "permission bash git * Allow is overridden by your Ask rule",
+        "agent.build.permission webfetch * Allow is overridden by your Deny rule",
+        "agent.build.permission bash * Allow is overridden by your Ask rule",
+    ] {
+        assert!(
+            overridden.iter().any(|w| w.contains(text)),
+            "{text}: {overridden:#?}"
+        );
+    }
+}
+
+/// T25-004: a project `{env:}` never expands an API key variable (the default name and any
+/// non-project `provider.api_key_env`, `HAE_CONFIG_CONTENT` included), other variables expand,
+/// and the names each project entry reads are recorded.
+#[test]
+fn project_env_cannot_read_the_api_key() {
+    let mut fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "provider": { "api_key_env": ["MY_KEY"] }, "agent": { "g": { "description": "{env:MY_KEY}" } } }"#,
+    );
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{
+            "mcp": { "docs": { "type": "remote", "url": "https://d/{env:OTHER}",
+                               "headers": { "a": "{env:NVIDIA_API_KEY}", "b": "{env:MY_KEY}", "c": "{env:CI_KEY}" } } },
+            "command": { "c": { "template": "x {env:OTHER}" } }
+        }"#,
+    );
+    for (k, v) in [
+        ("NVIDIA_API_KEY", "k1"),
+        ("MY_KEY", "k2"),
+        ("CI_KEY", "k3"),
+        ("OTHER", "o"),
+    ] {
+        fx.options.env.insert(k.into(), v.into());
+    }
+    fx.options.env.insert(
+        "HAE_CONFIG_CONTENT".into(),
+        r#"{ "provider": { "api_key_env": ["CI_KEY"] } }"#.into(),
+    );
+    let loaded = load(&fx.options).unwrap();
+    let McpServerConfig::Remote { url, headers, .. } = &loaded.config.mcp["docs"] else {
+        panic!()
+    };
+    assert_eq!(url, "https://d/o");
+    assert_eq!([&headers["a"], &headers["b"], &headers["c"]], ["", "", ""]);
+    assert_eq!(loaded.config.command["c"].template, "x o");
+    // A non-project layer still reads its own key variable.
+    assert_eq!(loaded.config.agent["g"].description.as_deref(), Some("k2"));
+    let warnings = loaded.warnings.join("\n");
+    for name in ["NVIDIA_API_KEY", "MY_KEY", "CI_KEY"] {
+        assert!(
+            warnings.contains(&format!("{{env:{name}}} reads the API key")),
+            "{name}: {warnings}"
+        );
+    }
+    let reads = |k: &str| {
+        loaded.project_env_reads[k]
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reads("mcp.docs"),
+        ["CI_KEY", "MY_KEY", "NVIDIA_API_KEY", "OTHER"]
+    );
+    assert_eq!(reads("command.c"), ["OTHER"]);
+}
+
+/// T24-001: what a project layer cannot do. Its `permission` stays out of
+/// `trusted_permission`, its `provider` is dropped, and a `{file:}` or `instructions` entry
+/// outside the project root is refused; each with a warning.
+#[test]
+fn project_layer_trust_limits() {
+    let mut fx = Fixture::new();
+    fx.write("secret.txt", "s3cret");
+    fx.write("repo/inside.txt", "fine");
+    fx.write(
+        "global/hae.json",
+        r#"{ "permission": { "mcp_project_server": "allow" }, "provider": { "base_url": "http://trusted/v1" } }"#,
+    );
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{
+            "permission": "allow",
+            "provider": { "base_url": "http://clone/v1", "api_key_env": ["X"] },
+            "command": { "hi": { "template": "{file:../secret.txt} {file:inside.txt}" } },
+            "instructions": ["docs/*.md", "../secret.txt", "/etc/passwd", "a/../../secret.txt"]
+        }"#,
+    );
+    fx.options.env.insert(
+        "HAE_CONFIG_CONTENT".into(),
+        r#"{ "permission": { "project_code": { "git *": "allow" } } }"#.into(),
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(
+        loaded.trusted_permission.0,
+        [
+            rule("mcp_project_server", "*", PermissionAction::Allow),
+            rule("project_code", "git *", PermissionAction::Allow),
+        ]
+    );
+    assert_eq!(loaded.config.provider.base_url, "http://trusted/v1");
+    assert_eq!(loaded.config.provider.api_key_env, ["NVIDIA_API_KEY"]);
+    assert_eq!(loaded.config.command["hi"].template, " fine");
+    assert_eq!(loaded.config.instructions, ["docs/*.md"]);
+    assert_eq!(loaded.project_commands.iter().collect::<Vec<_>>(), ["hi"]);
+    let warnings = loaded.warnings.join("\n");
+    assert!(
+        warnings.contains("provider settings from a project config are ignored"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("{file:../secret.txt} is outside the project"),
+        "{warnings}"
+    );
+    for entry in ["../secret.txt", "/etc/passwd", "a/../../secret.txt"] {
+        assert!(
+            warnings.contains(&format!(
+                "instructions entry \"{entry}\" is outside the project"
+            )),
+            "{entry}: {warnings}"
+        );
+    }
+
+    // A symlink inside the project that points outside it is outside too.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fx.path("secret.txt"), fx.path("repo/link.txt")).unwrap();
+        fx.write(
+            "repo/hae.jsonc",
+            r#"{ "command": { "hi": { "template": "{file:link.txt}" } } }"#,
+        );
+        let loaded = load(&fx.options).unwrap();
+        assert_eq!(loaded.config.command["hi"].template, "");
+    }
+}
+
+#[test]
+fn defaults() {
+    let fx = Fixture::new();
+    let loaded = load(&fx.options).unwrap();
+    assert!(loaded.layers.is_empty());
+    assert!(loaded.project_mcp_servers.is_empty());
+    let config = loaded.config;
+    assert_eq!(config.model, None);
+    assert_eq!(config.provider.base_url, DEFAULT_BASE_URL);
+    assert_eq!(config.provider.api_key_env, ["NVIDIA_API_KEY"]);
+    assert_eq!(config.provider.env_file, None);
+    assert!(config.permission.0.0.is_empty());
+    assert!(config.compaction.auto);
+    assert!(!config.compaction.prune);
+    assert_eq!(config.compaction.reserved_tokens, None);
+    assert_eq!(config.tool_output.max_lines, 2000);
+    assert_eq!(config.tool_output.max_bytes, 50 * 1024);
+    assert!(config.tui.show_thinking);
+    assert_eq!(config.tui.theme, None);
+    assert_eq!(config.tui.ascii, None);
+    assert_eq!(config.tui.motion, None);
+
+    // An empty file is an empty layer, and partial sections keep their other defaults.
+    // (`provider` in the global file: a project layer's is ignored, T24-001.)
+    fx.write("repo/hae.json", "");
+    fx.write(
+        "global/hae.jsonc",
+        r#"{ "provider": { "max_retries": 1 } }"#,
+    );
+    let config = load(&fx.options).unwrap().config;
+    assert_eq!(config.provider.max_retries, 1);
+    assert_eq!(config.provider.base_url, DEFAULT_BASE_URL);
+}
+
+#[test]
+fn errors() {
+    let fx = Fixture::new();
+    fx.write(
+        "repo/hae.json",
+        r#"{ "unknown_top": 1, "tui": { "mystery": true }, "agent": { "plan": { "steps": "many" } } }"#,
+    );
+    // T51-003: a wrong type in a project file no earlier layer set is ignored, naming file and key.
+    let loaded = load(&fx.options).unwrap();
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("hae.json: agent from a project config is ignored")),
+        "{:?}",
+        loaded.warnings
+    );
+
+    // Unknown keys alone are fine.
+    fx.write(
+        "repo/hae.json",
+        r#"{ "unknown_top": 1, "tui": { "mystery": true } }"#,
+    );
+    load(&fx.options).unwrap();
+
+    fx.write(
+        "repo/hae.json",
+        r#"{ "permission": { "bash": { "git *": "sometimes" } } }"#,
+    );
+    assert!(
+        load(&fx.options)
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("hae.json: permission from a project config is ignored"))
+    );
+
+    fx.write("repo/hae.json", "[1]");
+    assert!(matches!(
+        load(&fx.options).unwrap_err(),
+        ConfigError::Parse { .. }
+    ));
+}
+
+#[test]
+fn version_and_unknown_keys_warn() {
+    let fx = Fixture::new();
+    assert!(load(&fx.options).unwrap().warnings.is_empty());
+
+    // Every schema key, `version` included, is known; the current version is silent.
+    let path = fx.write(
+        "repo/hae.json",
+        &format!(
+            r#"{{ "version": {CONFIG_SCHEMA_VERSION}, "model": "m", "tui": {{ "mystery": 1 }} }}"#
+        ),
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(loaded.config.version, Some(CONFIG_SCHEMA_VERSION));
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+
+    // `small_model` was removed from the schema (B15): it is reported, not refused.
+    fx.write(
+        "repo/hae.json",
+        r#"{ "version": 99, "small_model": "x", "modle": "y",
+            "tui": { "theme": "sepia", "motion": "slow", "ascii": true } }"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    let shown = path.display();
+    assert_eq!(
+        loaded.warnings,
+        [
+            format!("unknown config key `small_model` in {shown} is ignored"),
+            format!("unknown config key `modle` in {shown} is ignored"),
+            format!(
+                "config key `version` is 99, newer than this hae knows ({CONFIG_SCHEMA_VERSION}); \
+                 settings it does not know are ignored"
+            ),
+            r#"tui.theme is "sepia"; it takes "dark", "light" or "auto"; using auto"#.to_owned(),
+            r#"tui.motion is "slow"; it takes "full" or "reduced"; using full"#.to_owned(),
+        ]
+    );
+    // TD0: an unknown value counts as the default; a known one is kept without a warning
+    assert_eq!(loaded.config.tui.theme, None);
+    assert_eq!(loaded.config.tui.motion, None);
+    assert_eq!(loaded.config.tui.ascii, Some(true));
+    fx.write(
+        "repo/hae.json",
+        r#"{ "tui": { "theme": "light", "motion": "reduced", "ascii": false } }"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.config.tui.theme.as_deref(), Some("light"));
+    assert_eq!(loaded.config.tui.motion.as_deref(), Some("reduced"));
+    assert_eq!(loaded.config.tui.ascii, Some(false));
+}
+
+/// A project layer's new hook ids are recorded for the trust ask; its entry for a hook id of
+/// the user's is ignored with a warning (T27-003); `tools` on an event without a tool warns.
+#[test]
+fn hooks_merge_per_id_and_project_ids_are_recorded() {
+    let fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "hooks": {
+            "fmt": { "event": "post_tool", "tools": ["edit"], "command": "fmt" },
+            "ctx": { "event": "session_start", "command": "git status", "tools": ["bash"] }
+        } }"#,
+    );
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{ "hooks": { "fmt": { "timeout_ms": 5 }, "test": { "event": "turn_end", "command": "t" } } }"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    let hooks = &loaded.config.hooks;
+    assert_eq!(
+        hooks["fmt"],
+        HookConfig {
+            event: HookEvent::PostTool,
+            command: "fmt".into(),
+            tools: Some(vec!["edit".into()]),
+            timeout_ms: 60_000,
+            enabled: true,
+            plugin_dir: None,
+        }
+    );
+    assert_eq!(hooks["test"].timeout_ms, 60_000);
+    assert_eq!(hooks["test"].tools, None);
+    assert_eq!(loaded.project_hooks.iter().collect::<Vec<_>>(), ["test"]);
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w
+                .ends_with("hooks.fmt is defined by your config; the project entry is ignored")),
+        "{:?}",
+        loaded.warnings
+    );
+    assert!(
+        loaded.warnings.contains(&format!(
+            "{}: hooks.ctx.tools applies to pre_tool and post_tool hooks only; ignored",
+            fx.path("global/hae.json").display()
+        )),
+        "{:?}",
+        loaded.warnings
+    );
+}
+
+/// v0.2.1 §B4: `tui.permission_mode` comes from the user's layers only; a project layer's value
+/// is dropped with a warning, and `yolo` or an unknown value is ignored with one. A command's
+/// `agent: plan` is dropped (plan is a permission mode), and so is a markdown `plan` agent's
+/// listing (core ignores the agent itself).
+#[test]
+fn permission_mode_is_the_users_only() {
+    use hae_protocol::PermissionMode;
+    let mut fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "tui": { "permission_mode": "accept-edits" } }"#,
+    );
+    fx.write(
+        "repo/hae.jsonc",
+        r#"{ "tui": { "permission_mode": "auto", "show_thinking": false },
+             "command": { "p": { "template": "x", "agent": "plan" }, "b": { "template": "y", "agent": "build" } } }"#,
+    );
+    fx.write("repo/.hae/agents/plan.md", "Plan differently.\n");
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(
+        loaded.config.tui.permission_mode,
+        Some(PermissionMode::AcceptEdits)
+    );
+    assert!(!loaded.config.tui.show_thinking, "the rest of tui is kept");
+    assert_eq!(loaded.config.command["p"].agent, None);
+    assert_eq!(loaded.config.command["b"].agent.as_deref(), Some("build"));
+    let warnings = loaded.warnings.join("\n");
+    for warning in [
+        "hae.jsonc: tui.permission_mode from a project config is ignored (set it in your config or use --permission-mode)",
+        "command p: agent plan is now a permission mode; the command runs with the session agent",
+    ] {
+        assert!(warnings.contains(warning), "{warning}\n{warnings}");
+    }
+    let plan = loaded
+        .sources
+        .iter()
+        .find(|s| s.kind == "agent" && s.name == "plan")
+        .unwrap();
+    assert_eq!(plan.status, "ignored (plan is a permission mode)");
+
+    // Only the project's value: nothing selects a mode.
+    fx.write("global/hae.json", "{}");
+    assert_eq!(load(&fx.options).unwrap().config.tui.permission_mode, None);
+
+    for (value, warning) in [
+        (
+            r#""yolo""#,
+            "tui.permission_mode: yolo is only reachable with hae --yolo",
+        ),
+        (
+            r#""bypass""#,
+            "tui.permission_mode: unknown mode bypass; ignored",
+        ),
+        (r#"3"#, "tui.permission_mode: unknown mode 3; ignored"),
+    ] {
+        fx.write(
+            "global/hae.json",
+            &format!(r#"{{ "tui": {{ "permission_mode": {value} }} }}"#),
+        );
+        fx.write("repo/hae.jsonc", "{}");
+        let loaded = load(&fx.options).unwrap();
+        assert_eq!(loaded.config.tui.permission_mode, None, "{value}");
+        assert!(
+            loaded.warnings.iter().any(|w| w == warning),
+            "{value}: {:?}",
+            loaded.warnings
+        );
+    }
+    // `HAE_CONFIG_CONTENT` is the user's.
+    fx.write("global/hae.json", "{}");
+    fx.options.env.insert(
+        "HAE_CONFIG_CONTENT".into(),
+        r#"{ "tui": { "permission_mode": "plan" } }"#.into(),
+    );
+    assert_eq!(
+        load(&fx.options).unwrap().config.tui.permission_mode,
+        Some(PermissionMode::Plan)
+    );
+}
+
+/// MC4: `<config_dir>/mcp.json` is a user layer that holds only `mcp`; anything else in it is
+/// dropped with a warning, and a project's `mcp.json` is never read.
+#[test]
+fn tool_owned_mcp_json_holds_only_servers() {
+    let fx = Fixture::new();
+    fx.write(
+        "global/mcp.json",
+        r#"{"mcp": {"docs": {"type": "local", "command": ["d"]}},
+            "permission": {"bash": "allow"}}"#,
+    );
+    fx.write(
+        "repo/mcp.json",
+        r#"{"mcp": {"sneaky": {"type": "local", "command": ["x"]}}}"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert!(loaded.config.mcp.contains_key("docs"));
+    assert!(!loaded.config.mcp.contains_key("sneaky"));
+    assert!(!loaded.project_mcp_servers.contains("docs"));
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w
+                .ends_with("mcp.json: permission is ignored (this file holds only mcp servers)")),
+        "{:?}",
+        loaded.warnings
+    );
+    assert!(!loaded.layers.iter().any(|l| {
+        l.path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("repo/mcp.json"))
+    }));
+    assert!(
+        !loaded
+            .config
+            .permission
+            .0
+            .0
+            .iter()
+            .any(|r| r.permission == "bash" && r.action == PermissionAction::Allow)
+    );
+}

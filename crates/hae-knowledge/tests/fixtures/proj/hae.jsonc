@@ -1,0 +1,8 @@
+{
+  // the project config
+  "model": "nvidia/nemotron",
+  "providers": {
+    "nvidia": { "api_key": "nvapi-PLANTED-SECRET", "base_url": "https://example.invalid/v1" }
+  },
+  "knowledge": { "exclude": ["vendor/**"] }
+}

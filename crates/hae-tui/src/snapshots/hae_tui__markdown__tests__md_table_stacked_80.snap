@@ -1,0 +1,10 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+┌────────────┬─────────┬─────────┬────────┬──────────────────┐
+│ Name       │ Average │ Worst   │ Stable │ Note             │
+├────────────┼─────────┼─────────┼────────┼──────────────────┤
+│ quicksort  │ n log n │ n²      │ no     │ fast in practice │
+│ merge sort │ n log n │ n log n │ yes    │ needs memory     │
+└────────────┴─────────┴─────────┴────────┴──────────────────┘

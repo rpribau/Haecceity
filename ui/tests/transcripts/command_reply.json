@@ -1,0 +1,14 @@
+{
+  "s1": {
+    "seq": 21,
+    "busy": false,
+    "blocks": [
+      "/version plain: hae 0.3.0",
+      "/resume plain: saved sessions, newest first:"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

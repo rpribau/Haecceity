@@ -1,0 +1,9 @@
+{
+  "language": "C++",
+  "kind": "feature",
+  "title": "add Matrix::transpose (.hpp + .cpp)",
+  "requires": ["c++"],
+  "protected": ["test_matrix.cpp"],
+  "prompt": "Add a const member function `Matrix transpose() const` to the Matrix class: declare it in matrix.hpp and define it in matrix.cpp. It returns a new cols x rows matrix where result.at(c, r) == at(r, c). test_matrix.cpp already uses it; do not modify it. Verify with: c++ -std=c++17 -Wall -Werror -o test_matrix test_matrix.cpp matrix.cpp && ./test_matrix",
+  "check": "c++ -std=c++17 -Wall -Werror -o test_matrix test_matrix.cpp matrix.cpp && ./test_matrix"
+}

@@ -1,0 +1,476 @@
+//! KC1: `hae knowledge build|status|open|find` against the built binary (KNOWLEDGE-CORE.md
+//! §9, §10 row Binary): an empty project (the extractors are KC2's and land with KC6), the store's
+//! place and modes, `--json`, and two processes building one store at once (F15). No API key,
+//! no network, no model.
+#![cfg(unix)]
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use common::*;
+use serde_json::{Value, json};
+
+/// The one store folder under `<data_dir>/knowledge/`.
+fn store_dir(p: &Project) -> PathBuf {
+    let root = p.home.path().join("data/hae/knowledge");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().is_some_and(|n| n != "me")) // the registry's folder
+        .collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    dirs.remove(0)
+}
+
+async fn knowledge(p: &Project, args: &[&str]) -> Run {
+    let args: Vec<&str> = [&["knowledge"], args].concat();
+    let run = hae(p, &json!({}), &args).await;
+    assert!(run.success, "{args:?}: {run:?}");
+    run
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_and_build_on_an_empty_project() {
+    let p = Project::new();
+    // A read verb makes no store; `purge`, a writing verb with nothing to delete, makes an
+    // empty one that was never built.
+    let run = knowledge(&p, &["status"]).await;
+    assert!(run.stderr.contains("has no knowledge store yet"), "{run:?}");
+    knowledge(&p, &["purge", "--yes"]).await;
+    let run = knowledge(&p, &["status"]).await;
+    assert!(
+        run.stdout.contains("nodes       0 (0 model-made)"),
+        "{run:?}"
+    );
+    assert!(run.stdout.contains("last build  never"), "{run:?}");
+    assert_eq!(run.stderr, "", "no warning on stderr");
+    let dir = store_dir(&p);
+    assert_eq!(dir.file_name().unwrap().len(), 16);
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join("core.sqlite")), 0o600);
+    assert!(run.stdout.contains(&format!(
+        "store       {}",
+        dir.join("core.sqlite").display()
+    )));
+
+    let run = knowledge(&p, &["build", "--json"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(out["applied"]["rejected_items"], 0, "{out}");
+    assert_eq!(out["stats"]["nodes"], 0, "{out}");
+    let run = knowledge(&p, &["build"]).await;
+    assert!(run.stdout.starts_with("built: 0 inserted"), "{run:?}");
+
+    let run = knowledge(&p, &["status", "--json"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(
+        out["store"].as_str().unwrap(),
+        dir.join("core.sqlite").to_str().unwrap()
+    );
+    assert!(out["stats"]["bytes_on_disk"].as_u64().unwrap() > 0, "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_and_find_answer_on_an_empty_store() {
+    let p = Project::new();
+    // An empty store: `build` makes it (a read verb no longer does).
+    knowledge(&p, &["build"]).await;
+    let run = knowledge(&p, &["open", "hae-core"]).await;
+    assert_eq!(run.stdout, "not found: hae-core\n");
+    let run = knowledge(&p, &["open", "--json", "src"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(out, json!({"kind": "not_found", "name": "src"}));
+    // FTS5 syntax in the words is only words.
+    let run = knowledge(&p, &["find", "--json", "\"unbalanced", "AND", "NEAR(x"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(out["kind"], "found");
+    assert_eq!(out["hits"], json!([]));
+    let run = knowledge(&p, &["find", "store"]).await;
+    assert_eq!(run.stdout, "0 hits for \"store\" (0 nodes searched)\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_build_one_store() {
+    let p = Project::new();
+    let config = json!({});
+    let (a, b) = tokio::join!(
+        hae(&p, &config, &["knowledge", "build", "--json"]),
+        hae(&p, &config, &["knowledge", "build", "--json"]),
+    );
+    for run in [&a, &b] {
+        assert!(run.success, "{run:?}");
+        let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+        assert_eq!(out["stats"]["nodes"], 0, "{out}");
+    }
+    let run = knowledge(&p, &["status"]).await;
+    assert!(run.stdout.contains("nodes       0"), "{run:?}");
+    let dir = store_dir(&p);
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.contains("corrupt")),
+        "a racing open is not a damaged file: {names:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_core_writes_nothing() {
+    let p = Project::new();
+    let off = json!({"knowledge": {"enabled": false}});
+    let run = hae(&p, &off, &["knowledge", "build"]).await;
+    assert!(run.success, "{run:?}");
+    assert!(run.stderr.contains("knowledge.enabled: false"), "{run:?}");
+    assert!(!p.home.path().join("data/hae/knowledge").exists());
+}
+
+// --- KC6: the real extractors on the knowledge crate's fixture project ---------------------------
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A project holding `crates/hae-knowledge/tests/fixtures/proj`.
+fn fixture() -> Project {
+    let p = Project::new();
+    copy_tree(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hae-knowledge/tests/fixtures/proj"),
+        &p.dir,
+    );
+    p
+}
+
+/// §10 End to end: `build` then `open` and `find` on the fixture; the planted key never reaches
+/// the store or an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn build_open_and_find_on_the_fixture() {
+    let p = fixture();
+    let run = knowledge(&p, &["build", "--json"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert!(out["stats"]["nodes"].as_u64().unwrap() > 50, "{out}");
+    assert!(out["stats"]["files"].as_u64().unwrap() > 10, "{out}");
+    let run = knowledge(&p, &["open", "fixture"]).await;
+    assert!(run.stdout.starts_with("package fixture (pkg:.)"), "{run:?}");
+    assert!(run.stdout.contains("module src (mod:src)"), "{run:?}");
+    let run = knowledge(&p, &["open", "--json", "src/net"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(out["node"]["key"], "mod:src/net", "{out}");
+    let run = knowledge(
+        &p,
+        &["find", "--json", "how", "is", "the", "network", "opened"],
+    )
+    .await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert!(!out["hits"].as_array().unwrap().is_empty(), "{out}");
+    let run = knowledge(&p, &["open", "providers.nvidia.api_key"]).await;
+    assert!(!run.stdout.contains("PLANTED"), "{run:?}");
+    let db = std::fs::read(store_dir(&p).join("core.sqlite")).unwrap();
+    assert!(
+        !db.windows(b"PLANTED".len()).any(|w| w == b"PLANTED"),
+        "the planted key reached the store"
+    );
+}
+
+/// F15 with real batches: two builds at once give the store one build gives.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_build_the_fixture() {
+    let (p, single) = (fixture(), fixture());
+    let config = json!({});
+    let (a, b) = tokio::join!(
+        hae(&p, &config, &["knowledge", "build", "--json"]),
+        hae(&p, &config, &["knowledge", "build", "--json"]),
+    );
+    assert!(a.success && b.success, "{a:?} {b:?}");
+    let one = knowledge(&single, &["build", "--json"]).await;
+    let stats = |run: &Run| -> Value {
+        let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+        json!([
+            out["stats"]["nodes"],
+            out["stats"]["edges"],
+            out["stats"]["files"]
+        ])
+    };
+    let both = knowledge(&p, &["status", "--json"]).await;
+    assert_eq!(stats(&both), stats(&one));
+}
+
+/// §8.8, §10 End to end: `hae run` builds the store in the background and prints nothing new
+/// on stderr (the same as with the core off).
+#[tokio::test(flavor = "multi_thread")]
+async fn run_builds_the_store_with_no_new_stderr_line() {
+    let mut stderr = Vec::new();
+    for enabled in [true, false] {
+        let p = fixture();
+        std::fs::remove_file(p.path("hae.jsonc")).unwrap();
+        let server = MockNvidia::start(vec![answer("done")]).await;
+        let cfg = config(&server, json!({"knowledge": {"enabled": enabled}}));
+        let run = hae(&p, &cfg, &["run", "hello"]).await;
+        assert!(run.success, "{run:?}");
+        stderr.push(run.stderr.clone());
+        let stored = p.home.path().join("data/hae/knowledge");
+        if enabled {
+            let status = knowledge(&p, &["status", "--json"]).await;
+            let out: Value = serde_json::from_str(status.stdout.trim()).unwrap();
+            assert!(out["stats"]["nodes"].as_u64().unwrap() > 50, "{out}");
+        } else {
+            assert!(!stored.exists());
+        }
+    }
+    assert_eq!(stderr[0], stderr[1]);
+}
+
+/// TK6: `hae knowledge me [--json]` reads the registry without creating this project's
+/// store; `forget <key>` deletes an orphan store only, asks (refuses without a terminal unless
+/// `--yes`), and never deletes a live project's store.
+#[tokio::test(flavor = "multi_thread")]
+async fn me_and_forget() {
+    let p = Project::new();
+    let data = p.home.path().join("data/hae");
+    // a project whose folder is gone, registered with a store
+    let gone = p.home.path().join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let gone = gone.canonicalize().unwrap();
+    let store = hae_knowledge::store_dir(&data, &gone);
+    hae_knowledge::SqliteStore::open(&store, &gone, 1).unwrap();
+    let row = hae_knowledge::registry::row(&gone, false, 0, 1);
+    let hash = row.hash.clone();
+    hae_knowledge::registry::record(&data, row, 1).unwrap();
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let run = knowledge(&p, &["me", "--json"]).await;
+    let view: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(view["projects"][0]["missing"], true, "{view}");
+    assert_eq!(view["cards"], json!([]));
+    assert!(
+        !hae_knowledge::store_dir(&data, &p.dir).exists(),
+        "me creates no store"
+    );
+    let run = knowledge(&p, &["me"]).await;
+    assert!(run.stdout.contains("folder gone (store kept)"), "{run:?}");
+
+    let run = knowledge(&p, &["status"]).await;
+    assert!(
+        run.stdout.contains(&format!("orphan      {hash} (")),
+        "{run:?}"
+    );
+    let run = hae(&p, &json!({}), &["knowledge", "forget", &hash]).await;
+    assert!(!run.success, "{run:?}");
+    assert!(run.stderr.contains("--yes"), "{run:?}");
+    assert!(store.join("core.sqlite").exists());
+    // this project's own store is not an orphan
+    knowledge(&p, &["status"]).await;
+    let own = hae_knowledge::registry::project_hash(&p.dir);
+    let run = hae(&p, &json!({}), &["knowledge", "forget", &own, "--yes"]).await;
+    assert!(!run.success, "{run:?}");
+    let run = knowledge(&p, &["forget", &hash, "--yes"]).await;
+    assert!(
+        run.stdout.starts_with(&format!("deleted the store {hash}")),
+        "{run:?}"
+    );
+    assert!(!store.exists());
+}
+
+/// KRET (owner's decision 2026-12-19): `hae knowledge purge` deletes every expired entry
+/// now, after asking; `build` runs the 90-day retention pass, as the engine's start does.
+#[tokio::test(flavor = "multi_thread")]
+async fn purge_deletes_the_expired_entries_after_asking() {
+    use hae_knowledge::{Batch, Evidence, NewNode, NodeKind, Origin, SqliteStore, Store, Trust};
+    let p = Project::new();
+    // `build` makes the store (a read verb no longer does).
+    knowledge(&p, &["build"]).await;
+    let dir = store_dir(&p);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // A file node of `path`, expired at `at`.
+    let expired = |path: &str, at: u64| {
+        let store = SqliteStore::open(&dir, &p.dir, 1).unwrap();
+        let node = NewNode {
+            key: format!("file:{path}"),
+            kind: NodeKind::File,
+            label: path.into(),
+            text: String::new(),
+            origin: Origin::Det,
+            source: "walk".into(),
+            confidence: 1.0,
+            evidence: Evidence {
+                path: Some(path.into()),
+                ..Evidence::default()
+            },
+            valid_from: 1,
+            extra: json!({}),
+            trust: Trust::Structural,
+            author: None,
+            packet: None,
+        };
+        let batch = Batch {
+            nodes: vec![node],
+            ..Batch::default()
+        };
+        store.apply(batch, 1).unwrap();
+        assert_eq!(store.expire_path(path, at).unwrap(), 1);
+    };
+    expired("young.rs", now - 86_400);
+    let run = hae(&p, &json!({}), &["knowledge", "purge"]).await;
+    assert!(!run.success && run.stderr.contains("--yes"), "{run:?}");
+    let run = knowledge(&p, &["purge", "--yes"]).await;
+    assert_eq!(run.stdout, "deleted 1 expired knowledge entry\n");
+    let run = knowledge(&p, &["purge"]).await;
+    assert_eq!(run.stdout, "no expired knowledge entries\n");
+    // The build's retention pass: what expired 91 days ago goes, what expired yesterday stays.
+    expired("old.rs", now - 91 * 86_400);
+    expired("young.rs", now - 86_400);
+    knowledge(&p, &["build"]).await;
+    let store = SqliteStore::open(&dir, &p.dir, now).unwrap();
+    assert!(store.node("file:old.rs").unwrap().is_none());
+    assert!(store.node("file:young.rs").unwrap().is_some());
+}
+
+/// T49-014: under a Haecceity session (`HAE_UNDER_SESSION`, set on every child of one) the
+/// verbs that read other projects or act for the person refuse; in the person's own terminal
+/// they run, and this project's verbs run either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn cross_project_verbs_refuse_under_a_session() {
+    let p = Project::new();
+    let mark = [(hae_protocol::UNDER_SESSION, "1")];
+    for args in [
+        &["knowledge", "find", "--all", "x"][..],
+        &["knowledge", "me"],
+        &["knowledge", "forget", "0123456789abcdef", "--yes"],
+        &["team", "publish", "--session", "s", "--yes"],
+    ] {
+        let run = hae_env(&p, &json!({}), args, &mark).await;
+        assert!(
+            !run.success
+                && run
+                    .stderr
+                    .contains("a Haecceity session started this command"),
+            "{args:?}: {run:?}"
+        );
+    }
+    let run = hae_env(&p, &json!({}), &["knowledge", "find", "x"], &mark).await;
+    assert!(run.success, "{run:?}");
+    let run = hae(&p, &json!({}), &["knowledge", "find", "--all", "x"]).await;
+    assert!(run.success, "{run:?}");
+}
+
+/// Every file and folder under `dir`, sorted (none when it does not exist).
+fn tree(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        for e in std::fs::read_dir(&next).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(e.path());
+            }
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A read verb creates nothing: from a project with no store, `status`, `map`, `open`, `more`,
+/// `show`, `find`, `find --all` and `me` say so and leave the data folder as it was (HOME and
+/// every XDG folder are the test's own).
+#[tokio::test(flavor = "multi_thread")]
+async fn read_verbs_create_no_store() {
+    let p = Project::new();
+    let data = p.home.path().join("data");
+    let before = tree(&data);
+    for args in [
+        &["status"][..],
+        &["status", "--json"],
+        &["map"],
+        &["open", "x"],
+        &["more", "x", "contains"],
+        &["show", "x"],
+        &["find", "x"],
+        &["find", "--all", "x"],
+        &["me"],
+        &["me", "--json"],
+    ] {
+        let run = knowledge(&p, args).await;
+        assert_eq!(
+            tree(&data),
+            before,
+            "{args:?} wrote into the data folder: {run:?}"
+        );
+        if !matches!(
+            args,
+            ["me", ..] | ["find", "--all", ..] | ["status", "--json"]
+        ) {
+            assert!(
+                run.stderr.contains("has no knowledge store yet"),
+                "{args:?}: {run:?}"
+            );
+        }
+    }
+}
+
+/// T51-004: a store `build` made is registered, so `me` lists the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn build_registers_the_project() {
+    let p = Project::new();
+    std::fs::write(p.path("lib.rs"), "pub fn only_here() {}\n").unwrap();
+    knowledge(&p, &["build"]).await;
+    let run = knowledge(&p, &["me", "--json"]).await;
+    let view: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(view["projects"].as_array().map(Vec::len), Some(1), "{view}");
+}
+
+/// T51-005: `show` keeps the indentation (tabs as 4 spaces) and still escapes a bidi mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn show_keeps_indentation() {
+    let p = Project::new();
+    std::fs::write(
+        p.path("lib.rs"),
+        "pub fn f() -> u32 {\n    let x = 1;\n        x\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.path("tab.go"),
+        "package main\n\nfunc Tabbed(a int) int {\n\treturn a // \u{202e}\n}\n",
+    )
+    .unwrap();
+    knowledge(&p, &["build"]).await;
+    let run = knowledge(&p, &["show", "f"]).await;
+    assert!(run.stdout.contains("    2      let x = 1;"), "{run:?}");
+    assert!(run.stdout.contains("    3          x"), "{run:?}");
+    let run = knowledge(&p, &["show", "Tabbed"]).await;
+    assert!(run.stdout.contains("      return a //"), "{run:?}");
+    assert!(run.stdout.contains("\\u{202e}"), "{run:?}");
+}
+
+/// T51-006: the `knowledge.max_nodes` cut is said on stderr by `build` and in `status`.
+#[tokio::test(flavor = "multi_thread")]
+async fn max_nodes_cut_is_reported() {
+    let p = Project::new();
+    for i in 0..60 {
+        std::fs::write(p.path(&format!("m{i}.rs")), format!("pub fn f{i}() {{}}\n")).unwrap();
+    }
+    let config = json!({"knowledge": {"max_nodes": 50}});
+    let run = hae(&p, &config, &["knowledge", "build"]).await;
+    assert!(run.success, "{run:?}");
+    assert!(
+        run.stderr.contains("knowledge.max_nodes reached:"),
+        "{run:?}"
+    );
+    let run = hae(&p, &config, &["knowledge", "status"]).await;
+    assert!(
+        run.stdout.contains("incomplete  knowledge.max_nodes"),
+        "{run:?}"
+    );
+}

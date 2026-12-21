@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "github-repos",
+    "title": "fixture/tokio-runtime-pivot",
+    "url": "https://github.com/fixture/tokio-runtime-pivot",
+    "snippet": "Runtime delta guards kestrel cobalt orbit island meadow. tokio runtime Handle quartz guards orbit kernel kernel limit oxide.",
+    "date": "2026-01-01T08:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "github-repos",
+    "title": "fixture/tokio-runtime-fetch",
+    "url": "https://github.com/fixture/tokio-runtime-fetch",
+    "snippet": "Cache zephyr returns gossip oxide juniper valley socket window fetch permit gossip packet. tokio runtime Channel willow carries summit valley summit guard join beacon channel.",
+    "date": "2026-01-31T08:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "github-repos",
+    "title": "fixture/tokio-runtime-keyring",
+    "url": "https://github.com/fixture/tokio-runtime-keyring",
+    "snippet": "Window cache names token signal join gossip yarrow timeout valley marble quartz anchor mutex. tokio runtime Fetch verify splits kestrel fabric encode kernel queue guard worker relay.",
+    "date": "2026-03-02T08:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

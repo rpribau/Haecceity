@@ -1,0 +1,19 @@
+{
+  // VS Code keeps comments and trailing commas
+  "inputs": [
+    { "type": "promptString", "id": "gh-token", "description": "GitHub token", "password": true }
+  ],
+  "servers": {
+    "gh": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${input:gh-token}" },
+    },
+    "memory": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"],
+      "envFile": "${workspaceFolder}/.env",
+    },
+  },
+}

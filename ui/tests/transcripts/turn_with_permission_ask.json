@@ -1,0 +1,17 @@
+{
+  "s1": {
+    "seq": 15,
+    "busy": false,
+    "blocks": [
+      "user: run the parser tests",
+      "assistant: I'll run them.",
+      "tool bash done (allowed once): cargo test -p parser",
+      "assistant: All 12 parser tests pass.",
+      "verdict no_change: answered, nothing changed; ran cargo (exit 0)"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

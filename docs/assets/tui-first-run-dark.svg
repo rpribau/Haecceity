@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="756" height="376" viewBox="0 0 756 376" role="img">
+<rect width="756" height="376" rx="8" fill="#161615"/>
+<g font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15">
+<text y="53" x="36 45 54 63 72 81 90 99 108" fill="#ebebe6" font-weight="700">Haecceity</text>
+<text y="73" x="36 45 54 63 72 81 90 99 108 117 126 135 144 153" fill="#9a9a93">hek-SEE-i-tee:</text>
+<text y="73" x="171 180 189" fill="#9a9a93">the</text>
+<text y="73" x="207 216 225 234 243 252 261" fill="#9a9a93">quality</text>
+<text y="73" x="279 288" fill="#9a9a93">of</text>
+<text y="73" x="306 315 324 333 342" fill="#9a9a93">being</text>
+<text y="73" x="360 369 378 387" fill="#9a9a93">this</text>
+<text y="73" x="405 414 423 432" fill="#9a9a93">one,</text>
+<text y="73" x="450 459 468" fill="#9a9a93">and</text>
+<text y="73" x="486 495" fill="#9a9a93">no</text>
+<text y="73" x="513 522 531 540 549" fill="#9a9a93">other</text>
+<text y="113" x="36 45 54" fill="#ebebe6">hae</text>
+<text y="113" x="72 81 90 99 108 117" fill="#ebebe6">learns</text>
+<text y="113" x="135 144 153 162" fill="#ebebe6">this</text>
+<text y="113" x="180 189 198 207 216 225 234 243" fill="#ebebe6">project:</text>
+<text y="113" x="261 270 279 288" fill="#ebebe6">what</text>
+<text y="113" x="306 315" fill="#ebebe6">is</text>
+<text y="113" x="333 342" fill="#ebebe6">in</text>
+<text y="113" x="360 369 378" fill="#ebebe6">it,</text>
+<text y="113" x="396 405 414 423" fill="#ebebe6">what</text>
+<text y="113" x="441 450 459 468 477 486 495 504" fill="#ebebe6">happened</text>
+<text y="113" x="522 531" fill="#ebebe6">in</text>
+<text y="113" x="549 558 567" fill="#ebebe6">it,</text>
+<text y="113" x="585 594 603" fill="#ebebe6">and</text>
+<text y="113" x="621 630 639" fill="#ebebe6">who</text>
+<text y="113" x="657 666 675" fill="#ebebe6">did</text>
+<text y="133" x="36 45 54 63 72" fill="#ebebe6">what.</text>
+<text y="133" x="90 99" fill="#ebebe6">To</text>
+<text y="133" x="117 126 135 144" fill="#ebebe6">talk</text>
+<text y="133" x="162 171 180 189 198" fill="#ebebe6">about</text>
+<text y="133" x="216 225 234 243 252 261 270 279 288" fill="#ebebe6">tamarind,</text>
+<text y="133" x="306 315" fill="#ebebe6">it</text>
+<text y="133" x="333 342 351 360 369" fill="#ebebe6">needs</text>
+<text y="133" x="387" fill="#ebebe6">a</text>
+<text y="133" x="405 414 423 432 441 450" fill="#ebebe6">model.</text>
+<text y="173" x="18" fill="#ebebe6" font-weight="700">▌</text>
+<text y="173" x="36" fill="#ebebe6" font-weight="700">1</text>
+<text y="173" x="63 72 81 90 99 108" fill="#ebebe6" font-weight="700">NVIDIA</text>
+<text y="173" x="216 225 234" fill="#9a9a93">set</text>
+<text y="173" x="252 261 270 279 288 297 306 315 324 333 342 351 360 369 378" fill="#9a9a93">NVIDIA_API_KEY,</text>
+<text y="173" x="396 405 414 423" fill="#9a9a93">from</text>
+<text y="173" x="441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576" fill="#9a9a93">build.nvidia.com</text>
+<text y="193" x="36" fill="#ebebe6" font-weight="700">2</text>
+<text y="193" x="63 72 81 90 99 108 117 126 135 144" fill="#ebebe6">OpenRouter</text>
+<text y="193" x="216 225 234" fill="#9a9a93">set</text>
+<text y="193" x="252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405" fill="#9a9a93">OPENROUTER_API_KEY</text>
+<text y="213" x="36" fill="#ebebe6" font-weight="700">3</text>
+<text y="213" x="63 72 81 90 99 108 117 126 135" fill="#ebebe6">Anthropic</text>
+<text y="213" x="216 225 234" fill="#9a9a93">set</text>
+<text y="213" x="252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396" fill="#9a9a93">ANTHROPIC_API_KEY</text>
+<text y="233" x="36" fill="#ebebe6" font-weight="700">4</text>
+<text y="233" x="63" fill="#ebebe6">A</text>
+<text y="233" x="81 90 99 108 117" fill="#ebebe6">local</text>
+<text y="233" x="135 144 153 162 171 180" fill="#ebebe6">server</text>
+<text y="233" x="216 225" fill="#9a9a93">an</text>
+<text y="233" x="243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387" fill="#9a9a93">OpenAI-compatible</text>
+<text y="233" x="405 414 423 432" fill="#9a9a93">URL,</text>
+<text y="233" x="450 459" fill="#9a9a93">no</text>
+<text y="233" x="477 486 495" fill="#9a9a93">key</text>
+<text y="273" x="36 45 54 63" fill="#9a9a93">Keys</text>
+<text y="273" x="81 90 99 108" fill="#9a9a93">stay</text>
+<text y="273" x="126 135" fill="#9a9a93">in</text>
+<text y="273" x="153 162 171 180" fill="#9a9a93">your</text>
+<text y="273" x="198 207 216 225 234 243 252 261 270 279 288 297" fill="#9a9a93">environment;</text>
+<text y="273" x="315 324 333" fill="#9a9a93">hae</text>
+<text y="273" x="351 360 369 378 387" fill="#9a9a93">never</text>
+<text y="273" x="405 414 423 432 441 450" fill="#9a9a93">writes</text>
+<text y="273" x="468 477 486" fill="#9a9a93">one</text>
+<text y="273" x="504 513" fill="#9a9a93">to</text>
+<text y="273" x="531 540 549" fill="#9a9a93">the</text>
+<text y="273" x="567 576 585 594 603 612 621 630" fill="#9a9a93">project.</text>
+<text y="273" x="648 657 666 675 684 693" fill="#9a9a93">/model</text>
+<text y="293" x="36 45 54 63 72 81 90" fill="#9a9a93">changes</text>
+<text y="293" x="108 117 126 135" fill="#9a9a93">this</text>
+<text y="293" x="153 162 171 180 189 198" fill="#9a9a93">later.</text>
+<text y="333" x="36 45 54" fill="#9a9a93">1-4</text>
+<text y="333" x="72 81" fill="#9a9a93">to</text>
+<text y="333" x="99 108 117 126 135 144 153" fill="#9a9a93">choose,</text>
+<text y="333" x="171 180" fill="#9a9a93">or</text>
+<text y="333" x="198 207 216 225" fill="#9a9a93">type</text>
+<text y="333" x="243" fill="#9a9a93">a</text>
+<text y="333" x="261 270 279 288 297 306 315 324 333 342" fill="#9a9a93">provider's</text>
+<text y="333" x="360 369 378 387" fill="#9a9a93">name</text>
+<text y="333" x="675 684 693 702 711" fill="#9a9a93">enter</text>
+<text y="353" x="36 45 54 63 72 81" fill="#ebebe6">manual</text>
+<text y="353" x="99" fill="#9a9a93">·</text>
+<text y="353" x="117 126" fill="#9a9a93">no</text>
+<text y="353" x="144 153 162 171 180" fill="#9a9a93">model</text>
+<text y="353" x="693 702 711" fill="#9a9a93">hae</text>
+</g></svg>

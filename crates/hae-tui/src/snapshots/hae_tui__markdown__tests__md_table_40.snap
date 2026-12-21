@@ -1,0 +1,15 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+┌────────────┬─────────────────┬───────┐
+│ Crate      │     Purpose     │ Lines │
+├────────────┼─────────────────┼───────┤
+│ `hae-core` │    the agent    │ 12000 │
+│            │      loop,      │       │
+│            │   permissions   │       │
+│            │    and docs     │       │
+│            │   (http://x)    │       │
+├────────────┼─────────────────┼───────┤
+│ hae-tui    │ ratatui 前端 🦀 │  4000 │
+└────────────┴─────────────────┴───────┘

@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/places.rs
+expression: frame
+---
+"  Keys                      esc closes  "
+"                                        "
+"  write   enter        send; while it…  "
+"          shift+enter  new line         "
+"          /            a command        "
+"          @            a file into th…  "
+"          ?            these keys, on…  "
+"  steer   esc          stop the turn;…  "
+"          shift+tab    next mode: man…  "
+"          tab          next agent       "
+"          ctrl+t       thinking on or…  "
+"          ctrl+c       clear the mess…  "
+"          ctrl+d       quit             "
+"  read    pgup pgdn    scroll           "
+"          alt+pgup     to the first l…  "
+"          alt+pgdn     back to the li…  "
+"          [ ]          previous, next…  "
+"          ctrl+o       open or fold t…  "
+"  decide  o a r f      once, always, …  "
+"          tab          between an ask…  "
+"  know    ctrl+g       evidence of th…  "
+"                                        "
+"▌ type to find a key or a command       "
+"  manual                           hae  "

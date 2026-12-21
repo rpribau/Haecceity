@@ -1,0 +1,10 @@
+data: {"id":"gen-0001","object":"chat.completion.chunk","created":1796688000,"model":"acme/coder-1","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"Two files,"},"finish_reason":null}]}
+
+data: {"id":"gen-0001","object":"chat.completion.chunk","created":1796688000,"model":"acme/coder-1","choices":[{"index":0,"delta":{"content":"","reasoning":" read both."},"finish_reason":null}]}
+
+data: {"id":"gen-0001","object":"chat.completion.chunk","created":1796688000,"model":"acme/coder-1","choices":[{"index":0,"delta":{"content":"Done.","reasoning":null},"finish_reason":"stop"}]}
+
+data: {"id":"gen-0001","object":"chat.completion.chunk","created":1796688000,"model":"acme/coder-1","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":9,"total_tokens":29,"completion_tokens_details":{"reasoning_tokens":5}}}
+
+data: [DONE]
+

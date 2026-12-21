@@ -1,0 +1,16 @@
+{
+  "s1": {
+    "seq": 12,
+    "busy": false,
+    "blocks": [
+      "user: read notes",
+      "tool read running: {\"filePath\":\"notes.txt\"}",
+      "assistant: It says hello.",
+      "verdict no_change: no_change: answered, nothing changed; looked at notes.txt"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

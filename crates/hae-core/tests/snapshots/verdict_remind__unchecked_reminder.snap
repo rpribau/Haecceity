@@ -1,0 +1,7 @@
+---
+source: crates/hae-core/tests/verdict_remind.rs
+expression: text
+---
+<system-reminder>
+Nothing has run since the last change to src/lib.rs. Run the build or the tests now, or end the turn and say it is unchecked.
+</system-reminder>

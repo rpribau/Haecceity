@@ -1,0 +1,15 @@
+model:
+  default: some-model
+mcp_servers:
+  context7:
+    url: https://mcp.context7.com/mcp
+    enabled: true
+    headers:
+      CONTEXT7_API_KEY: "${CONTEXT7_API_KEY}"
+    tools:
+      include: [resolve-library-id, get-library-docs]
+  fs:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", /tmp]
+    timeout: 60
+    connect_timeout: 10

@@ -1,0 +1,11 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"client":{"name":"script","version":"1"},"capabilities":{}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.0"},"connection_id":"c1","transport":"stdio","paired":false,"project":{"root":"/Users/me/my-project","name":"my-project"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":4,"ring_bytes":33554432}}}
+{"jsonrpc":"2.0","id":2,"method":"session/attach","params":{"slot":"s1"}}
+{"jsonrpc":"2.0","id":2,"result":{"mode":"snapshot","snapshot":{"seq":40,"slot":"s1","session_id":"ses_01","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"manual","busy":true,"auto":false,"history":[],"turn":[{"seq":31,"event":{"type":"turn_started"}},{"seq":40,"event":{"type":"text_delta","text":"Reading the files…"}}],"pending":[],"trust":[],"mcp":{},"todos":[]}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":41,"event":{"type":"text_delta","text":" done"}}}
+{"jsonrpc":"2.0","method":"session/resync","params":{"slot":"s1","reason":"slow_client"}}
+{"jsonrpc":"2.0","id":3,"method":"session/attach","params":{"slot":"s1","after_seq":41}}
+{"jsonrpc":"2.0","id":3,"result":{"mode":"replay","from_seq":42,"to_seq":43}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":42,"event":{"type":"step_started","step":2}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":43,"event":{"type":"turn_finished","reason":{"type":"completed"}}}}
+{"jsonrpc":"2.0","method":"host/sessions_changed","params":{}}

@@ -1,0 +1,12 @@
+{
+  "language": "Python",
+  "kind": "multi-file",
+  "tier": "hard",
+  "title": "add a csv export format (exporter + config + CLI help + pinned tests)",
+  "requires": ["python3"],
+  "protected": ["tests/__init__.py", "tests/helpers.py", "tests/test_csv_export.py"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "People keep asking for CSV export in tally. Please add a `csv` format next to json and tsv, so `tally export --format csv data.json` works and it shows up in the config and in `--help` like the other formats. Cells should look the same as in the TSV export, with proper CSV quoting. tests/test_csv_export.py has what I expect; update any existing tests that hard-code the list of formats, and make sure everything passes with `python3 -m unittest discover -s tests -t . -v`.",
+  "check": "python3 -m unittest discover -s tests -t . -v"
+}

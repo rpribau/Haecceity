@@ -1,0 +1,9 @@
+{
+  "language": "C#",
+  "kind": "feature",
+  "title": "add Inventory.Remove + OutOfStockException (2 files)",
+  "requires": ["dotnet"],
+  "protected": ["Tests.cs"],
+  "prompt": "Add stock removal to the inventory: (1) create OutOfStockException.cs with a public class `OutOfStockException : Exception` whose constructor takes (string sku, int requested, int available); (2) in Inventory.cs add `public void Remove(string sku, int quantity)` that decreases the stock, removes the SKU entirely when it reaches 0, and throws OutOfStockException (leaving stock unchanged) when fewer than `quantity` units are available (unknown SKU = 0 available). Tests.cs already uses both; do not modify it. Verify with: dotnet run",
+  "check": "dotnet run"
+}

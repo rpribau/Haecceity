@@ -1,0 +1,97 @@
+// One work line (UI-DESIGN-2 §4.6): verb · object (mono) · result (meta, right), opening in place to the call's output
+// and diff. The state is always in words ("failed", "waits for you", "running"), never colour alone; a call someone
+// was asked about says who decided.
+import { createContext, memo, useContext } from "react";
+import type { PermissionRequest } from "../gen";
+import type { ToolBlock } from "../state/slot";
+import { Icon } from "../icons/Icon";
+import { visible } from "../text/visible";
+import { mapKeyOf } from "../pages/knowledge/links";
+import { Diff, diffCounts } from "./Diff";
+import { Lines } from "./Lines";
+import { Subagent } from "./Subagent";
+import { refused, verb, whoDecided } from "./turns";
+
+/** What the transcript knows beyond the blocks: the open asks, whether the connection is down, and which calls this
+ * window answered (`pages.mine` through the ask ids). */
+export interface Asks {
+  pending: PermissionRequest[];
+  offline: boolean;
+  byYou: (callId: string) => boolean;
+}
+
+export const AsksContext = createContext<Asks>({ pending: [], offline: false, byYou: () => false });
+
+/** A one-line title: the finished call's title, else the arguments' command, path or pattern, else the raw arguments. */
+export function toolTitle(block: ToolBlock): string {
+  if (block.title) return block.title;
+  try {
+    const args = JSON.parse(block.args) as Record<string, unknown>;
+    for (const key of ["command", "description", "filePath", "file_path", "path", "pattern", "query", "url", "name"]) {
+      if (typeof args[key] === "string") return args[key] as string;
+    }
+  } catch {
+    // not JSON: shown as sent
+  }
+  return block.args;
+}
+
+function diffOf(block: ToolBlock): string | null {
+  const meta = block.metadata as { diff?: unknown } | null | undefined;
+  return typeof meta?.diff === "string" && meta.diff ? meta.diff : null;
+}
+
+/** The result's facts that exist: an exit code, a match count. */
+function facts(block: ToolBlock): string | null {
+  const meta = block.metadata as { exit?: unknown; matches?: unknown } | null | undefined;
+  if (typeof meta?.exit === "number" && meta.exit !== 0) return `exit ${meta.exit}`;
+  if (block.name === "grep" && typeof meta?.matches === "number") return meta.matches === 1 ? "1 match" : `${meta.matches} matches`;
+  return null;
+}
+
+export const ToolRow = memo(function ToolRow({ block, open = false }: { block: ToolBlock; open?: boolean }) {
+  const { byYou } = useContext(AsksContext);
+  const waiting = block.status === "running" && block.waiting;
+  const no = refused(block);
+  const { word, named } = verb(block);
+  const diff = diffOf(block);
+  const counts = diff ? diffCounts(diff) : null;
+  const title = visible(toolTitle(block)).slice(0, 200);
+  const who = whoDecided(block, byYou(block.id));
+  const state = waiting ? "waits for you" : block.status === "running" ? "running" : block.status === "error" && !no ? "failed" : null;
+  const result = [state, facts(block), who].filter(Boolean).join(" · ");
+  const tone = waiting ? " tool-waiting" : no || block.status === "error" ? " tool-failed" : "";
+  return (
+    <div className={`tool-row tool-${block.status}${tone}`}>
+      <details open={open}>
+        <summary className="act">
+          <Icon name="chevron-right" className="icon-sm chev" />
+          <span className="verb">{word}</span>
+          <span className="obj">
+            {named && <span className="tool-name">{visible(block.name)} </span>}
+            {title}
+          </span>
+          <span className="res">
+            {block.status === "running" && !waiting && <Icon name="loader-circle" className="icon-sm spin" />}
+            {counts && (
+              <span className="tool-counts">
+                <span className="add">+{counts.added}</span> <span className="del">−{counts.removed}</span>
+              </span>
+            )}
+            {counts && result && " · "}
+            <span className="tool-state">{result}</span>
+          </span>
+        </summary>
+        <div className="tool-body">
+          {diff && <Diff diff={diff} path={title.split("/").pop() || title} note={who ?? undefined} mapKey={mapKeyOf(block)} />}
+          {/* an edit's "edited" says what the diff shows */}
+          {block.output !== undefined && block.output !== "" && (!diff || block.isError) && (
+            <Lines text={block.output} className={block.isError ? "plain tool-output tool-error-output" : "plain tool-output"} />
+          )}
+          {block.output === undefined && !diff && <p className="quiet">no output yet</p>}
+        </div>
+      </details>
+      {block.subagent && <Subagent sub={block.subagent} />}
+    </div>
+  );
+});

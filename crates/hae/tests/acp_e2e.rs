@@ -1,0 +1,199 @@
+//! UI6 end to end through the real binary against the scripted mock NVIDIA server: `hae acp`
+//! answers `initialize`, opens a session, streams a turn whose tool call asks and is answered by
+//! the editor, answers slash commands, and stops (sessions saved) when stdin closes; stdout
+//! carries only protocol lines, and planted secrets never reach the editor.
+#![cfg(unix)]
+
+mod common;
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use common::*;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+
+/// `hae acp` in `project` with `config`.
+fn acp(project: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
+    let mut cmd = Command::new(BIN);
+    cmd.arg("acp")
+        .current_dir(&project.dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("SHELL", "/bin/sh")
+        .env("HOME", project.home.path())
+        .env("HAE_CONFIG_CONTENT", config.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (var, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        cmd.env(var, project.home.path().join(dir));
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.spawn().unwrap()
+}
+
+/// An editor on the child's stdio: answers every permission ask with `allow_once`.
+struct Editor {
+    child: Child,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    received: Vec<Value>,
+    next: u64,
+}
+
+impl Editor {
+    fn new(mut child: Child) -> Self {
+        let out = child.stdout.take().unwrap();
+        Self {
+            child,
+            lines: BufReader::new(out).lines(),
+            received: Vec::new(),
+            next: 0,
+        }
+    }
+
+    async fn send(&mut self, line: &Value) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    /// Sends a request and reads to its answer, answering asks on the way.
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(30), self.lines.next_line())
+                .await
+                .expect("a line within 30 s")
+                .unwrap()
+                .expect("hae acp ended");
+            // Only protocol on stdout: every line is one JSON-RPC message.
+            let v: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line}"));
+            assert_eq!(v["jsonrpc"], "2.0", "{line}");
+            self.received.push(v.clone());
+            if v["method"] == "session/request_permission" {
+                let answer = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+                self.send(&json!({"jsonrpc": "2.0", "id": v["id"], "result": answer}))
+                    .await;
+            } else if v.get("method").is_none() && v["id"] == json!(id) {
+                return v;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hae_acp_chats_with_an_editor_over_stdio() {
+    const KEY: &str = "nvapi-PLANTED-ACP-KEY-0123456789";
+    const HEADER: &str = "hdr-PLANTED-ACP-VALUE-0123456789";
+    const ENV: &str = "env-PLANTED-ACP-VALUE-0123456789";
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    p.write(
+        "hae.jsonc",
+        r#"{"mcp": {"fx": {"type": "local", "command": ["fixture-server"], "environment": {"TOKEN": "{env:PLANTED_ENV}"}}}}"#,
+    );
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "call_1",
+            "write",
+            json!({"filePath": "hello.txt", "content": "hi\n"}),
+        )]),
+        answer("written"),
+    ])
+    .await;
+    let cfg = config(
+        &server,
+        json!({"provider": {"api_key": KEY, "headers": {"X-Planted": HEADER}}}),
+    );
+    let mut editor = Editor::new(acp(&p, &cfg, &[("PLANTED_ENV", ENV)]));
+    let init = editor
+        .call(
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}),
+        )
+        .await;
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true);
+    let new = editor
+        .call("session/new", json!({"cwd": p.dir, "mcpServers": []}))
+        .await;
+    let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    let turn = editor
+        .call(
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": "write hello.txt"}]}),
+        )
+        .await;
+    assert_eq!(turn["result"]["stopReason"], "end_turn", "{turn}");
+    assert_eq!(p.read("hello.txt"), "hi\n");
+    assert!(
+        editor
+            .received
+            .iter()
+            .any(|v| v["method"] == "session/request_permission"),
+        "the write asked the editor"
+    );
+    for command in ["/config", "/doctor", "/status", "/mcp", "/memory"] {
+        let answer = editor
+            .call(
+                "session/prompt",
+                json!({"sessionId": session, "prompt": [{"type": "text", "text": command}]}),
+            )
+            .await;
+        assert!(answer.get("result").is_some(), "{command}: {answer}");
+    }
+    // S2: an editor never writes your config (the host takes it only from a paired browser).
+    let user = p.home.path().join("config/hae/hae.jsonc");
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "{}\n").unwrap();
+    let refused = editor
+        .call(
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": "/config set compaction.auto false"}]}),
+        )
+        .await;
+    assert!(
+        refused.to_string().contains("only from a paired browser"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), "{}\n");
+    let all = editor
+        .received
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("waits for approval"),
+        "the project server waits"
+    );
+    for secret in [KEY, HEADER, ENV] {
+        assert!(!all.contains(secret), "{secret} reached the editor");
+    }
+    // stdin closes: the session is saved and the process exits 0.
+    drop(editor.child.stdin.take());
+    let status = tokio::time::timeout(Duration::from_secs(30), editor.child.wait())
+        .await
+        .expect("hae acp stops when stdin closes")
+        .unwrap();
+    assert!(status.success(), "{status:?}");
+    assert!(
+        p.sessions().iter().any(|s| s["id"] == session.as_str()),
+        "the session was saved"
+    );
+}

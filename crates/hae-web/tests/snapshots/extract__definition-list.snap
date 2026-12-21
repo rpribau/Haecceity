@@ -1,0 +1,32 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Glossary
+canonical: https://golden.fixture.test/definition-list.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Glossary
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+
+Permit
+
+A right to run one worker.
+
+Ledger
+
+The list of what crossed.
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+--- passages
+573 chars · "Glossary" · #

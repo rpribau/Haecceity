@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "plain(&mut s, 60, 24)"
+---
+  Keys                                          esc closes  
+                                                            
+  write    enter         send; while it works, queue        
+           shift+enter   new line                           
+           /             a command                          
+           @             a file into the message            
+           ?             these keys, on an empty message    
+  steer    esc           stop the turn; leave a place       
+           shift+tab     next mode: manual, edits, auto...  
+           tab           next agent                         
+           ctrl+t        thinking on or off                 
+           ctrl+c        clear the message; quit when i...  
+           ctrl+d        quit                               
+  read     pgup pgdn     scroll                             
+           alt+pgup      to the first line                  
+           alt+pgdn      back to the live end               
+           [ ]           previous, next turn, on an emp...  
+           ctrl+o        open or fold the turn at the f...  
+  decide   o a r f       once, always, don't, don't + why   
+           tab           between an ask and the composer    
+  know     ctrl+g        evidence of the last turn          
+                                                            
+> type to find a key or a command                           
+  manual - nemotron-3-ultra-550b-a55b - high           hae

@@ -1,0 +1,11 @@
+// Baked into the image at /etc/hae/config.jsonc (HAE_CONFIG). Holds no secret:
+// the key is read from the NVIDIA_API_KEY environment variable at run time.
+// All built-in tools stay enabled (webfetch included): what they can reach is decided by the sandbox policy.
+{
+  "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "provider": { "api_key_env": ["NVIDIA_API_KEY"] },
+  "mcp": {
+    // Documentation MCP server; reachable only because sandbox/policy.yaml allows mcp.context7.com for hae.
+    "context7": { "type": "remote", "url": "https://mcp.context7.com/mcp" }
+  }
+}

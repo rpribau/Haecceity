@@ -1,0 +1,20 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Title from Open Graph
+canonical: https://golden.fixture.test/og-title.html
+lang: None
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+--- passages
+365 chars · "" · #

@@ -1,0 +1,46 @@
+# Secrets: keys, certificates, dotenv files (the NVIDIA key lives in .env).
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+# Test certificates and keys made for the tests are committed on purpose.
+!**/tests/fixtures/**/*.pem
+!**/tests/fixtures/**/*.key
+# Build output and tool caches.
+target/
+node_modules/
+test-results/
+playwright-report/
+eval/results/
+# graphify: regenerable or machine-local outputs (graph.json, GRAPH_REPORT.md, manifest.json and the labels are committed)
+graphify-out/graph.html
+graphify-out/cache/
+graphify-out/memory/
+graphify-out/reflections/
+graphify-out/cost.json
+graphify-out/.graphify_python
+graphify-out/.graphify_root
+graphify-out/.graphify_*.json.tmp
+__pycache__/
+*.pyc
+ui/node_modules/
+ui/test-results/
+ui/playwright-report/
+# Local stores a run may leave in the tree (hae keeps its own under the XDG directories).
+.hae-local/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+# Editors and operating systems.
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

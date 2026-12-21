@@ -1,0 +1,31 @@
+[package]
+name = "hae-index"
+description = "The local web index (tantivy store, record policy, eviction, code tokenizer, dedup) and the opt-in polite crawler (SQLite frontier)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-web.workspace = true
+hae-net.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt"] }
+tokio-util.workspace = true
+url.workspace = true
+chrono.workspace = true
+tantivy.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+
+[dev-dependencies]
+hae-net = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+hae-fixture-web = { path = "../hae-fixture-web" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

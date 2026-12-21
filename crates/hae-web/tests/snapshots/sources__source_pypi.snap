@@ -1,0 +1,19 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "pypi",
+    "title": "requests",
+    "url": "https://pypi.org/project/requests/",
+    "snippet": "requests: Anchor limit joins lease unwind notify beacon juniper lease vector.",
+    "date": null,
+    "also": [
+      "https://docs.fixture.test/requests/",
+      "https://github.com/fixture/requests"
+    ],
+    "body": null,
+    "licence": null
+  }
+]

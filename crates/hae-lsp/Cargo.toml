@@ -1,0 +1,24 @@
+[package]
+name = "hae-lsp"
+description = "LSP client: one language server per id over stdio, diagnostics after an edit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-config.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "process", "io-util", "fs"] }
+tokio-util.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+process-wrap.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

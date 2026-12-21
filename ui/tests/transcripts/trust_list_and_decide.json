@@ -1,0 +1,11 @@
+{
+  "s1": {
+    "seq": 14,
+    "busy": false,
+    "blocks": [],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

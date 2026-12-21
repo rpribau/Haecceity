@@ -1,0 +1,12 @@
+{
+  "language": "Rust",
+  "kind": "long-file",
+  "tier": "hard",
+  "title": "add NauticalMile + System::Nautical across ~15 match blocks of a 660-line units.rs",
+  "requires": ["cargo"],
+  "protected": ["tests/units.rs", "tests/nautical.rs"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "Please add nautical miles (symbol nmi, exactly 1852 m) to the units module. They're neither metric nor imperial, so give them their own System::Nautical. Put them right after miles wherever units are listed, show them with the same precision as miles, and make parsing accept the same kinds of spellings the other units take. tests/nautical.rs has the tests, don't change it; `cargo test --offline` should pass.",
+  "check": "cargo test --offline"
+}

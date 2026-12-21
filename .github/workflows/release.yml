@@ -1,0 +1,121 @@
+# Builds the release binaries when a tag v* is pushed and leaves them on a DRAFT release.
+# The owner downloads one archive, tries it, and publishes the draft by hand (docs/RELEASING.md).
+# No third-party action besides actions/checkout (pinned by commit), no secret: the job's own token only.
+# The release itself is the channel between jobs (gh is on every runner), so no artifact action is needed.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+  CARGO_TERM_COLOR: never
+
+jobs:
+  draft:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag equals the workspace version
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f 2)
+          echo "tag $TAG, workspace version $version"
+          test "$TAG" = "v$version"
+      - name: Release notes from the changelog section
+        run: |
+          version=${TAG#v}
+          # The section's user-level part: up to the release-notes-end marker or the next version heading.
+          awk -v h="## [$version]" 'index($0, h) == 1 { on = 1; next } on && (/^## \[/ || /release-notes-end/) { exit } on { print }' \
+            CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section \"## [$version]\""; exit 1
+          fi
+          {
+            echo
+            echo "Install: \`curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GH_REPO/$TAG/install.sh | sh\`"
+          } >> notes.md
+      - name: Create the draft release
+        run: gh release create "$TAG" --draft --verify-tag --title "Haecceity ${TAG#v}" --notes-file notes.md
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          rustc --version
+      - name: Build
+        run: cargo build --release --locked -p hae
+      - name: The built binary runs
+        run: |
+          version=${TAG#v}
+          target/release/hae --version
+          target/release/hae --version | head -1 | grep -qx "hae $version"
+          # No key on the runner: doctor reports the missing key and exits 1; anything else is a failure.
+          status=0
+          mkdir -p "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" target/release/hae doctor || status=$?
+          test "$status" -le 1
+      - name: Signature (macOS, reported only)
+        if: runner.os == 'macOS'
+        # The release is unsigned (owner decision, T51-001): this step says what the binary carries and never fails.
+        # The arm64 linker signs ad hoc by itself (an arm64 Mac runs nothing unsigned; the step above ran it); an
+        # x86_64 binary comes out unsigned, which an Intel Mac runs.
+        run: codesign -v --verbose target/release/hae || echo "not signed (expected on x86_64-apple-darwin)"
+      - name: Archive and upload
+        run: |
+          name="hae-${TAG#v}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp target/release/hae LICENSE NOTICE.md THIRD-PARTY-LICENSES.md "dist/$name/"
+          cp crates/hae-serve/web/THIRD-PARTY-NOTICES.txt "dist/$name/WEB-UI-THIRD-PARTY-NOTICES.txt"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          gh release upload "$TAG" "dist/$name.tar.gz" --clobber
+
+  checksums:
+    needs: build
+    # Also after a failed build, to name the target whose archive is missing.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: One SHA256SUMS over every archive
+        run: |
+          mkdir dist && cd dist
+          gh release download "$TAG" --pattern 'hae-*.tar.gz'
+          ls -l
+          missing=""
+          for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            test -f "hae-${TAG#v}-$t.tar.gz" || missing="$missing $t"
+          done
+          if [ -n "$missing" ]; then echo "no archive for:$missing"; exit 1; fi
+          sha256sum hae-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber

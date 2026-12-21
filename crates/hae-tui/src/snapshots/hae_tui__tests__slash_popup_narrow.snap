@@ -1,0 +1,16 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "screen(&mut s, 24, 12).backend()"
+---
+"                        "
+"▌ /agent …              "
+"  /compact              "
+"  /exit                 "
+"                        "
+"  ↑↓ choose             "
+"  tab completes         "
+"  enter runs            "
+"  esc closes            "
+"                        "
+"  /                     "
+"  manual · build   hae  "

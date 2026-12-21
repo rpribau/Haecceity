@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "plain(&mut s, 60, 24)"
+---
+  Model                                   for this session  
+                                                            
+  nemotron-3-ultra-550b-a55b    nvidia  262k                
+> nemotron-3.5-super-vl-120...  nvidia  262k       current  
+  nemotron-3-nano-omni-30b-...  nvidia  262k                
+  nemotron-3.5-lightning-30...  nvidia  262k                
+  nemotron-3.5-bolt-e4b         nvidia  65.5k               
+                                                            
+  thinking   < high >   off, low, high                      
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+  up/down model - left/right thinking - enter keeps         
+  type to filter                                            
+  manual - nemotron-3.5-super-vl-120b-a12b - high      hae

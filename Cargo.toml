@@ -1,0 +1,158 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.89"  # WE0: rusqlite 0.44 needs 1.89 (web engine §2.5)
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Versions from docs/research/rust-stack.md (crates.io, 2026-11-11). Every crate the MVP is expected
+# to need is declared here so work packages only touch their own crates/<name>/Cargo.toml
+# (`foo.workspace = true`). Features are added per crate, not here, unless noted.
+[workspace.dependencies]
+# internal
+hae-protocol = { path = "crates/hae-protocol" }
+hae-config = { path = "crates/hae-config" }
+hae-provider = { path = "crates/hae-provider" }
+hae-tools = { path = "crates/hae-tools" }
+hae-mcp = { path = "crates/hae-mcp" }
+hae-core = { path = "crates/hae-core" }
+hae-host = { path = "crates/hae-host" }
+hae-serve = { path = "crates/hae-serve" }
+hae-acp = { path = "crates/hae-acp" }
+hae-tui = { path = "crates/hae-tui" }
+hae-lsp = { path = "crates/hae-lsp" }
+hae-skills = { path = "crates/hae-skills" }
+hae-net = { path = "crates/hae-net" }
+hae-web = { path = "crates/hae-web" }
+hae-index = { path = "crates/hae-index" }
+hae-knowledge = { path = "crates/hae-knowledge" }
+hae-team = { path = "crates/hae-team" }
+hae-forge = { path = "crates/hae-forge" }
+hae-fixture-forge = { path = "crates/hae-fixture-forge" }
+
+# async
+tokio = { version = "1.54", default-features = false }
+tokio-util = { version = "0.7", default-features = false }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+
+# http / sse
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2"] }
+eventsource-stream = "0.2.3"
+# TLS roots (T15-001): the system store, and the public Mozilla roots used when that store is empty
+rustls-native-certs = "0.8"
+webpki-root-certs = "1"
+
+# json / schema
+serde = { version = "1", features = ["derive"] }
+# preserve_order workspace-wide: key order must not depend on which crates are built together
+serde_json = { version = "1", features = ["preserve_order"] }
+schemars = { version = "=1.2.3", features = ["derive"] }
+jsonschema = { version = "0.61", default-features = false }
+
+# bash permission parsing
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
+
+# knowledge core (KC0b, docs/design/KNOWLEDGE-CORE.md §13.1; versions and licences checked 2026-12-16).
+# Grammars: MIT each, depend only on tree-sitter-language ^0.1, so they load into tree-sitter 0.27.
+# petgraph: MIT OR Apache-2.0. rusqlite (bundled, FTS5) is declared above with the web engine.
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-go = "0.25"
+# Swift (dev-SWIFT, checked 2026-12-20): MIT, tree-sitter-language ^0.1 only; exact pin, its node names
+# move between 0.x releases.
+tree-sitter-swift = "=0.7.4"
+petgraph = { version = "0.8", default-features = false }
+
+# team knowledge core (TK0, docs/design/KNOWLEDGE-CORE-2.md §13.2; checked 2026-12-18).
+# ssh-key: Apache-2.0 OR MIT; sshsig sign/verify over Ed25519 publishing keys. 0.6.7 is the known
+# version; 0.7.0 (published 2026-12-05) is not taken unchecked (audit F18).
+ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "std"] }
+# UUID v7 ids (packets, directives, team cards; audit F18): the locked uuid 1.29, feature `v7`.
+uuid = { version = "1.29", default-features = false, features = ["v7", "std"] }
+# The `Forge` trait (§9.1); already locked through rmcp (Cargo.lock), MIT OR Apache-2.0.
+async-trait = "0.1.92"
+
+# mcp (pinned exactly: weekly breaking-ish releases, see rust-stack.md §6)
+rmcp = { version = "=3.9.0", default-features = false }
+
+# acp (UI6; pinned exactly like rmcp: weekly releases; Apache-2.0, checked 2026-12-15)
+agent-client-protocol = { version = "=5.9.0", default-features = false }
+
+# tui
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+ratatui-textarea = "0.9"
+pulldown-cmark = { version = "0.13", default-features = false }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false }
+
+# config
+jsonc-parser = { version = "0.34", features = ["serde", "cst"] }
+etcetera = "0.11"
+# MC5: other tools' MCP configs (Codex TOML, Hermes YAML); parsers only, no serde
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+yaml-rust = "0.4"
+
+# file search / process / diff
+ignore = "0.4"
+globset = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+nucleo-matcher = "0.3"
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
+similar = "3.2"
+diffy = "0.5"
+
+# errors / logging / cli
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+clap = { version = "4.6", features = ["derive"] }
+
+# web engine (WE0, docs/design/WEB-ENGINE.md §2.5; versions, licences and MSRV checked on crates.io 2026-12-12).
+# reqwest features (decoders stay off for the web client, [A14]) are chosen per crate.
+url = "2.5.8"
+bytes = "1.12"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+psl = "2.1"
+http-cache-semantics = "3.0.0"
+httpdate = "1.0.3"
+sha2 = "0.10"
+texting_robots = "0.2.2"
+flate2 = "1.1"
+brotli = "9.1"
+zstd = "0.14"
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
+encoding_rs = "0.8.44"
+chardetng = "1.0.0"
+quick-xml = "0.42"
+feed-rs = "3.1.0"
+pdf-extract = "0.12.1"
+dom_smoothie = "0.20.0"
+tantivy = "0.27.0"
+rusqlite = "0.44.0"
+# shared with UI4a (hae-serve): one line, one version (WEB-ENGINE.md §6.2)
+axum = "0.8.9"
+
+# dev
+wiremock = "0.6"
+insta = { version = "1.49", features = ["json", "redactions"] }
+vt100 = "0.18"
+portable-pty = "0.9"
+rstest = "0.28"
+tempfile = "3.27"
+assert_cmd = "2"
+pretty_assertions = "1.4"

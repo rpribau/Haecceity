@@ -1,0 +1,42 @@
+[package]
+name = "hae-team"
+description = "The team knowledge core: packets, identity, roster, vocabulary, directives, signing, the team repository, the proposer and the kanban."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Every dependency TK2 and TK4 need is declared here by TK0 (docs/design/KNOWLEDGE-CORE-2.md
+# §13.2, §13.3): nobody edits this file or Cargo.lock during the wave.
+[dependencies]
+hae-protocol.workspace = true
+hae-config.workspace = true
+hae-knowledge.workspace = true
+# TK2: the credential-shape scanner as a refusal on packets (§5.3)
+hae-skills.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+# TK2: `team.redact` path globs, label regexes
+globset.workspace = true
+regex = "1"  # already locked (1.13)
+# sshsig over Ed25519 publishing keys (§3.5, research §3.5)
+ssh-key.workspace = true
+# TK2: the 32-byte seed of a new publishing key (already locked through hae-mcp)
+# `std`: its error is a `std::error::Error` (`repo.rs`), which the crate needs when built alone (no
+# feature unification from another crate)
+getrandom = { version = "0.3", features = ["std"] }
+# UUID v7 ids of packets, directives and team cards (audit F18)
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+insta.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+  fn main() { println!("a line long enough to wrap at forty columns"); }
+
+  plain

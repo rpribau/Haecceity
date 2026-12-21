@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_tests.rs
+expression: "plain(&mut s, 60, 24)"
+---
+                                       project - me - team  
+                                                            
+    tamarind                                       project  
+    9,412 things from 812 files, 1,204 commits and 38       
+    sessions; read 2 min ago                                
+                                                            
+    holds 5                                                 
+>     Code                        6 packages, 5,916 ...  >  
+      Documents                   1 document area, 6...  >  
+      Conversations               38 sessions            >  
+      History                     1,204 commits          >  
+      Examples                    1 fixture              >  
+                                                            
+    where they meet 4                                       
+      History touched Code        798 links                 
+      Conversations touched Code  231 links                 
+      Documents mention Code      46 links                  
+    ~ Conversations cite Code     14 links                  
+                                                            
+                                                            
+                                                            
+                                                            
+  find - ? keys                                   esc chat  
+  manual - high                                        hae

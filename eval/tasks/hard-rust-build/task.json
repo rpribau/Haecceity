@@ -1,0 +1,12 @@
+{
+  "language": "Rust",
+  "kind": "build",
+  "tier": "hard",
+  "title": "fix the workspace manifests after the geo/route split",
+  "requires": ["cargo"],
+  "protected": ["crates/route/tests/route.rs", "crates/geo/src/lib.rs", "crates/geo/src/distance.rs", "crates/geo/src/point.rs"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "I split this into a workspace with a `geo` crate and a `route` crate, and now `cargo test --offline` won't even build. The Rust code worked fine before the split, so I think it's the manifests. Can you get the workspace building and the tests passing? Don't change the geo crate's code or the tests.",
+  "check": "cargo test --offline"
+}

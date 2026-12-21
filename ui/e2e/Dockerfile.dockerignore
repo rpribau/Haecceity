@@ -1,0 +1,8 @@
+# BuildKit reads this for ui/e2e/Dockerfile (context: the repository root).
+.env
+**/.env
+target
+ui/node_modules
+ui/test-results
+graphify-out
+.git

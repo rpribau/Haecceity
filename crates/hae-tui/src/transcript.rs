@@ -1,0 +1,1529 @@
+//! TD2, the transcript (docs/design/TUI-DESIGN.md §4.3, §4.4, §4.12, §4.26, §4.27; notes in
+//! docs/design/notes/TD2.md): the request as the turn's heading with its number; work rows on
+//! the grid (the verb in the label column, the object whole, the result ranged right, no mark
+//! for what went as expected); consecutive read-only steps in one row; the outcome line; the
+//! evidence in place under it; the compaction rule; the long session's ledger fold.
+//!
+//! Model and tool text goes through the existing cleaning, never around it: objects (paths,
+//! commands) through `visible` (escaped, as the asks show them), prose and output through the
+//! markdown wrappers (controls and bidi stripped).
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use hae_protocol::{Evidence, PermissionReply, Verdict, keys, visible};
+use ratatui::text::{Line, Span};
+use serde_json::Value;
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{AppState, Block, Entry, ToolRow};
+use crate::chrome::{self, Grid, LABEL, MARGIN, lr, pad, pad_to, styled};
+use crate::markdown::{self, plain, wrap_chars};
+use crate::render::{diff_visible, exit_word};
+use crate::theme::{self, Glyph, Role};
+
+type L = Line<'static>;
+
+/// A diff opened with ctrl+o shows this many lines.
+const MAX_DIFF_LINES: usize = 20;
+/// A finished diff on a tall screen shows its first lines (§4.4).
+const TALL_DIFF_LINES: usize = 7;
+/// A screen taller than this is tall.
+const TALL_ROWS: u16 = 30;
+/// A command's output opened with ctrl+o shows this many lines.
+const MAX_OUTPUT_LINES: usize = 8;
+/// This many consecutive read-only steps or more fold into one row.
+const GROUP_MIN: usize = 3;
+/// In a long session the last this many turns stay whole.
+const LEDGER_KEEP: usize = 2;
+/// The request's width in a ledger line (§4.27).
+const LEDGER_TEXT: usize = 44;
+
+/// The transcript's view state: the turn in focus and what the person opened.
+#[derive(Default)]
+pub(crate) struct View {
+    /// The turn `[` `]` moved to; ctrl+o opens or folds it, ctrl+end leaves it.
+    pub(crate) focus: Option<usize>,
+    /// ctrl+o with no turn in focus opened every row that folds (a read group, a diff, a
+    /// command's output); it opens them with the thinking and folds them with it.
+    pub(crate) open: bool,
+    /// Folded turns the person opened.
+    opened: BTreeSet<usize>,
+    /// Turns the last frame folded into ledger lines.
+    folded: BTreeSet<usize>,
+    /// The next frame scrolls the focused turn to the top of the view.
+    seek: bool,
+    /// The last frame was tall: a finished diff shows its first lines.
+    tall: bool,
+    /// Requests in the last frame, and the line each turn started on (index = its number).
+    turns: usize,
+    starts: Vec<usize>,
+}
+
+/// What every block of one frame is drawn with.
+struct Ctx {
+    g: Grid,
+    /// ctrl+o opened every row that folds.
+    open: bool,
+    /// The thinking is shown (`tui.show_thinking`, then ctrl+o).
+    thinking: bool,
+    tall: bool,
+    busy: bool,
+    now: Instant,
+    /// Configured MCP servers: a tool named `<server>_…` is an `mcp` row.
+    mcp: Vec<String>,
+}
+
+/// One turn being assembled: its lines and what its ledger line says.
+#[derive(Default)]
+struct Turn {
+    lines: Vec<L>,
+    /// The last piece added was a work row (no blank between work rows).
+    work: bool,
+    request: String,
+    verdict: Option<Evidence>,
+    adds: usize,
+    dels: usize,
+    files: BTreeSet<String>,
+    exit: Option<i64>,
+}
+
+impl Turn {
+    /// One blank line between blocks, none between work rows (§0.4).
+    fn add(&mut self, lines: Vec<L>, work: bool) {
+        if lines.is_empty() {
+            return;
+        }
+        if !self.lines.is_empty() && !(work && self.work) {
+            self.lines.push(Line::default());
+        }
+        self.lines.extend(lines);
+        self.work = work;
+    }
+
+    /// What the ledger line says the turn did.
+    fn note(&mut self, block: &Block) {
+        match block {
+            Block::User(text) => self.request.clone_from(text),
+            Block::Verdict(v) => self.verdict = Some(v.evidence),
+            Block::Tool(row) if row.output.is_some() && !row.is_error => {
+                let args = args(row);
+                if let Some(diff) = row_diff(row, &args) {
+                    let (a, d) = counts(&diff);
+                    self.adds += a;
+                    self.dels += d;
+                    let path = args.get("filePath").and_then(Value::as_str);
+                    self.files.insert(path.unwrap_or(&row.call.id).to_owned());
+                }
+                if row.call.name == keys::BASH {
+                    self.exit = row.exit.or(self.exit);
+                }
+            }
+            Block::Tool(row) if row.call.name == keys::BASH && row.exit.is_some() => {
+                self.exit = row.exit;
+            }
+            _ => {}
+        }
+    }
+
+    /// The turn folded to one line (§4.27): number, verdict mark, request, what it did.
+    fn ledger(&self, g: Grid, n: usize) -> L {
+        let mark = match self.verdict.map(verdict_mark) {
+            Some((Some(m), _, role)) => styled(theme::glyph(m), role),
+            _ => pad(1),
+        };
+        let tw = if g.narrow {
+            g.inner().saturating_sub(6)
+        } else {
+            LEDGER_TEXT.min(g.inner().saturating_sub(30))
+        };
+        let first = self.request.lines().next().unwrap_or("");
+        let text = chrome::cut(&visible(first), tw);
+        let mut spans = vec![
+            pad(MARGIN),
+            styled(format!("{n:>3}"), Role::Quiet),
+            pad(1),
+            mark,
+            pad(1),
+            styled(pad_to(&text, tw), Role::Ink),
+        ];
+        if !g.narrow {
+            spans.push(pad(2));
+            spans.push(styled(self.what(), Role::Quiet));
+        }
+        Line::from(spans)
+    }
+
+    fn what(&self) -> String {
+        if !self.files.is_empty() {
+            let n = self.files.len();
+            let mut s = format!("+{}", self.adds);
+            if self.dels > 0 {
+                s += &format!(" {}{}", theme::glyph(theme::MINUS), self.dels);
+            }
+            return format!("{s}, {n} file{}", if n == 1 { "" } else { "s" });
+        }
+        match self.exit {
+            Some(e) => format!("exit {e}"),
+            None => "no change".to_owned(),
+        }
+    }
+}
+
+impl AppState {
+    /// The transcript at `width` in a frame `rows` tall whose transcript area is `height` rows:
+    /// every turn, the long session's early turns folded to ledger lines, then the prompts still
+    /// queued.
+    pub(crate) fn transcript_lines(&mut self, width: u16, rows: u16, height: usize) -> Vec<L> {
+        let g = Grid::chat(width);
+        let tall = rows > TALL_ROWS;
+        if tall != self.td.tall {
+            self.td.tall = tall;
+            for e in &mut self.entries {
+                e.cache = None;
+            }
+        }
+        let ctx = Ctx {
+            g,
+            open: self.td.open,
+            thinking: self.show_thinking,
+            tall,
+            busy: self.busy,
+            now: (self.clock)(),
+            mcp: self.mcp.keys().cloned().collect(),
+        };
+        let last = self.entries.len().saturating_sub(1);
+        // §4.5: the ask stands in place of the row it waits on, so that row is not drawn; a
+        // plan's row stays, since it is the plan its ask is about (§4.10)
+        let asked = (self.trust_screen.is_none())
+            .then(|| self.front_request())
+            .flatten()
+            .filter(|r| !crate::app::is_plan(r))
+            .and_then(|r| r.tool_call_id.clone());
+        let is_asked =
+            |e: &Entry| matches!(&e.block, Block::Tool(r) if Some(&r.call.id) == asked.as_ref());
+        let evidence = self
+            .evidence_open
+            .then(|| evidence_lines(g, self.verdict.as_ref()));
+        let evidence_at = (self.evidence_open && self.verdict.is_some())
+            .then(|| (self.entries.iter()).rposition(|e| matches!(e.block, Block::Verdict(_))))
+            .flatten();
+        let mut turns = vec![Turn::default()];
+        let mut i = 0;
+        while i < self.entries.len() {
+            let end = if ctx.open {
+                i
+            } else {
+                (i..self.entries.len())
+                    .find(|&j| {
+                        let e = &self.entries[j];
+                        is_asked(e) || !matches!(&e.block, Block::Tool(r) if read_only(r))
+                    })
+                    .unwrap_or(self.entries.len())
+            };
+            if end - i >= GROUP_MIN {
+                let rows: Vec<&ToolRow> = (self.entries[i..end].iter())
+                    .filter_map(|e| match &e.block {
+                        Block::Tool(r) => Some(&**r),
+                        _ => None,
+                    })
+                    .collect();
+                let lines = group_lines(&rows, &ctx);
+                if let Some(t) = turns.last_mut() {
+                    t.add(lines, true);
+                }
+                i = end;
+                continue;
+            }
+            if is_asked(&self.entries[i]) {
+                i += 1;
+                continue;
+            }
+            let entry = &mut self.entries[i];
+            if matches!(entry.block, Block::User(_)) {
+                turns.push(Turn::default());
+            }
+            let number = turns.len() - 1;
+            let streaming = ctx.busy && i == last && matches!(entry.block, Block::Assistant(_));
+            let live =
+                streaming || matches!(&entry.block, Block::Tool(r) if ctx.busy && running(r));
+            // a live block is never cached, so the first frame after it ends draws it again
+            let lines = if live {
+                block_lines(&entry.block, &ctx, number, streaming)
+            } else {
+                if entry.cache.as_ref().is_none_or(|(w, _)| *w != width) {
+                    let lines = block_lines(&entry.block, &ctx, number, false);
+                    entry.cache = Some((width, lines));
+                }
+                entry
+                    .cache
+                    .as_ref()
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_default()
+            };
+            let work = matches!(entry.block, Block::Tool(_) | Block::Reasoning(_));
+            if let Some(t) = turns.last_mut() {
+                t.note(&entry.block);
+                t.add(lines, work);
+                if Some(i) == evidence_at {
+                    t.lines.extend(evidence.clone().unwrap_or_default());
+                }
+            }
+            i += 1;
+        }
+        if evidence_at.is_none()
+            && let (Some(t), Some(lines)) = (turns.last_mut(), evidence)
+        {
+            t.add(lines, false);
+        }
+
+        let requests = turns.len() - 1;
+        let total: usize = turns.iter().map(|t| t.lines.len() + 1).sum();
+        let fold = total > height && requests > LEDGER_KEEP;
+        let mut out: Vec<L> = Vec::new();
+        let mut starts = vec![0; turns.len()];
+        let mut folded = BTreeSet::new();
+        let mut in_ledger = false;
+        for (k, t) in turns.into_iter().enumerate() {
+            if fold && k >= 1 && k + LEDGER_KEEP <= requests && !self.td.opened.contains(&k) {
+                if !out.is_empty() && !in_ledger {
+                    out.push(Line::default());
+                }
+                starts[k] = out.len();
+                out.push(t.ledger(g, k));
+                folded.insert(k);
+                in_ledger = true;
+            } else if !t.lines.is_empty() {
+                if !out.is_empty() {
+                    out.push(Line::default());
+                }
+                starts[k] = out.len();
+                out.extend(t.lines);
+                in_ledger = false;
+            }
+        }
+        // the turn in focus: its number in bold
+        if let Some(k) = self.td.focus.filter(|k| (1..=requests).contains(k))
+            && let Some(line) = out.get_mut(starts[k])
+        {
+            let n = k.to_string();
+            for span in line.spans.iter_mut().filter(|s| s.content.trim() == n) {
+                span.style = theme::style(Role::Strong);
+            }
+        }
+        // prompts still waiting for their turn sit below the transcript, marked as queued
+        for (text, _) in self.queued.iter().filter(|(_, shown)| !shown) {
+            if !out.is_empty() {
+                out.push(Line::default());
+            }
+            out.extend(request_lines(g, text, None));
+            out.push(Line::from(vec![pad(MARGIN), styled("queued", Role::Quiet)]));
+        }
+        self.td.turns = requests;
+        self.td.starts = starts;
+        self.td.folded = folded;
+        out
+    }
+
+    /// After `[` `]` or ctrl+o on a turn: scroll so the turn in focus starts the view.
+    pub(crate) fn seek_turn(&mut self, len: usize, height: usize) {
+        if !std::mem::take(&mut self.td.seek) {
+            return;
+        }
+        let Some(at) = (self.td.focus).and_then(|k| self.td.starts.get(k).copied()) else {
+            return;
+        };
+        let max = len.saturating_sub(height);
+        self.scroll = max - at.min(max);
+    }
+
+    /// `[` `]` on an empty composer that has the keys: the previous or next turn (§4.27). `[`
+    /// from the live end goes to the last turn; `]` past the last returns to the live end.
+    pub(crate) fn turn_key(&mut self, key: &KeyEvent) -> bool {
+        let KeyCode::Char(c @ ('[' | ']')) = key.code else {
+            return false;
+        };
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            || !self.input.is_empty()
+            || !self.composer_lit()
+            || self.td.turns == 0
+            || (c == ']' && self.td.focus.is_none())
+        {
+            return false;
+        }
+        let n = self.td.turns;
+        self.td.focus = match (c, self.td.focus) {
+            ('[', None) => Some(n),
+            ('[', Some(k)) => Some(k.saturating_sub(1).max(1)),
+            (_, Some(k)) if k < n => Some(k + 1),
+            _ => None,
+        };
+        if self.td.focus.is_some() {
+            self.td.seek = true;
+        } else {
+            self.scroll = 0;
+        }
+        true
+    }
+
+    /// ctrl+o on a turn in focus that is folded (or was opened): open or fold it. `false` when
+    /// no such turn is in focus.
+    pub(crate) fn toggle_focused_turn(&mut self) -> bool {
+        let Some(k) = self.td.focus else {
+            return false;
+        };
+        if self.td.opened.remove(&k) {
+        } else if self.td.folded.contains(&k) {
+            self.td.opened.insert(k);
+        } else {
+            return false;
+        }
+        self.td.seek = true;
+        true
+    }
+
+    /// The gap row while a turn is in focus: which, what ctrl+o does to it, and the way back.
+    pub(crate) fn focus_line(&self, g: Grid) -> Option<L> {
+        let k = self.td.focus?;
+        let dot = theme::glyph(theme::SEP);
+        let mut left = vec![
+            pad(MARGIN),
+            styled(format!("turn {k} of {}", self.td.turns), Role::Ink),
+        ];
+        let what = if self.td.folded.contains(&k) {
+            Some("ctrl+o opens")
+        } else if self.td.opened.contains(&k) {
+            Some("ctrl+o folds")
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            left.push(styled(format!(" {dot} {what}"), Role::Quiet));
+        }
+        let back = self.keymap.last_key().unwrap_or_default();
+        Some(lr(left, vec![styled(back, Role::Quiet)], g.w))
+    }
+
+    /// The turn the scroll line names: the one in focus, else the last (§4.27).
+    pub(crate) fn turn_of(&self) -> Option<(usize, usize)> {
+        let n = self.td.turns;
+        (n > 0).then(|| (self.td.focus.unwrap_or(n), n))
+    }
+
+    /// While a command runs, the status line says it in its own words (§4.11:
+    /// `cargo test 12s`): its first two words and the seconds since it started.
+    pub(crate) fn running_words(&self) -> Option<String> {
+        let row = (self.entries.iter().rev())
+            .take_while(|e| !matches!(e.block, Block::User(_)))
+            .find_map(|e| match &e.block {
+                Block::Tool(r) if running(r) => Some(r),
+                _ => None,
+            })?;
+        if row.call.name != keys::BASH {
+            return None;
+        }
+        let command = args(row).get("command")?.as_str()?.to_owned();
+        let words: Vec<&str> = command.split_whitespace().take(2).collect();
+        let secs = shown_secs(row.started?, (self.clock)());
+        Some(format!(
+            "{} {secs}s",
+            chrome::cut(&visible(&words.join(" ")), 24)
+        ))
+    }
+}
+
+impl ToolRow {
+    /// A row for a call that has not finished.
+    pub(crate) fn new(call: hae_protocol::ToolCall) -> Self {
+        ToolRow {
+            call,
+            title: None,
+            output: None,
+            is_error: false,
+            diff: None,
+            subagent: None,
+            started: None,
+            secs: None,
+            exit: None,
+            allowed: None,
+        }
+    }
+}
+
+fn running(row: &ToolRow) -> bool {
+    row.output.is_none() && row.started.is_some()
+}
+
+/// Seconds since `from`, in steps of the motion setting (§3.5).
+fn shown_secs(from: Instant, now: Instant) -> u64 {
+    let secs = now.saturating_duration_since(from).as_secs();
+    let step = match theme::look().motion {
+        theme::Motion::Full => 1,
+        theme::Motion::Reduced => 5,
+    };
+    secs - secs % step
+}
+
+fn args(row: &ToolRow) -> Value {
+    serde_json::from_str(&row.call.arguments).unwrap_or_default()
+}
+
+/// A read-only step that went as expected: it may fold with its neighbours.
+fn read_only(row: &ToolRow) -> bool {
+    let reads = [
+        keys::READ,
+        keys::GLOB,
+        keys::GREP,
+        keys::LIST,
+        keys::KNOWLEDGE,
+    ];
+    reads.contains(&row.call.name.as_str()) && !(row.is_error && row.output.is_some())
+}
+
+fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<L> {
+    let g = ctx.g;
+    match block {
+        Block::User(text) => request_lines(g, text, Some(number)),
+        Block::Assistant(text) => {
+            // §3.5: with reduced motion, streaming text is drawn a line at a time
+            let text = if streaming && theme::look().motion == theme::Motion::Reduced {
+                &text[..text.rfind('\n').map_or(0, |i| i + 1)]
+            } else {
+                text
+            };
+            at_margin(markdown::render(text, g.measure(), streaming))
+        }
+        Block::Reasoning(text) => {
+            let n = text.trim().lines().count();
+            let what = if n == 1 {
+                "1 line".to_owned()
+            } else {
+                format!("{n} lines")
+            };
+            let label = ("thinking", Role::Quiet);
+            if !ctx.thinking {
+                let right = vec![styled("ctrl+o shows", Role::Quiet)];
+                return work(g, None, label, (&what, Role::Quiet), right, false);
+            }
+            let mut out = work(g, None, label, (&what, Role::Quiet), Vec::new(), false);
+            let at = indent(g, label.0);
+            let w = g.w.saturating_sub(MARGIN);
+            out.extend(plain(text.trim(), theme::reasoning(), w, pad(at), pad(at)));
+            out
+        }
+        Block::Tool(row) => tool_lines(row, ctx),
+        Block::Diff(text) => at_margin(crate::diff::lines(text, g.inner())),
+        Block::Verdict(v) => outcome(g, v),
+        // §4.12: engine lines at the margin with their label; one that reports a failure (or the
+        // YOLO warning) carries the fail mark
+        Block::Notice { text, error: true } => {
+            let mark = styled(theme::glyph(theme::FAIL), Role::Fail);
+            work(
+                g,
+                Some(mark),
+                ("note", Role::Quiet),
+                (text, Role::Ink),
+                Vec::new(),
+                true,
+            )
+        }
+        Block::Notice { text, .. } => work(
+            g,
+            None,
+            ("note", Role::Quiet),
+            (text, Role::Ink),
+            Vec::new(),
+            true,
+        ),
+        Block::Compacted(n) => compacted(g, *n),
+    }
+}
+
+/// Lines of the page's content moved right by the margin.
+fn at_margin(lines: Vec<L>) -> Vec<L> {
+    (lines.into_iter())
+        .map(|mut l| {
+            l.spans.insert(0, pad(MARGIN));
+            l
+        })
+        .collect()
+}
+
+/// The person's request: the turn's heading, bold, at the margin where it was typed, the turn's
+/// number ranged right (§4.4). A queued prompt has no number yet.
+fn request_lines(g: Grid, text: &str, number: Option<usize>) -> Vec<L> {
+    let num = number.map(|n| n.to_string()).unwrap_or_default();
+    let room = g
+        .measure()
+        .min(g.inner().saturating_sub(num.len() + 2))
+        .max(1);
+    let style = theme::style(Role::Strong);
+    let mut out = plain(text, style, MARGIN + room, pad(MARGIN), pad(MARGIN));
+    if let Some(first) = out.first_mut()
+        && !num.is_empty()
+    {
+        let w = first.width();
+        if w + num.len() + MARGIN < g.w {
+            first.spans.push(pad(g.w - MARGIN - num.len() - w));
+            first.spans.push(styled(num, Role::Quiet));
+        }
+    }
+    out
+}
+
+/// The start of a row: mark in column 2, the label (a verb or a field) in the label column.
+fn head(mark: Option<Span<'static>>, label: &str, role: Role) -> Vec<Span<'static>> {
+    vec![
+        pad(MARGIN),
+        mark.unwrap_or_else(|| pad(1)),
+        pad(1),
+        styled(pad_to(label, LABEL), role),
+    ]
+}
+
+/// Where a row's value starts: the value column, one further for a label that fills the label
+/// column (`unchecked`, `no change`); narrow, column 6 under the label.
+fn indent(g: Grid, label: &str) -> usize {
+    if g.narrow {
+        MARGIN + 4
+    } else {
+        g.vcol().max(MARGIN + 2 + label.width() + 1)
+    }
+}
+
+/// A row on the grid (`chrome::row`'s layout, through the markdown wrappers so the text is
+/// cleaned): mark, label, the value whole (wrapped at words for prose, at any character for
+/// what runs, so nothing is cut) and the result ranged right, or on its own line under a value
+/// that leaves it no room. Narrow: the label on its own line, the value under it.
+fn work(
+    g: Grid,
+    mark: Option<Span<'static>>,
+    (label, label_role): (&str, Role),
+    (text, role): (&str, Role),
+    right: Vec<Span<'static>>,
+    words: bool,
+) -> Vec<L> {
+    let at = indent(g, label);
+    let w = g.w.saturating_sub(MARGIN);
+    let style = theme::style(role);
+    let mut lines = if words {
+        plain(text, style, w, pad(at), pad(at))
+    } else {
+        wrap_chars(
+            vec![Span::styled(text.to_owned(), style)],
+            w,
+            pad(at),
+            pad(at),
+        )
+    };
+    let head = head(mark, label, label_role);
+    if g.narrow {
+        lines.insert(0, Line::from(head));
+    } else if let Some(first) = lines.first_mut() {
+        let rest: Vec<Span<'static>> = first.spans.drain(1..).collect();
+        let fill = at.saturating_sub(chrome::width(&head));
+        first.spans = [head, vec![pad(fill)], rest].concat();
+    }
+    if chrome::width(&right) > 0 {
+        let rw = chrome::width(&right);
+        let fits = !g.narrow && lines.len() == 1 && lines[0].width() + rw + MARGIN + 2 <= g.w;
+        let left = if fits {
+            lines.pop().map(|l| l.spans).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        lines.push(lr(left, right, g.w));
+    }
+    lines
+}
+
+/// A tool call as a work row (§4.4).
+fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
+    let g = ctx.g;
+    let args = args(row);
+    let (label, object) = verb(row, &args, &ctx.mcp);
+    let dot = theme::glyph(theme::SEP);
+    let finished = row.output.is_some();
+    let failed = finished && row.is_error;
+    let live = ctx.busy && running(row);
+    let bash = row.call.name == keys::BASH;
+    let diff = row_diff(row, &args).filter(|_| !failed);
+    let mut parts: Vec<(String, Role)> = Vec::new();
+    if live && let Some(started) = row.started {
+        parts.push((format!("{}s", shown_secs(started, ctx.now)), Role::Quiet));
+    }
+    if finished {
+        if let Some(d) = &diff {
+            let (a, r) = counts(d);
+            let minus = theme::glyph(theme::MINUS);
+            let text = match (a, r) {
+                (a, 0) => format!("+{a}"),
+                (0, r) => format!("{minus}{r}"),
+                (a, r) => format!("+{a} {minus}{r}"),
+            };
+            parts.push((text, Role::Quiet));
+        }
+        let fail_role = if failed { Role::Fail } else { Role::Quiet };
+        match row.exit {
+            Some(e) if bash => parts.push((format!("exit {e}"), fail_role)),
+            _ if failed => parts.push(("failed".to_owned(), Role::Fail)),
+            _ => {}
+        }
+        if bash && let Some(secs) = row.secs {
+            parts.push((format!("{secs:.1}s"), Role::Quiet));
+        }
+        match row.allowed {
+            Some(PermissionReply::Once) => parts.push(("once, by you".to_owned(), Role::Quiet)),
+            Some(PermissionReply::Always) => {
+                parts.push(("always, by you".to_owned(), Role::Quiet));
+            }
+            _ => {}
+        }
+    }
+    let mut right = Vec::new();
+    for (i, (text, role)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            right.push(styled(format!(" {dot} "), Role::Quiet));
+        }
+        right.push(styled(text, role));
+    }
+    let mark = if live {
+        Some(styled(theme::glyph(theme::RUN), Role::Quiet))
+    } else if failed {
+        Some(styled(theme::glyph(theme::FAIL), Role::Fail))
+    } else {
+        None
+    };
+    let mut out = work(
+        g,
+        mark,
+        (&label, Role::Quiet),
+        (&object, Role::Ink),
+        right,
+        false,
+    );
+    let at = indent(g, &label);
+    let avail = g.w.saturating_sub(at + MARGIN).max(1);
+
+    if let Some((_, step, call)) = row.subagent.as_deref() {
+        let mut status = Vec::new();
+        if *step > 0 {
+            status.push(format!("step {step}"));
+        }
+        if let Some(call) = call {
+            let args = serde_json::from_str(&call.arguments).unwrap_or_default();
+            let arg = arg_summary(&args);
+            let arg = arg.lines().next().unwrap_or("");
+            status.push(visible(&format!("{} {arg:?}", call.name)));
+        }
+        if !status.is_empty() {
+            let text = chrome::cut(&status.join(&format!(" {dot} ")), avail);
+            out.push(Line::from(vec![pad(at), styled(text, Role::Quiet)]));
+        }
+    }
+    // the plan stays in the transcript, drawn by the markdown renderer (controls and bidi stripped)
+    if row.call.name == keys::EXIT_PLAN
+        && let Some(plan) = args.get("plan").and_then(Value::as_str)
+    {
+        out.push(Line::default());
+        out.extend(at_margin(markdown::render(plan, g.measure(), false)));
+    }
+    if failed {
+        // §4.12: the first line of the error under the row
+        let output = row.output.as_deref().unwrap_or("");
+        if let Some(first) = output.lines().find(|l| !l.trim().is_empty()) {
+            let text = chrome::cut(&visible(first.trim()), avail);
+            out.push(Line::from(vec![pad(at), styled(text, Role::Ink)]));
+        }
+    } else if let Some(diff) = diff {
+        out.extend(diff_block(&diff, ctx, at));
+    } else if let Some(output) = row.output.as_deref().filter(|_| bash && ctx.open) {
+        let all: Vec<&str> = output.trim_end().lines().collect();
+        let w = g.w.saturating_sub(MARGIN);
+        for l in all.iter().take(MAX_OUTPUT_LINES) {
+            let span = vec![styled((*l).to_owned(), Role::Quiet)];
+            out.extend(wrap_chars(span, w, pad(at), pad(at)));
+        }
+        if all.len() > MAX_OUTPUT_LINES {
+            let more = format!("{} more lines", all.len() - MAX_OUTPUT_LINES);
+            out.push(Line::from(vec![pad(at), styled(more, Role::Quiet)]));
+        }
+    }
+    out
+}
+
+/// The verb in the label column and the object, escaped (§3.1: `read`, `edit`, `run`, `web`,
+/// `mcp`, `know`). A `task` row has its agent's name as the verb (§7).
+fn verb(row: &ToolRow, args: &Value, mcp: &[String]) -> (String, String) {
+    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
+    let title = row.title.clone().filter(|t| !t.is_empty());
+    let name = row.call.name.as_str();
+    let (label, object) = match name {
+        keys::BASH => ("run", s("command").or(title)),
+        keys::READ => ("read", title.or_else(|| s("filePath"))),
+        keys::EDIT => ("edit", title.or_else(|| s("filePath"))),
+        "write" => ("write", title.or_else(|| s("filePath"))),
+        keys::GREP | keys::GLOB => ("search", title.or_else(|| s("pattern"))),
+        keys::LIST => ("list", title.or_else(|| s("path"))),
+        keys::KNOWLEDGE => ("know", title),
+        keys::WEB_SEARCH => (
+            "web",
+            title.or_else(|| s("query").map(|q| format!("\"{q}\""))),
+        ),
+        keys::WEBFETCH => ("web", title.or_else(|| s("url"))),
+        keys::TODOWRITE => ("todo", title),
+        keys::SKILL => ("skill", title.or_else(|| s("name"))),
+        keys::EXIT_PLAN => ("plan", title),
+        // the question itself is the ask's to show, once (§4.9)
+        keys::ASK_USER => ("ask", title.or_else(|| Some("the model asks".to_owned()))),
+        keys::TASK => {
+            let agent = (row.subagent.as_deref().map(|a| a.0.clone()))
+                .or_else(|| s("subagent_type"))
+                .unwrap_or_else(|| "agent".to_owned());
+            let agent = chrome::cut(&visible(&agent), LABEL - 1);
+            let what = title.or_else(|| s("description")).unwrap_or_default();
+            return (agent, visible(&what));
+        }
+        _ => {
+            let server = mcp.iter().any(|m| name.starts_with(&format!("{m}_")));
+            let what = title.unwrap_or_else(|| arg_summary(args));
+            let label = if server { "mcp" } else { "tool" };
+            return (label.to_owned(), visible(format!("{name} {what}").trim()));
+        }
+    };
+    let object = object.unwrap_or_else(|| arg_summary(args));
+    (label.to_owned(), visible(&object))
+}
+
+/// The argument a row shows when the tool gave no title.
+fn arg_summary(args: &Value) -> String {
+    let keys = [
+        "filePath",
+        "command",
+        "pattern",
+        "url",
+        "path",
+        "query",
+        "description",
+    ];
+    (keys.iter())
+        .find_map(|k| args.get(*k).and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The row's diff: the tool's own, or an edit's old and new strings.
+fn row_diff(row: &ToolRow, args: &Value) -> Option<String> {
+    if let Some(d) = &row.diff {
+        return Some(d.clone());
+    }
+    if row.call.name != keys::EDIT {
+        return None;
+    }
+    let get = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
+    let derived: Vec<String> = (get("oldString").lines().map(|l| format!("-{l}")))
+        .chain(get("newString").lines().map(|l| format!("+{l}")))
+        .collect();
+    (!derived.is_empty()).then(|| derived.join("\n"))
+}
+
+/// A diff's lines without its file headers.
+fn diff_body(diff: &str) -> Vec<&str> {
+    let mut in_hunk = !diff.lines().any(|l| l.starts_with("@@")); // no hunk marker: no header // T50-001: header lines only before the first `@@`
+    (diff.lines())
+        .filter(|l| {
+            in_hunk |= l.starts_with("@@");
+            in_hunk
+                || !(l.starts_with("Index:")
+                    || l.starts_with("====")
+                    || l.starts_with("---")
+                    || l.starts_with("+++"))
+        })
+        .collect()
+}
+
+/// Lines added and removed.
+fn counts(diff: &str) -> (usize, usize) {
+    let body = diff_body(diff);
+    let n = |c: char| body.iter().filter(|l| l.starts_with(c)).count();
+    (n('+'), n('-'))
+}
+
+/// A finished row's diff (§4.4): folded to a line on a short screen, its first lines on a tall
+/// one, more with ctrl+o. Every line kept whole (wrapped) and cleaned as in an ask (T45-013).
+fn diff_block(diff: &str, ctx: &Ctx, at: usize) -> Vec<L> {
+    let body = diff_body(diff);
+    let max = if ctx.open {
+        MAX_DIFF_LINES
+    } else if ctx.tall {
+        TALL_DIFF_LINES
+    } else {
+        0
+    };
+    let w = ctx.g.w.saturating_sub(MARGIN);
+    let mut out = Vec::new();
+    for l in body.iter().take(max) {
+        let role = match l.as_bytes().first() {
+            Some(b'+') => Role::Add,
+            Some(b'-') => Role::Del,
+            _ => Role::Quiet,
+        };
+        let text = diff_visible(l).replace(theme::GUTTER.0, "|");
+        out.extend(wrap_chars(vec![styled(text, role)], w, pad(at), pad(at)));
+    }
+    let rest = body.len().saturating_sub(max);
+    if rest > 0 {
+        let dot = theme::glyph(theme::SEP);
+        let text = match (max, ctx.open) {
+            (0, _) => format!("{rest} lines of diff {dot} ctrl+o opens"),
+            (_, true) => format!("{rest} more lines"),
+            _ => format!("{rest} more lines {dot} ctrl+o opens"),
+        };
+        out.push(Line::from(vec![pad(at), styled(text, Role::Quiet)]));
+    }
+    out
+}
+
+/// The consecutive read-only steps in one row (§4.4: `read  3 files, searched once, the map
+/// once  ctrl+o opens`).
+fn group_lines(rows: &[&ToolRow], ctx: &Ctx) -> Vec<L> {
+    let (mut files, mut searched, mut map) = (0, 0, 0);
+    for r in rows {
+        match r.call.name.as_str() {
+            keys::READ => files += 1,
+            keys::KNOWLEDGE => map += 1,
+            _ => searched += 1,
+        }
+    }
+    let times = |n: usize| match n {
+        1 => "once".to_owned(),
+        2 => "twice".to_owned(),
+        n => format!("{n} times"),
+    };
+    let mut parts = Vec::new();
+    if files > 0 {
+        parts.push(format!("{files} file{}", if files == 1 { "" } else { "s" }));
+    }
+    if searched > 0 {
+        parts.push(format!("searched {}", times(searched)));
+    }
+    if map > 0 {
+        parts.push(format!("the map {}", times(map)));
+    }
+    let live = ctx.busy && rows.iter().any(|r| running(r));
+    let mark = live.then(|| styled(theme::glyph(theme::RUN), Role::Quiet));
+    let right = vec![styled("ctrl+o opens", Role::Quiet)];
+    let text = parts.join(", ");
+    work(
+        ctx.g,
+        mark,
+        ("read", Role::Quiet),
+        (&text, Role::Ink),
+        right,
+        true,
+    )
+}
+
+/// A verdict's mark, word and role (§3.3, §4.4).
+fn verdict_mark(e: Evidence) -> (Option<Glyph>, &'static str, Role) {
+    match e {
+        Evidence::Verified => (Some(theme::OK), "verified", Role::Ok),
+        Evidence::Checked => (Some(theme::OK), "checked", Role::Ok),
+        Evidence::Unchecked => (Some(theme::HOLLOW), "unchecked", Role::Attn),
+        Evidence::Failing => (Some(theme::FAIL), "failing", Role::Fail),
+        Evidence::NoChange => (None, "no change", Role::Quiet),
+    }
+}
+
+/// The wire name of a protocol enum value (`no_change`).
+fn tag(value: serde_json::Result<Value>) -> String {
+    match value {
+        Ok(Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+/// The outcome line (§4.4): the verdict's mark and word in its colour, then the engine's
+/// sentence (its own `checked:` prefix dropped: the word says it).
+fn outcome(g: Grid, v: &Verdict) -> Vec<L> {
+    let (mark, word, role) = verdict_mark(v.evidence);
+    let summary = visible(&v.summary);
+    let prefix = format!("{}: ", tag(serde_json::to_value(v.evidence)));
+    let text = summary.strip_prefix(&prefix).unwrap_or(&summary);
+    let mark = mark.map(|m| styled(theme::glyph(m), role));
+    work(g, mark, (word, role), (text, Role::Ink), Vec::new(), true)
+}
+
+/// ctrl+g: the evidence in place under the outcome line, as engine fields (§4.4).
+fn evidence_lines(g: Grid, v: Option<&Verdict>) -> Vec<L> {
+    let field = |label: &str, text: &str, role: Role| {
+        work(
+            g,
+            None,
+            (label, Role::Quiet),
+            (text, role),
+            Vec::new(),
+            true,
+        )
+    };
+    let Some(v) = v else {
+        let text = "No verdict yet: it comes when a turn completes.";
+        return field("evidence", text, Role::Quiet);
+    };
+    let dot = theme::glyph(theme::SEP);
+    let mut out = Vec::new();
+    for (label, call) in [("change", &v.last_change), ("run", &v.last_run)] {
+        if let Some(c) = call {
+            let what = c.path.as_deref().or(c.program.as_deref()).unwrap_or("?");
+            let mut text = format!("step {} {dot} {}", c.step, visible(what));
+            if let Some(e) = c
+                .exit
+                .filter(|e| *e != hae_protocol::ExitStatus::NotApplicable)
+            {
+                text += &format!(" {dot} exit {}", exit_word(e));
+            }
+            out.extend(field(label, &text, Role::Ink));
+        }
+    }
+    let check = match &v.check {
+        Some(c) => format!(
+            "{} {dot} exit {} {dot} {:.1}s",
+            visible(&c.source),
+            exit_word(c.exit),
+            c.duration_ms as f64 / 1000.0
+        ),
+        None => "none".to_owned(),
+    };
+    out.extend(field("check", &check, Role::Ink));
+    let n = v.changed_files;
+    let changed = format!("{n} file{}", if n == 1 { "" } else { "s" });
+    out.extend(field("changed", &changed, Role::Ink));
+    let words = |tags: Vec<String>| {
+        (tags.into_iter())
+            .map(|t| t.replace('_', " "))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !v.flags.is_empty() {
+        let mut text = words(
+            v.flags
+                .iter()
+                .map(|f| tag(serde_json::to_value(f)))
+                .collect(),
+        );
+        if !v.flagged_paths.is_empty() {
+            text += &format!(": {}", visible(&v.flagged_paths.join(", ")));
+        }
+        out.extend(field("flags", &text, Role::Attn));
+    }
+    if !v.gaps.is_empty() {
+        out.extend(field(
+            "gaps",
+            &words(
+                v.gaps
+                    .iter()
+                    .map(|f| tag(serde_json::to_value(f)))
+                    .collect(),
+            ),
+            Role::Attn,
+        ));
+    }
+    out
+}
+
+/// The compaction rule (§4.26): the one rule drawn, a boundary in the record, and what it
+/// means. shortcut: the event carries no sizes, so the line says none (TD2.md).
+fn compacted(g: Grid, turns: usize) -> Vec<L> {
+    let dot = theme::glyph(theme::SEP);
+    let (what, which) = match turns {
+        0 => (
+            "the session is a summary now".to_owned(),
+            "the session".to_owned(),
+        ),
+        1 => ("turn 1 is a summary now".to_owned(), "turn 1".to_owned()),
+        n => (
+            format!("turns 1-{n} are a summary now"),
+            format!("turns 1-{n}"),
+        ),
+    };
+    let label = chrome::cut(&format!(" compacted {dot} {what} "), g.inner());
+    let side = (g.inner().saturating_sub(label.width()) / 2).min(30);
+    let rule = theme::glyph(theme::RULE).repeat(side);
+    let mut out = vec![Line::from(vec![
+        pad(MARGIN),
+        styled(rule.clone(), Role::Quiet),
+        styled(label, Role::Quiet),
+        styled(rule, Role::Quiet),
+    ])];
+    let text = format!(
+        "The model reads a summary instead of {which}. Nothing is lost: the session file keeps \
+         every turn, and scrolling up still shows them."
+    );
+    for l in chrome::wrap(&text, g.measure()) {
+        out.push(Line::from(vec![pad(MARGIN), styled(l, Role::Quiet)]));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::markdown::line_text;
+    use hae_config::TuiConfig;
+    use hae_protocol::{AgentEvent, CallRef, ExitStatus, ToolCall, TurnEnd};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use serde_json::json;
+
+    /// A session whose clock moves only when told.
+    fn state() -> (AppState, Arc<Mutex<Instant>>) {
+        let mut s = AppState::new(TuiConfig::default());
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let c = clock.clone();
+        s.clock = Box::new(move || *c.lock().unwrap());
+        s.apply(&AgentEvent::SessionStarted {
+            protocol_version: hae_protocol::PROTOCOL_VERSION,
+            session_id: "ses_1".into(),
+            agent: "build".into(),
+            model: "nvidia/nemotron-3-ultra-550b-a55b".into(),
+            thinking: true,
+            reasoning_budget: None,
+        });
+        (s, clock)
+    }
+
+    fn screen(s: &mut AppState, w: u16, h: u16) -> Terminal<TestBackend> {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| s.render(f)).unwrap();
+        t
+    }
+
+    fn shown(s: &mut AppState) -> String {
+        screen(s, 80, 24).backend().to_string()
+    }
+
+    fn key(s: &mut AppState, code: KeyCode, m: KeyModifiers) {
+        s.handle_key(KeyEvent::new(code, m));
+    }
+
+    /// The person sends `request` and its turn starts.
+    fn ask(s: &mut AppState, request: &str) {
+        for c in request.chars() {
+            key(s, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        key(s, KeyCode::Enter, KeyModifiers::NONE);
+        s.apply(&AgentEvent::TurnStarted);
+    }
+
+    fn tool(s: &mut AppState, id: &str, name: &str, args: Value) {
+        let call = ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args.to_string(),
+        };
+        s.apply(&AgentEvent::ToolCallStarted { call });
+    }
+
+    fn done(s: &mut AppState, id: &str, title: &str, output: &str, error: bool, meta: Value) {
+        s.apply(&AgentEvent::ToolCallFinished {
+            call_id: id.into(),
+            title: title.into(),
+            output: output.into(),
+            is_error: error,
+            metadata: meta,
+        });
+    }
+
+    fn verdict(evidence: Evidence, summary: &str) -> Verdict {
+        Verdict {
+            evidence,
+            flags: Vec::new(),
+            gaps: Vec::new(),
+            last_change: None,
+            last_run: Some(CallRef {
+                seq: 1,
+                step: 1,
+                path: None,
+                program: Some("cargo".into()),
+                exit: Some(ExitStatus::Code(0)),
+            }),
+            check: None,
+            changed_files: 1,
+            flagged_paths: Vec::new(),
+            backoff_ms: 0,
+            tool_timeout_ms: 0,
+            wall_ms: 0,
+            summary: summary.into(),
+            looked_at: Vec::new(),
+            outside_calls: Vec::new(),
+        }
+    }
+
+    fn finish(s: &mut AppState, evidence: Evidence, summary: &str) {
+        s.apply(&AgentEvent::TurnVerdict {
+            verdict: verdict(evidence, summary),
+        });
+        s.apply(&AgentEvent::TurnFinished {
+            reason: TurnEnd::Completed,
+        });
+    }
+
+    /// §4.4: a turn of every kind of row, the way the record reads.
+    fn record(s: &mut AppState, clock: &Arc<Mutex<Instant>>) {
+        ask(
+            s,
+            "Make the retry budget configurable and respect Retry-After.",
+        );
+        tool(s, "r1", "read", json!({"filePath": "src/upload/retry.rs"}));
+        done(s, "r1", "src/upload/retry.rs", "…", false, json!({}));
+        tool(s, "r2", "grep", json!({"pattern": "Retry-After"}));
+        done(s, "r2", "Retry-After", "3 matches", false, json!({}));
+        tool(
+            s,
+            "r3",
+            "knowledge",
+            json!({"op": "find", "query": "retry"}),
+        );
+        done(s, "r3", "find \"retry\"", "4 hits", false, json!({}));
+        let edit =
+            json!({"filePath": "src/upload/retry.rs", "oldString": "a\nb", "newString": "c"});
+        tool(s, "e1", "edit", edit);
+        s.apply(&AgentEvent::PermissionRequested {
+            request: hae_protocol::PermissionRequest {
+                id: "p1".into(),
+                session_id: "ses_1".into(),
+                tool_call_id: Some("e1".into()),
+                permission: "edit".into(),
+                patterns: vec!["src/upload/retry.rs".into()],
+                always: vec!["*".into()],
+                metadata: json!({}),
+            },
+        });
+        s.apply(&AgentEvent::PermissionResolved {
+            request_id: "p1".into(),
+            reply: PermissionReply::Once,
+        });
+        done(
+            s,
+            "e1",
+            "src/upload/retry.rs",
+            "Edit applied.",
+            false,
+            json!({}),
+        );
+        tool(
+            s,
+            "b1",
+            "bash",
+            json!({"command": "cargo test -p tamarind-http retry", "description": "tests"}),
+        );
+        *clock.lock().unwrap() += Duration::from_millis(3100);
+        done(s, "b1", "tests", "14 passed", false, json!({"exit": 0}));
+        tool(
+            s,
+            "b2",
+            "bash",
+            json!({"command": "cargo clippy -p tamarind-http -- -D warnings"}),
+        );
+        *clock.lock().unwrap() += Duration::from_millis(6000);
+        let out = "\nerror: unused variable `n`\n  --> src/upload/retry.rs:40:9";
+        done(s, "b2", "clippy", out, true, json!({"exit": 101}));
+        s.apply(&AgentEvent::TextDelta {
+            text: "`Retry` now takes `budget` from `[upload]`.".into(),
+        });
+        finish(s, Evidence::Checked, "checked: cargo exited 0");
+    }
+
+    #[test]
+    fn a_turn_reads_as_a_record() {
+        let (mut s, clock) = state();
+        record(&mut s, &clock);
+        insta::assert_snapshot!("td2_turn_record_80", screen(&mut s, 80, 24).backend());
+        insta::assert_snapshot!("td2_turn_record_40", screen(&mut s, 40, 30).backend());
+        let text = shown(&mut s);
+        // the request is the heading with its number; no check mark on what went as expected
+        assert!(text.contains("  Make the retry budget configurable and respect Retry-After."));
+        assert!(text.lines().any(|l| {
+            l.trim_matches('"')
+                .trim_end()
+                .ends_with("Retry-After.                1")
+        }));
+        assert!(!text.contains("✓ read") && !text.contains("✓ edit") && !text.contains("✓ run"));
+        // three read-only steps in one row
+        assert!(
+            text.contains("read     1 file, searched once, the map once"),
+            "{text}"
+        );
+        // the failure: its mark, the exit in the result, the first line of the error under it
+        assert!(text.contains("✗ run      cargo clippy"), "{text}");
+        assert!(text.contains("exit 101 · 6.0s"), "{text}");
+        assert!(
+            text.contains("             error: unused variable `n`"),
+            "{text}"
+        );
+        assert!(text.contains("+1 −2 · once, by you"), "{text}");
+        assert!(text.contains("✓ checked  cargo exited 0"), "{text}");
+        // ctrl+o (the thinking shows: fold all, then open all) opens the group
+        key(&mut s, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        key(&mut s, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        let open = screen(&mut s, 80, 40).backend().to_string();
+        assert!(open.contains("    read     src/upload/retry.rs"), "{open}");
+        assert!(open.contains("    know     find \"retry\""), "{open}");
+    }
+
+    #[test]
+    fn a_running_command_says_its_own_words_and_seconds() {
+        let (mut s, clock) = state();
+        ask(&mut s, "Run the tests.");
+        tool(
+            &mut s,
+            "b1",
+            "bash",
+            json!({"command": "cargo test -p tamarind-cli download"}),
+        );
+        *clock.lock().unwrap() += Duration::from_secs(12);
+        let text = shown(&mut s);
+        assert!(
+            text.contains("  … run      cargo test -p tamarind-cli download"),
+            "{text}"
+        );
+        assert!(text.contains("manual · cargo test 12s · "), "{text}");
+        let row = text
+            .lines()
+            .find(|l| l.contains("… run"))
+            .unwrap_or_default();
+        assert!(row.trim_matches('"').trim_end().ends_with("12s"), "{row}");
+        done(&mut s, "b1", "t", "ok", false, json!({"exit": 0}));
+        let text = shown(&mut s);
+        assert!(text.contains("manual · working 12s · "), "{text}");
+        assert!(!text.contains("… run"), "{text}");
+    }
+
+    /// §3.5 (TD7): with reduced motion a streaming answer is drawn a line at a time; the rest
+    /// shows once its line ends, or when the turn does.
+    #[test]
+    fn reduced_motion_draws_a_streaming_answer_a_line_at_a_time() {
+        let (mut s, _) = state();
+        ask(&mut s, "x");
+        let reduced = theme::Look {
+            motion: theme::Motion::Reduced,
+            ..theme::Look::DEFAULT
+        };
+        let drawn = |s: &mut AppState| theme::with_look(reduced, || shown(s));
+        s.apply(&AgentEvent::TextDelta {
+            text: "First line.\nSecond ha".into(),
+        });
+        let out = drawn(&mut s);
+        assert!(
+            out.contains("First line.") && !out.contains("Second"),
+            "{out}"
+        );
+        s.apply(&AgentEvent::TextDelta {
+            text: "lf.\nThird".into(),
+        });
+        let out = drawn(&mut s);
+        assert!(
+            out.contains("Second half.") && !out.contains("Third"),
+            "{out}"
+        );
+        assert!(
+            shown(&mut s).contains("Third"),
+            "full motion draws it as it comes"
+        );
+        finish(&mut s, Evidence::Unchecked, "unchecked");
+        assert!(drawn(&mut s).contains("Third"), "the turn ended");
+    }
+
+    #[test]
+    fn a_hostile_command_is_escaped_and_kept_whole() {
+        let (mut s, _) = state();
+        ask(&mut s, "x");
+        let cmd = format!("echo \u{1b}[2J{}\u{202e}END", "y".repeat(150));
+        tool(&mut s, "b1", "bash", json!({"command": cmd}));
+        let text = shown(&mut s);
+        for bad in ['\u{1b}', '\u{202e}'] {
+            assert!(!text.contains(bad), "{text}");
+        }
+        assert!(
+            text.contains("\\u{1b}[2J") && text.contains("\\u{202e}END"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_long_session_folds_into_a_ledger_and_brackets_walk_it() {
+        let (mut s, _) = state();
+        for n in 1..=12 {
+            ask(&mut s, &format!("Request number {n}"));
+            let answer = format!("Answer {n}, line one.\n\nLine two.\n\nLine three.");
+            s.apply(&AgentEvent::TextDelta { text: answer });
+            finish(
+                &mut s,
+                Evidence::NoChange,
+                "no_change: answered, nothing changed",
+            );
+        }
+        insta::assert_snapshot!("td2_long_session", screen(&mut s, 80, 24).backend());
+        let text = shown(&mut s);
+        assert!(text.contains("   10   Request number 10"), "{text}");
+        assert!(!text.contains("Answer 10,"), "{text}");
+        // `[` from the live end: the last turn, then back to turn 9, folded
+        for _ in 0..4 {
+            key(&mut s, KeyCode::Char('['), KeyModifiers::NONE);
+        }
+        assert_eq!(s.td.focus, Some(9));
+        assert!(s.input.is_empty());
+        let text = shown(&mut s);
+        assert!(text.contains("turn 9 of 12 · ctrl+o opens"), "{text}");
+        key(&mut s, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        let text = shown(&mut s);
+        assert!(text.contains("Answer 9, line one."), "{text}");
+        assert!(text.contains("turn 9 of 12 · ctrl+o folds"), "{text}");
+        // the view starts at the turn in focus
+        let first = text
+            .lines()
+            .find(|l| !l.trim_matches(['"', ' ']).is_empty())
+            .unwrap();
+        assert!(first.contains("Request number 9"), "{text}");
+        // `]` walks forward, ctrl+end leaves the walk at the live end
+        key(&mut s, KeyCode::Char(']'), KeyModifiers::NONE);
+        assert_eq!(s.td.focus, Some(10));
+        key(&mut s, KeyCode::End, KeyModifiers::CONTROL);
+        assert_eq!((s.td.focus, s.scroll), (None, 0));
+        // with text in the composer, `[` is typed
+        key(&mut s, KeyCode::Char('a'), KeyModifiers::NONE);
+        key(&mut s, KeyCode::Char('['), KeyModifiers::NONE);
+        assert_eq!(s.input.lines(), ["a["]);
+        assert_eq!(s.td.focus, None);
+    }
+
+    #[test]
+    fn compaction_draws_the_one_rule() {
+        let (mut s, _) = state();
+        for n in 1..=2 {
+            ask(&mut s, &format!("Request {n}"));
+            finish(&mut s, Evidence::NoChange, "no_change: answered");
+        }
+        s.apply(&AgentEvent::CompactionStarted { auto: true });
+        s.apply(&AgentEvent::CompactionFinished);
+        ask(&mut s, "Now the sync client.");
+        insta::assert_snapshot!("td2_compacted", screen(&mut s, 80, 24).backend());
+        let text = shown(&mut s);
+        assert!(
+            text.contains("── compacted · turns 1-2 are a summary now ──"),
+            "{text}"
+        );
+        assert!(text.contains("Now the sync client."), "{text}");
+    }
+
+    fn text(lines: &[L]) -> Vec<String> {
+        lines.iter().map(line_text).collect()
+    }
+
+    fn grid(w: u16) -> Grid {
+        Grid::chat(w)
+    }
+
+    #[test]
+    fn a_row_keeps_its_object_whole_and_ranges_the_result_right() {
+        let g = grid(40);
+        let cmd = "cargo test -p tamarind-http --features staging -- --nocapture";
+        let right = vec![styled("exit 0", Role::Quiet)];
+        let lines = text(&work(
+            g,
+            None,
+            ("run", Role::Quiet),
+            (cmd, Role::Ink),
+            right,
+            false,
+        ));
+        let value: String = lines[1..3].iter().map(|l| &l[6..]).collect();
+        assert_eq!(value, cmd, "{lines:?}");
+        assert!(lines.iter().all(|l| l.width() <= 40), "{lines:?}");
+        // narrow: the label alone, the value under it at column 6, the result under the value
+        assert_eq!(lines[0].trim_end(), "    run");
+        assert!(lines[1].starts_with("      cargo"), "{lines:?}");
+        assert!(
+            lines.last().is_some_and(|l| l.ends_with(" exit 0")),
+            "{lines:?}"
+        );
+        let g = grid(80);
+        let one = work(
+            g,
+            None,
+            ("run", Role::Quiet),
+            ("ls", Role::Ink),
+            vec![styled("exit 0", Role::Quiet)],
+            false,
+        );
+        assert_eq!(
+            text(&one),
+            vec![format!("    run      ls{}exit 0", " ".repeat(57))]
+        );
+    }
+
+    #[test]
+    fn a_row_drops_controls_and_escapes_from_its_value() {
+        let g = grid(80);
+        let lines = work(
+            g,
+            None,
+            ("note", Role::Quiet),
+            ("a\u{1b}[31mb\u{202e}c", Role::Ink),
+            Vec::new(),
+            true,
+        );
+        let shown = text(&lines).join("\n");
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains('\u{202e}'),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_ledger_says_what_a_turn_did() {
+        let mut t = Turn {
+            request: "Fix the failing resume test\nmore".to_owned(),
+            verdict: Some(Evidence::Checked),
+            adds: 31,
+            dels: 4,
+            ..Turn::default()
+        };
+        t.files.insert("a".into());
+        t.files.insert("b".into());
+        let line = line_text(&t.ledger(grid(80), 15));
+        assert!(
+            line.starts_with("   15 ✓ Fix the failing resume test "),
+            "{line}"
+        );
+        assert!(line.trim_end().ends_with("+31 −4, 2 files"), "{line}");
+        let t = Turn::default();
+        assert!(
+            line_text(&t.ledger(grid(80), 3))
+                .trim_end()
+                .ends_with("no change")
+        );
+    }
+
+    #[test]
+    fn the_compaction_rule_fits_every_width() {
+        for w in [40, 80, 120] {
+            let lines = text(&compacted(grid(w), 84));
+            let label = if w < 60 {
+                "compacted · turns 1-84"
+            } else {
+                "compacted · turns 1-84 are a summary now"
+            };
+            assert!(lines[0].contains(label), "{lines:?}");
+            assert!(
+                lines.iter().all(|l| l.width() <= usize::from(w)),
+                "{lines:?}"
+            );
+        }
+    }
+}

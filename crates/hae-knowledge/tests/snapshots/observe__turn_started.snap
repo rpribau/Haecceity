@@ -1,0 +1,120 @@
+---
+source: crates/hae-knowledge/tests/observe.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "conv:.",
+      "kind": "conversations",
+      "label": "Conversations",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 101,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "ses:s1",
+      "kind": "session",
+      "label": "fix the parser bug",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 101,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "turn:s1/1",
+      "kind": "turn",
+      "label": "fix the parser bug",
+      "text": "fix the parser bug",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 101,
+      "extra": {},
+      "trust": "structural"
+    }
+  ],
+  "edges": [
+    {
+      "src_key": "conv:.",
+      "dst_key": "ses:s1",
+      "relation": "contains",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 101,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "ses:s1",
+      "dst_key": "turn:s1/1",
+      "relation": "contains",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 101,
+      "trust": "structural",
+      "extra": {}
+    }
+  ],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": [],
+  "session": "s1"
+}

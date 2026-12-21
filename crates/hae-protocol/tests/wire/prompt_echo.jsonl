@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":7,"method":"session/op","params":{"slot":"s1","op":{"type":"user_input","text":"<b>run</b> the parser tests"}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":12,"text":"<b>run</b> the parser tests"}}
+{"jsonrpc":"2.0","id":7,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":13,"event":{"type":"turn_started"}}}
+{"jsonrpc":"2.0","id":8,"method":"session/op","params":{"slot":"s1","op":{"type":"user_input","text":"then the lexer"}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":14,"text":"then the lexer","queued":true}}
+{"jsonrpc":"2.0","id":8,"result":{"accepted":true}}

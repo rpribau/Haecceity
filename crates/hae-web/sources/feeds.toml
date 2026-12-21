@@ -1,0 +1,269 @@
+# Curated feeds (docs/design/WEB-ENGINE.md §3.7.3): 53 feeds, each answered 200 and allowed our token on 2026-12-12
+# [W2]. Excluded because their robots.txt disallows us: lobste.rs/rss, www.theregister.com/headlines.atom,
+# www.france24.com/en/rss, www.lemonde.fr/en/rss/une.xml, elpais.com/rss/elpais/inenglish.xml.
+# The planner reads at most 8 per call (the groups that fit the query); each is cached 15 min by the fetcher.
+
+[[feed]]
+url = "https://blog.rust-lang.org/feed.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://blog.python.org/feeds/posts/default"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://go.dev/blog/feed.atom"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://nodejs.org/en/feed/blog.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://kubernetes.io/feed.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.docker.com/blog/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://github.blog/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://hacks.mozilla.org/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://webkit.org/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://devblogs.microsoft.com/typescript/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://react.dev/rss.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://lwn.net/headlines/rss"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://news.ycombinator.com/rss"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.phoronix.com/rss.php"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.arstechnica.com/arstechnica/index"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://blog.cloudflare.com/rss/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://aws.amazon.com/blogs/aws/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.postgresql.org/news.rss"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.kernel.org/feeds/kdist.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://simonwillison.net/atom/everything/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://techcrunch.com/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.theverge.com/rss/index.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.wired.com/feed/rss"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://spectrum.ieee.org/feeds/feed.rss"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://blog.jetbrains.com/feed/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://about.gitlab.com/atom.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://www.djangoproject.com/rss/weblog/"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://blog.llvm.org/index.xml"
+group = "tech"
+lang = "en"
+
+[[feed]]
+url = "https://krebsonsecurity.com/feed/"
+group = "security"
+lang = "en"
+
+[[feed]]
+url = "https://www.bleepingcomputer.com/feed/"
+group = "security"
+lang = "en"
+
+[[feed]]
+url = "https://www.cisa.gov/cybersecurity-advisories/all.xml"
+group = "security"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.feedburner.com/TheHackersNews"
+group = "security"
+lang = "en"
+
+[[feed]]
+url = "https://www.nature.com/nature.rss"
+group = "science"
+lang = "en"
+
+[[feed]]
+url = "https://www.science.org/rss/news_current.xml"
+group = "science"
+lang = "en"
+
+[[feed]]
+url = "https://www.quantamagazine.org/feed/"
+group = "science"
+lang = "en"
+
+[[feed]]
+url = "https://www.nasa.gov/news-release/feed/"
+group = "science"
+lang = "en"
+
+[[feed]]
+url = "https://rss.arxiv.org/rss/cs.AI"
+group = "science"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.bbci.co.uk/news/rss.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.bbci.co.uk/news/world/rss.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.bbci.co.uk/news/technology/rss.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.theguardian.com/world/rss"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.theguardian.com/technology/rss"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.npr.org/1001/rss.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.aljazeera.com/xml/rss/all.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://rss.dw.com/rdf/rss-en-all"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.gov.uk/search/news-and-communications.atom"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.un.org/press/en/feed"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.cbc.ca/webfeed/rss/rss-topstories"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://www.abc.net.au/news/feed/51120/rss.xml"
+group = "world"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.bbci.co.uk/news/business/rss.xml"
+group = "business"
+lang = "en"
+
+[[feed]]
+url = "https://feeds.bbci.co.uk/sport/rss.xml"
+group = "sport"
+lang = "en"
+
+[[feed]]
+url = "https://www.espn.com/espn/rss/news"
+group = "sport"
+lang = "en"

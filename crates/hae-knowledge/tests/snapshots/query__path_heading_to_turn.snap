@@ -1,0 +1,127 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "ask(&s,\njson!({\"action\": \"path\", \"from\": \"Opening the store\", \"to\": \"turn:s1/1\"}))"
+---
+{
+  "kind": "path",
+  "from": {
+    "id": 9,
+    "key": "head:docs/guide.md#opening",
+    "kind": "heading",
+    "label": "Opening the store",
+    "origin": "det",
+    "evidence": {
+      "path": "docs/guide.md",
+      "start": 3,
+      "end": 9,
+      "session": null,
+      "turn": null,
+      "message": null,
+      "commit": null
+    },
+    "score": 0.0
+  },
+  "to": {
+    "id": 22,
+    "key": "turn:s1/1",
+    "kind": "turn",
+    "label": "why does open fail on a new folder",
+    "origin": "det",
+    "evidence": {
+      "path": null,
+      "start": null,
+      "end": null,
+      "session": "s1",
+      "turn": null,
+      "message": null,
+      "commit": null
+    },
+    "score": 0.0
+  },
+  "hops": [
+    [
+      {
+        "id": 18,
+        "key": "sym:crates/core/src/store.rs::open",
+        "kind": "symbol",
+        "label": "open",
+        "origin": "det",
+        "evidence": {
+          "path": "crates/core/src/store.rs",
+          "start": 10,
+          "end": 30,
+          "session": null,
+          "turn": null,
+          "message": null,
+          "commit": null
+        },
+        "score": 0.0
+      },
+      "references",
+      true
+    ],
+    [
+      {
+        "id": 7,
+        "key": "file:crates/core/src/store.rs",
+        "kind": "file",
+        "label": "store.rs",
+        "origin": "det",
+        "evidence": {
+          "path": "crates/core/src/store.rs",
+          "start": null,
+          "end": null,
+          "session": null,
+          "turn": null,
+          "message": null,
+          "commit": null
+        },
+        "score": 0.0
+      },
+      "defines",
+      false
+    ],
+    [
+      {
+        "id": 1,
+        "key": "call:s1/1/1",
+        "kind": "call",
+        "label": "read crates/core/src/store.rs",
+        "origin": "det",
+        "evidence": {
+          "path": null,
+          "start": null,
+          "end": null,
+          "session": "s1",
+          "turn": null,
+          "message": null,
+          "commit": null
+        },
+        "score": 0.0
+      },
+      "touches",
+      false
+    ],
+    [
+      {
+        "id": 22,
+        "key": "turn:s1/1",
+        "kind": "turn",
+        "label": "why does open fail on a new folder",
+        "origin": "det",
+        "evidence": {
+          "path": null,
+          "start": null,
+          "end": null,
+          "session": "s1",
+          "turn": null,
+          "message": null,
+          "commit": null
+        },
+        "score": 0.0
+      },
+      "contains",
+      false
+    ]
+  ]
+}

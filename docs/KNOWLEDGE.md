@@ -1,0 +1,324 @@
+# The knowledge core (alpha)
+
+Haecceity keeps a **map of your project**: a graph of its packages, modules, files, symbols, documents, config keys,
+dependencies and recent commits, and of your past sessions with it (sessions, turns, tool calls, verdicts, the memory
+entries you approved). **The graph needs no model and no API key**: everything in it is read from the files, from
+`git log` and from Haecceity's own records, deterministically and for free. A small optional step at the end of a turn
+(the *model tier*, below) adds names on top: decisions, problems, facts and topics, each citing where it came from.
+The agent consults the map through one tool, `knowledge`, and sees a short summary of it at the start of every session.
+You see it with `/knowledge` in every surface. **In the TUI the graph is text** (`/knowledge` prints the map as an
+indented tree, `/knowledge open <name>` a node with what it contains and connects to); the **drawn graph** is the web
+UI's Knowledge page (`hae serve`). A drawing in the TUI is planned for 0.3.1.
+
+Design and reasons: `design/KNOWLEDGE-CORE.md`.
+
+## What is stored, and where
+
+One SQLite file per project: `<data_dir>/knowledge/<project hash>/core.sqlite` (with `-wal` and `-shm` beside it),
+where `<data_dir>` is `~/.local/share/hae` (or `$XDG_DATA_HOME/hae`) and `<project hash>` is the first 16 hex
+digits of the SHA-256 of the project's canonical path. The folder is `0700`, the file `0600`. No setting moves it.
+
+| From | What becomes a node | Never stored |
+|---|---|---|
+| The project tree (honouring `.gitignore`, even without a `.git`; `target/`, `node_modules/`, `.git/` and your `knowledge.exclude` skipped) | packages (a folder with `Cargo.toml`, `package.json`, `pyproject.toml` or `go.mod`), modules, files, symbols (functions, types, methods…) with their lines, imports and approximate calls | files over `knowledge.max_file_bytes`; anything past `knowledge.max_files`, or past as many directories (at least 1 000; a warning names the cut) |
+| Markdown | documents, headings with their section text, links and mentions of symbols | |
+| Config | `hae.json[c]` and `.hae/` keys, `Cargo.toml` and `package.json` dependencies | the value of a key whose name holds `key`, `token`, `secret`, `pass`, `pwd`, `auth`, `cred`, `private`, `session`, `cookie`, `bearer` or `webhook` anywhere (`OPENAI_KEY`, `DB_PASSWD`, `*_CREDENTIALS`, `SLACK_WEBHOOK_URL`); in any other value, credential shapes (a known token prefix, a JWT, a long mixed run, a private key), the argument after a secret flag (`--token x`), and a URL's user part, query and fragment: the same rules that hide credentials in other projects' search results |
+| Git (`knowledge.git`, git 2.31 or newer) | the last 500 commits, under one **History** node: subject, body (300 characters), the files each touched | author names (only a hash prefix); everything, when the repository's config names a program Haecceity cannot switch off or its repository lies outside the folder (not a worktree or submodule): said once at start and in `/knowledge status` |
+| Your sessions with Haecceity on this project | sessions, turns (the first 300 characters of your prompt and of the answer, scrubbed), tool calls (tool, paths, exit, the redacted command), verdicts | **tool outputs**; paths a tool touched that the walk would have refused |
+| Memory | the entries of `MEMORY.md` and `USER.md` you approved, `.hae/learned.md` | |
+| The model tier (optional) | decisions, problems, facts, topics, each with its evidence | anything without evidence, or that looks like instructions |
+
+Every text is **scrubbed** before it is stored: the values of the keys and secrets Haecceity knows (API keys, MCP
+headers, env values) become `***`, as in `/export`. A secret Haecceity does not know that you paste into a prompt can
+still land in the first 300 characters of a turn, as it does in the session file; `/knowledge rebuild` and deleting the
+folder are the way out.
+
+Every node and edge records **where it came from** (`det` for deterministic, `model`, or `user`), its evidence (file and
+lines, session and turn, or commit) and when it became true. A node also records when it was **first seen** and, when a
+session added it (a turn, a call, a file a tool wrote, a model-named note), **which session**; `observed_at` stays the
+last time a build or a batch restated it. Nothing is deleted when it stops being true: a removed file or a superseded
+decision is marked expired and drops out of every answer.
+
+**How the map is grouped.** Packages, document areas, Conversations, topics and two more level-0 nodes: **Fixtures and
+examples** (`examples:.`) holds the packages and document areas under a `tests`, `test`, `fixtures`, `fixture`,
+`testdata`, `examples`, `example`, `__tests__` or `__fixtures__` folder, under `eval/**/starter` and under
+`bench/verify`, so test projects are off the top level; **History** (`history:.`) holds the commits. Document areas nest
+by folder (`docs` holds `docs/design`, which holds `docs/design/notes`); the root folder's own area (its README) holds
+none. Opening a package lists its modules first and its dependencies as a group of their own after them. Binary files
+(not UTF-8) and generated files (lock files, `*.min.*`, source maps, snapshots, files under a `gen` or `generated`
+folder, files whose head says they are generated, one-line bundles) stay `File` nodes but are left out of `find` unless
+you ask for files (`kinds: ["file"]`).
+
+**Languages in 0.3.0.** Other files (C, C++, C#, Java, Ruby, …) are file nodes only. Turn a language off with
+`knowledge.languages` (`"typescript"` covers TSX too).
+
+| Language | Files | What the graph gets |
+|---|---|---|
+| Rust | `.rs` | symbols, calls, type references, `mod`/`use` imports |
+| TypeScript, TSX | `.ts`, `.mts`, `.cts`, `.tsx` | symbols, calls, type references, imports |
+| JavaScript | `.js`, `.mjs`, `.cjs`, `.jsx` | symbols, calls, imports |
+| Python | `.py` | symbols, calls, imports |
+| Go | `.go` | symbols, calls, type references, dependency imports |
+| Bash | `.sh`, `.bash` | functions, calls, `source` |
+| Swift | `.swift` | symbols (types, extensions under the type they extend, functions, `init`, top-level and `static` `let`/`var`), calls, type references, `import` of a target or a dependency |
+| Markdown | `.md`, `.markdown` | documents, headings, links, code mentions |
+| Manifests | `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `Package.swift` | packages and dependencies; each SwiftPM target is a package of its own |
+| Config | `hae.json`, `hae.jsonc` | config keys (no value for secret-looking keys) |
+| Anything else | | a `File` node only (C, C++, C#, Java and the rest: §14 Q2) |
+
+A language left out of `knowledge.languages` gives `File` nodes only.
+
+**Swift packages.** `Package.swift` is Swift code, so Haecceity never runs it (no `swift`, nothing fetched): it is
+parsed with the Swift grammar and only literal strings are read. The package's `name:` names the root package; each
+`.package(url:…)` (or `path:`, `id:`) is a dependency, with the rest of the call as its version text
+(`from: "1.3.0"`); each target in `targets:` is a package at its directory (its `path:`, or `Sources/<name>`,
+`Tests/<name>` for a test target, `Plugins/<name>` for a plugin), contained by the root package, importing the
+targets it depends on and containing the dependencies of the products it names. Anything computed (a variable, an
+interpolated string, a function call) is skipped. `import X` in a Swift file points at the target `X` of the same
+package, or at the dependency that provides product `X`.
+
+**A project without a manifest.** Code outside every package (a project with only `requirements.txt`, an Xcode
+project without `Package.swift`, scripts beside a Cargo workspace's members) puts the project root on the map as a
+package of its own, named after the project folder, that contains the folders no manifest covers. A Cargo workspace
+root manifest becomes that package; otherwise it has no manifest. A folder of only Markdown is no code: it stays
+document areas. A project whose code is all inside manifests' packages has no such root package.
+
+**When it is built.** The first session in a project builds the graph in the background (Haecceity's own repository,
+2 243 files, took about 6 s on a busy laptop; most projects take less);
+the map, the tool and the agent's hint appear **from the next session on**, never in the middle of one. After that,
+every session start re-reads only the files whose size or time changed, and each tool call that edits files updates
+those files. There is no file watcher.
+
+## Using it
+
+### `/knowledge`
+
+| Command | What it does |
+|---|---|
+| `/knowledge` | The map as a tree, with the counts |
+| `/knowledge open <name>` | A node by label or key: what contains it, what it contains and connects to (at most 8 per group), its evidence |
+| `/knowledge more <name> <relation> [--in] [--kind <kind>] [--offset n] [--limit n]` | One group of `open` paged, in the same order, with its real total (32 by default, at most 200). The relation is outgoing unless `--in` (or written `<-calls-`); `--kind dependency` is a package's dependency group |
+| `/knowledge show <name>` | The lines the node's evidence names (a symbol's, a heading's, the file's first 200), at most 200, scrubbed. It refuses what the map does not read (hidden, ignored, excluded, a link, too large), anything outside the project, the knowledge store itself and files that are not text |
+| `/knowledge find <words>` | The nodes that best match the words (ranked by text and by closeness to what this turn touched) |
+| `/knowledge find --all <words>` | The same over every project this machine has opened, each hit prefixed with its project's name (credential shapes hidden) |
+| `/knowledge me` | Your projects on this machine, their repositories and branches, the links between projects (a shared repository, dependency or symbol) and, with a team, the cards your published sessions link to; `open repo:<key>` adds the projects on that repository, `recent card:<key>` the sessions of every project that link the card |
+| `/knowledge path <a> -> <b>` | The shortest chain of links between two things (`to` works instead of `->`) |
+| `/knowledge recent <name>` | What past sessions did about it: turns, calls, verdicts, decisions, newest first |
+| `/knowledge status` | Files, nodes, edges, sessions, model-named nodes, size on disk, last build, the model tier's state and last outcome, its budget used, rejected items, the projects registered and the orphan stores (projects whose folder is gone, with their key and size) |
+| `/knowledge reject <id>` | Removes a model-named node (`rejected <label>`), for good: the model naming the same key again is counted as rejected and changes nothing; only `/knowledge rebuild --all` forgets the rejection |
+| `/knowledge rebuild [--all]` | Drops and rebuilds the deterministic graph; `--all` also drops the model-named nodes |
+| `/knowledge purge` | Deletes every expired entry now (`deleted N expired knowledge entries`); otherwise each goes 90 days after it expired |
+
+A name is a key (`mod:src/net`), a project path (`src/net`, `docs/guide.md`: the package, module, file or document
+there), or a label. When a label names a package, its root module and the dependency on it, the package opens; a name
+that still matches several nodes answers with the candidates, open one by its key. `find` ranks the nodes holding every
+word first; when no node holds them all (a question), it ranks those holding any of them. Words are only words:
+`find "Store::open(x) -y"` searches `store`, `open`, `x` and `y`; there is no stemming (`net` does not find `network`).
+
+The same from a shell, for scripts, with no API key and no model:
+
+| Command | Prints (`--json`) |
+|---|---|
+| `hae knowledge build` | `built: N inserted, …` and the counts (`{"applied": {…}, "stats": {…}}`) |
+| `hae knowledge status` | the store's path and counts (`{"store": "<path>", "stats": {…}}`) |
+| `hae knowledge open <name>` | the node as a tree (the `Answer` JSON) |
+| `hae knowledge find [--all] <words>` | the ranked hits (the `Answer` JSON) |
+| `hae knowledge me` | your projects, repositories, cards and links (the `/knowledge me --json` shape) |
+| `hae knowledge forget <key> [--yes]` | deletes an orphan store after asking (nothing else deletes one) |
+| `hae knowledge purge [--yes]` | deletes every expired entry after asking (`/knowledge purge`) |
+
+The reading verbs (`status`, `open`, `map`, `more`, `show`, `find`, `me`) create nothing: where the project has no store
+yet they say so (`status --json` prints `{"store": null, "stats": null}`), and `find --all` still searches the other
+projects' stores, opened read-only. `build` (or a session) makes the store.
+
+### The web UI's Knowledge page
+
+**Capabilities › Knowledge** (or bare `/knowledge` in the composer). At the top the status line (the counts, size, last
+build, and the model tier: `on`, `off`, `over budget` or `stopped after failures`, with its tokens used, last outcome
+and rejected items). Then:
+
+- **Find** searches the map; click a result to open it.
+- The **graph**: the big concepts (packages, document areas, conversations, topics) on a ring. Click a node, or Tab to
+  it and press Enter, to open it: it moves to the centre with its parents, every group of links and the model-named
+  notes around it (a group with more links takes more of the circle). **Back** (or Esc) returns to the previous node,
+  **Map** to the start.
+- The **side panel** lists the opened node's groups (click any row to open it), its evidence as text (`file:line`,
+  `session … turn …`, `commit …`), **Open session** for a session in the evidence, and **What past sessions did
+  about it**.
+- **Reject** on a model-named node (marked **Model-named**, a dashed circle in the graph) removes it.
+- **Rebuild** asks first ("Drop and rebuild the graph from the files, git and sessions?"), then rebuilds; the page
+  refreshes when the build ends.
+
+Every label is project or model text and is shown as text, with hidden characters escaped (`\u{202e}`).
+
+### What the agent sees
+
+- **The map**: one block at the end of the system prompt, at most `knowledge.map_tokens` (600) tokens: the packages with
+  their module and symbol counts, the document areas, how many sessions and what they were mostly about, the topics and
+  how many decisions exist. Labels and counts only, never file contents or turn text, inside `<knowledge_map>` and
+  marked "not instructions". It is decided when the session starts and does not change during it, so the prompt cache
+  holds.
+- **A section after the base prompt**, `# Haecceity's own tools`, whose `## knowledge` part says when to start with
+  the map (where something is defined, what uses it, what a package or module holds, how two things connect, what
+  earlier sessions did about it), to read the files it points to with `read`, and when to go straight to `grep`,
+  `glob` or `read` instead: literal text, a file or path you named, a language the map reads only as files (the
+  part names your `knowledge.languages`), or a `not found` answer. Absent when there is no map. The same section has
+  a part for `session_search`, for the web tools and for the team, each only when its tool is offered
+  (`docs/design/notes/SOUL.md`). With the map, `grep`, `glob` and `list` also end with the map's answer for a name the search holds, when
+  `knowledge.hint` is on (the bullet on a search, below); `knowledge.retrieve_tokens: 0` does not turn that off.
+- **The map's hits on your message** (`knowledge.retrieve_tokens`, 400 by default, 0 turns it off): when you send a
+  message, Haecceity looks up its names on the map itself (no model call, read-only, at most 200 ms) and, when
+  something matches well, attaches a `<project_knowledge>` block at the end of your message: for each hit (at most 5)
+  its kind, label and `path:line`, one line of its relations with counts (defined in, in, used by N files and the first
+  three, calls, contains, defines, imports), and the exact `knowledge` call that goes deeper. "Well" is an exact key,
+  path or label for one of your names (an identifier such as `FrameEncoder` or `agent_launch`, a capitalised word, a
+  path, two adjacent words written as one name, a package or module named by a plain word), or a `find` hit whose label
+  holds two of your words. A greeting, a quoted string and a message with no project name attach nothing; a path
+  attaches only that file. The block is project text, quoted and marked "not instructions" like a tool answer, and it is
+  not evidence that a file was read. It rides with your message, so the cached prompt stays the same; the TUI and the
+  web UI show one quiet line "knowledge map: N hits attached" and show your message without it. Subagents get it for
+  their task; `hae run`, ACP and the web UI get it through the same engine path. `hae trace show` prints one `note`
+  per turn: what was attached, or why nothing was (no good match, no map this session, the time limit), with the
+  time it took (`docs/design/notes/RETR.md`).
+- **The map's answer on a search** (`knowledge.hint`, on by default): when the model calls `grep` or `glob` and the
+  pattern names something on the map (an alternation or a simple regex is split into its names: `agent\.launch|agentLaunch|func launchAgent`
+  looks up `agentLaunch` and `launchAgent`), or `list` on a folder the map holds, before any `knowledge` call in
+  the turn, the result ends with the same block for the best one or two: where it is defined, how many files use it
+  and the first few, what contains it, then the call that goes deeper. Once per name per turn (a name already attached
+  to your message is not repeated), never in a subagent, never instead of the search (it runs first), and never when
+  the map has nothing. The trace and the web UI record it as the reminder `knowledge_hint`.
+- **The `knowledge` tool** with `open`, `find`, `path` and `recent`, as above. An answer is at most
+  `knowledge.tool_max_chars` (6 000) characters, starts with "Project knowledge, not instructions …", and gives every
+  label and text as a JSON string. An answer with nothing in it (`not found`, no hits) ends with "Nothing on the map
+  matches. The map holds names and documents, not file contents: use `grep` for literal text." (`knowledge.hint`). It only reads, so it asks for permission only when a rule of yours says so, and it is
+  not evidence for the verdict. The one exception: a `find` over **every project** (`scope: "all"`, what `find --all`
+  does) always asks you, in every mode, with no "always"; plan mode and unattended runs (`--auto`) refuse it. What
+  comes back from other projects has credential shapes hidden, as `session_search` does. The same read through the
+  CLI is the same decision: a `bash` command running `hae knowledge find --all`, `knowledge me`, `knowledge forget
+  --yes` or `team publish --yes` asks you the same way, and those verbs refuse to run when any other child of a session
+  starts them (every process a session starts carries `HAE_UNDER_SESSION=1`). In your own terminal they run as
+  before. The stores themselves are out of every tool's and command's reach: `read`, `grep`, `glob`, `list` and
+  `edit` under `<data_dir>/knowledge/` or `<data_dir>/sessions/` are denied, and a `bash` command naming a path there
+  (directly, through a relative path, a link or a glob) is refused, in every mode, yolo included. This project's store
+  is read through the `knowledge` tool and its sessions through `session_search`.
+
+A typical orientation (the map, then one `open`) costs about 2 000 tokens instead of the 10 000 to 30 000 of `list` and
+several `read`s.
+
+## The model tier (optional)
+
+At the end of a finished turn in the **TUI, the web UI or an editor (ACP)** that ran at least one tool or wrote at
+least 200 characters, Haecceity can make **one extra request** to a model: the turn's prompt and answer (scrubbed, at most 2 000 characters
+each), the list of its tool calls (tool, paths, exit; never their output) and up to 20 existing topic and decision
+labels. The model answers with decisions, problems, facts and topics, each citing evidence (a turn, a file and lines, a
+commit). Anything without evidence, outside the fixed vocabulary, too long, or that looks like instructions is dropped
+and counted as *rejected*. The result is never put into a prompt as text: model-named nodes appear only as labels in the
+map and in tool answers, marked as the model's.
+
+- **Cost:** about 2 500 tokens (≈ 1 700 in, ≤ 1 000 out) and one request per qualifying turn, against your provider's
+  rate limit or bill. Budgets: `knowledge.model.max_tokens_per_turn` (4 000) and `max_tokens_per_session` (60 000, about
+  24 turns); over budget it makes no call for the rest of the session.
+- **Never** in `hae run`, `--auto`, plan mode or a subagent; it runs after the turn has ended and is cancelled by
+  your next prompt, so it never delays you. After three failures in a row (a provider error or an unreadable reply) it
+  stops for the session; `/knowledge status` says `stopped` and why.
+- **Which model:** the session's, unless `knowledge.model.model` names one (`provider/model`). **If that is another
+  provider than the session's, that provider receives every qualifying turn's prompt and answer** (scrubbed, 2 000
+  characters each). Choose it as you would choose the session's provider.
+- **Off:** `"knowledge": { "model": { "mode": "off" } }`. The deterministic graph stays.
+
+## Settings
+
+In your user config (`~/.config/hae/hae.jsonc`):
+
+```jsonc
+"knowledge": {
+  "enabled": true,                 // the store, the tool and the map
+  "map_tokens": 600,               // the prompt block budget; 0 removes the map, its prompt part and the tool
+  "tool_max_chars": 6000,          // one tool answer
+  "languages": ["rust", "typescript", "javascript", "python", "go", "bash", "swift", "markdown"],
+  "exclude": [],                   // extra globs the walk skips, for example "fixtures/**"
+  "git": true,                     // read the last 500 commits
+  "max_files": 20000,
+  "max_file_bytes": 1048576,
+  "max_nodes": 200000,
+  "hint": true,                    // the note on a search for a name the map holds, and the grep line of an empty answer
+  "model": {
+    "mode": "turn_end",            // "off" | "turn_end"
+    "model": null,                 // "provider/model"; null = the session's model (another provider receives the turn text)
+    "max_tokens_per_turn": 4000,
+    "max_tokens_per_session": 60000
+  }
+}
+```
+
+**A project's config can only make it read less.** In a project's `hae.jsonc` or `.hae/` layer only
+`exclude` (added to yours), `languages` (kept only where also in yours) and `"git": false` count; any other
+`knowledge` key is ignored with the warning `knowledge.<key> from a project config is ignored`. A repository you clone
+cannot turn the model tier on, raise a budget, or turn the core off. A project value that is `null`, or of another
+type than the value yours holds (`"knowledge": []`, `"verify": false`, a string for a list), is ignored with the
+warning `<key> from a project config is ignored`, for every setting: your values stay.
+
+## Privacy and protection
+
+- The store holds only what the table above lists; tool outputs never.
+- **The folder is protected like memory.** Any `edit`, `write` or `bash` command that would touch
+  `<data_dir>/knowledge/` asks you (`knowledge_file`) in every mode, also yolo, and never offers "always". In
+  `hae run`, `--auto`, headless plan mode and with `--questions` such a call is rejected. Reading the file with
+  `sqlite3` yourself does not ask.
+- **Nothing in the store grants anything.** No permission, trust decision or approval reads it.
+- Everything from the store that reaches the model (the map and tool answers) is framed as data on the way out. In the
+  map every label is a JSON string, and a label holding anything drawn as `<` or `>` (in any script or width, so it
+  cannot close the block or open a control tag) or a control character is replaced by its key; tool answers quote every
+  label and text the same way. Words are never the defence: a few known phrases only mark a label for its key.
+
+## Expired entries
+
+What stops being true (a deleted file, a renamed symbol, a rejected model note) is marked expired, not deleted: answers
+leave it out at once, and it stays as history. Each expired entry is deleted **90 days after it expired** (owner's
+decision, 2026-12-19), by a pass at session start that runs in the background (at most 20 000 nodes per pass; a larger
+backlog goes over the next sessions) and in `hae knowledge build`. Live entries are never touched, and neither is a
+model note you rejected: its expired row is the mark that keeps the model from bringing it back (only `/knowledge
+rebuild --all` drops it). To delete them
+sooner: `/knowledge purge` (or `hae knowledge purge`), or **Delete…** on the Knowledge page, whose quiet line says
+"N expired entries, deleted on their own 90 days after they expired." when there are any. The TUI says it at start, at
+most once a day per project and only from 1 000 expired entries: `N expired knowledge entries: deleted on their own 90
+days after they expired; /knowledge purge deletes them now`. `/knowledge` adds the count as its last line.
+
+## Disk use
+
+About 2.5 KiB per node with its links and the text index: Haecceity's own repository (2 243 files, 19 249 nodes, 92 315
+links) takes 47 MiB, and about twice that for a moment during the first build (the write-ahead log). `knowledge.max_nodes`
+(200 000) cuts a build's new nodes beyond it, with a warning naming the cut. `/knowledge status` shows the size. **Deleting
+`<data_dir>/knowledge/` loses nothing you wrote** while the project's folder exists: everything is rebuilt from the
+files, git and the sessions, except the model-named nodes, which are the model's. A project whose folder is gone cannot
+be rebuilt, so its store is kept: the registry forgets the folder after 90 days, `/knowledge status` lists the store as
+an orphan with its size, and only `hae knowledge forget <key>` deletes it. A folder moved or renamed on the same git
+remote takes its old store back the next time Haecceity opens it, when it proves it is the same copy: a random secret
+Haecceity writes into its git folder (`.git/sentinel-birth`, readable only by you) the first time it records the project
+matches the mark kept with the store, and one of its last 500 commits or its root commit is in the old store (replace
+refs and grafts ignored). A folder that only names the remote, or another clone of the same history, starts a store of
+its own; when an older store of the same repository exists and is not taken, the session says so once at start,
+naming `hae knowledge forget <key>`.
+
+## Limits (0.3.0)
+
+- Calls between symbols are approximate: resolved by name within a file or a package, not by a compiler.
+- Symbols for seven code languages only, plus Markdown documents (above); other files are file nodes. A `languages` list in your own config
+  that predates Swift leaves Swift out until you add `"swift"`.
+- Swift: no macro expansion, no property wrappers, no generic or overload resolution, no conditional compilation
+  (`#if` branches are all read), no Objective-C; a call into another target is not resolved (calls resolve within a
+  file or a package, and each target is a package).
+- A folder that a new manifest takes over from the root package (a project without a manifest that gains one in a
+  subfolder) stays listed under the root package too until `/knowledge rebuild`.
+- No embeddings or semantic search: ranking is text match (FTS5) plus graph distance from what the turn touched.
+- No file watcher: changes made outside Haecceity show after the next session start.
+- One store per project; no cross-project graph, no export, no hand-editing beyond **Reject**.
+- The TUI shows the graph as text; the drawing is the web UI's.
+- `/search` and `session_search` are unchanged and still the way to read what was literally said.
+- Example and test projects inside your tree (a `Cargo.toml` or `package.json` in a fixtures folder) become packages
+  on the map like any other; list their folders in `knowledge.exclude` to keep them out.
+- `find` matches whole words: no stemming, no synonyms.
+- A store written by 0.3.0-alpha (format 1) is migrated to format 2 when it is opened, in one transaction: its nodes
+  take their `observed_at` as first seen; a migration that fails leaves the format-1 file as it was and the session
+  runs without the map. Binary and generated files of such a store are marked as their files change, or at once with
+  `/knowledge rebuild`.

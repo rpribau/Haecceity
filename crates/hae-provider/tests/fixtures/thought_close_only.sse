@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-t11","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"Let me check"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t11","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":" the tests.<chan"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t11","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"nel|>Done."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t11","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":"stop"}]}
+
+data: [DONE]
+

@@ -1,0 +1,107 @@
+//! The `Tool` trait and its execution context.
+//!
+//! Contract (frozen at 0.1; the extension point for MCP tools, plugins, skills and subagents):
+//! the three methods of [`Tool`], [`ToolOutput`], the variants of [`ToolError`] and their
+//! `Display` text (it is what the model reads), [`PermissionAsk`] and [`PermissionGate`]. The
+//! built-in tools' names and argument names (`filePath`, `oldString`, `newString`, ...) are
+//! what Nemotron was tuned on; `tests/snapshots/registry__builtin_definitions.snap` pins them,
+//! so renaming one is a deliberate change.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use hae_protocol::{Todo, ToolDefinition};
+use tokio_util::sync::CancellationToken;
+
+use crate::OutputLimits;
+
+/// A callable tool. Implementations must be cheap to clone behind `Arc` and safe to run
+/// concurrently (the model may issue parallel calls).
+pub trait Tool: Send + Sync {
+    /// Registered name (`read`, `bash`, `<server>_<tool>`...). Equal to `definition().name`.
+    fn name(&self) -> &str;
+
+    /// Name, model-facing description and JSON Schema of the arguments.
+    fn definition(&self) -> ToolDefinition;
+
+    /// Run with already schema-validated `args`. Must observe `ctx.cancel` and return
+    /// [`ToolError::Cancelled`] promptly (killing child processes) when it fires.
+    fn execute(
+        &self,
+        args: serde_json::Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>>;
+}
+
+/// Successful tool result.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolOutput {
+    /// Short label for the TUI row, e.g. `src/main.rs` or `cargo test`.
+    pub title: String,
+    /// Text returned to the model. Built-in tools apply [`crate::truncate_output`] themselves;
+    /// core applies it to MCP output.
+    pub output: String,
+    /// Structured data for the UI (e.g. `{"diff": ...}`), never sent to the model.
+    pub metadata: serde_json::Value,
+}
+
+/// Failed tool call. `Display` is the text the model receives.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ToolError {
+    /// Unknown tool, invalid JSON or schema mismatch; the model is expected to retry.
+    #[error("The arguments provided to the tool are invalid: {0}")]
+    InvalidArguments(String),
+    /// A `deny` rule matched.
+    #[error("Permission denied: {permission} {pattern}")]
+    PermissionDenied { permission: String, pattern: String },
+    /// The user rejected the request. Without feedback the turn stops.
+    #[error("{}", feedback.as_deref().unwrap_or("The user rejected this tool call."))]
+    Rejected { feedback: Option<String> },
+    #[error("[Tool execution was interrupted]")]
+    Cancelled,
+    /// Anything else (file not found, non-unique edit match, HTTP error...).
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// What a tool wants to do, sent to [`PermissionGate::ask`] (core adds ids and session).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionAsk {
+    /// A `hae_protocol::keys` constant or an MCP tool name.
+    pub permission: String,
+    pub patterns: Vec<String>,
+    pub always: Vec<String>,
+    pub metadata: serde_json::Value,
+}
+
+/// Permission decision point, implemented by core.
+pub trait PermissionGate: Send + Sync {
+    /// Resolve against the rules; may wait for the user. `Ok(())` = proceed; otherwise
+    /// [`ToolError::PermissionDenied`] or [`ToolError::Rejected`].
+    fn ask(&self, request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>>;
+
+    /// Environment changes for every process the call starts once its asks are through
+    /// (`None`: removed): plan mode's git hardening (T49-009), the session mark (T49-014).
+    fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+        Vec::new()
+    }
+}
+
+/// Everything a tool may use besides its arguments. Cloned per call.
+#[derive(Clone)]
+pub struct ToolContext {
+    pub session_id: String,
+    pub call_id: String,
+    /// Paths outside this need the `external_directory` permission.
+    pub project_root: PathBuf,
+    /// Base for relative paths and the default `bash` workdir.
+    pub cwd: PathBuf,
+    pub cancel: CancellationToken,
+    pub permissions: Arc<dyn PermissionGate>,
+    /// The session todo list (`todowrite` replaces it; core emits `TodosUpdated`).
+    pub todos: Arc<Mutex<Vec<Todo>>>,
+    pub limits: OutputLimits,
+    /// Where truncated outputs are written in full.
+    pub spill_dir: PathBuf,
+}

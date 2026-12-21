@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "openalex",
+    "title": "protein folding lease",
+    "url": "https://openalex.org/W100",
+    "snippet": "Daemon index returns kestrel cursor kestrel ripple mutex willow join worker fabric encode kernel. protein folding Island unwind releases tensor meadow umbra bridge mutex delta ledger gossip lease.",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "OpenAlex, CC0"
+  },
+  {
+    "source": "openalex",
+    "title": "protein folding encode",
+    "url": "https://doi.org/10.5555/oa.1",
+    "snippet": "Verify deadline waits for handle queue packet borrow timber limit mutex unwind lattice. protein folding Limit ripple joins thread lattice beacon bridge limit notify socket tensor.",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "OpenAlex, CC0"
+  },
+  {
+    "source": "openalex",
+    "title": "protein folding guard",
+    "url": "https://doi.org/10.5555/oa.2",
+    "snippet": "Mutex cobalt checks cache cursor verify lease vector pivot ledger. protein folding Juniper lease returns relay tensor timber quiver summit kestrel daemon kestrel ember.",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "OpenAlex, CC0"
+  }
+]

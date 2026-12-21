@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "visible-check": {
+      "event": "turn_end",
+      "timeout_ms": 300000,
+      "command": "out=$( (cargo test --offline) 2>&1 ) || { printf '%s\\n' \"$out\" | tail -20 >&2; exit 2; }"
+    }
+  }
+}

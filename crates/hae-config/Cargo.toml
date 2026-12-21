@@ -1,0 +1,24 @@
+[package]
+name = "hae-config"
+description = "Layered JSONC configuration: model selection, provider, agents, commands, permissions, MCP servers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-protocol.workspace = true
+serde.workspace = true
+# preserve_order: permission rules and merged objects keep file key order.
+serde_json = { workspace = true, features = ["preserve_order"] }
+jsonc-parser.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true
+yaml-rust.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

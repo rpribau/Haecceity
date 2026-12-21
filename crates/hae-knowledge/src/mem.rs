@@ -1,0 +1,1217 @@
+//! [`MemStore`]: a correct, simple, in-memory [`Store`] (KC0b, FROZEN during the wave). Every
+//! package tests against it; KC1 keeps it as the double beside its SQLite store. It follows the
+//! `Store::apply` order and the resolution rules of §3.1 and §5.3 exactly, with simple scoring:
+//! `Find` and the name fallback score a node by its terms (3 for each term in the label, 1 for
+//! each in the text, every term required); seeds are ignored (no PageRank).
+
+use crate::map::{DocAreaFact, Labelled, MapFacts, PackageFact};
+use crate::query::{
+    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MAX_LIMIT, NodeRef, Opened,
+    Overview, PATH_DEPTH, PathAnswer, Query, Recent, Seeds, disambiguate, group_of, more_of,
+    overview_of, path_keys, sort_groups, terms,
+};
+use crate::store::{Result, Store};
+use crate::types::{
+    Applied, Batch, Derive, Edge, Evidence, FileSeen, NewEdge, Node, NodeKind, Origin, Relation,
+    Stats, UnresolvedRef,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+type EdgeKey = (i64, i64, Relation, (String, i64, String, i64));
+
+#[derive(Default)]
+pub struct MemStore {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    next_node: i64,
+    next_edge: i64,
+    nodes: BTreeMap<i64, Node>,
+    by_key: HashMap<String, i64>,
+    /// Edge, its `source`.
+    edges: BTreeMap<i64, (Edge, String)>,
+    edge_ids: HashMap<EdgeKey, i64>,
+    refs: Vec<UnresolvedRef>,
+    files: BTreeMap<String, FileSeen>,
+    sessions: BTreeMap<String, (u32, u32)>,
+    budget: BTreeMap<String, (u64, u32)>,
+    last_build_at: Option<u64>,
+}
+
+impl MemStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Inner {
+    fn live(&self, key: &str) -> Option<&Node> {
+        self.by_key
+            .get(key)
+            .and_then(|id| self.nodes.get(id))
+            .filter(|n| n.live())
+    }
+
+    fn live_edges(&self) -> impl Iterator<Item = &Edge> {
+        self.edges
+            .values()
+            .map(|(e, _)| e)
+            .filter(|e| e.valid_to.is_none())
+    }
+
+    fn edges_of(&self, id: i64) -> Vec<Edge> {
+        self.live_edges()
+            .filter(|e| e.src == id || e.dst == id)
+            .cloned()
+            .collect()
+    }
+
+    /// The node and edge ids a purge at `before` deletes, at most `limit` of each kind (KRET; the
+    /// rule of `SqliteStore`; this store keeps no expired file rows).
+    fn purged(&self, before: u64, limit: u64) -> (HashSet<i64>, HashSet<i64>) {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let nodes: HashSet<i64> = (self.nodes.values())
+            // A rejected node is never purged (T49-005): its row is the mark.
+            .filter(|n| n.extra["rejected"] != serde_json::json!(true))
+            .filter(|n| n.expired_at.is_some_and(|t| t < before) && self.degree(n.id) == 0)
+            .map(|n| n.id)
+            .take(limit)
+            .collect();
+        let dead = || {
+            self.edges
+                .values()
+                .map(|(e, _)| e)
+                .filter(|e| e.valid_to.is_some())
+        };
+        let old = dead()
+            .filter(|e| e.valid_to.is_some_and(|t| t < before))
+            .take(limit);
+        let near = dead().filter(|e| nodes.contains(&e.src) || nodes.contains(&e.dst));
+        let edges = old.chain(near).map(|e| e.id).collect();
+        (nodes, edges)
+    }
+
+    fn degree(&self, id: i64) -> usize {
+        self.live_edges()
+            .filter(|e| e.src == id || e.dst == id)
+            .count()
+    }
+
+    fn expire_node(&mut self, id: i64, now: u64) -> u64 {
+        let Some(node) = self.nodes.get_mut(&id).filter(|n| n.live()) else {
+            return 0;
+        };
+        node.valid_to = Some(now);
+        node.expired_at = Some(now);
+        for (e, _) in self.edges.values_mut() {
+            if e.valid_to.is_none() && (e.src == id || e.dst == id) {
+                e.valid_to = Some(now);
+            }
+        }
+        1
+    }
+
+    fn expire_edge(&mut self, id: i64, now: u64) {
+        if let Some((e, _)) = self.edges.get_mut(&id)
+            && e.valid_to.is_none()
+        {
+            e.valid_to = Some(now);
+        }
+    }
+
+    /// Every live `det` node and edge of `path` not kept; the number of nodes expired.
+    fn expire_file(
+        &mut self,
+        path: &str,
+        keep_nodes: &HashSet<&str>,
+        keep_edges: &HashSet<EdgeKey>,
+        now: u64,
+    ) -> u64 {
+        let of_path = |ev: &Evidence| ev.path.as_deref() == Some(path);
+        let nodes: Vec<i64> = (self.nodes.values())
+            .filter(|n| n.live() && n.origin == Origin::Det && of_path(&n.evidence))
+            .filter(|n| !keep_nodes.contains(n.key.as_str()))
+            .map(|n| n.id)
+            .collect();
+        let edges: Vec<i64> = (self.edges.values())
+            .filter(|(e, _)| e.valid_to.is_none() && e.origin == Origin::Det)
+            .filter(|(e, _)| of_path(&e.evidence) && !keep_edges.contains(&edge_key(e)))
+            .map(|(e, _)| e.id)
+            .collect();
+        edges.into_iter().for_each(|e| self.expire_edge(e, now));
+        nodes.into_iter().map(|n| self.expire_node(n, now)).sum()
+    }
+
+    /// The batch edge's identity when both ends exist (live or not).
+    fn new_edge_key(&self, e: &NewEdge) -> Option<EdgeKey> {
+        let src = *self.by_key.get(&e.src_key)?;
+        let dst = *self.by_key.get(&e.dst_key)?;
+        Some((src, dst, e.relation, e.evidence.identity()))
+    }
+
+    /// Insert or revive-and-update by identity; `false` when an end is not a live node.
+    fn upsert_edge(&mut self, e: &NewEdge, applied: &mut Applied) -> bool {
+        let (Some(src), Some(dst)) = (self.live(&e.src_key), self.live(&e.dst_key)) else {
+            return false;
+        };
+        let key = (src.id, dst.id, e.relation, e.evidence.identity());
+        let edge = Edge {
+            id: 0,
+            src: src.id,
+            dst: dst.id,
+            relation: e.relation,
+            origin: e.origin,
+            confidence: e.confidence,
+            evidence: e.evidence.clone(),
+            valid_from: e.valid_from,
+            valid_to: None,
+            trust: e.trust.capped(e.origin),
+            author: e.author.clone(),
+            packet: e.packet.clone(),
+            extra: e.extra.clone(),
+        };
+        if let Some(id) = self.edge_ids.get(&key).copied() {
+            // §3.4 (audit F3): a live row's trust is never lowered; a restatement below it only
+            // refreshes `observed_at`, which `MemStore` does not keep.
+            if self.edges[&id].0.live_above(edge.trust) {
+                applied.updated += 1;
+                return true;
+            }
+            let slot = self.edges.get_mut(&id).expect("indexed edge");
+            *slot = (Edge { id, ..edge }, e.source.clone());
+            applied.updated += 1;
+        } else {
+            self.next_edge += 1;
+            let id = self.next_edge;
+            self.edges
+                .insert(id, (Edge { id, ..edge }, e.source.clone()));
+            self.edge_ids.insert(key, id);
+            applied.inserted += 1;
+        }
+        true
+    }
+
+    fn package_of(&self, path: &str) -> Option<String> {
+        (self.nodes.values())
+            .filter(|n| n.live() && n.kind == NodeKind::Package)
+            .filter_map(|n| {
+                let dir = n.key.strip_prefix("pkg:")?;
+                (dir == "." || path == dir || path.starts_with(&format!("{dir}/")))
+                    .then(|| (if dir == "." { 0 } else { dir.len() + 1 }, n.key.clone()))
+            })
+            .max()
+            .map(|(_, k)| k)
+    }
+
+    /// §3.1 name resolution of one ref; `true` when it resolved to at least one symbol.
+    fn resolve_ref(&mut self, r: &UnresolvedRef, now: u64) -> bool {
+        let Some(src) = self.live(&r.src_key).cloned() else {
+            return false;
+        };
+        let src_path = src.evidence.path.clone().unwrap_or_default();
+        let symbols: Vec<&Node> = (self.nodes.values())
+            .filter(|n| n.live() && n.kind == NodeKind::Symbol && n.label == r.name)
+            .collect();
+        let same_file: Vec<(String, f32)> = (symbols.iter())
+            .filter(|n| n.evidence.path.as_deref() == Some(src_path.as_str()))
+            .map(|n| (n.key.clone(), 1.0))
+            .collect();
+        let targets = if !same_file.is_empty() {
+            same_file
+        } else {
+            let package = self.package_of(&src_path);
+            let same_package: Vec<String> = (symbols.iter())
+                .filter(|n| {
+                    package.is_some()
+                        && self.package_of(n.evidence.path.as_deref().unwrap_or_default())
+                            == package
+                })
+                .map(|n| n.key.clone())
+                .collect();
+            if (1..=5).contains(&same_package.len()) {
+                let c = 0.7 / same_package.len() as f32;
+                same_package.into_iter().map(|k| (k, c)).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        let evidence = Evidence {
+            path: Some(src_path),
+            start: Some(r.start),
+            end: Some(r.end),
+            ..Evidence::default()
+        };
+        // Earlier resolutions of this ref that are no longer targets expire: same source,
+        // relation and start, and a target labelled with this ref's name (KC1 amendment: two refs
+        // on one line, `foo(bar())`, must not expire each other's edges).
+        let target_ids: HashSet<i64> = targets
+            .iter()
+            .filter_map(|(k, _)| self.by_key.get(k))
+            .copied()
+            .collect();
+        let stale: Vec<i64> = (self.edges.values())
+            .filter(|(e, source)| {
+                e.valid_to.is_none()
+                    && source == "resolve"
+                    && e.src == src.id
+                    && e.relation == r.relation
+                    && e.evidence.start == Some(r.start)
+                    && self.nodes.get(&e.dst).is_some_and(|n| n.label == r.name)
+                    && !target_ids.contains(&e.dst)
+            })
+            .map(|(e, _)| e.id)
+            .collect();
+        stale.into_iter().for_each(|id| self.expire_edge(id, now));
+        let mut sink = Applied::default();
+        for (dst_key, confidence) in &targets {
+            self.upsert_edge(
+                &NewEdge {
+                    src_key: r.src_key.clone(),
+                    dst_key: dst_key.clone(),
+                    relation: r.relation,
+                    origin: Origin::Det,
+                    source: "resolve".into(),
+                    confidence: *confidence,
+                    evidence: evidence.clone(),
+                    valid_from: now,
+                    trust: crate::Trust::Structural,
+                    author: None,
+                    packet: None,
+                    extra: serde_json::json!({}),
+                },
+                &mut sink,
+            );
+        }
+        !targets.is_empty()
+    }
+
+    fn derive_about(&mut self, session: &str, turn: u32, paths: &[String], now: u64) {
+        let Some(turn_node) = self.live(&format!("turn:{session}/{turn}")).cloned() else {
+            return;
+        };
+        let evidence = Evidence {
+            session: Some(session.to_owned()),
+            turn: Some(turn),
+            ..Evidence::default()
+        };
+        let mut sink = Applied::default();
+        for path in paths {
+            let Some(file) = self.live(&format!("file:{path}")) else {
+                continue;
+            };
+            let modules = self.parents_of_kind(file.id, NodeKind::Module);
+            for module in modules {
+                let edge = det_edge(
+                    &turn_node.key,
+                    &module,
+                    Relation::About,
+                    evidence.clone(),
+                    now,
+                );
+                self.upsert_edge(&edge, &mut sink);
+            }
+        }
+        let Some(ses) = self.live(&format!("ses:{session}")).cloned() else {
+            return;
+        };
+        let prefix = format!("turn:{session}/");
+        let turns: HashSet<i64> = (self.nodes.values())
+            .filter(|n| n.live() && n.kind == NodeKind::Turn && n.key.starts_with(&prefix))
+            .map(|n| n.id)
+            .collect();
+        let modules: Vec<i64> = (self.live_edges())
+            .filter(|e| e.relation == Relation::About && turns.contains(&e.src))
+            .map(|e| e.dst)
+            .collect();
+        let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+        for module in modules {
+            for package in self.parents_of_kind(module, NodeKind::Package) {
+                *counts.entry(package).or_default() += 1;
+            }
+        }
+        let mut ranked: Vec<(String, u32)> = counts.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let top: Vec<String> = ranked.into_iter().take(3).map(|(k, _)| k).collect();
+        let top_ids: HashSet<i64> = top
+            .iter()
+            .filter_map(|k| self.by_key.get(k))
+            .copied()
+            .collect();
+        let stale: Vec<i64> = (self.live_edges())
+            .filter(|e| {
+                e.src == ses.id && e.relation == Relation::About && !top_ids.contains(&e.dst)
+            })
+            .map(|e| e.id)
+            .collect();
+        stale.into_iter().for_each(|id| self.expire_edge(id, now));
+        let evidence = Evidence {
+            session: Some(session.to_owned()),
+            ..Evidence::default()
+        };
+        for package in top {
+            let edge = det_edge(&ses.key, &package, Relation::About, evidence.clone(), now);
+            self.upsert_edge(&edge, &mut sink);
+        }
+    }
+
+    /// Keys of live `kind` nodes that `contains` node `id`.
+    /// `Derive::DocAreas`, as the SQLite store's `derive_doc_areas`.
+    fn derive_doc_areas(&mut self, now: u64) {
+        let areas: Vec<String> = (self.nodes.values())
+            .filter(|n| n.live() && n.kind == NodeKind::DocArea)
+            .map(|n| n.key.clone())
+            .collect();
+        let dirs: HashSet<&str> = areas
+            .iter()
+            .filter_map(|k| k.strip_prefix("docarea:"))
+            .collect();
+        let mut want: HashSet<(String, String)> = HashSet::new();
+        for dir in &dirs {
+            if let Some(parent) = crate::extract::doc_area_parent(dir, &dirs) {
+                want.insert((parent, format!("docarea:{dir}")));
+            }
+        }
+        let old: Vec<(i64, String, String)> = (self.edges.values())
+            .filter(|(e, source)| e.valid_to.is_none() && source == "nest")
+            .map(|(e, _)| {
+                (
+                    e.id,
+                    self.nodes[&e.src].key.clone(),
+                    self.nodes[&e.dst].key.clone(),
+                )
+            })
+            .collect();
+        for (id, src, dst) in old {
+            if !want.remove(&(src, dst)) {
+                self.expire_edge(id, now);
+            }
+        }
+        let mut sink = Applied::default();
+        let mut want: Vec<(String, String)> = want.into_iter().collect();
+        want.sort();
+        for (src, dst) in want {
+            let evidence = crate::extract::nest_evidence(&dst);
+            let mut edge = det_edge(&src, &dst, Relation::Contains, evidence, now);
+            edge.source = "nest".into();
+            self.upsert_edge(&edge, &mut sink);
+        }
+    }
+
+    fn parents_of_kind(&self, id: i64, kind: NodeKind) -> Vec<String> {
+        (self.live_edges())
+            .filter(|e| e.relation == Relation::Contains && e.dst == id)
+            .filter_map(|e| self.nodes.get(&e.src))
+            .filter(|n| n.live() && n.kind == kind)
+            .map(|n| n.key.clone())
+            .collect()
+    }
+
+    fn children(&self, id: i64, relation: Relation, kind: NodeKind) -> Vec<i64> {
+        (self.live_edges())
+            .filter(|e| e.relation == relation && e.src == id)
+            .filter(|e| {
+                self.nodes
+                    .get(&e.dst)
+                    .is_some_and(|n| n.live() && n.kind == kind)
+            })
+            .map(|e| e.dst)
+            .collect()
+    }
+
+    fn score(node: &Node, terms: &[String]) -> u32 {
+        let label = node.label.to_lowercase();
+        let text = node.text.to_lowercase();
+        let mut score = 0;
+        for t in terms {
+            let s =
+                3 * u32::from(label.contains(t.as_str())) + u32::from(text.contains(t.as_str()));
+            if s == 0 {
+                return 0;
+            }
+            score += s;
+        }
+        score
+    }
+
+    /// The fallback when no node holds every term (KC6): any term counts.
+    fn score_any(node: &Node, terms: &[String]) -> u32 {
+        let label = node.label.to_lowercase();
+        let text = node.text.to_lowercase();
+        (terms.iter())
+            .map(|t| {
+                3 * u32::from(label.contains(t.as_str())) + u32::from(text.contains(t.as_str()))
+            })
+            .sum()
+    }
+
+    /// Live nodes by score (descending), then level, newest `observed_at`, key.
+    /// `any`: when no node holds every term, rank by any term (`find` only; a name never).
+    fn ranked(&self, text: &str, kinds: &[NodeKind], any: bool) -> Vec<(&Node, u32)> {
+        let terms = terms(text);
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let scored = |score: fn(&Node, &[String]) -> u32| -> Vec<(&Node, u32)> {
+            (self.nodes.values())
+                .filter(|n| n.live() && (kinds.is_empty() || kinds.contains(&n.kind)))
+                .filter(|n| kinds.contains(&NodeKind::File) || !hidden_file(n))
+                .map(|n| (n, score(n, &terms)))
+                .filter(|(_, s)| *s > 0)
+                .collect()
+        };
+        // Every term first; when no node holds them all, any term (a question's words).
+        let mut hits = scored(Self::score);
+        if any && hits.is_empty() && terms.len() > 1 {
+            hits = scored(Self::score_any);
+        }
+        hits.sort_by(|(a, sa), (b, sb)| {
+            sb.cmp(sa)
+                .then(a.level.cmp(&b.level))
+                .then(b.observed_at.cmp(&a.observed_at))
+                .then(a.key.cmp(&b.key))
+        });
+        hits
+    }
+
+    /// §5.3 name resolution: a live key, else one exact live label, else the top scored node
+    /// when its score is at least twice the second's.
+    fn resolve(&self, name: &str) -> std::result::Result<&Node, Vec<NodeRef>> {
+        if let Some(n) = self.live(name) {
+            return Ok(n);
+        }
+        if let Some(n) = path_keys(name).iter().find_map(|k| self.live(k)) {
+            return Ok(n);
+        }
+        let mut exact: Vec<&Node> = (self.nodes.values())
+            .filter(|n| n.live() && n.label == name)
+            .collect();
+        if exact.len() == 1 {
+            return Ok(exact[0]);
+        }
+        if !exact.is_empty() {
+            exact.sort_by(|a, b| a.level.cmp(&b.level).then(a.key.cmp(&b.key)));
+            // One node at the lowest level is the concept the label names (KC6).
+            if exact[1].level > exact[0].level {
+                return Ok(exact[0]);
+            }
+            return Err(exact
+                .iter()
+                .take(AMBIGUOUS_MAX)
+                .map(|n| NodeRef::of(n, 0.0))
+                .collect());
+        }
+        let hits = self.ranked(name, &[], false);
+        match hits.as_slice() {
+            [] => Err(Vec::new()),
+            [(top, _)] => Ok(top),
+            [(top, s1), (_, s2), ..] if *s1 >= 2 * *s2 => Ok(top),
+            _ => Err(hits
+                .iter()
+                .take(AMBIGUOUS_MAX)
+                .map(|(n, s)| NodeRef::of(n, *s as f32))
+                .collect()),
+        }
+    }
+
+    fn not_resolved(name: &str, candidates: Vec<NodeRef>) -> Answer {
+        if candidates.is_empty() {
+            Answer::NotFound {
+                name: name.to_owned(),
+            }
+        } else {
+            Answer::Ambiguous {
+                name: name.to_owned(),
+                candidates,
+            }
+        }
+    }
+
+    fn open(&self, node: &Node, limit: u32) -> Opened {
+        let mut groups: BTreeMap<(Relation, bool, Option<NodeKind>), Vec<i64>> = BTreeMap::new();
+        let mut notes: Vec<NodeRef> = Vec::new();
+        for e in self.edges_of(node.id) {
+            let outgoing = e.src == node.id;
+            let other = if outgoing { e.dst } else { e.src };
+            let other = &self.nodes[&other];
+            groups
+                .entry(group_of(e.relation, outgoing, other.kind))
+                .or_default()
+                .push(other.id);
+            if matches!(e.relation, Relation::Supports | Relation::Groups)
+                && other.origin == Origin::Model
+                && !notes.iter().any(|n| n.id == other.id)
+            {
+                notes.push(NodeRef::of(other, 0.0));
+            }
+        }
+        let parents: Vec<NodeRef> = groups
+            .get(&(Relation::Contains, false, None))
+            .into_iter()
+            .flatten()
+            .map(|id| NodeRef::of(&self.nodes[id], 0.0))
+            .collect();
+        let mut groups: Vec<Group> = groups
+            .into_iter()
+            .map(|((relation, outgoing, kind), mut ids)| {
+                ids.sort();
+                ids.dedup();
+                let mut nodes: Vec<(usize, &Node)> = ids
+                    .iter()
+                    .map(|id| (self.degree(*id), &self.nodes[id]))
+                    .collect();
+                nodes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+                Group {
+                    relation,
+                    outgoing,
+                    kind,
+                    total: nodes.len() as u32,
+                    nodes: nodes
+                        .into_iter()
+                        .take(limit as usize)
+                        .map(|(d, n)| NodeRef::of(n, d as f32))
+                        .collect(),
+                }
+            })
+            .collect();
+        sort_groups(&mut groups);
+        let mut evidence: Vec<Evidence> = Vec::new();
+        let candidates = std::iter::once(&node.evidence).chain(
+            groups
+                .iter()
+                .flat_map(|g| g.nodes.iter().map(|n| &n.evidence)),
+        );
+        for ev in candidates {
+            if ev.path.is_some() && !evidence.contains(ev) && evidence.len() < 5 {
+                evidence.push(ev.clone());
+            }
+        }
+        Opened {
+            node: node.clone(),
+            parents,
+            groups,
+            evidence,
+            notes,
+        }
+    }
+
+    /// Undirected BFS over live edges, neighbours in edge-id order.
+    fn path(&self, from: i64, to: i64) -> Option<Vec<(i64, Relation, bool)>> {
+        let mut prev: HashMap<i64, (i64, Relation, bool)> = HashMap::new();
+        let mut depth: HashMap<i64, usize> = HashMap::from([(from, 0)]);
+        let mut queue = VecDeque::from([from]);
+        while let Some(at) = queue.pop_front() {
+            if at == to {
+                break;
+            }
+            if depth[&at] == PATH_DEPTH {
+                continue;
+            }
+            for e in self.edges_of(at) {
+                let (next, forward) = if e.src == at {
+                    (e.dst, true)
+                } else {
+                    (e.src, false)
+                };
+                if depth.contains_key(&next) {
+                    continue;
+                }
+                depth.insert(next, depth[&at] + 1);
+                prev.insert(next, (at, e.relation, forward));
+                queue.push_back(next);
+            }
+        }
+        if !depth.contains_key(&to) {
+            return None;
+        }
+        let mut hops = Vec::new();
+        let mut at = to;
+        while at != from {
+            let (before, relation, forward) = prev[&at];
+            hops.push((at, relation, forward));
+            at = before;
+        }
+        hops.reverse();
+        Some(hops)
+    }
+
+    fn recent(&self, start: i64, limit: u32) -> Vec<NodeRef> {
+        let mut seen: HashSet<i64> = HashSet::from([start]);
+        let mut frontier = vec![start];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for at in frontier {
+                for e in self.edges_of(at) {
+                    let other = if e.src == at { e.dst } else { e.src };
+                    if seen.insert(other) {
+                        next.push(other);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        let kinds = [
+            NodeKind::Turn,
+            NodeKind::Call,
+            NodeKind::Verdict,
+            NodeKind::Decision,
+            NodeKind::Problem,
+        ];
+        let mut items: Vec<&Node> = (seen.iter())
+            .filter(|id| **id != start)
+            .map(|id| &self.nodes[id])
+            .filter(|n| kinds.contains(&n.kind))
+            .collect();
+        items.sort_by(|a, b| b.valid_from.cmp(&a.valid_from).then(a.key.cmp(&b.key)));
+        items
+            .into_iter()
+            .take(limit as usize)
+            .map(|n| NodeRef::of(n, 0.0))
+            .collect()
+    }
+}
+
+fn edge_key(e: &Edge) -> EdgeKey {
+    (e.src, e.dst, e.relation, e.evidence.identity())
+}
+
+fn det_edge(src: &str, dst: &str, relation: Relation, evidence: Evidence, now: u64) -> NewEdge {
+    NewEdge {
+        src_key: src.to_owned(),
+        dst_key: dst.to_owned(),
+        relation,
+        origin: Origin::Det,
+        source: "derive".into(),
+        confidence: 1.0,
+        evidence,
+        valid_from: now,
+        trust: crate::Trust::Structural,
+        author: None,
+        packet: None,
+        extra: serde_json::json!({}),
+    }
+}
+
+/// A binary or generated `File`, kept out of `find` unless files are asked for (A-K5).
+fn hidden_file(n: &Node) -> bool {
+    let flag = |k: &str| n.extra.get(k).and_then(serde_json::Value::as_bool) == Some(true);
+    n.kind == NodeKind::File && (flag("binary") || flag("generated"))
+}
+
+fn limit(limit: Option<u32>, default: u32) -> u32 {
+    limit.unwrap_or(default).clamp(1, MAX_LIMIT)
+}
+
+impl Store for MemStore {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+
+    fn stats(&self) -> Result<Stats> {
+        let s = self.lock();
+        let live: Vec<&Node> = s.nodes.values().filter(|n| n.live()).collect();
+        Ok(Stats {
+            nodes: live.len() as u64,
+            edges: s.live_edges().count() as u64,
+            files: s.files.len() as u64,
+            sessions: live.iter().filter(|n| n.kind == NodeKind::Session).count() as u64,
+            model_nodes: live.iter().filter(|n| n.origin == Origin::Model).count() as u64,
+            last_build_at: s.last_build_at,
+            bytes_on_disk: 0,
+        })
+    }
+
+    fn apply(&self, batch: Batch, now: u64) -> Result<Applied> {
+        let mut s = self.lock();
+        let s = &mut *s;
+        let mut a = Applied::default();
+        let empty_nodes = HashSet::new();
+        let empty_edges = HashSet::new();
+        for path in &batch.gone_files {
+            a.expired += s.expire_file(path, &empty_nodes, &empty_edges, now);
+            s.files.remove(path);
+            let srcs = src_keys_of(s, path);
+            s.refs.retain(|r| !srcs.contains(&r.src_key));
+        }
+        let keep_nodes: HashSet<&str> = batch.nodes.iter().map(|n| n.key.as_str()).collect();
+        let keep_edges: HashSet<EdgeKey> = batch
+            .edges
+            .iter()
+            .filter_map(|e| s.new_edge_key(e))
+            .collect();
+        for f in &batch.replaces_files {
+            let srcs = src_keys_of(s, &f.path);
+            s.refs.retain(|r| !srcs.contains(&r.src_key));
+            a.expired += s.expire_file(&f.path, &keep_nodes, &keep_edges, now);
+            s.files.insert(f.path.clone(), f.clone());
+        }
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        for key in &batch.expire {
+            if let Some(id) = s.live(key).map(|n| n.id) {
+                if s.nodes[&id].kind == NodeKind::Symbol {
+                    names.insert(s.nodes[&id].label.clone());
+                }
+                a.expired += s.expire_node(id, now);
+            }
+        }
+        for n in &batch.nodes {
+            if n.origin == Origin::Model && !n.kind.model_may_create() {
+                a.rejected_items += 1;
+                continue;
+            }
+            let rejected = |id: &i64| s.nodes[id].extra["rejected"] == serde_json::json!(true);
+            if n.origin == Origin::Model && s.by_key.get(&n.key).is_some_and(rejected) {
+                a.rejected_items += 1;
+                continue;
+            }
+            if let Some(id) = s.by_key.get(&n.key).copied() {
+                let node = s.nodes.get_mut(&id).expect("indexed node");
+                let was_live = node.live();
+                *node = Node {
+                    id,
+                    key: n.key.clone(),
+                    kind: n.kind,
+                    level: n.kind.level(),
+                    label: n.label.clone(),
+                    text: n.text.clone(),
+                    origin: n.origin,
+                    source: n.source.clone(),
+                    confidence: n.confidence,
+                    evidence: n.evidence.clone(),
+                    valid_from: if was_live {
+                        node.valid_from
+                    } else {
+                        n.valid_from
+                    },
+                    valid_to: None,
+                    observed_at: now,
+                    expired_at: None,
+                    extra: n.extra.clone(),
+                    first_seen_at: node.first_seen_at,
+                    added_session: node.added_session.clone(),
+                    trust: n.trust.capped(n.origin),
+                    author: n.author.clone(),
+                    packet: n.packet.clone(),
+                };
+                if !was_live && n.kind == NodeKind::Symbol {
+                    names.insert(n.label.clone());
+                }
+                a.updated += 1;
+            } else {
+                s.next_node += 1;
+                let id = s.next_node;
+                s.nodes.insert(
+                    id,
+                    Node {
+                        id,
+                        key: n.key.clone(),
+                        kind: n.kind,
+                        level: n.kind.level(),
+                        label: n.label.clone(),
+                        text: n.text.clone(),
+                        origin: n.origin,
+                        source: n.source.clone(),
+                        confidence: n.confidence,
+                        evidence: n.evidence.clone(),
+                        valid_from: n.valid_from,
+                        valid_to: None,
+                        observed_at: now,
+                        expired_at: None,
+                        extra: n.extra.clone(),
+                        first_seen_at: now,
+                        added_session: batch.session.clone().or(n.evidence.session.clone()),
+                        trust: n.trust.capped(n.origin),
+                        author: n.author.clone(),
+                        packet: n.packet.clone(),
+                    },
+                );
+                if a.added.len() < crate::types::ADDED_MAX {
+                    a.added.push(n.key.clone());
+                }
+                s.by_key.insert(n.key.clone(), id);
+                if n.kind == NodeKind::Symbol {
+                    names.insert(n.label.clone());
+                }
+                a.inserted += 1;
+            }
+        }
+        for e in &batch.edges {
+            let refused = e.origin == Origin::Model && !e.relation.model_may_create();
+            if refused || !s.upsert_edge(e, &mut a) {
+                a.rejected_items += 1;
+            }
+        }
+        for r in &batch.refs {
+            names.insert(r.name.clone());
+            let same = |x: &UnresolvedRef| {
+                x.src_key == r.src_key
+                    && x.name == r.name
+                    && x.relation == r.relation
+                    && x.start == r.start
+            };
+            if !s.refs.iter().any(same) {
+                s.refs.push(r.clone());
+            }
+        }
+        let pending: Vec<UnresolvedRef> = s
+            .refs
+            .iter()
+            .filter(|r| names.contains(&r.name))
+            .cloned()
+            .collect();
+        for r in &pending {
+            a.resolved_refs += u64::from(s.resolve_ref(r, now));
+        }
+        for d in &batch.derive {
+            match d {
+                Derive::About {
+                    session,
+                    turn,
+                    paths,
+                } => s.derive_about(session, *turn, paths, now),
+                Derive::DocAreas => s.derive_doc_areas(now),
+            }
+        }
+        for f in &batch.seen_files {
+            s.files.insert(f.path.clone(), f.clone());
+        }
+        if !(batch.replaces_files.is_empty()
+            && batch.seen_files.is_empty()
+            && batch.gone_files.is_empty())
+        {
+            s.last_build_at = Some(now);
+        }
+        Ok(a)
+    }
+
+    fn files(&self) -> Result<Vec<FileSeen>> {
+        Ok(self.lock().files.values().cloned().collect())
+    }
+
+    fn expire_path(&self, path: &str, now: u64) -> Result<u64> {
+        let mut s = self.lock();
+        s.files.remove(path);
+        Ok(s.expire_file(path, &HashSet::new(), &HashSet::new(), now))
+    }
+
+    fn node(&self, key: &str) -> Result<Option<Node>> {
+        let s = self.lock();
+        Ok(s.by_key.get(key).and_then(|id| s.nodes.get(id)).cloned())
+    }
+
+    fn node_by_id(&self, id: i64) -> Result<Option<Node>> {
+        Ok(self.lock().nodes.get(&id).cloned())
+    }
+
+    fn labelled(&self, label: &str, limit: usize) -> Result<Vec<Node>> {
+        let s = self.lock();
+        let mut found: Vec<&Node> = (s.nodes.values())
+            .filter(|n| n.live() && n.label == label)
+            .collect();
+        found.sort_by(|a, b| a.level.cmp(&b.level).then(a.key.cmp(&b.key)));
+        Ok(found.into_iter().take(limit).cloned().collect())
+    }
+
+    fn edges_of(&self, id: i64) -> Result<Vec<Edge>> {
+        Ok(self.lock().edges_of(id))
+    }
+
+    fn answer(&self, q: &Query, _seeds: &Seeds) -> Result<Answer> {
+        let s = self.lock();
+        let mut answer = match q {
+            Query::More {
+                name,
+                relation,
+                outgoing,
+                kind,
+                offset,
+                limit,
+            } => match s.resolve(name) {
+                Ok(node) => Answer::More(more_of(
+                    s.open(node, u32::MAX),
+                    *relation,
+                    *outgoing,
+                    *kind,
+                    *offset,
+                    *limit,
+                )),
+                Err(c) => Inner::not_resolved(name, c),
+            },
+            Query::Open { name, limit: l } => match s.resolve(name) {
+                Ok(node) => Answer::Opened(s.open(node, limit(*l, GROUP_LIMIT))),
+                Err(c) => Inner::not_resolved(name, c),
+            },
+            Query::Find {
+                text,
+                kinds,
+                limit: l,
+                ..
+            } => {
+                let hits = s.ranked(text, kinds, true);
+                Answer::Found(Found {
+                    text: text.clone(),
+                    hits: hits
+                        .iter()
+                        .take(limit(*l, DEFAULT_LIMIT) as usize)
+                        .map(|(n, sc)| NodeRef::of(n, *sc as f32))
+                        .collect(),
+                    searched: s.nodes.values().filter(|n| n.live()).count() as u64,
+                })
+            }
+            Query::Path { from, to } => match (s.resolve(from), s.resolve(to)) {
+                (Err(c), _) => Inner::not_resolved(from, c),
+                (_, Err(c)) => Inner::not_resolved(to, c),
+                (Ok(a), Ok(b)) => match s.path(a.id, b.id) {
+                    Some(hops) => Answer::Path(PathAnswer {
+                        from: NodeRef::of(a, 0.0),
+                        to: NodeRef::of(b, 0.0),
+                        hops: hops
+                            .into_iter()
+                            .map(|(id, r, f)| (NodeRef::of(&s.nodes[&id], 0.0), r, f))
+                            .collect(),
+                    }),
+                    None => Answer::NotFound {
+                        name: format!("{from} -> {to}"),
+                    },
+                },
+            },
+            Query::Recent { name, limit: l } => match s.resolve(name) {
+                Ok(node) => Answer::Recent(Recent {
+                    name: name.clone(),
+                    items: s.recent(node.id, limit(*l, DEFAULT_LIMIT)),
+                }),
+                Err(c) => Inner::not_resolved(name, c),
+            },
+        };
+        disambiguate(&mut answer);
+        Ok(answer)
+    }
+
+    fn overview(&self) -> Result<Overview> {
+        let s = self.lock();
+        let nodes: Vec<(i64, String, NodeKind, String)> = (s.nodes.values())
+            .filter(|n| n.live())
+            .map(|n| (n.id, n.key.clone(), n.kind, n.label.clone()))
+            .collect();
+        let edges: Vec<(i64, i64, Relation)> =
+            s.live_edges().map(|e| (e.src, e.dst, e.relation)).collect();
+        Ok(overview_of(&nodes, &edges))
+    }
+
+    fn map_facts(&self) -> Result<MapFacts> {
+        let s = self.lock();
+        let live = |kind: NodeKind| -> Vec<&Node> {
+            s.nodes
+                .values()
+                .filter(|n| n.live() && n.kind == kind)
+                .collect()
+        };
+        let item = |n: &Node| Labelled {
+            key: n.key.clone(),
+            label: n.label.clone(),
+        };
+        let mut packages: Vec<PackageFact> = live(NodeKind::Package)
+            .into_iter()
+            .map(|p| {
+                let modules = s.children(p.id, Relation::Contains, NodeKind::Module);
+                let symbols = (modules.iter())
+                    .flat_map(|m| s.children(*m, Relation::Contains, NodeKind::File))
+                    .map(|f| s.children(f, Relation::Defines, NodeKind::Symbol).len() as u64)
+                    .sum();
+                PackageFact {
+                    item: item(p),
+                    modules: modules.len() as u64,
+                    symbols,
+                }
+            })
+            .collect();
+        packages.sort_by(|a, b| b.symbols.cmp(&a.symbols).then(a.item.key.cmp(&b.item.key)));
+        let mut doc_areas: Vec<DocAreaFact> = live(NodeKind::DocArea)
+            .into_iter()
+            .map(|d| DocAreaFact {
+                item: item(d),
+                documents: s
+                    .children(d.id, Relation::Contains, NodeKind::Document)
+                    .len() as u64,
+            })
+            .collect();
+        doc_areas.sort_by(|a, b| {
+            b.documents
+                .cmp(&a.documents)
+                .then(a.item.key.cmp(&b.item.key))
+        });
+        let sessions = live(NodeKind::Session);
+        let session_ids: HashSet<i64> = sessions.iter().map(|n| n.id).collect();
+        let mut about: BTreeMap<i64, u64> = BTreeMap::new();
+        for e in s.live_edges() {
+            if e.relation == Relation::About
+                && session_ids.contains(&e.src)
+                && s.nodes[&e.dst].kind == NodeKind::Package
+            {
+                *about.entry(e.dst).or_default() += 1;
+            }
+        }
+        let mut most: Vec<(u64, &Node)> = about
+            .into_iter()
+            .map(|(id, c)| (c, &s.nodes[&id]))
+            .collect();
+        most.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+        let mut topics: Vec<(usize, &Node)> = live(NodeKind::Topic)
+            .into_iter()
+            .filter(|t| t.origin == Origin::Model)
+            .map(|t| {
+                (
+                    s.live_edges()
+                        .filter(|e| e.src == t.id && e.relation == Relation::Groups)
+                        .count(),
+                    t,
+                )
+            })
+            .collect();
+        topics.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+        Ok(MapFacts {
+            packages,
+            doc_areas,
+            sessions: sessions.len() as u64,
+            last_session_at: sessions.iter().map(|n| n.valid_from).max(),
+            most_about: most.into_iter().take(3).map(|(_, n)| item(n)).collect(),
+            topics: topics.into_iter().map(|(_, n)| item(n)).collect(),
+            decisions: live(NodeKind::Decision)
+                .iter()
+                .filter(|n| n.origin == Origin::Model)
+                .count() as u64,
+            examples: 0,
+        }
+        .grouped())
+    }
+
+    fn session_seen(&self, session: &str) -> Result<Option<(u32, u32)>> {
+        Ok(self.lock().sessions.get(session).copied())
+    }
+
+    fn mark_session(&self, session: &str, turns: u32, trace_records: u32, _now: u64) -> Result<()> {
+        self.lock()
+            .sessions
+            .insert(session.to_owned(), (turns, trace_records));
+        Ok(())
+    }
+
+    fn budget_used(&self, session: &str) -> Result<(u64, u32)> {
+        Ok(self.lock().budget.get(session).copied().unwrap_or_default())
+    }
+
+    fn add_budget(&self, session: &str, tokens: u64) -> Result<()> {
+        let mut s = self.lock();
+        let used = s.budget.entry(session.to_owned()).or_default();
+        used.0 += tokens;
+        used.1 += 1;
+        Ok(())
+    }
+
+    fn reject(&self, id: i64, now: u64) -> Result<bool> {
+        let mut s = self.lock();
+        if !s
+            .nodes
+            .get(&id)
+            .is_some_and(|n| n.live() && n.origin == Origin::Model)
+        {
+            return Ok(false);
+        }
+        s.expire_node(id, now);
+        // T49-005: the mark is the rejection itself, never `origin = user` (the person's).
+        s.nodes.get_mut(&id).expect("checked").extra["rejected"] = serde_json::json!(true);
+        Ok(true)
+    }
+
+    fn clear(&self, all: bool) -> Result<()> {
+        let mut s = self.lock();
+        let s = &mut *s;
+        let dropped: HashSet<i64> = (s.nodes.values())
+            .filter(|n| all || n.origin == Origin::Det)
+            .map(|n| n.id)
+            .collect();
+        s.nodes.retain(|id, _| !dropped.contains(id));
+        s.by_key.retain(|_, id| !dropped.contains(id));
+        s.edges.retain(|_, (e, _)| {
+            !(all
+                || e.origin == Origin::Det
+                || dropped.contains(&e.src)
+                || dropped.contains(&e.dst))
+        });
+        let edges = &s.edges;
+        s.edge_ids.retain(|_, id| edges.contains_key(id));
+        s.refs.clear();
+        s.files.clear();
+        s.sessions.clear();
+        if all {
+            s.budget.clear();
+        }
+        s.last_build_at = None;
+        Ok(())
+    }
+
+    fn expired_before(&self, before: u64) -> Result<u64> {
+        let s = self.lock();
+        let (nodes, edges) = s.purged(before, u64::MAX);
+        Ok((nodes.len() + edges.len()) as u64)
+    }
+
+    fn purge_expired(&self, before: u64, limit: u64) -> Result<u64> {
+        let mut s = self.lock();
+        let s = &mut *s;
+        let (nodes, edges) = s.purged(before, limit);
+        let keys: HashSet<String> = nodes.iter().map(|id| s.nodes[id].key.clone()).collect();
+        s.refs.retain(|r| !keys.contains(&r.src_key));
+        s.nodes.retain(|id, _| !nodes.contains(id));
+        s.by_key.retain(|_, id| !nodes.contains(id));
+        s.edges.retain(|id, _| !edges.contains(id));
+        let kept = &s.edges;
+        s.edge_ids.retain(|_, id| kept.contains_key(id));
+        Ok((nodes.len() + edges.len()) as u64)
+    }
+
+    fn expire_packet(&self, packet: &str, now: u64) -> Result<u64> {
+        let mut s = self.lock();
+        let of = |p: &Option<String>| p.as_deref() == Some(packet);
+        let edges: Vec<i64> = (s.live_edges())
+            .filter(|e| of(&e.packet))
+            .map(|e| e.id)
+            .collect();
+        let nodes: Vec<i64> = (s.nodes.values())
+            .filter(|n| n.live() && of(&n.packet))
+            .map(|n| n.id)
+            .collect();
+        let mut count = edges.len() as u64;
+        edges.into_iter().for_each(|e| s.expire_edge(e, now));
+        for id in nodes {
+            count += s.expire_node(id, now);
+        }
+        Ok(count)
+    }
+
+    fn card_links(&self, card_key: &str) -> Result<Vec<Edge>> {
+        let s = self.lock();
+        let Some(card) = s.live(card_key).map(|n| n.id) else {
+            return Ok(Vec::new());
+        };
+        Ok(s.live_edges()
+            .filter(|e| e.dst == card && e.relation == Relation::Links)
+            .cloned()
+            .collect())
+    }
+}
+
+/// Keys of every node (live or not) whose evidence is `path`: the sources of that file's refs.
+fn src_keys_of(s: &Inner, path: &str) -> HashSet<String> {
+    (s.nodes.values())
+        .filter(|n| n.evidence.path.as_deref() == Some(path))
+        .map(|n| n.key.clone())
+        .collect()
+}

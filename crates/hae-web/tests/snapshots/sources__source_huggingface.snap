@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "huggingface",
+    "title": "fixture/http-client-quiver",
+    "url": "https://huggingface.co/fixture/http-client-quiver",
+    "snippet": "text-generation",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "huggingface",
+    "title": "fixture/http-client-willow",
+    "url": "https://huggingface.co/fixture/http-client-willow",
+    "snippet": "text-generation",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "huggingface",
+    "title": "fixture/http-client-cache",
+    "url": "https://huggingface.co/fixture/http-client-cache",
+    "snippet": "text-generation",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

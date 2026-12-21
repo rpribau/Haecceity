@@ -1,0 +1,11 @@
+: keep-alive comment
+
+data: {"id":"chatcmpl-c3","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"391","reasoning_content":null},"finish_reason":null}]}
+
+: another comment
+data: {"id":"chatcmpl-c3","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":"length"}]}
+
+data: {"id":"chatcmpl-c3","choices":[],"object":"chat.completion.chunk","usage":{"prompt_tokens":24,"completion_tokens":26,"total_tokens":50,"completion_tokens_details":{"reasoning_tokens":22}}}
+
+data: [DONE]
+

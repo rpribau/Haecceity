@@ -1,0 +1,5 @@
+---
+source: crates/hae-team/tests/proposer.rs
+expression: "format!(\"top1 {:.3} top3 {:.3}\", e.top1, e.top3)"
+---
+top1 0.938 top3 1.000

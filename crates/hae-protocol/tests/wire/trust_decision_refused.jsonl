@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":9,"method":"session/op","params":{"slot":"s1","op":{"type":"trust_decide","kind":"mcp","id":"docs","hash":"3f9a…c21","decision":"remember"}}}
+{"jsonrpc":"2.0","id":9,"error":{"code":-32020,"message":"open the Trust page and review the item first","data":{"reason":"trust_list_required"}}}

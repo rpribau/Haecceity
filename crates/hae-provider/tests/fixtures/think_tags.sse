@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-0002","object":"chat.completion.chunk","created":1796688000,"model":"qwen3:8b","choices":[{"index":0,"delta":{"role":"assistant","content":"<thi"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0002","object":"chat.completion.chunk","created":1796688000,"model":"qwen3:8b","choices":[{"index":0,"delta":{"content":"nk>\nCheck the file first.</th"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0002","object":"chat.completion.chunk","created":1796688000,"model":"qwen3:8b","choices":[{"index":0,"delta":{"content":"ink>\n\nThe file is fine."},"finish_reason":"stop"}]}
+
+data: [DONE]
+

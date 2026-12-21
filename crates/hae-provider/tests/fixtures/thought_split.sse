@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-t2","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"<|channel>tho"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t2","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"ught\nThe user"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t2","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":" reported.<channel|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t2","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"Final answer."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-t2","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":"stop"}]}
+
+data: [DONE]
+

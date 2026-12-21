@@ -1,0 +1,264 @@
+---
+source: crates/hae-knowledge/tests/observe.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "call:s1/1/2",
+      "kind": "call",
+      "label": "bash src/a.rs",
+      "text": "cargo test --token ***",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "extra": {
+        "call_class": "run",
+        "exit_text": "code 0",
+        "step": 1,
+        "is_error": false,
+        "refused": [
+          "target/debug/x",
+          "/etc/passwd"
+        ]
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "dep:program:cargo",
+      "kind": "dependency",
+      "label": "cargo",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "extra": {
+        "ecosystem": "program"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:scripts/build.sh",
+      "kind": "file",
+      "label": "build.sh",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "file:src/a.rs",
+      "kind": "file",
+      "label": "a.rs",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/a.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "file:src/b.rs",
+      "kind": "file",
+      "label": "b.rs",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/b.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "extra": {},
+      "trust": "structural"
+    }
+  ],
+  "edges": [
+    {
+      "src_key": "call:s1/1/2",
+      "dst_key": "file:scripts/build.sh",
+      "relation": "touches",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "call:s1/1/2",
+      "dst_key": "file:src/a.rs",
+      "relation": "touches",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "call:s1/1/2",
+      "dst_key": "file:src/b.rs",
+      "relation": "touches",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "call:s1/1/2",
+      "dst_key": "dep:program:cargo",
+      "relation": "ran",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "call:s1/1/2",
+      "dst_key": "file:scripts/build.sh",
+      "relation": "ran",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "turn:s1/1",
+      "dst_key": "call:s1/1/2",
+      "relation": "contains",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 102,
+      "trust": "structural",
+      "extra": {}
+    }
+  ],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": [
+    {
+      "derive": "about",
+      "session": "s1",
+      "turn": 1,
+      "paths": [
+        "scripts/build.sh",
+        "src/a.rs",
+        "src/b.rs"
+      ]
+    }
+  ],
+  "session": "s1"
+}

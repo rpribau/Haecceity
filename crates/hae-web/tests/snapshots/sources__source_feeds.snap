@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "feeds",
+    "title": "Notes on the channel encode (post 40)",
+    "url": "https://blog.fixture.test/posts/40.html",
+    "snippet": "Island mutex splits pivot lease lantern cache async cobalt bridge pivot cache.",
+    "date": "2026-10-08T09:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "feeds",
+    "title": "Notes on the packet async (post 39)",
+    "url": "https://blog.fixture.test/posts/39.html",
+    "snippet": "Mutex helix splits cobalt token async valley buffer meadow deadline orbit channel lease pivot.",
+    "date": "2026-10-01T09:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "feeds",
+    "title": "Notes on the willow needle (post 38)",
+    "url": "https://blog.fixture.test/posts/38.html",
+    "snippet": "Index zephyr records cache cursor willow bridge verify worker buffer.",
+    "date": "2026-09-24T09:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

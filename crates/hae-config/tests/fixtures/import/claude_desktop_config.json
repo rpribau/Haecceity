@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/someone/Desktop"]
+    },
+    "leaky": {
+      "command": "npx",
+      "args": ["-y", "leaky-mcp"],
+      "env": { "API_TOKEN": "sk-fixture-not-a-real-token" }
+    },
+    "nv": {
+      "command": "nv-mcp",
+      "env": { "NVIDIA_API_KEY": "${NVIDIA_API_KEY}", "MODE": "fast" }
+    },
+    "\u001b[31mevil": { "command": "echo", "args": ["\u001b]0;title\u0007"] }
+  }
+}

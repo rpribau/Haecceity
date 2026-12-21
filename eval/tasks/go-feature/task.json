@@ -1,0 +1,9 @@
+{
+  "language": "Go",
+  "kind": "feature",
+  "title": "add Cart discount codes (2 files)",
+  "requires": ["go"],
+  "protected": ["cart_test.go"],
+  "prompt": "Add discount codes to the cart: (1) create discount.go with a method `func (c *Cart) ApplyDiscount(code string) error` that accepts the codes \"SAVE10\" (10% off) and \"SAVE25\" (25% off) and returns an error for any other code (leaving the cart unchanged); applying a new valid code replaces the previous one; (2) in cart.go store the active discount on Cart and make Total() apply it, rounding the discounted total down to whole cents. cart_test.go already tests it; do not modify it. Verify with: go test ./...",
+  "check": "go test ./..."
+}

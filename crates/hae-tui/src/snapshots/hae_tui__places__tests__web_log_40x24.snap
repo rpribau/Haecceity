@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/places.rs
+expression: frame
+---
+"  Web log       what left this machine  "
+"                                        "
+"  4 requests · 1 from cache · 1 refus…  "
+"                                        "
+"  time   host             result        "
+"  14:02  html.duckduckg…  200 41k       "
+"  14:02  www.rfc-editor…  200 86k       "
+"  14:09  www.rfc-editor…  fresh, from…  "
+"▌ 14:10  status.example…  refused: ro…  "
+"                                        "
+"  A key or a secret in a URL is shown   "
+"  as <key>.                             "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+"  ↑↓ a request · enter shows it whole   "
+"  esc chat                              "
+"  manual                           hae  "

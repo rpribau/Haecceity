@@ -1,0 +1,367 @@
+//! A slot's snapshot state (WIRE-V1 §5, §5.1): folded from every notice the slot numbers, so a
+//! client that gets [`State::snapshot`] and then the notices after its `seq` draws what a client
+//! that saw every notice draws.
+
+use std::collections::{BTreeMap, HashMap};
+
+use hae_protocol::wire::{PromptEcho, SeqEvent, Settings, Snapshot, UsageSnapshot};
+use hae_protocol::{
+    AgentEvent, McpStatus, Message, PermissionMode, PermissionReply, PermissionRequest, Todo,
+    TrustEntry, Verdict,
+};
+
+use crate::slots::Notice;
+
+/// The session file as the host reads it at an idle point: messages and title.
+pub(crate) type Reload<'a> = &'a dyn Fn(&str) -> Option<(Vec<Message>, Option<String>)>;
+
+#[derive(Debug)]
+pub(crate) struct State {
+    pub(crate) seq: u64,
+    pub(crate) session_id: String,
+    pub(crate) title: Option<String>,
+    pub(crate) settings: Option<Settings>,
+    pub(crate) mode: PermissionMode,
+    pub(crate) busy: bool,
+    pub(crate) history: Vec<Message>,
+    pub(crate) turn: Vec<SeqEvent>,
+    /// Open asks, oldest first.
+    pub(crate) pending: Vec<PermissionRequest>,
+    /// Asks answered or dropped: request id → the reply that won (`None`: the turn ended first).
+    pub(crate) resolved: HashMap<String, Option<PermissionReply>>,
+    pub(crate) trust: Vec<TrustEntry>,
+    /// +1 per `TrustState`: a `trust/list` older than the current version shows a stale view.
+    pub(crate) trust_version: u64,
+    pub(crate) mcp: BTreeMap<String, McpStatus>,
+    pub(crate) todos: Vec<Todo>,
+    pub(crate) usage: Option<UsageSnapshot>,
+    pub(crate) verdict: Option<Verdict>,
+    /// Prompts accepted since the last idle point: the running one (`started`) and the queued.
+    pub(crate) prompts: Vec<(PromptEcho, bool)>,
+}
+
+impl State {
+    pub(crate) fn new(session_id: String, mode: PermissionMode, history: Vec<Message>) -> Self {
+        Self {
+            seq: 0,
+            session_id,
+            title: None,
+            settings: None,
+            mode,
+            busy: false,
+            history,
+            turn: Vec::new(),
+            pending: Vec::new(),
+            resolved: HashMap::new(),
+            trust: Vec::new(),
+            trust_version: 0,
+            mcp: BTreeMap::new(),
+            todos: Vec::new(),
+            usage: None,
+            verdict: None,
+            prompts: Vec::new(),
+        }
+    }
+
+    /// Folds `notice` (numbered already) into the state.
+    pub(crate) fn apply(&mut self, notice: &Notice, reload: Reload<'_>) {
+        self.seq = notice.seq();
+        let (seq, event) = match notice {
+            Notice::Prompt { seq, text, .. } => {
+                self.prompts.push((
+                    PromptEcho {
+                        seq: *seq,
+                        text: text.clone(),
+                    },
+                    false,
+                ));
+                return;
+            }
+            Notice::Event { seq, event } => (*seq, event),
+        };
+        match event {
+            AgentEvent::SessionStarted {
+                session_id,
+                agent,
+                model,
+                thinking,
+                reasoning_budget,
+                ..
+            } => {
+                self.session_id.clone_from(session_id);
+                self.settings = Some(Settings {
+                    agent: agent.clone(),
+                    model: model.clone(),
+                    thinking: *thinking,
+                    reasoning_budget: *reasoning_budget,
+                });
+            }
+            AgentEvent::SettingsChanged {
+                agent,
+                model,
+                thinking,
+                reasoning_budget,
+            } => {
+                self.settings = Some(Settings {
+                    agent: agent.clone(),
+                    model: model.clone(),
+                    thinking: *thinking,
+                    reasoning_budget: *reasoning_budget,
+                });
+            }
+            AgentEvent::ModeChanged { mode } => self.mode = *mode,
+            AgentEvent::TurnStarted => {
+                self.busy = true;
+                if let Some((_, started)) = self.prompts.iter_mut().find(|(_, s)| !*s) {
+                    *started = true;
+                }
+            }
+            AgentEvent::PermissionRequested { request } => self.pending.push(request.clone()),
+            AgentEvent::PermissionResolved { request_id, reply } => {
+                self.pending.retain(|r| r.id != *request_id);
+                self.resolved
+                    .insert(request_id.clone(), Some(reply.clone()));
+            }
+            AgentEvent::Subagent { event, .. } => {
+                // A child's ask is answered in this slot too (WIRE §5: any session_id).
+                match event.as_ref() {
+                    AgentEvent::PermissionRequested { request } => {
+                        self.pending.push(request.clone())
+                    }
+                    AgentEvent::PermissionResolved { request_id, reply } => {
+                        self.pending.retain(|r| r.id != *request_id);
+                        self.resolved
+                            .insert(request_id.clone(), Some(reply.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            AgentEvent::TrustState { items } => {
+                self.trust.clone_from(items);
+                self.trust_version += 1;
+            }
+            AgentEvent::McpStatusChanged { server, status } => {
+                self.mcp.insert(server.clone(), status.clone());
+            }
+            AgentEvent::TodosUpdated { todos } => self.todos.clone_from(todos),
+            AgentEvent::UsageUpdated {
+                usage,
+                context_window,
+            } => {
+                self.usage = Some(UsageSnapshot {
+                    usage: *usage,
+                    context_window: *context_window,
+                });
+            }
+            AgentEvent::TurnVerdict { verdict } => self.verdict = Some(verdict.clone()),
+            _ => {}
+        }
+        match event {
+            AgentEvent::TurnFinished { .. } => {
+                self.busy = false;
+                for request in self.pending.drain(..) {
+                    self.resolved.entry(request.id).or_insert(None);
+                }
+                self.prompts.retain(|(_, started)| !*started);
+                self.idle(seq, reload);
+            }
+            AgentEvent::SessionLoaded {
+                session_id,
+                title,
+                messages,
+            } => {
+                self.session_id.clone_from(session_id);
+                self.title.clone_from(title);
+                self.history.clone_from(messages);
+                self.turn.clear();
+                self.pending.clear();
+                self.prompts.retain(|(_, started)| !*started);
+                self.todos.clear();
+                self.usage = None;
+                self.verdict = None;
+            }
+            AgentEvent::CompactionFinished if !self.busy => self.idle(seq, reload),
+            // Part of the open (or of a switch's idle point); `settings` carries it (WIRE §11.1:
+            // the snapshot at seq 1 has an empty `turn`).
+            AgentEvent::SessionStarted { .. } => {}
+            _ => self.push_turn(seq, event),
+        }
+    }
+
+    /// An idle point (WIRE §5.1): the session file becomes `history`, `turn` starts empty.
+    fn idle(&mut self, _seq: u64, reload: Reload<'_>) {
+        if let Some((messages, title)) = reload(&self.session_id) {
+            self.history = messages;
+            self.title = title;
+        }
+        self.turn.clear();
+    }
+
+    /// Appends to `turn`, merging a delta into the one before it (same kind, same child).
+    fn push_turn(&mut self, seq: u64, event: &AgentEvent) {
+        if let Some(last) = self.turn.last_mut()
+            && merge(&mut last.event, event)
+        {
+            last.seq = seq;
+            return;
+        }
+        self.turn.push(SeqEvent {
+            seq,
+            event: event.clone(),
+        });
+    }
+
+    /// The snapshot of `slot`.
+    pub(crate) fn snapshot(&self, slot: &str, auto: bool) -> Snapshot {
+        Snapshot {
+            seq: self.seq,
+            slot: slot.to_owned(),
+            session_id: self.session_id.clone(),
+            title: self.title.clone(),
+            protocol: hae_protocol::PROTOCOL_VERSION,
+            settings: self.settings.clone().unwrap_or(Settings {
+                agent: String::new(),
+                model: String::new(),
+                thinking: false,
+                reasoning_budget: None,
+            }),
+            mode: self.mode,
+            busy: self.busy,
+            auto,
+            history: self.history.clone(),
+            turn: self.turn.clone(),
+            pending: self.pending.clone(),
+            trust: self.trust.clone(),
+            mcp: self.mcp.clone(),
+            todos: self.todos.clone(),
+            usage: self.usage,
+            verdict: self.verdict.clone(),
+            prompts: self.prompts.iter().map(|(p, _)| p.clone()).collect(),
+        }
+    }
+}
+
+/// `into` absorbs `next` when both are text deltas, both reasoning deltas, or both wrap one of
+/// those for the same child call.
+fn merge(into: &mut AgentEvent, next: &AgentEvent) -> bool {
+    match (into, next) {
+        (AgentEvent::TextDelta { text }, AgentEvent::TextDelta { text: more })
+        | (AgentEvent::ReasoningDelta { text }, AgentEvent::ReasoningDelta { text: more }) => {
+            text.push_str(more);
+            true
+        }
+        (
+            AgentEvent::Subagent {
+                parent_call_id,
+                event,
+                ..
+            },
+            AgentEvent::Subagent {
+                parent_call_id: next_parent,
+                event: next_event,
+                ..
+            },
+        ) if parent_call_id == next_parent => merge(event, next_event),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(seq: u64, event: AgentEvent) -> Notice {
+        Notice::Event { seq, event }
+    }
+
+    fn request(id: &str) -> PermissionRequest {
+        PermissionRequest {
+            id: id.into(),
+            session_id: "s".into(),
+            tool_call_id: None,
+            permission: "bash".into(),
+            patterns: vec!["ls".into()],
+            always: vec![],
+            metadata: serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn deltas_merge_pending_clears_and_idle_reloads() {
+        let file = vec![Message::User {
+            content: "hi".into(),
+        }];
+        let reload = |_: &str| Some((file.clone(), Some("t".to_owned())));
+        let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
+        let text = |t: &str| AgentEvent::TextDelta { text: t.into() };
+        s.apply(&ev(1, AgentEvent::TurnStarted), &reload);
+        s.apply(&ev(2, text("a")), &reload);
+        s.apply(&ev(3, text("b")), &reload);
+        s.apply(
+            &ev(
+                4,
+                AgentEvent::PermissionRequested {
+                    request: request("p1"),
+                },
+            ),
+            &reload,
+        );
+        assert_eq!(s.turn.len(), 3);
+        assert_eq!(
+            s.turn[1].seq, 3,
+            "a merged event carries the seq of its last part"
+        );
+        assert!(matches!(&s.turn[1].event, AgentEvent::TextDelta { text } if text == "ab"));
+        assert_eq!(s.pending.len(), 1);
+        assert!(s.busy);
+        s.apply(
+            &ev(
+                5,
+                AgentEvent::TurnFinished {
+                    reason: hae_protocol::TurnEnd::Completed,
+                },
+            ),
+            &reload,
+        );
+        assert!(!s.busy && s.pending.is_empty() && s.turn.is_empty());
+        assert_eq!(s.resolved.get("p1"), Some(&None));
+        assert_eq!(s.history, file);
+        assert_eq!(s.title.as_deref(), Some("t"));
+        assert_eq!(s.snapshot("s1", false).seq, 5);
+    }
+
+    #[test]
+    fn prompts_run_in_order_and_leave_at_the_idle_point() {
+        let reload = |_: &str| None;
+        let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
+        let prompt = |seq, text: &str| Notice::Prompt {
+            seq,
+            text: text.into(),
+            queued: false,
+        };
+        s.apply(&prompt(1, "one"), &reload);
+        s.apply(&ev(2, AgentEvent::TurnStarted), &reload);
+        s.apply(&prompt(3, "two"), &reload);
+        assert_eq!(
+            s.prompts
+                .iter()
+                .map(|(p, started)| (p.text.as_str(), *started))
+                .collect::<Vec<_>>(),
+            [("one", true), ("two", false)]
+        );
+        s.apply(
+            &ev(
+                4,
+                AgentEvent::TurnFinished {
+                    reason: hae_protocol::TurnEnd::Completed,
+                },
+            ),
+            &reload,
+        );
+        assert_eq!(
+            s.snapshot("s1", false).prompts.len(),
+            1,
+            "the queued one stays"
+        );
+    }
+}

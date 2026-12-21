@@ -1,0 +1,48 @@
+[package]
+name = "hae-knowledge"
+description = "The knowledge core: a provenance-first graph of the project and the conversations (types, store, extractors, ranking, map, model tier)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Every dependency the five packages need is declared here by KC0b (docs/design/KNOWLEDGE-CORE.md §13.1):
+# nobody edits this file or Cargo.lock during the wave.
+[dependencies]
+hae-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+sha2.workspace = true
+# T49-017: the birth secret a project's repository keeps
+getrandom = "0.3"
+chrono.workspace = true
+tracing.workspace = true
+# KC1: the SQLite store (FTS5 is in the bundled amalgamation) and the in-memory graph for ranking
+rusqlite = { workspace = true, features = ["bundled"] }
+petgraph = { workspace = true, features = ["graphmap", "stable_graph", "std"] }
+# KC2: the walk, the grammars, Markdown and manifests
+ignore.workspace = true
+globset.workspace = true
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-swift.workspace = true
+pulldown-cmark.workspace = true
+jsonc-parser.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+futures = { workspace = true, features = ["executor"] }
+tempfile.workspace = true
+insta.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

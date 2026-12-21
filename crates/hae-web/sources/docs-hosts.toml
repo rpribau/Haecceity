@@ -1,0 +1,685 @@
+# Documentation hosts, the alias table (docs/design/WEB-ENGINE.md §3.7.4): 135 roots, each allowing our token on
+# the listed path on 2026-12-12 [W2]. `names` is editorial data (what a query may say), written by WE5 (Q3: a list
+# of hosts, not content). Optional: `index` (client-side search index), `pattern` (per-package docs URL, `{crate}` =
+# the package name).
+
+[[host]]
+names = ["rust std", "std::", "rust standard library"]
+root = "https://doc.rust-lang.org/std/"
+ecosystem = "rust"
+
+[[host]]
+names = ["docs.rs", "rust crate docs"]
+root = "https://docs.rs/"
+ecosystem = "rust"
+pattern = "https://docs.rs/{crate}/latest/{crate}/"
+
+[[host]]
+names = ["python", "asyncio", "stdlib", "python standard library"]
+root = "https://docs.python.org/3/"
+ecosystem = "python"
+index = "https://docs.python.org/3/searchindex.js"
+
+[[host]]
+names = ["pep", "python enhancement proposal"]
+root = "https://peps.python.org/"
+ecosystem = "python"
+
+[[host]]
+names = ["node", "node.js", "nodejs"]
+root = "https://nodejs.org/api/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["mdn", "javascript", "css", "html", "web api", "dom"]
+root = "https://developer.mozilla.org/en-US/docs/"
+ecosystem = "web"
+
+[[host]]
+names = ["typescript", "tsconfig"]
+root = "https://www.typescriptlang.org/docs/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["react", "jsx", "react hooks"]
+root = "https://react.dev/reference/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["next.js", "nextjs"]
+root = "https://nextjs.org/docs"
+ecosystem = "javascript"
+
+[[host]]
+names = ["vue", "vue.js"]
+root = "https://vuejs.org/guide/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["angular"]
+root = "https://angular.dev/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["svelte", "sveltekit"]
+root = "https://svelte.dev/docs"
+ecosystem = "javascript"
+
+[[host]]
+names = ["tailwind", "tailwindcss"]
+root = "https://tailwindcss.com/docs"
+ecosystem = "web"
+
+[[host]]
+names = ["vite"]
+root = "https://vite.dev/guide/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["webpack"]
+root = "https://webpack.js.org/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["express", "express.js"]
+root = "https://expressjs.com/en/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["deno"]
+root = "https://docs.deno.com/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["bun"]
+root = "https://bun.sh/docs"
+ecosystem = "javascript"
+
+[[host]]
+names = ["go", "golang"]
+root = "https://go.dev/doc/"
+ecosystem = "go"
+
+[[host]]
+names = ["go package", "pkg.go.dev", "go module"]
+root = "https://pkg.go.dev/"
+ecosystem = "go"
+pattern = "https://pkg.go.dev/{crate}"
+
+[[host]]
+names = ["java", "jdk", "javase"]
+root = "https://docs.oracle.com/en/java/javase/21/"
+ecosystem = "java"
+
+[[host]]
+names = ["spring", "spring boot"]
+root = "https://docs.spring.io/"
+ecosystem = "java"
+
+[[host]]
+names = ["kotlin"]
+root = "https://kotlinlang.org/docs/"
+ecosystem = "java"
+
+[[host]]
+names = ["gradle"]
+root = "https://docs.gradle.org/current/"
+ecosystem = "java"
+
+[[host]]
+names = [".net", "dotnet", "c#", "csharp", "asp.net"]
+root = "https://learn.microsoft.com/en-us/dotnet/"
+ecosystem = "dotnet"
+
+[[host]]
+names = ["swift"]
+root = "https://docs.swift.org/swift-book/"
+ecosystem = "swift"
+
+[[host]]
+names = ["swiftui", "uikit", "appkit", "apple developer"]
+root = "https://developer.apple.com/documentation/"
+ecosystem = "swift"
+
+[[host]]
+names = ["ruby"]
+root = "https://docs.ruby-lang.org/en/"
+ecosystem = "ruby"
+
+[[host]]
+names = ["rails", "ruby on rails", "activerecord"]
+root = "https://guides.rubyonrails.org/"
+ecosystem = "ruby"
+
+[[host]]
+names = ["php"]
+root = "https://www.php.net/manual/en/"
+ecosystem = "php"
+
+[[host]]
+names = ["laravel", "eloquent"]
+root = "https://laravel.com/docs"
+ecosystem = "php"
+
+[[host]]
+names = ["symfony"]
+root = "https://symfony.com/doc/current/"
+ecosystem = "php"
+
+[[host]]
+names = ["elixir", "hexdocs", "phoenix"]
+root = "https://hexdocs.pm/"
+ecosystem = "elixir"
+pattern = "https://hexdocs.pm/{crate}/"
+
+[[host]]
+names = ["haskell", "hackage"]
+root = "https://hackage.haskell.org/"
+ecosystem = "haskell"
+
+[[host]]
+names = ["c++", "cpp", "cppreference", "c standard library"]
+root = "https://en.cppreference.com/w/"
+ecosystem = "cpp"
+
+[[host]]
+names = ["gcc"]
+root = "https://gcc.gnu.org/onlinedocs/"
+ecosystem = "cpp"
+
+[[host]]
+names = ["clang"]
+root = "https://clang.llvm.org/docs/"
+ecosystem = "cpp"
+
+[[host]]
+names = ["cmake", "cmakelists"]
+root = "https://cmake.org/cmake/help/latest/"
+ecosystem = "cpp"
+
+[[host]]
+names = ["zig"]
+root = "https://ziglang.org/documentation/master/"
+ecosystem = "zig"
+
+[[host]]
+names = ["julia"]
+root = "https://docs.julialang.org/en/v1/"
+ecosystem = "julia"
+
+[[host]]
+names = ["r language", "cran"]
+root = "https://cran.r-project.org/"
+ecosystem = "r"
+
+[[host]]
+names = ["dart"]
+root = "https://dart.dev/"
+ecosystem = "dart"
+
+[[host]]
+names = ["flutter"]
+root = "https://docs.flutter.dev/"
+ecosystem = "dart"
+
+[[host]]
+names = ["django"]
+root = "https://docs.djangoproject.com/en/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["flask"]
+root = "https://flask.palletsprojects.com/en/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["fastapi"]
+root = "https://fastapi.tiangolo.com/"
+ecosystem = "python"
+
+[[host]]
+names = ["numpy"]
+root = "https://numpy.org/doc/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["pandas", "dataframe"]
+root = "https://pandas.pydata.org/docs/"
+ecosystem = "python"
+
+[[host]]
+names = ["scipy"]
+root = "https://docs.scipy.org/doc/scipy/"
+ecosystem = "python"
+
+[[host]]
+names = ["matplotlib", "pyplot"]
+root = "https://matplotlib.org/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["scikit-learn", "sklearn"]
+root = "https://scikit-learn.org/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["pytorch", "torch"]
+root = "https://docs.pytorch.org/docs/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["tensorflow", "keras"]
+root = "https://www.tensorflow.org/api_docs"
+ecosystem = "python"
+
+[[host]]
+names = ["hugging face", "transformers", "diffusers"]
+root = "https://huggingface.co/docs"
+ecosystem = "python"
+
+[[host]]
+names = ["pydantic"]
+root = "https://docs.pydantic.dev/latest/"
+ecosystem = "python"
+
+[[host]]
+names = ["sqlalchemy"]
+root = "https://docs.sqlalchemy.org/en/20/"
+ecosystem = "python"
+
+[[host]]
+names = ["pytest"]
+root = "https://docs.pytest.org/en/stable/"
+ecosystem = "python"
+
+[[host]]
+names = ["tokio", "async rust"]
+root = "https://tokio.rs/"
+ecosystem = "rust"
+
+[[host]]
+names = ["serde"]
+root = "https://serde.rs/"
+ecosystem = "rust"
+
+[[host]]
+names = ["postgres", "postgresql", "psql"]
+root = "https://www.postgresql.org/docs/current/"
+ecosystem = "sql"
+
+[[host]]
+names = ["mysql"]
+root = "https://dev.mysql.com/doc/"
+ecosystem = "sql"
+
+[[host]]
+names = ["sqlite"]
+root = "https://www.sqlite.org/"
+ecosystem = "sql"
+
+[[host]]
+names = ["redis"]
+root = "https://redis.io/docs/latest/"
+ecosystem = "database"
+
+[[host]]
+names = ["mongodb", "mongo"]
+root = "https://www.mongodb.com/docs/"
+ecosystem = "database"
+
+[[host]]
+names = ["elasticsearch", "kibana", "elastic"]
+root = "https://www.elastic.co/docs"
+ecosystem = "database"
+
+[[host]]
+names = ["clickhouse"]
+root = "https://clickhouse.com/docs"
+ecosystem = "database"
+
+[[host]]
+names = ["duckdb"]
+root = "https://duckdb.org/docs/"
+ecosystem = "database"
+
+[[host]]
+names = ["docker", "dockerfile", "docker compose"]
+root = "https://docs.docker.com/"
+ecosystem = "devops"
+
+[[host]]
+names = ["kubernetes", "kubectl", "k8s"]
+root = "https://kubernetes.io/docs/"
+ecosystem = "devops"
+
+[[host]]
+names = ["helm", "helm chart"]
+root = "https://helm.sh/docs/"
+ecosystem = "devops"
+
+[[host]]
+names = ["terraform", "hcl"]
+root = "https://developer.hashicorp.com/terraform/docs"
+ecosystem = "devops"
+
+[[host]]
+names = ["ansible", "playbook"]
+root = "https://docs.ansible.com/"
+ecosystem = "devops"
+
+[[host]]
+names = ["nginx"]
+root = "https://nginx.org/en/docs/"
+ecosystem = "devops"
+
+[[host]]
+names = ["apache httpd", "htaccess"]
+root = "https://httpd.apache.org/docs/2.4/"
+ecosystem = "devops"
+
+[[host]]
+names = ["aws", "amazon web services", "s3", "ec2", "lambda"]
+root = "https://docs.aws.amazon.com/"
+ecosystem = "cloud"
+
+[[host]]
+names = ["gcp", "google cloud"]
+root = "https://cloud.google.com/docs"
+ecosystem = "cloud"
+
+[[host]]
+names = ["cloudflare", "workers"]
+root = "https://developers.cloudflare.com/"
+ecosystem = "cloud"
+
+[[host]]
+names = ["github actions", "github docs"]
+root = "https://docs.github.com/en"
+ecosystem = "devops"
+
+[[host]]
+names = ["gitlab", "gitlab ci"]
+root = "https://docs.gitlab.com/"
+ecosystem = "devops"
+
+[[host]]
+names = ["git"]
+root = "https://git-scm.com/docs"
+ecosystem = "devops"
+
+[[host]]
+names = ["systemd", "systemctl", "journalctl"]
+root = "https://www.freedesktop.org/software/systemd/man/latest/"
+ecosystem = "linux"
+
+[[host]]
+names = ["man page", "linux syscall", "man7"]
+root = "https://man7.org/linux/man-pages/"
+ecosystem = "linux"
+
+[[host]]
+names = ["arch linux", "archwiki", "pacman"]
+root = "https://wiki.archlinux.org/"
+ecosystem = "linux"
+
+[[host]]
+names = ["debian", "apt"]
+root = "https://www.debian.org/doc/"
+ecosystem = "linux"
+
+[[host]]
+names = ["ubuntu", "ubuntu server"]
+root = "https://documentation.ubuntu.com/server/"
+ecosystem = "linux"
+
+[[host]]
+names = ["homebrew", "brew"]
+root = "https://docs.brew.sh/"
+ecosystem = "macos"
+
+[[host]]
+names = ["nix", "nixos"]
+root = "https://nix.dev/"
+ecosystem = "linux"
+
+[[host]]
+names = ["bash", "shell script"]
+root = "https://www.gnu.org/software/bash/manual/"
+ecosystem = "shell"
+
+[[host]]
+names = ["neovim", "nvim", "vim"]
+root = "https://neovim.io/doc/"
+ecosystem = "editor"
+
+[[host]]
+names = ["w3c", "w3c spec"]
+root = "https://www.w3.org/TR/"
+ecosystem = "web"
+
+[[host]]
+names = ["whatwg", "html spec", "html standard"]
+root = "https://html.spec.whatwg.org/multipage/"
+ecosystem = "web"
+
+[[host]]
+names = ["ecmascript", "ecma-262", "tc39"]
+root = "https://tc39.es/ecma262/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["rfc"]
+root = "https://www.rfc-editor.org/rfc/"
+ecosystem = "standards"
+
+[[host]]
+names = ["can i use", "caniuse", "browser support"]
+root = "https://caniuse.com/"
+ecosystem = "web"
+
+[[host]]
+names = ["web.dev", "web vitals"]
+root = "https://web.dev/"
+ecosystem = "web"
+
+[[host]]
+names = ["openai api"]
+root = "https://platform.openai.com/docs"
+ecosystem = "ai"
+
+[[host]]
+names = ["claude api", "anthropic api"]
+root = "https://docs.claude.com/"
+ecosystem = "ai"
+
+[[host]]
+names = ["nvidia", "cuda", "nim"]
+root = "https://docs.nvidia.com/"
+ecosystem = "ai"
+
+[[host]]
+names = ["langchain"]
+root = "https://python.langchain.com/docs/"
+ecosystem = "ai"
+
+[[host]]
+names = ["graphql"]
+root = "https://graphql.org/learn/"
+ecosystem = "web"
+
+[[host]]
+names = ["grpc"]
+root = "https://grpc.io/docs/"
+ecosystem = "web"
+
+[[host]]
+names = ["protobuf", "protocol buffers"]
+root = "https://protobuf.dev/"
+ecosystem = "web"
+
+[[host]]
+names = ["openapi", "swagger"]
+root = "https://spec.openapis.org/oas/"
+ecosystem = "web"
+
+[[host]]
+names = ["json schema"]
+root = "https://json-schema.org/docs"
+ecosystem = "web"
+
+[[host]]
+names = ["godot", "gdscript"]
+root = "https://docs.godotengine.org/en/stable/"
+ecosystem = "games"
+
+[[host]]
+names = ["unity"]
+root = "https://docs.unity3d.com/Manual/"
+ecosystem = "games"
+
+[[host]]
+names = ["latex", "ctan", "tex"]
+root = "https://ctan.org/"
+ecosystem = "tex"
+
+[[host]]
+names = ["owasp"]
+root = "https://owasp.org/"
+ecosystem = "security"
+
+[[host]]
+names = ["cwe"]
+root = "https://cwe.mitre.org/"
+ecosystem = "security"
+
+[[host]]
+names = ["electron"]
+root = "https://www.electronjs.org/docs/latest/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["tauri"]
+root = "https://v2.tauri.app/"
+ecosystem = "rust"
+
+[[host]]
+names = ["qt", "qml"]
+root = "https://doc.qt.io/"
+ecosystem = "cpp"
+
+[[host]]
+names = ["gtk", "gtk4"]
+root = "https://docs.gtk.org/gtk4/"
+ecosystem = "c"
+
+[[host]]
+names = ["llvm"]
+root = "https://llvm.org/docs/"
+ecosystem = "cpp"
+
+[[host]]
+names = ["opentelemetry", "otel"]
+root = "https://opentelemetry.io/docs/"
+ecosystem = "devops"
+
+[[host]]
+names = ["prometheus", "promql"]
+root = "https://prometheus.io/docs/"
+ecosystem = "devops"
+
+[[host]]
+names = ["grafana"]
+root = "https://grafana.com/docs/"
+ecosystem = "devops"
+
+[[host]]
+names = ["kafka"]
+root = "https://kafka.apache.org/documentation/"
+ecosystem = "java"
+
+[[host]]
+names = ["spark", "pyspark"]
+root = "https://spark.apache.org/docs/latest/"
+ecosystem = "java"
+
+[[host]]
+names = ["airflow"]
+root = "https://airflow.apache.org/docs/"
+ecosystem = "python"
+
+[[host]]
+names = ["stripe"]
+root = "https://docs.stripe.com/"
+ecosystem = "web"
+
+[[host]]
+names = ["slack api"]
+root = "https://api.slack.com/"
+ecosystem = "web"
+
+[[host]]
+names = ["discord api"]
+root = "https://discord.com/developers/docs/"
+ecosystem = "web"
+
+[[host]]
+names = ["webassembly", "wasm"]
+root = "https://webassembly.org/"
+ecosystem = "web"
+
+[[host]]
+names = ["mkdocs"]
+root = "https://www.mkdocs.org/"
+ecosystem = "python"
+index = "https://www.mkdocs.org/search/search_index.json"
+
+[[host]]
+names = ["sphinx", "restructuredtext"]
+root = "https://www.sphinx-doc.org/en/master/"
+ecosystem = "python"
+index = "https://www.sphinx-doc.org/en/master/searchindex.js"
+
+[[host]]
+names = ["read the docs", "readthedocs"]
+root = "https://docs.readthedocs.com/"
+ecosystem = "python"
+
+[[host]]
+names = ["npm cli", "package.json"]
+root = "https://docs.npmjs.com/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["yarn"]
+root = "https://yarnpkg.com/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["pnpm"]
+root = "https://pnpm.io/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["eslint"]
+root = "https://eslint.org/docs/latest/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["prettier"]
+root = "https://prettier.io/docs/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["jest"]
+root = "https://jestjs.io/docs/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["playwright"]
+root = "https://playwright.dev/docs/"
+ecosystem = "javascript"
+
+[[host]]
+names = ["vitest"]
+root = "https://vitest.dev/guide/"
+ecosystem = "javascript"

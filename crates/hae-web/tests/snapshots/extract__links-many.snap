@@ -1,0 +1,78 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Many links
+canonical: https://golden.fixture.test/links-many.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 50 ["https://golden.fixture.test/page/0", "https://golden.fixture.test/page/1", "https://golden.fixture.test/page/2"]
+--- markdown
+# Index
+
+A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it. A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it.
+
+- [Page number 0](https://golden.fixture.test/page/0)
+- [Page number 1](https://golden.fixture.test/page/1)
+- [Page number 2](https://golden.fixture.test/page/2)
+- [Page number 3](https://golden.fixture.test/page/3)
+- [Page number 4](https://golden.fixture.test/page/4)
+- [Page number 5](https://golden.fixture.test/page/5)
+- [Page number 6](https://golden.fixture.test/page/6)
+- [Page number 7](https://golden.fixture.test/page/7)
+- [Page number 8](https://golden.fixture.test/page/8)
+- [Page number 9](https://golden.fixture.test/page/9)
+- [Page number 10](https://golden.fixture.test/page/10)
+- [Page number 11](https://golden.fixture.test/page/11)
+- [Page number 12](https://golden.fixture.test/page/12)
+- [Page number 13](https://golden.fixture.test/page/13)
+- [Page number 14](https://golden.fixture.test/page/14)
+- [Page number 15](https://golden.fixture.test/page/15)
+- [Page number 16](https://golden.fixture.test/page/16)
+- [Page number 17](https://golden.fixture.test/page/17)
+- [Page number 18](https://golden.fixture.test/page/18)
+- [Page number 19](https://golden.fixture.test/page/19)
+- [Page number 20](https://golden.fixture.test/page/20)
+- [Page number 21](https://golden.fixture.test/page/21)
+- [Page number 22](https://golden.fixture.test/page/22)
+- [Page number 23](https://golden.fixture.test/page/23)
+- [Page number 24](https://golden.fixture.test/page/24)
+- [Page number 25](https://golden.fixture.test/page/25)
+- [Page number 26](https://golden.fixture.test/page/26)
+- [Page number 27](https://golden.fixture.test/page/27)
+- [Page number 28](https://golden.fixture.test/page/28)
+- [Page number 29](https://golden.fixture.test/page/29)
+- [Page number 30](https://golden.fixture.test/page/30)
+- [Page number 31](https://golden.fixture.test/page/31)
+- [Page number 32](https://golden.fixture.test/page/32)
+- [Page number 33](https://golden.fixture.test/page/33)
+- [Page number 34](https://golden.fixture.test/page/34)
+- [Page number 35](https://golden.fixture.test/page/35)
+- [Page number 36](https://golden.fixture.test/page/36)
+- [Page number 37](https://golden.fixture.test/page/37)
+- [Page number 38](https://golden.fixture.test/page/38)
+- [Page number 39](https://golden.fixture.test/page/39)
+- Page number 40
+- Page number 41
+- Page number 42
+- Page number 43
+- Page number 44
+- Page number 45
+- Page number 46
+- Page number 47
+- Page number 48
+- Page number 49
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+--- passages
+240 chars · "Index" · #
+875 chars · "Index" · #
+895 chars · "Index" · #
+862 chars · "Index" · #

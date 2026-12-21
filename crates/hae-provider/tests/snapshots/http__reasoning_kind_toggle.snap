@@ -1,0 +1,9 @@
+---
+source: crates/hae-provider/tests/http.rs
+expression: thinking
+---
+{
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  }
+}

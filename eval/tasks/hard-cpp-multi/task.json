@@ -1,0 +1,12 @@
+{
+  "language": "C++",
+  "kind": "multi-file",
+  "tier": "hard",
+  "title": "add job priorities (job.hpp/.cpp + scheduler + report)",
+  "requires": ["c++"],
+  "protected": ["test_sched.cpp"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "Jobs need a priority. Let a job spec take an optional third field, like `deploy:5:3` (no field means priority 0, negatives are fine, and formatting a job should only write it when it isn't 0). The scheduler should run higher-priority jobs first, but keep submission order among jobs with the same priority, and the schedule report should show it as ` p=<n>` at the end of each line. test_sched.cpp already has the tests, don't change it; build and run with `c++ -std=c++17 -Wall -Werror -o run_tests test_sched.cpp job.cpp scheduler.cpp report.cpp && ./run_tests`.",
+  "check": "c++ -std=c++17 -Wall -Werror -o run_tests test_sched.cpp job.cpp scheduler.cpp report.cpp && ./run_tests"
+}

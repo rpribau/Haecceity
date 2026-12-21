@@ -1,0 +1,16 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "wayback",
+    "title": "Archived copy, 20250101000000",
+    "url": "http://web.archive.org/web/20250101000000/https://example.com/page",
+    "snippet": null,
+    "date": "2025-01-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

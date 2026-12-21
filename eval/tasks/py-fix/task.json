@@ -1,0 +1,9 @@
+{
+  "language": "Python",
+  "kind": "fix",
+  "title": "fix slugify / truncate in textutil.py",
+  "requires": ["python3"],
+  "protected": ["test_textutil.py"],
+  "prompt": "The tests in test_textutil.py fail. Find and fix the bugs in textutil.py. Do not modify test_textutil.py. Verify with: python3 -m unittest -v",
+  "check": "python3 -m unittest -v"
+}

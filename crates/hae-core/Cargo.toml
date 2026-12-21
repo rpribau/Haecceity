@@ -1,0 +1,64 @@
+[package]
+name = "hae-core"
+description = "Agent loop, sessions, permission enforcement, agents, prompts and context compaction."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-protocol.workspace = true
+hae-config.workspace = true
+hae-provider.workspace = true
+hae-tools.workspace = true
+hae-mcp.workspace = true
+hae-lsp.workspace = true
+hae-skills.workspace = true
+# the knowledge core (KC0b; used by KC4's engine glue and KC3's `ProviderTier`)
+hae-knowledge.workspace = true
+# the team knowledge core (TK0; TK4's `TeamCore`, commands and forge writes)
+hae-team.workspace = true
+hae-forge.workspace = true
+# the web engine (WE9): one `Net` and one `Web` per process, the local index
+hae-net.workspace = true
+hae-web.workspace = true
+hae-index.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "process", "macros", "io-util"] }
+tracing.workspace = true
+tokio-util.workspace = true
+process-wrap.workspace = true
+# already in the tree through rmcp; hashes the files a trust approval binds to (T31-004)
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["signal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+tempfile.workspace = true
+insta.workspace = true
+# TK4: the scripted `Forge` double
+hae-forge = { workspace = true, features = ["test-support"] }
+# TK6: the real team path against the loopback fake GitHub
+hae-fixture-forge.workspace = true
+# WE9: the web engine end to end on the fixture web
+chrono.workspace = true
+hae-fixture-web = { path = "../hae-fixture-web" }
+hae-net = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
+
+# The hae-lsp test server for `tests/lsp.rs`. A bin, not an example: cargo builds bins for
+# integration tests even under `--test lsp`, and hands their path in `CARGO_BIN_EXE_*`.
+[[bin]]
+name = "hae-fake-lsp"
+test = false
+doc = false
+path = "../hae-lsp/examples/fake_server.rs"

@@ -1,0 +1,16 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"client":{"name":"script","version":"1"},"capabilities":{}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.0"},"connection_id":"c1","transport":"stdio","paired":false,"project":{"root":"/Users/me/my-project","name":"my-project"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":4,"ring_bytes":33554432}}}
+{"jsonrpc":"2.0","id":2,"method":"commands/list","params":{}}
+{"jsonrpc":"2.0","id":2,"result":{"commands":[{"name":"resume","aliases":["continue"],"summary":"continue a saved session of this project (also /continue)","args":"[n|id|title]","takes_args":true,"group":"session","run":"engine","source":"builtin","project":false,"busy":"wait","hidden":false},{"name":"fix-tests","aliases":[],"summary":"fix the failing tests","args":"","takes_args":true,"group":"extensions","run":"turn","source":"custom","project":true,"busy":"wait","hidden":false}]}}
+{"jsonrpc":"2.0","id":3,"method":"models/list","params":{}}
+{"jsonrpc":"2.0","id":3,"result":{"models":[{"id":"nvidia/nemotron-3-ultra","provider":"nvidia","context_window":131072,"reasoning":true,"verified_budgets":[1024,4096]},{"id":"my-local","provider":"local","context_window":0,"reasoning":false,"verified_budgets":[],"note":"not in hae's table"}]}}
+{"jsonrpc":"2.0","id":4,"method":"agents/list","params":{}}
+{"jsonrpc":"2.0","id":4,"result":{"agents":[{"name":"build"},{"name":"plan","description":"look, do not act"},{"name":"review","model":"nvidia/nemotron-3-ultra"}]}}
+{"jsonrpc":"2.0","id":5,"method":"session/op","params":{"slot":"s1","op":{"type":"command","name":"version","args":""}}}
+{"jsonrpc":"2.0","id":5,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":20,"event":{"type":"command_reply","name":"version","format":"plain","text":"hae 0.3.0\nprotocol 5","is_error":false}}}
+{"jsonrpc":"2.0","id":6,"method":"session/op","params":{"slot":"s1","op":{"type":"command","name":"resume","args":""}}}
+{"jsonrpc":"2.0","id":6,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":21,"event":{"type":"command_reply","name":"resume","format":"plain","text":"saved sessions, newest first:\n  1. Parser fix  (ses_00)\nresume one with /resume <n|id|title>","is_error":false,"data":{"sessions":[{"id":"ses_00","title":"Parser fix","updated_at":1765000000}]}}}}
+{"jsonrpc":"2.0","id":7,"method":"session/op","params":{"slot":"s1","op":{"type":"shutdown"}}}
+{"jsonrpc":"2.0","id":7,"error":{"code":-32009,"message":"use session/close to stop a slot"}}

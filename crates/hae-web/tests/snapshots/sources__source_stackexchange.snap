@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "stackexchange",
+    "title": "borrow checker error juniper",
+    "url": "https://stackoverflow.com/questions/5000/borrow-checker-error-juniper",
+    "snippet": "Worker window measures quiver ledger harbor cache thread index vector keyring borrow cache. borrow checker error Helix daemon holds signal worker beacon fetch valley gossip vector juniper. let x = 0;",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": "Worker window measures quiver ledger harbor cache thread index vector keyring borrow cache. borrow checker error Helix daemon holds signal worker beacon fetch valley gossip vector juniper.\n\n```\nlet x = 0;\n```\n\n---\n\nAnswer (score 5, accepted):\n\nOxide tensor resumes notify runtime kestrel glacier runtime umbra valley keyring socket beacon channel. Marble window holds join kernel notify oxide lease signal worker relay oxide socket thread.",
+    "licence": "Stack Exchange contributors, CC BY-SA 4.0"
+  },
+  {
+    "source": "stackexchange",
+    "title": "borrow checker error schedule",
+    "url": "https://stackoverflow.com/questions/5001/borrow-checker-error-schedule",
+    "snippet": "Thread async waits for pivot ripple encode borrow socket marble island. borrow checker error Anchor verify guards channel bridge kernel relay oxide lease fetch zephyr summit quartz. let x = 1;",
+    "date": "2026-01-02T00:00:00Z",
+    "also": [],
+    "body": "Thread async waits for pivot ripple encode borrow socket marble island. borrow checker error Anchor verify guards channel bridge kernel relay oxide lease fetch zephyr summit quartz.\n\n```\nlet x = 1;\n```\n\n---\n\nAnswer (score 5):\n\nWillow bridge splits fetch queue guard pivot kestrel notify. Async buffer releases relay gossip island join socket lantern lantern.",
+    "licence": "Stack Exchange contributors, CC BY-SA 4.0"
+  },
+  {
+    "source": "stackexchange",
+    "title": "borrow checker error willow",
+    "url": "https://stackoverflow.com/questions/5002/borrow-checker-error-willow",
+    "snippet": "Ledger orbit carries kestrel ledger keyring marble meadow index beacon. borrow checker error Needle quartz names handle join island oxide kestrel willow zephyr handle valley join mutex. let x = 2;",
+    "date": "2026-01-03T00:00:00Z",
+    "also": [],
+    "body": "Ledger orbit carries kestrel ledger keyring marble meadow index beacon. borrow checker error Needle quartz names handle join island oxide kestrel willow zephyr handle valley join mutex.\n\n```\nlet x = 2;\n```\n\n---\n\nAnswer (score 5):\n\nBorrow summit checks handle glacier buffer needle thread bridge vector thread harbor beacon kestrel. Summit deadline holds unwind helix pivot beacon timeout fabric pivot encode cache guard.",
+    "licence": "Stack Exchange contributors, CC BY-SA 4.0"
+  }
+]

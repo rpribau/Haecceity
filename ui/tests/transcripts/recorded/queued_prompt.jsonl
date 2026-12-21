@@ -1,0 +1,15 @@
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":1,"event":{"type":"session_started","protocol_version":5,"session_id":null,"agent":"build","model":"nvidia/nemotron-3-ultra-550b-a55b","thinking":true,"reasoning_budget":null}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":2,"text":"one"}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":3,"event":{"type":"turn_started"}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"step_started","step":1}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":5,"text":"two","queued":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"text_delta","text":"First."}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"usage_updated","usage":{"prompt_tokens":50,"completion_tokens":50,"reasoning_tokens":0,"total_tokens":100},"context_window":262144}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"turn_verdict","verdict":{"evidence":"no_change","flags":[],"gaps":[],"last_change":null,"last_run":null,"check":null,"changed_files":0,"flagged_paths":[],"backoff_ms":null,"tool_timeout_ms":null,"wall_ms":null,"summary":"no_change: answered, nothing changed"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":9,"event":{"type":"turn_finished","reason":{"type":"completed"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":10,"event":{"type":"turn_started"}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":11,"event":{"type":"step_started","step":1}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":12,"event":{"type":"text_delta","text":"Second."}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":13,"event":{"type":"usage_updated","usage":{"prompt_tokens":50,"completion_tokens":50,"reasoning_tokens":0,"total_tokens":100},"context_window":262144}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":14,"event":{"type":"turn_verdict","verdict":{"evidence":"no_change","flags":[],"gaps":[],"last_change":null,"last_run":null,"check":null,"changed_files":0,"flagged_paths":[],"backoff_ms":null,"tool_timeout_ms":null,"wall_ms":null,"summary":"no_change: answered, nothing changed"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":15,"event":{"type":"turn_finished","reason":{"type":"completed"}}}}

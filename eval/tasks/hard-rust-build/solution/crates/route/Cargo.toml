@@ -1,0 +1,8 @@
+[package]
+name = "route"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+geo = { package = "geo-core", path = "../geo", features = ["haversine"] }

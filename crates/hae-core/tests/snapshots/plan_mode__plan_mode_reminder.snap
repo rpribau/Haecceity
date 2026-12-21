@@ -1,0 +1,13 @@
+---
+source: crates/hae-core/tests/plan_mode.rs
+expression: reminder
+---
+<system-reminder>
+Plan mode is on. You are planning, not doing. Nothing you do now may change the project.
+Allowed: read, grep, glob, list; bash only for read-only commands (ls, cat, git status, git diff, rg); ask_user; exit_plan.
+Denied: creating, writing, deleting or opening files, and any command that changes something. Do not try it; put the step in the plan.
+Do this, in order:
+1. If the request does not say what to build, where it goes, or what it must contain, call ask_user first. One question, 2 to 4 options.
+2. Read only what the plan needs.
+3. Call exit_plan with the plan: numbered steps still to do, the files, how to check the result. Do no step before the user approves.
+</system-reminder>

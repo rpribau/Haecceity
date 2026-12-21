@@ -1,0 +1,9 @@
+{
+  "language": "C#",
+  "kind": "fix",
+  "title": "fix IsLeapYear / DaysInMonth in Calendar.cs",
+  "requires": ["dotnet"],
+  "protected": ["Tests.cs"],
+  "prompt": "The checks in Tests.cs fail. Find and fix the bugs in Calendar.cs. Do not modify Tests.cs. Verify with: dotnet run",
+  "check": "dotnet run"
+}

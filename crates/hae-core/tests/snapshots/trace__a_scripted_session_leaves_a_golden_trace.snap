@@ -1,0 +1,25 @@
+---
+source: crates/hae-core/tests/trace.rs
+expression: "golden(&records, &session)"
+---
+{"kind":"turn","turn":1,"ts":0,"child":null}
+{"kind":"note","turn":1,"text":"knowledge: nothing attached (no map this session, 0 ms)"}
+{"kind":"call","turn":1,"step":1,"seq":1,"call_id":"e","tool":"echo","class":"other","paths":[],"programs":[],"command":null,"exit":"not_applicable","error_text":false,"truncated":false,"duration_ms":0,"tree":null,"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":1,"seq":2,"call_id":"b1","tool":"bash","class":"change","paths":[],"programs":["echo","cat"],"command":"echo hi > f.txt && cat f.txt","exit":{"code":0},"error_text":true,"truncated":false,"duration_ms":0,"tree":{"changed":["f.txt"],"count":1,"capped":false},"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":2,"seq":3,"call_id":"w","tool":"write","class":"change","paths":["src/a.txt"],"programs":[],"command":null,"exit":"not_applicable","error_text":false,"truncated":false,"duration_ms":0,"tree":null,"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":3,"seq":4,"call_id":"p","tool":"pause","class":"other","paths":[],"programs":[],"command":null,"exit":"not_applicable","error_text":false,"truncated":false,"duration_ms":0,"tree":null,"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":4,"seq":5,"call_id":"b2","tool":"bash","class":"look","paths":[],"programs":["ls","cat"],"command":"ls && cat f.txt","exit":{"code":0},"error_text":true,"truncated":false,"duration_ms":0,"tree":{"changed":[],"count":0,"capped":false},"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":5,"seq":6,"call_id":"b3","tool":"bash","class":"run","paths":[],"programs":["printenv","tail"],"command":"NVIDIA_API_KEY=<redacted> printenv HOME | tail -1","exit":"unknown","error_text":true,"truncated":false,"duration_ms":0,"tree":{"changed":[],"count":0,"capped":false},"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":6,"seq":7,"call_id":"b4","tool":"bash","class":"look","paths":[],"programs":["cat"],"command":"cat missing.txt","exit":{"code":1},"error_text":true,"truncated":false,"duration_ms":0,"tree":{"changed":[],"count":0,"capped":false},"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":7,"seq":8,"call_id":"r","tool":"read","class":"read","paths":["f.txt"],"programs":[],"command":null,"exit":"not_applicable","error_text":false,"truncated":false,"duration_ms":0,"tree":null,"lsp_errors":0,"child":null}
+{"kind":"call","turn":1,"step":8,"seq":9,"call_id":"g","tool":"glob","class":"look","paths":["src"],"programs":[],"command":null,"exit":"not_applicable","error_text":false,"truncated":false,"duration_ms":0,"tree":null,"lsp_errors":0,"child":null}
+{"kind":"hook","turn":1,"step":9,"id":"check","event":"turn_end","exit_code":0,"outcome":"proceed","duration_ms":0}
+{"kind":"check","turn":1,"source":"hook:check","exit":{"code":0},"duration_ms":0}
+{"kind":"verdict","turn":1,"end":"completed","verdict":{"evidence":"verified","flags":[],"gaps":["exit_masked"],"last_change":{"seq":3,"step":2,"path":"src/a.txt","program":null,"exit":"not_applicable"},"last_run":{"seq":6,"step":5,"path":null,"program":"printenv","exit":"unknown"},"check":{"source":"hook:check","exit":{"code":0},"duration_ms":0},"changed_files":2,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":0,"summary":"verified: hook:check passed in 0.0 s; 2 files changed (gaps: exit_masked)"}}
+{"kind":"turn","turn":2,"ts":0,"child":null}
+{"kind":"note","turn":2,"text":"knowledge: nothing attached (no map this session, 0 ms)"}
+{"kind":"reminder","turn":2,"step":1,"reminder":"empty_answer"}
+{"kind":"hook","turn":2,"step":2,"id":"check","event":"turn_end","exit_code":0,"outcome":"proceed","duration_ms":0}
+{"kind":"check","turn":2,"source":"hook:check","exit":{"code":0},"duration_ms":0}
+{"kind":"verdict","turn":2,"end":"completed","verdict":{"evidence":"verified","flags":[],"gaps":[],"last_change":null,"last_run":null,"check":{"source":"hook:check","exit":{"code":0},"duration_ms":0},"changed_files":0,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":0,"summary":"verified: hook:check passed in 0.0 s; 0 files changed"}}
+{"kind":"compaction","turn":2,"step":0,"auto":false,"dropped_through_seq":9}

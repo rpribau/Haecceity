@@ -1,0 +1,9 @@
+{
+  "language": "C++",
+  "kind": "fix",
+  "title": "fix wrap-around bugs in RingBuffer",
+  "requires": ["c++"],
+  "protected": ["test_ring.cpp"],
+  "prompt": "The tests in test_ring.cpp fail. Find and fix the bugs in ring_buffer.hpp. Do not modify test_ring.cpp. Verify with: c++ -std=c++17 -Wall -Werror -o test_ring test_ring.cpp && ./test_ring",
+  "check": "c++ -std=c++17 -Wall -Werror -o test_ring test_ring.cpp && ./test_ring"
+}

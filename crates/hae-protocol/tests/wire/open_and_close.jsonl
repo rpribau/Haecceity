@@ -1,0 +1,13 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"client":{"name":"script","version":"1"},"capabilities":{}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.0"},"connection_id":"c1","transport":"stdio","paired":false,"project":{"root":"/Users/me/my-project","name":"my-project"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":4,"ring_bytes":33554432}}}
+{"jsonrpc":"2.0","id":2,"method":"session/list","params":{"limit":10,"query":"parser"}}
+{"jsonrpc":"2.0","id":2,"result":{"sessions":[{"id":"ses_00","title":"Parser fix","updated_ms":1765000000000,"created_ms":1764990000000,"model":"nvidia/nemotron-3-ultra","first_prompt":"fix the parser\\nplease"}]}}
+{"jsonrpc":"2.0","id":3,"method":"session/open","params":{"resume":"ses_00","mode":"plan"}}
+{"jsonrpc":"2.0","id":3,"result":{"slot":"s1","attached":false,"snapshot":{"seq":2,"slot":"s1","session_id":"ses_00","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"plan","busy":false,"auto":false,"history":[{"role":"user","content":"fix the parser"},{"role":"assistant","content":"Done."}],"turn":[],"pending":[],"trust":[],"mcp":{},"todos":[{"content":"fix the parser","status":"completed","priority":"high"}],"title":"Parser fix","usage":{"usage":{"prompt_tokens":100,"completion_tokens":5,"reasoning_tokens":0,"total_tokens":105},"context_window":131072}}}}
+{"jsonrpc":"2.0","id":4,"method":"session/close","params":{"slot":"s1"}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"session/closed","params":{"slot":"s1","session_id":"ses_00","reason":"closed"}}
+{"jsonrpc":"2.0","id":5,"method":"session/close","params":{"slot":"s1"}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32004,"message":"no slot s1","data":{"slot":"s1"}}}
+{"jsonrpc":"2.0","id":6,"method":"session/frobnicate","params":{}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32601,"message":"unknown method session/frobnicate"}}

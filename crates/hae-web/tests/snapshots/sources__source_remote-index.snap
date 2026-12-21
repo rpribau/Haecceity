@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "remote-index",
+    "title": "tokio encode",
+    "url": "https://docs.fixture.test/guide/tokio-encode",
+    "snippet": "Verify lease guards worker index channel zephyr ledger runtime. tokio Ember cobalt drops mutex signal mutex window token.",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": "Verify lease guards worker index channel zephyr ledger runtime. tokio Ember cobalt drops mutex signal mutex window token.",
+    "licence": null
+  },
+  {
+    "source": "remote-index",
+    "title": "tokio handle",
+    "url": "https://docs.fixture.test/guide/tokio-handle",
+    "snippet": "Cache pivot waits for helix anchor ripple index encode kernel guard timber index. tokio Cache ripple resumes guard verify needle schedule beacon fabric.",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [],
+    "body": "Cache pivot waits for helix anchor ripple index encode kernel guard timber index. tokio Cache ripple resumes guard verify needle schedule beacon fabric.",
+    "licence": null
+  },
+  {
+    "source": "remote-index",
+    "title": "tokio cache",
+    "url": "https://docs.fixture.test/guide/tokio-cache",
+    "snippet": "Quiver orbit waits for valley index beacon borrow lantern mutex ripple bridge meadow anchor. tokio Relay worker measures borrow lattice async helix summit.",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [],
+    "body": "Quiver orbit waits for valley index beacon borrow lantern mutex ripple bridge meadow anchor. tokio Relay worker measures borrow lattice async helix summit.",
+    "licence": null
+  }
+]

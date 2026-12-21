@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-d4","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Thinking"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-d4","object":"chat.completion.chunk","usage":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"Partial"},"finish_reason":null}]}
+

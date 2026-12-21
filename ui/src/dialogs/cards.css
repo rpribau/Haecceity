@@ -1,0 +1,494 @@
+/* The ask in place (UI-DESIGN-2 §6.3, §4.6), from docs/design/ui-mock-2/app.css: the one raised thing in the
+   transcript, an amber left edge for "needs you", a shadow, radius 12 on the open side. Tokens only. */
+.ask {
+  margin: var(--space-2) 0 var(--space-1);
+  padding: var(--space-4) 18px var(--space-3-5);
+  border-left: 3px solid var(--attn);
+  border-radius: 0 var(--r-l) var(--r-l) 0;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+/* In the work log the edge sits on the log's hairline (1 px line + 16 px indent). */
+.work > .ask {
+  margin-left: -17px;
+}
+
+.ask:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ask-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-1);
+}
+
+.ask-q {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--t-body);
+  font-weight: var(--weight-semibold);
+  line-height: var(--lh-title);
+  overflow-wrap: anywhere;
+}
+
+.ask-n {
+  margin-left: auto;
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-ctx {
+  margin: 0 0 10px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* Model text outside the command box (T45-023): a quote, ruled, never drawn like the card's own lines. */
+.ask-quote {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-2);
+}
+
+.ask-cmd {
+  margin: var(--space-2) 0 0;
+  padding: 10px var(--space-3);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  font: 13px / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* T44-001: a long command scrolls in its box, never clipped. */
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.ask-cmd .prompt {
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.ask .diff,
+.ask .code-block {
+  margin: var(--space-2) 0 0;
+}
+
+/* An ask's diff is drawn whole (T44-001) and scrolls in place. Its lines wrap (T44-020): nothing that changes is
+   off to the side of the box. */
+.ask .diff-body {
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.ask .diff-line {
+  grid-template-columns: 40px 18px minmax(0, 1fr);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-meta {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+  overflow-wrap: anywhere;
+}
+
+.ask-error {
+  margin: 10px 0 0;
+  color: var(--fail);
+}
+
+.ask-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3-5);
+}
+
+.ask-actions .grow {
+  flex: 1;
+}
+
+/* Buttons of the ask: 32 px, radius 8; primary inverted ink, secondary a hairline, quiet text (Design §4.6). */
+.ask-btn {
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--r-m);
+  font-size: var(--t-ui);
+  box-shadow: none;
+  background: transparent;
+}
+
+.ask-btn.primary {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.ask-btn.primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.ask-btn.secondary {
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+}
+
+.ask-btn.secondary:hover:not(:disabled),
+.ask-btn.quiet:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ask-btn.quiet {
+  color: var(--ink-2);
+}
+
+.ask-btn code {
+  padding: 0;
+  background: none;
+  font-size: var(--t-mono);
+}
+
+.ask-btn:disabled,
+.ask-choice:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ask-reason {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: 10px;
+}
+
+.ask-field {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-m);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--t-ui);
+}
+
+.ask-field::placeholder {
+  color: var(--ink-3);
+}
+
+.ask-field:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+/* The plan: numbered steps at body size, the files each touches in mono under it. */
+.ask-plan {
+  margin: var(--space-2) 0 0;
+  padding-left: 22px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+
+.ask-plan li {
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+
+.ask-plan li::marker {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-plan code {
+  font-size: var(--t-mono);
+}
+
+.ask-files {
+  display: block;
+  color: var(--ink-2);
+  font: var(--t-mono) / var(--lh-mono) var(--font-mono);
+}
+
+/* A plan the step list cannot hold whole: its own text (T44-011), read to the end before Approve opens (T44-012). */
+.ask-plan-prose {
+  max-height: 40vh;
+  margin: var(--space-2) 0 0;
+  overflow: auto;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* T44-012: under a box taller than it shows, until its end was on screen. */
+.ask-more {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+/* The end of a box: when it comes into view, every line was. */
+.ask-end {
+  display: block;
+  height: 1px;
+}
+
+/* "Then": a segmented choice of the mode the plan runs in. */
+.ask-seg-label {
+  margin-right: var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.ask-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-m);
+  background: var(--sunk);
+}
+
+.ask-seg button {
+  min-height: 28px;
+  padding: var(--space-1) 10px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.ask-seg button:hover {
+  color: var(--ink);
+}
+
+.ask-seg button[aria-checked="true"] {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-1);
+}
+
+/* The question: its options as rows with their number key. */
+.ask-choices {
+  display: grid;
+  gap: var(--space-1);
+  margin: 10px 0 0;
+}
+
+.ask-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 36px;
+  padding: var(--space-2) 10px;
+  border-radius: var(--r-m);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ask-choice:hover:not(:disabled) {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.ask-choice kbd {
+  flex: none;
+}
+
+/* The asks after the first: one quiet work line each. */
+.ask-queued {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 3px 0;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.ask-queued .verb {
+  flex: none;
+  color: var(--attn);
+}
+
+.ask-queued .obj {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ask-queued .res {
+  margin-left: auto;
+  padding-left: var(--space-3);
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Narrow (Design §7): the buttons fill the width, primary last; the reason field is full width. */
+@media (max-width: 860px) {
+  .ask {
+    margin-right: -6px;
+    padding: var(--space-3-5);
+  }
+
+  .ask-actions .ask-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .ask-actions .grow {
+    display: none;
+  }
+
+  .ask-btn {
+    white-space: normal;
+    min-height: 32px;
+    height: auto;
+    padding-block: var(--space-1);
+  }
+}
+
+/* ── An error in the turn (Design §6.4): the last block of the turn, on the failure tint, actions as buttons. ── */
+.turn-error {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) var(--space-3-5);
+  border-radius: var(--r-m);
+  background: var(--fail-bg);
+  color: var(--ink);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.turn-error-title {
+  margin: 0;
+  color: var(--fail);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.turn-error p {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.turn-error code {
+  font-size: var(--t-mono);
+}
+
+.turn-error-cmd {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-1-5) var(--space-3);
+  border-radius: var(--r-m);
+  background: var(--raised);
+}
+
+.turn-error-cmd pre {
+  flex: 1;
+  min-width: 0;
+  margin: var(--space-1) 0;
+  font: 13px / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.turn-error-cmd .prompt {
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.turn-error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.turn-error-note {
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+/* ── Pairing (Design §6.8): the terminal lines a person is looking for, the link marked. ── */
+.pairing {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 14vh var(--space-6) var(--space-8);
+}
+
+.pairing h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--t-hero);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: var(--lh-hero);
+}
+
+.pairing p {
+  margin: 0 0 var(--space-4);
+  color: var(--ink-2);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+
+.pairing code {
+  font-size: var(--t-mono);
+}
+
+/* A terminal that follows the theme: --sunk under --ink (theme.css holds the only colour literals). */
+.pair-term {
+  margin: var(--space-5) 0;
+  padding: var(--space-3-5) var(--space-4);
+  border-radius: var(--r-l);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink);
+  font: var(--t-mono) / 1.7 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pair-term .dim {
+  color: var(--ink-3);
+}
+
+.pair-term mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--press);
+  box-shadow: 0 0 0 1px var(--focus);
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.pairing .pair-message {
+  color: var(--fail);
+  font-size: var(--t-ui);
+}
+
+@media (max-width: 860px) {
+  .pairing {
+    padding: 6vh var(--space-4) var(--space-6);
+  }
+}
+
+/* TKL, the card question (KNOWLEDGE-CORE-2 §6.3): optional, so the neutral edge, not the amber "needs you". */
+.ask-card {
+  border-left-color: var(--edge-strong);
+}

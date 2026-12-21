@@ -1,0 +1,7 @@
+---
+source: crates/hae-core/tests/verdict_remind.rs
+expression: text
+---
+<system-reminder>
+The last command after your last change failed: `sh` exited 101. Fix it, or end the turn and say it fails.
+</system-reminder>

@@ -1,0 +1,16 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "rfc",
+    "title": "Fixture Protocol 9110",
+    "url": "https://www.rfc-editor.org/rfc/rfc9110.html",
+    "snippet": "This document specifies fixture protocol 9110. Meadow willow holds marble mutex delta kernel beacon guard worker cobalt socket.",
+    "date": "2024-05-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

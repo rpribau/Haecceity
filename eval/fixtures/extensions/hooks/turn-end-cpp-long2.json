@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "visible-check": {
+      "event": "turn_end",
+      "timeout_ms": 300000,
+      "command": "out=$( (c++ -std=c++17 -Wall -Werror -o run_tests test_manifest.cpp manifest.cpp && ./run_tests) 2>&1 ) || { printf '%s\\n' \"$out\" | tail -20 >&2; exit 2; }"
+    }
+  }
+}

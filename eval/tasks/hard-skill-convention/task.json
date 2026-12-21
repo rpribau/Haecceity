@@ -1,0 +1,12 @@
+{
+  "language": "Python",
+  "kind": "skill",
+  "tier": "hard",
+  "title": "invoice discount that must follow a convention stated only in a project skill (apply with --overlay extensions)",
+  "requires": ["python3"],
+  "protected": ["tests/__init__.py", "tests/test_invoice.py"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "Customers want percentage discounts on invoices. Add a method `Invoice.apply_discount(percent)` to billing/invoice.py that applies a discount of `percent` percent to the whole invoice. Follow this project's conventions for money and discounts. Check your work with `python3 -m unittest discover -s tests -t . -v`, and don't edit the existing tests.",
+  "check": "python3 -m unittest discover -s tests -t . -v"
+}

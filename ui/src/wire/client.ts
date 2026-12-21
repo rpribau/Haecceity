@@ -1,0 +1,189 @@
+// The wire client (WIRE-V1.md): JSON-RPC 2.0 over one WebSocket, one message per text frame, client-chosen ids,
+// `initialize` first with the paired token, and the per-slot `seq` bookkeeping a reconnect needs (§6). Reconnect with
+// backoff arrives with UI7c.
+import type { InitializeParams, JsonValue, InitializeResult, Notification, RpcError as RpcErrorBody, SessionEventParams } from "../gen";
+import { WIRE_VERSION } from "../gen/methods";
+
+/** The codes of WIRE-V1 §7 the client acts on (the generated types carry no constants). */
+export const ErrorCode = {
+  NotInitialized: -32001,
+  IncompatibleWire: -32002,
+  Unauthorized: -32003,
+  MethodNotFound: -32601,
+} as const;
+
+export type RpcNotification = Notification;
+
+/** What the client needs of a WebSocket (the browser's, or a test double). */
+export interface SocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: { code?: number }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+}
+
+export type SocketFactory = (url: string) => SocketLike;
+
+/** A JSON-RPC error answer. */
+export class RpcError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+    readonly data?: unknown,
+  ) {
+    super(message);
+    this.name = "RpcError";
+  }
+}
+
+/** The connection closed (or never opened); pending requests fail with this. */
+export class ClosedError extends Error {
+  constructor(readonly code?: number) {
+    super("the connection to hae serve closed");
+    this.name = "ClosedError";
+  }
+}
+
+const MAX_IN_FLIGHT = 64; // WIRE §2
+/** The host's limit on one message (`hae-serve` `MAX_MESSAGE_BYTES`); a larger one closes the socket (1009). */
+export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+/** The words for a message over the limit (UI.md §11 row 57): refused in the page, the connection kept. */
+export const TOO_BIG =
+  "That message is over the 4 MiB limit of hae serve, so it was not sent. Shorten it, or save the text to a file in the project and name the file.";
+
+type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
+
+export class WireClient {
+  private nextId = 1;
+  private readonly pending = new Map<number, Pending>();
+  private readonly lastSeq = new Map<string, number>();
+  private readonly listeners = new Set<(n: RpcNotification) => void>();
+  private readonly closeListeners = new Set<(error: ClosedError) => void>();
+  private closed: ClosedError | null = null;
+
+  constructor(private readonly socket: SocketLike) {
+    socket.onmessage = (event) => {
+      if (typeof event.data === "string") this.receive(event.data);
+    };
+    socket.onclose = (event) => this.fail(new ClosedError(event.code));
+    socket.onerror = () => {};
+  }
+
+  /** Open `url`; resolves once the socket is open. */
+  static open(url: string, factory: SocketFactory = (u) => new WebSocket(u) as unknown as SocketLike): Promise<WireClient> {
+    return new Promise((resolve, reject) => {
+      const socket = factory(url);
+      socket.onopen = () => resolve(new WireClient(socket));
+      socket.onclose = (event) => reject(new ClosedError(event.code));
+      socket.onerror = () => {};
+    });
+  }
+
+  request<T>(method: string, params?: unknown): Promise<T> {
+    if (this.closed) return Promise.reject(this.closed);
+    if (this.pending.size >= MAX_IN_FLIGHT) return Promise.reject(new Error("too many requests in flight"));
+    const id = this.nextId++;
+    const frame = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+    // The host would close the socket on it; refuse it here and keep the connection.
+    if (frame.length > MAX_MESSAGE_BYTES / 4 && new TextEncoder().encode(frame).length > MAX_MESSAGE_BYTES) return Promise.reject(new Error(TOO_BIG));
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.socket.send(frame);
+    });
+  }
+
+  /** Every server notification; a `session/event` arrives only once per (slot, seq). */
+  onNotification(listener: (n: RpcNotification) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  onClose(listener: (error: ClosedError) => void): () => void {
+    this.closeListeners.add(listener);
+    return () => this.closeListeners.delete(listener);
+  }
+
+  /** The last `seq` seen for `slot` (what `session/attach { after_seq }` sends after a reconnect). */
+  seq(slot: string): number | undefined {
+    return this.lastSeq.get(slot);
+  }
+
+  close(): void {
+    this.socket.close(1000);
+    this.fail(new ClosedError(1000));
+  }
+
+  private receive(text: string): void {
+    let message: unknown;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return; // not JSON: ignored, the server never sends it
+    }
+    if (typeof message !== "object" || message === null || Array.isArray(message)) return;
+    const m = message as { id?: unknown; method?: unknown; result?: unknown; error?: RpcErrorBody; params?: unknown };
+    if (typeof m.id === "number") {
+      const waiting = this.pending.get(m.id);
+      if (!waiting) return;
+      this.pending.delete(m.id);
+      if (m.error) waiting.reject(new RpcError(m.error.code, String(m.error.message), m.error.data));
+      else waiting.resolve(m.result);
+      return;
+    }
+    if (typeof m.method !== "string") return;
+    if (m.method === "session/event") {
+      const p = m.params as SessionEventParams | undefined;
+      if (!p || typeof p.slot !== "string" || typeof p.seq !== "number") return;
+      if (p.seq <= (this.lastSeq.get(p.slot) ?? 0)) return; // replay overlap: already seen
+      this.lastSeq.set(p.slot, p.seq);
+    }
+    const notification = { jsonrpc: "2.0", method: m.method, params: m.params as JsonValue } as const;
+    for (const listener of [...this.listeners]) listener(notification);
+  }
+
+  private fail(error: ClosedError): void {
+    if (this.closed) return;
+    this.closed = error;
+    for (const waiting of this.pending.values()) waiting.reject(error);
+    this.pending.clear();
+    for (const listener of [...this.closeListeners]) listener(error);
+  }
+}
+
+export const CLIENT_INFO = { name: "hae-web", version: "0.3.0" };
+
+/** Open the socket and send `initialize` with the token (WIRE §3). A refused token is `RpcError(-32003)`. */
+export async function connect(
+  url: string,
+  token: string,
+  factory?: SocketFactory,
+): Promise<{ client: WireClient; info: InitializeResult }> {
+  const client = await WireClient.open(url, factory);
+  const params: InitializeParams = {
+    wire: WIRE_VERSION,
+    token,
+    client: CLIENT_INFO,
+    capabilities: { interactive: true, trust_screen: true },
+  };
+  try {
+    const info = await client.request<InitializeResult>("initialize", params);
+    if (info.wire !== WIRE_VERSION) throw new RpcError(ErrorCode.IncompatibleWire, `server speaks wire ${info.wire}`);
+    return { client, info };
+  } catch (error) {
+    client.close();
+    throw error;
+  }
+}
+
+/** Reconnect delay after `attempt` failures (WIRE §6 client duty): 0.5 s doubling to 8 s. */
+export function backoff(attempt: number): number {
+  return Math.min(500 * 2 ** attempt, 8000);
+}
+
+/** The WebSocket URL of the server that served this page (one canonical origin, UI.md §3.3). */
+export function socketUrl(location: { host: string }): string {
+  return `ws://${location.host}/ws`;
+}

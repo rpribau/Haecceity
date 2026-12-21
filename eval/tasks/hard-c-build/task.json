@@ -1,0 +1,12 @@
+{
+  "language": "C",
+  "kind": "build",
+  "tier": "hard",
+  "title": "fix the build after splitting parser.c out of loader.c",
+  "requires": ["cc"],
+  "protected": ["test_config.c"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "I moved the line parser out of loader.c into its own parser.c/parser.h, and now `sh build.sh` won't build anymore. Can you get it building again so `sh build.sh && ./test_config` passes? Keep the parser in its own file, and leave test_config.c alone, the tests themselves are fine.",
+  "check": "sh build.sh && ./test_config"
+}

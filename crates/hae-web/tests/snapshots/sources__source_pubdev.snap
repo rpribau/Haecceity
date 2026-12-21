@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "pubdev",
+    "title": "http_client_quiver",
+    "url": "https://pub.dev/packages/http_client_quiver",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "pubdev",
+    "title": "http_client_willow",
+    "url": "https://pub.dev/packages/http_client_willow",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "pubdev",
+    "title": "http_client_cache",
+    "url": "https://pub.dev/packages/http_client_cache",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

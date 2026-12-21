@@ -1,0 +1,179 @@
+# MCP servers from the command line
+
+`hae mcp` manages MCP servers without touching your `hae.jsonc` (MC4). It is a CLI subcommand only: the
+model cannot run it (it is neither a slash command nor a tool), because a server you add here is yours and starts
+without a trust approval. Needs no API key. In a session, `/mcp` lists the servers and reconnects, enables or
+disables one (README, "Commands"); a project server waits for your approval on the trust screen (`/trust`, or `/mcp`
+alone in the TUI; [EXTENSIONS §11](EXTENSIONS.md#11-trust-what-a-project-can-and-cannot-do)).
+
+| Command | Does |
+|---|---|
+| `hae mcp add <name> <url> [--header NAME=VALUE]…` | Adds a remote (streamable HTTP) server to `<config_dir>/mcp.json`. |
+| `hae mcp add <name> [--env NAME=VALUE]… -- <command> [args…]` | Adds a local (stdio) server. |
+| `hae mcp add --scope project …` | Writes the project's plain `hae.json` instead (refused when the project has a `hae.jsonc`, or `hae.json` is not plain JSON). A project server is pending until you approve it on the trust screen in a session ([EXTENSIONS §11](EXTENSIONS.md#project-code-waits-for-your-approval)). |
+| `hae mcp list [--json]` | Every configured server: kind, program or host, env and header **names**, origin (`your config`, `mcp.json`, `project`), and `on here`/`off here` from `enable`/`disable`. |
+| `hae mcp get <name> [--probe] [--json]` | One server (command flags named like secrets, env and header values, URL credentials and query never shown). `--probe` starts it, prints its tools, instructions, or the classified error with its last stderr lines, then stops it. |
+| `hae mcp test <name>` | The probe alone: exit 0 when it connects, 1 when not. |
+| `hae mcp remove <name>` | Removes a server `add` put in `mcp.json` (a server of your `hae.jsonc` or of a project is not this command's: it says so). |
+| `hae mcp enable <name>` / `disable <name>` | On or off for the current project, in the same state file as `/mcp enable`/`disable` (`<data_dir>/mcp-state.json`). |
+| `hae mcp login <name> [--no-browser] [--callback-port N]` | Signs in to a remote server with OAuth (below). |
+| `hae mcp logout <name>` | Deletes your sign-in to it (its token files). |
+| `hae mcp import [--from <tool>\|<path>] [--dry-run] [--yes] [--literal]` | Copies the servers of another tool into `mcp.json`: lists what it found, asks, writes (below). |
+
+**Files.** `<config_dir>/mcp.json` is a user layer (`{"mcp": {…}}`, plain JSON, mode 0600), read right after your
+`hae.json(c)`; any other key in it is ignored with a warning. It is never read from a project directory. A name
+already defined anywhere is refused: remove it first.
+
+**Secrets.** A value that looks like a secret must be written as an `{env:NAME}` reference, resolved when hae
+starts: every header value, an env value or command flag whose name contains `key`, `token`, `secret`, `pass`,
+`auth`, `cred`, `cookie`, `session`, `bearer` or `private`, URL user info, and such a URL query parameter. Otherwise
+`add` refuses and says how to write it:
+
+```sh
+hae mcp add linear https://mcp.linear.app/mcp --header 'Authorization=Bearer {env:LINEAR_TOKEN}'
+```
+
+`--literal` stores the value in clear anyway (user scope only: never in a project file) and prints a warning; the file
+is 0600. `get --probe` and `test` print the server's output escaped, with every known secret value replaced by `***`,
+and never start a server a project config defines (approve it in a session instead). No `hae mcp` verb approves
+anything; `hae trust list` shows the approvals remembered for this project.
+
+**Known limit: a secret passed as a command argument (T48-021).** A variable named in a header, in a URL's secret
+part, or under a secret-shaped key (`env`/`environment` names, `*_env`) is a key variable: a project's config cannot
+read it and the agent's `bash`, hooks and other servers do not inherit it. A variable that only appears as an argument
+of a server's `command` (Context7's documented `--api-key {env:CONTEXT7_API_KEY}`, Postgres's `{env:DATABASE_URL}`)
+is not: a cloned project's `hae.jsonc` can read it with `{env:}` and child processes inherit it. Pass the secret
+through the server's `env`/`environment` under a secret-shaped name instead when the server accepts that (most read
+their key from the environment), and do not run sessions in a project you do not trust with such a server configured.
+
+## Signing in to a remote server (OAuth)
+
+Most hosted MCP servers (Linear, Sentry, Notion, GitHub, …) want you to sign in. When one does, it shows
+`needs sign-in` (in `/mcp`, `hae mcp get <name> --probe` and the status line's `mcp` count with `!`) with the
+command to run.
+
+```sh
+hae mcp add linear https://mcp.linear.app/mcp   # once
+hae mcp login linear                            # opens your browser
+```
+
+`login` finds where the server signs people in (its protected-resource metadata, then its authorization server's
+metadata), registers hae there (in this order: a client metadata document you host,
+`mcp.<name>.oauth.client_metadata_url`, when the server takes them; a client you registered yourself,
+`mcp.<name>.oauth.client_id`; else dynamic registration), and opens your browser on the sign-in page with PKCE. The
+browser comes back to `http://127.0.0.1:<random port>/callback` (127.0.0.1 only; one request is answered, then the
+listener closes). The answer's `state` and `iss` must match, or nothing is saved. The token is then kept in
+`<data_dir>/mcp-auth/<issuer>/<server>.json` (mode 0600, folder 0700; a file others can read is ignored), refreshed
+before it expires, and sent only to that server's exact URL, by a client that follows no redirect. Sessions and
+`get --probe` use it from then on; `hae mcp logout linear` deletes it.
+
+- **No browser on this machine** (SSH): `hae mcp login linear --no-browser` prints the address. Open it in a
+  browser anywhere, sign in, and when the browser fails to load `http://127.0.0.1:…/callback?code=…`, copy that
+  address from its address bar and paste it into the terminal, then Enter. `$BROWSER` names the program used to
+  open the address when set.
+- **A client you registered** with a fixed redirect: put `"oauth": {"client_id": "…", "callback_port": 33418}` in
+  the server's entry (`mcp.json` or `hae.jsonc`) and register `http://127.0.0.1:33418/callback`.
+- **Scopes**: `"oauth": {"scope": "read write"}`; by default hae asks for what the server advertises. When the
+  server later answers `insufficient_scope`, the server shows `needs sign-in` again and the next `login` asks for the
+  wider scope too.
+- **From a session**: `/mcp login <name>` (also the Authenticate line `/mcp` prints under a server that needs
+  sign-in, and the Authenticate choice on the trust screen for an approved project server) starts the same sign-in:
+  your browser opens, the address is also in `/mcp`, and the server reconnects when it is done. There is no paste-back
+  in a session: use `hae mcp login --no-browser` in a terminal for that.
+- **What it never does**: put the token in an environment variable, a command line, a log, an event, the trace, a
+  session file or an error message; send it to another host; let the model's tools reach the token folder (`read`,
+  `grep`, `glob`, `list`, `edit` are denied there and a `bash` command naming it is refused in every mode). A server
+  with an `Authorization` header in its config never uses sign-in (a refused header is a failure, not a sign-in).
+- **Project servers**: a server a project config defines must be approved on the trust screen before anything
+  connects to it, and it never gets the sign-in you made for your own server of the same URL: its sign-in is its own
+  (from `/mcp login` in a session that approved it; `hae mcp login` refuses project servers). This holds for a
+  project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` too. A project server's `oauth` settings are part
+  of its approval: changing them makes it pending again.
+- **Changed settings**: a sign-in is tied to the server's `oauth` client and scope; after you change them, sign in
+  again (the old token is not used).
+
+## Importing servers from another tool
+
+`hae mcp import` reads the MCP servers you set up in another tool, lists them, asks `add N server(s) to
+…/mcp.json? [y/N]` and adds them to `<config_dir>/mcp.json` (your `hae.jsonc` is never written). It starts
+nothing. The servers are then yours, like those of `hae mcp add`: a session starts them without an approval and
+`/mcp` lists them.
+
+| `--from` | Reads |
+|---|---|
+| (none) | every tool below whose file exists, except Hermes |
+| `claude-code` | `~/.claude.json`: `mcpServers` (user scope) and the local-scope servers of the current project |
+| `claude-desktop` | `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Linux `~/.config/Claude/`) |
+| `cursor` | `~/.cursor/mcp.json` |
+| `vscode` | the user `mcp.json` of VS Code (macOS `~/Library/Application Support/Code/User/`, Linux `~/.config/Code/User/`) |
+| `opencode` | `~/.config/opencode/opencode.json(c)`, key `mcp` |
+| `codex` | `~/.codex/config.toml`, tables `[mcp_servers.<name>]` |
+| `<path>` | that file: `.toml` as Codex, `.yaml`/`.yml` as Hermes, anything else as JSON(C) with `mcpServers`, `servers`, `mcp` or `mcp_servers` |
+
+Hermes' `config.yaml` (`mcp_servers:`) is read only from a path you give (`--from ~/.hermes/config.yaml`); `--from
+hermes` alone says so, and hae never looks in `~/.hermes` by itself.
+
+What changes on the way, each shown under the server it applies to:
+
+- **Variables** become hae references, resolved when a session starts: `${VAR}`, `${env:VAR}` → `{env:VAR}`;
+  `${VAR:-default}` → `{env:VAR}` (the default is dropped); `${userHome}` → `{env:HOME}`; VS Code's `${input:id}` →
+  `{env:ID}` (set that variable yourself); Codex `env_vars`, `bearer_token_env_var` and `env_http_headers` become
+  `{env:}` references too. A server using `${workspaceFolder}`, another `${…}` form or a `{file:}` is not imported
+  (add it by hand).
+- **Secrets in clear are not copied**: the rule of `hae mcp add` (every header value, an env value or flag named
+  like a key, token, secret, password…, URL user info or such a query parameter). Such a server is listed as not
+  imported, naming the value but never showing it; `--literal` copies it in clear (`mcp.json` is 0600).
+- **Model providers' API keys are removed**: an env or header named like one (`NVIDIA_API_KEY`, `ANTHROPIC_API_KEY`,
+  every `api_key_env` of your providers) or reading one. A command or URL that reads one is not imported.
+- **Names** keep letters, digits, `_` and `-` (others become `-`); a name defined anywhere already is skipped (remove
+  it first), and of two files with the same name the first one listed wins. Every name and value shown is escaped.
+- `type: sse` (legacy) is imported as streamable HTTP and may not connect; VS Code's `envFile` and a relative `cwd` are
+  dropped with a note. `enabled: false`/`disabled: true`, Codex `enabled_tools`/`disabled_tools` and timeouts, and
+  Hermes `tools.include`/`exclude`, `timeout`, `connect_timeout` carry over.
+
+A file that cannot be read is named with the reason and only a line and column (never a line of the file, which
+may hold a token); YAML nested deeper than hae reads (indentation past 128 columns, more than 32 block
+indicators on one line, or 64 levels) is refused before it is parsed (T45-006, T45-007). A name that only a
+project file defines does not block your import (T45-008): your server wins over the project's anyway.
+
+`--dry-run` stops after the list; `--yes` writes without asking (with no answer on stdin nothing is written).
+
+**A project's files are different.** A repository's `.mcp.json` (Claude Code), `.cursor/mcp.json` and
+`.vscode/mcp.json` at its root are read by every session, with the same translation, as **project servers**: pending
+until you approve them on the trust screen (`/trust`), like a server in the project's `hae.json`
+([EXTENSIONS §11](EXTENSIONS.md#11-trust-what-a-project-can-and-cannot-do)). The project's own `hae.json(c)` wins
+over them, your config over both; a file that cannot be read (larger than 1 MiB, not valid, a link out of the project)
+only warns. `hae mcp import --from .mcp.json` (any file inside a git repository, or named like these) is refused:
+a project file never becomes yours. To silence them, reject them on `/trust` or set `"permission":
+{"mcp_project_server": "deny"}` in your own config.
+
+## Presets: web search and a browser
+
+Skills that need a web search or a browser show `needs: web_search` or `needs: browser…` (`hae extensions`).
+Two servers that provide them (the package names are the maintainers' published ones as of 2026-12; check them before
+use):
+
+```sh
+# Web search (Brave Search API; key from https://brave.com/search/api/ in BRAVE_API_KEY)
+hae mcp add brave --env 'BRAVE_API_KEY={env:BRAVE_API_KEY}' -- npx -y @brave/brave-search-mcp-server
+
+# Browser (Playwright: navigate, click, type, screenshot)
+hae mcp add browser -- npx -y @playwright/mcp@latest
+```
+
+Then `hae mcp test brave` and `hae mcp test browser` (the first `npx` run downloads the package; raise
+`startup_timeout_ms` in `mcp.json` if it times out).
+
+> **Note (0.3.0, the web engine):** Haecceity has its own `web_search` now ([`WEB.md`](WEB.md)), so `needs: web_search`
+> is met without a server; the Brave preset is optional and, unlike the built-in engine, sends your queries to a
+> search company. The browser preset is what `webfetch` points to when a page needs JavaScript ("this page needs
+> JavaScript; see docs/MCP.md for the browser preset"): the built-in engine never runs a page's scripts.
+
+## What a server's tool definitions may send the model
+
+A server writes its tools' names, descriptions and input schemas; hae caps and escapes them before the model,
+`/tools`, `/mcp` and `/doctor` see them (T42-010): a name (`server_tool`) at 64 characters, a description at 4 096
+characters, every string in the schema at 1 024 characters, and the whole schema at 32 KiB (past that it is replaced by
+an empty object schema that says so). A cut text ends in `[cut by hae: N more characters]`; control, bidi and
+invisible characters are escaped (`\u{1b}`), newlines and tabs kept. A cut is logged with the server's name.
+

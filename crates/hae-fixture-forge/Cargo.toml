@@ -1,0 +1,22 @@
+[package]
+name = "hae-fixture-forge"
+description = "Dev-only: a loopback fake GitHub for the forge adapter's and the team layer's tests (device flow, users, repositories, roles, issues, signing keys). Only ever a dev-dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Declared by TK0 (docs/design/KNOWLEDGE-CORE-2.md §12 row Forge, §13.2); TK3 fills the handlers.
+[dependencies]
+axum = { workspace = true, default-features = false, features = ["http1", "tokio", "json", "query", "form"] }
+tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros", "io-std", "io-util"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+reqwest.workspace = true
+
+[lints]
+workspace = true

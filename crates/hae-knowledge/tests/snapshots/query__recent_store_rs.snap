@@ -1,0 +1,44 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "ask(&s, json!({\"action\": \"recent\", \"name\": \"store.rs\"}))"
+---
+{
+  "kind": "recent",
+  "name": "store.rs",
+  "items": [
+    {
+      "id": 1,
+      "key": "call:s1/1/1",
+      "kind": "call",
+      "label": "read crates/core/src/store.rs",
+      "origin": "det",
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.0
+    },
+    {
+      "id": 22,
+      "key": "turn:s1/1",
+      "kind": "turn",
+      "label": "why does open fail on a new folder",
+      "origin": "det",
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.0
+    }
+  ]
+}

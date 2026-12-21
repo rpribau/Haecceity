@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-dfbd","object":"chat.completion.chunk","created":1794449415,"model":"nvidia/nemotron-3-ultra-550b-a55b","service_tier":null,"system_fingerprint":null,"usage":null,"choices":[{"index":0,"finish_reason":null,"logprobs":null,"delta":{"role":"assistant","reasoning_content":"The"}}]}
+
+data: {"id":"chatcmpl-dfbd","object":"chat.completion.chunk","created":1794449415,"model":"nvidia/nemotron-3-ultra-550b-a55b","usage":null,"choices":[{"index":0,"finish_reason":null,"logprobs":null,"delta":{"role":"assistant","reasoning_content":" user wants pong"}}]}
+
+data: {"id":"chatcmpl-dfbd","object":"chat.completion.chunk","created":1794449415,"model":"nvidia/nemotron-3-ultra-550b-a55b","usage":null,"choices":[{"index":0,"finish_reason":"stop","logprobs":null,"delta":{"content":"Pong","role":"assistant","reasoning_content":"."}}]}
+
+data: {"id":"chatcmpl-dfbd","choices":[],"object":"chat.completion.chunk","created":1794449415,"model":"nvidia/nemotron-3-ultra-550b-a55b","usage":{"prompt_tokens":19,"completion_tokens":34,"total_tokens":53,"prompt_tokens_details":{"audio_tokens":null,"cached_tokens":0},"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":30,"rejected_prediction_tokens":null}}}
+
+data: [DONE]
+

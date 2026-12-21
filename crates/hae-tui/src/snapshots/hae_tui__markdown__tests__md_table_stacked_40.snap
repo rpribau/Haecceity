@@ -1,0 +1,18 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+┌───────┬───────┬───────┬───────┬──────┐
+│ Name  │ Avera │ Worst │ Stabl │ Note │
+│       │ ge    │       │ e     │      │
+├───────┼───────┼───────┼───────┼──────┤
+│ quick │ n     │ n²    │ no    │ fast │
+│ sort  │ log n │       │       │  in  │
+│       │       │       │       │ prac │
+│       │       │       │       │ tice │
+├───────┼───────┼───────┼───────┼──────┤
+│ merge │ n     │ n     │ yes   │ need │
+│  sort │ log n │ log n │       │ s    │
+│       │       │       │       │ memo │
+│       │       │       │       │ ry   │
+└───────┴───────┴───────┴───────┴──────┘

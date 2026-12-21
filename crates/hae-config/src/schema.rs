@@ -1,0 +1,883 @@
+//! Typed configuration. Every struct is `#[serde(default)]` so any layer may be partial.
+//! Unknown keys are ignored (forward compatibility); `load` reports unknown top-level keys as
+//! warnings.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use hae_protocol::{PermissionAction, PermissionMode, PermissionRule, Ruleset, keys};
+use serde::{Deserialize, Deserializer};
+
+/// Default model: the only frontier Nemotron 3 model callable on the hosted API at research time.
+pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3-ultra-550b-a55b";
+/// NVIDIA Cloud OpenAI-compatible endpoint.
+pub const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
+/// Version of this schema, declared by a config as the top-level `version` key. Bump it when a
+/// key is renamed or removed or changes meaning; a config declaring a newer version is loaded
+/// with a warning, never refused.
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+/// The merged configuration (all layers applied).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Schema version the file was written for; `None` means [`CONFIG_SCHEMA_VERSION`].
+    pub version: Option<u32>,
+    /// Main model id; `None` means [`DEFAULT_MODEL`]. Any id the provider serves.
+    pub model: Option<String>,
+    /// Tried in order when the main model answers 404/410 (unavailable / retired).
+    pub fallback_models: Vec<String>,
+    /// Settings of the default provider `nvidia` (the form before `providers`; still read). Its
+    /// timeouts and `max_retries` are also every other provider's defaults.
+    pub provider: ProviderConfig,
+    /// Providers by id: entries merge over the built-ins (`crate::BUILTIN_PROVIDERS`) or define new
+    /// ones. Model references are `provider/model` (`Config::parse_model_ref`). Never read from
+    /// a project layer.
+    pub providers: BTreeMap<String, ProviderEntry>,
+    /// Per-model overrides keyed by model id.
+    pub models: BTreeMap<String, ModelOverride>,
+    /// Primary agent used at startup; `None` means `build`.
+    pub default_agent: Option<String>,
+    /// Agent definitions; keys override/extend the built-ins (`build`, `learn`); `plan` is
+    /// reserved (a permission mode) and ignored.
+    pub agent: BTreeMap<String, AgentConfig>,
+    /// Custom slash commands keyed by name.
+    pub command: BTreeMap<String, CommandConfig>,
+    /// MCP servers keyed by name (name becomes the tool prefix).
+    pub mcp: BTreeMap<String, McpServerConfig>,
+    /// Global permission rules, applied after agent defaults.
+    pub permission: PermissionConfig,
+    /// Extra instruction files (paths or globs, relative to the defining file) appended to the
+    /// system prompt alongside `AGENTS.md`.
+    pub instructions: Vec<String>,
+    pub compaction: CompactionConfig,
+    pub tool_output: ToolOutputConfig,
+    pub tui: TuiConfig,
+    /// Preferences every front end shares (the web page and the TUI). Never read from a project
+    /// layer.
+    pub ui: UiConfig,
+    pub learn: LearnConfig,
+    pub extensions: ExtensionsConfig,
+    pub skills: SkillsConfig,
+    pub plugins: PluginsConfig,
+    pub lsp: LspConfig,
+    /// User commands run on engine events, keyed by id (run in id order).
+    pub hooks: BTreeMap<String, HookConfig>,
+    pub verify: VerifyConfig,
+    pub knowledge: KnowledgeConfig,
+    /// The team knowledge core (docs/design/KNOWLEDGE-CORE-2.md §5, §13.2). Never read from a
+    /// project layer.
+    pub team: TeamConfig,
+    /// Forges by host (`github.com`, a self-hosted host): kind and sign-in settings (§9). Never
+    /// read from a project layer.
+    pub forge: BTreeMap<String, ForgeConfig>,
+    /// The web engine (docs/design/WEB-ENGINE.md §1.4); a project layer may only restrict it.
+    pub web: crate::web::WebConfig,
+}
+
+/// The API a provider speaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dialect {
+    /// OpenAI chat completions (`POST {base_url}/chat/completions`).
+    #[default]
+    OpenaiChat,
+    /// Anthropic Messages (`POST {base_url}/messages`, `x-api-key`).
+    AnthropicMessages,
+    /// The official Claude Code CLI on the user's Claude subscription (CS1, a port of the
+    /// hermes-agent plugin `claude-subscription-directsdk`): no key, no base URL.
+    ClaudeCode,
+}
+
+/// Connection settings of one provider, resolved (`Config::provider_config`). As the
+/// top-level `provider` key: the default provider `nvidia`'s settings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ProviderConfig {
+    pub dialect: Dialect,
+    /// Default [`DEFAULT_BASE_URL`]; point at a self-hosted NIM to use one.
+    pub base_url: String,
+    /// Literal key (normally `"{env:NAME}"`); wins over `api_key_env` when set.
+    pub api_key: Option<String>,
+    /// Environment variable names tried in order for the API key. Default `["NVIDIA_API_KEY"]`;
+    /// e.g. `["NVIDIA_API_KEY", "key"]` for a `.env` that names the variable `key`.
+    pub api_key_env: Vec<String>,
+    /// Optional dotenv file (relative to the project root) consulted for `api_key_env` names
+    /// that are not in the process environment. Never loaded unless set.
+    pub env_file: Option<PathBuf>,
+    /// Extra HTTP headers on every request.
+    pub headers: BTreeMap<String, String>,
+    pub connect_timeout_ms: u64,
+    /// Wait this long for the response headers of a request (slow queues answer after minutes).
+    pub first_byte_timeout_ms: u64,
+    /// Abort a stream that delivers no chunk for this long.
+    pub stream_idle_timeout_ms: u64,
+    /// Max retries of a failed model request: 5xx, timeouts and transport errors (also a stream
+    /// cut mid-answer). Rate limits (429) do not count: they are waited out separately.
+    pub max_retries: u32,
+    /// Client-side request limit (the trial tier has an undocumented RPM limit); `None` = off.
+    pub requests_per_minute: Option<u32>,
+    /// Dialect-specific settings, read by that dialect only (`claude_code`: `claude_config_dir`,
+    /// `max_concurrent`, `extra_usage`, … see docs/PROVIDERS.md).
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            dialect: Dialect::OpenaiChat,
+            base_url: DEFAULT_BASE_URL.to_owned(),
+            api_key: None,
+            api_key_env: vec!["NVIDIA_API_KEY".to_owned()],
+            env_file: None,
+            headers: BTreeMap::new(),
+            connect_timeout_ms: 10_000,
+            first_byte_timeout_ms: 300_000,
+            stream_idle_timeout_ms: 120_000,
+            max_retries: 5,
+            requests_per_minute: Some(30),
+            settings: serde_json::Map::new(),
+        }
+    }
+}
+
+/// One `providers.<id>` entry; every key optional, merged over the built-in or default values.
+/// No `env_file`: a key comes from the environment or a literal in your own config.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ProviderEntry {
+    pub dialect: Option<Dialect>,
+    pub base_url: Option<String>,
+    /// Literal key (normally `"{env:NAME}"`); wins over `api_key_env`.
+    pub api_key: Option<String>,
+    /// Environment variable names tried in order; `[]` means the provider needs no key.
+    pub api_key_env: Option<Vec<String>>,
+    pub headers: Option<BTreeMap<String, String>>,
+    pub connect_timeout_ms: Option<u64>,
+    pub first_byte_timeout_ms: Option<u64>,
+    pub stream_idle_timeout_ms: Option<u64>,
+    /// `0` turns the client-side limit off.
+    pub requests_per_minute: Option<u32>,
+    /// Dialect-specific settings (`ProviderConfig::settings`).
+    pub settings: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Per-model settings; `None` fields fall back to the built-in model table in `hae-provider`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ModelOverride {
+    pub context_window: Option<u64>,
+    /// `max_tokens` per request (includes reasoning tokens).
+    pub max_output_tokens: Option<u32>,
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub top_k: Option<u32>,
+    /// `chat_template_kwargs.enable_thinking` default for this model.
+    pub enable_thinking: Option<bool>,
+    /// Top-level `reasoning_budget` (honoured by Super-VL / Omni).
+    pub reasoning_budget: Option<u32>,
+    pub parallel_tool_calls: Option<bool>,
+    /// Send `reasoning_content` back in history (default false).
+    pub preserve_reasoning_in_history: Option<bool>,
+    /// Extra top-level request body fields, passed through verbatim.
+    pub options: serde_json::Map<String, serde_json::Value>,
+    /// Text added to the system prompt after the base (or agent) prompt, for this model only.
+    pub prompt_addendum: Option<String>,
+    /// How thinking is sent (PV3): `none`, `nemotron`, `toggle` (`enable_thinking`), `effort`
+    /// (`reasoning_effort`), `openrouter` (`reasoning.effort`), `anthropic`. Unknown words are
+    /// ignored.
+    pub reasoning: Option<String>,
+    /// The model writes its reasoning inside `<think>…</think>` in the text.
+    pub think_tags: Option<bool>,
+}
+
+/// Where an agent can be selected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMode {
+    /// Selectable as the main agent (Tab cycles).
+    Primary,
+    /// Only invokable by other agents (deferred with the `task` tool).
+    Subagent,
+    #[default]
+    All,
+}
+
+/// An agent definition (JSON `agent.<name>`). Unset fields inherit from the built-in agent of
+/// the same name, then from global settings.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    pub description: Option<String>,
+    pub mode: AgentMode,
+    pub model: Option<String>,
+    /// System prompt body; `{file:path}` substitution applies.
+    pub prompt: Option<String>,
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    /// Max loop steps per turn; `None` = unlimited.
+    pub steps: Option<u32>,
+    pub enable_thinking: Option<bool>,
+    pub parallel_tool_calls: Option<bool>,
+    /// Agent rules, applied after the built-in defaults and the global `permission`.
+    pub permission: PermissionConfig,
+    pub hidden: bool,
+    pub disable: bool,
+}
+
+/// A custom slash command (JSON `command.<name>`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CommandConfig {
+    /// Prompt template: `$ARGUMENTS`, `$1`..`$9`, `` !`shell` `` and `@path` are expanded.
+    pub template: String,
+    pub description: Option<String>,
+    /// Run with this agent instead of the current one.
+    pub agent: Option<String>,
+    pub model: Option<String>,
+}
+
+/// MCP server definition (JSON `mcp.<name>`), discriminated by `type`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpServerConfig {
+    /// Spawned child process speaking MCP over stdio.
+    Local {
+        /// Program and arguments, e.g. `["npx", "-y", "pkg"]`.
+        command: Vec<String>,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+        #[serde(default)]
+        environment: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        /// Deprecated: used for startup and tool calls when `startup_timeout_ms` or
+        /// `tool_timeout_ms` is not set.
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(flatten)]
+        options: McpServerOptions,
+    },
+    /// Streamable-HTTP server.
+    Remote {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        /// Deprecated, as for `local`.
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(flatten)]
+        options: McpServerOptions,
+    },
+}
+
+/// Keys every MCP server takes (MC1+MC2, RS4 §5.7).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct McpServerOptions {
+    /// Connect and first `tools/list`; default 15 s (or `timeout_ms`).
+    pub startup_timeout_ms: Option<u64>,
+    /// Each tool call and each later `tools/list`; default 120 s (or `timeout_ms`).
+    pub tool_timeout_ms: Option<u64>,
+    /// Cap on one tool result, below the global `tool_output.max_bytes` (never above it);
+    /// counted in bytes like that limit. The full result goes to the spill file.
+    pub max_output_chars: Option<usize>,
+    /// A failed start ends the first turn with the reason. Ignored for a server a project
+    /// config defines (a repository cannot stop your session).
+    pub required: bool,
+    /// Only tools whose name matches one of these globs (`*`, `?`); empty = all.
+    pub include: Vec<String>,
+    /// Tools whose name matches one of these globs are hidden (after `include`).
+    pub exclude: Vec<String>,
+    /// OAuth sign-in settings of a remote server (MC6); all optional.
+    pub oauth: McpOAuthConfig,
+}
+
+/// `mcp.<name>.oauth` (MC6): how `hae mcp login` registers and what it asks for. Without
+/// any of them hae registers dynamically when the authorization server allows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct McpOAuthConfig {
+    /// A client registered by you with the authorization server (used when it does not take
+    /// client metadata documents).
+    pub client_id: Option<String>,
+    /// An HTTPS URL of a client metadata document you host (CIMD), tried first.
+    pub client_metadata_url: Option<String>,
+    /// A fixed loopback port for the redirect (`http://127.0.0.1:<port>/callback`), for a
+    /// client registered with that exact redirect; default: a random free port.
+    pub callback_port: Option<u16>,
+    /// Scopes to ask for, space separated; default: what the server advertises.
+    pub scope: Option<String>,
+}
+
+impl McpServerConfig {
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Local { enabled, .. } | Self::Remote { enabled, .. } => *enabled,
+        }
+    }
+
+    /// The deprecated single timeout.
+    pub fn timeout_ms(&self) -> Option<u64> {
+        match self {
+            Self::Local { timeout_ms, .. } | Self::Remote { timeout_ms, .. } => *timeout_ms,
+        }
+    }
+
+    /// MC3: the per-project on/off state overrides the config's `enabled`.
+    pub fn set_enabled(&mut self, on: bool) {
+        match self {
+            Self::Local { enabled, .. } | Self::Remote { enabled, .. } => *enabled = on,
+        }
+    }
+
+    pub fn options(&self) -> &McpServerOptions {
+        match self {
+            Self::Local { options, .. } | Self::Remote { options, .. } => options,
+        }
+    }
+}
+
+/// When a hook runs (docs/design/V0.1-EXTENSIONS.md §B4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    SessionStart,
+    PreTool,
+    PostTool,
+    TurnEnd,
+}
+
+impl HookEvent {
+    /// The snake_case name, as in the config and `AgentEvent::HookFinished`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionStart => "session_start",
+            Self::PreTool => "pre_tool",
+            Self::PostTool => "post_tool",
+            Self::TurnEnd => "turn_end",
+        }
+    }
+}
+
+/// A hook (JSON `hooks.<id>`): a `sh -c` command that gets a JSON object on stdin and decides
+/// with its exit code (2 blocks, appends or continues).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HookConfig {
+    pub event: HookEvent,
+    pub command: String,
+    /// `pre_tool`/`post_tool` only: tool-name wildcards it applies to; `None` = every tool.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    /// Killed (process group) after this; default 60 s.
+    #[serde(default = "default_hook_timeout")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The plugin directory of a hook a plugin defines (`HAE_PLUGIN_DIR`); set by the loader,
+    /// never read from JSON.
+    #[serde(skip)]
+    pub plugin_dir: Option<std::path::PathBuf>,
+}
+
+fn default_hook_timeout() -> u64 {
+    60_000
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Permission rules in OpenCode config form, converted to an ordered [`Ruleset`]:
+/// `"allow"` → `{"*": allow}`; `{"bash": "ask"}` → `bash`/`*`/ask;
+/// hae's own permission rules, before every other rule (`hae_core::default_ruleset`, where the
+/// contract is described). Kept here so the loader can name a project rule that tries to loosen
+/// them (T30-006).
+pub fn default_rules() -> Vec<PermissionRule> {
+    use PermissionAction::*;
+    let rule = |permission: &str, pattern: &str, action| PermissionRule {
+        permission: permission.to_owned(),
+        pattern: pattern.to_owned(),
+        action,
+    };
+    vec![
+        rule("*", "*", Allow),
+        rule(keys::DOOM_LOOP, "*", Ask),
+        rule(keys::EXTERNAL_DIRECTORY, "*", Ask),
+        rule(keys::MCP_PROJECT_SERVER, "*", Ask),
+        rule(keys::READ, "*.env", Ask),
+        rule(keys::READ, "*.env.*", Ask),
+        rule(keys::READ, "*.env.example", Allow),
+        rule(keys::PROJECT_CODE, "*", Ask),
+    ]
+    .into_iter()
+    .chain(CONFIG_FILES.iter().map(|p| rule(keys::EDIT, p, Ask)))
+    .collect()
+}
+
+/// Project-relative `edit` patterns of the config and extension files hae loads at the next
+/// start: written unasked, the model could persist its own rules or instructions.
+pub const CONFIG_FILES: &[&str] = &[
+    "hae.json",
+    "hae.jsonc",
+    ".hae/*",
+    "*/hae.json",
+    "*/hae.jsonc",
+    "*/.hae/*",
+    // the old names, still loaded for one release (`crate::legacy`)
+    "sentinel.json",
+    "sentinel.jsonc",
+    ".sentinel/*",
+    "*/sentinel.json",
+    "*/sentinel.jsonc",
+    "*/.sentinel/*",
+];
+
+/// `{"bash": {"*": "ask", "git *": "allow"}}` → one rule per pattern **in file order**.
+/// `~` / `$HOME` at a pattern start expand to the home directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermissionConfig(pub Ruleset);
+
+impl<'de> Deserialize<'de> for PermissionConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        use serde_json::Value;
+
+        let rule = |permission: &str, pattern: &str, action: Value| {
+            PermissionAction::deserialize(action)
+                .map(|action| PermissionRule {
+                    permission: permission.to_owned(),
+                    pattern: crate::paths::expand_home(pattern),
+                    action,
+                })
+                .map_err(D::Error::custom)
+        };
+        // serde_json `preserve_order` keeps object keys in file order here.
+        let rules = match Value::deserialize(deserializer)? {
+            Value::Null => Vec::new(),
+            action @ Value::String(_) => vec![rule("*", "*", action)?],
+            Value::Object(keys) => {
+                let mut rules = Vec::new();
+                for (permission, value) in keys {
+                    match value {
+                        Value::Object(patterns) => {
+                            for (pattern, action) in patterns {
+                                rules.push(rule(&permission, &pattern, action)?);
+                            }
+                        }
+                        action => rules.push(rule(&permission, "*", action)?),
+                    }
+                }
+                rules
+            }
+            other => {
+                return Err(D::Error::custom(format!(
+                    "expected an action or an object, found {other}"
+                )));
+            }
+        };
+        Ok(Self(Ruleset(rules)))
+    }
+}
+
+/// `compaction` section.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CompactionConfig {
+    /// Auto-compact when the context is nearly full.
+    pub auto: bool,
+    /// Clear old tool outputs after each turn.
+    pub prune: bool,
+    /// Tokens kept free below the context window; `None` = `min(20_000, max_output)`.
+    pub reserved_tokens: Option<u64>,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            prune: false,
+            reserved_tokens: None,
+        }
+    }
+}
+
+/// Global tool-output truncation limits.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default)]
+pub struct ToolOutputConfig {
+    pub max_lines: usize,
+    pub max_bytes: usize,
+}
+
+impl Default for ToolOutputConfig {
+    fn default() -> Self {
+        Self {
+            max_lines: 2000,
+            max_bytes: 50 * 1024,
+        }
+    }
+}
+
+/// TUI preferences.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TuiConfig {
+    /// `"dark"`, `"light"` or `"auto"` (`None` = auto: `COLORFGBG`, else dark); any other
+    /// value warns at load and counts as auto (TUI-DESIGN §3.3).
+    pub theme: Option<String>,
+    /// Draw the ASCII glyph set; `None` = automatic, ASCII when the locale is not UTF-8 (§3.4).
+    pub ascii: Option<bool>,
+    /// `"reduced"`: the seconds update every 5 s and text arrives a line at a time; `"full"` or
+    /// `None` = full (`HAE_REDUCED_MOTION=1` also reduces it). Other values warn (§3.5).
+    pub motion: Option<String>,
+    /// Show reasoning blocks expanded.
+    pub show_thinking: bool,
+    /// Action name → comma-separated key alternatives (`"none"` disables), merged over defaults.
+    pub keybinds: BTreeMap<String, String>,
+    /// Capture the mouse so the wheel scrolls; `false` leaves selection to the terminal.
+    pub mouse: bool,
+    /// The TUI's start permission mode; `None` = manual. Read from non-project layers only, and
+    /// never `yolo` (`load` drops both with a warning); `hae run` ignores it.
+    pub permission_mode: Option<PermissionMode>,
+}
+
+impl Default for TuiConfig {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            ascii: None,
+            motion: None,
+            show_thinking: true,
+            keybinds: BTreeMap::new(),
+            mouse: true,
+            permission_mode: None,
+        }
+    }
+}
+
+/// Front-end preferences shared by the web page and the TUI (UIB1).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Starred model ids, in the order they were starred: the model pickers list them first.
+    /// Written by the picker's star through `/config set ui.favorite_models`.
+    pub favorite_models: Vec<String>,
+}
+
+/// Self-improvement settings (docs/design/V0.1-EXTENSIONS.md §B6).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LearnConfig {
+    /// Append one line of failure counts per turn to `<state_dir>/learn/ledger.jsonl`, read by
+    /// `hae learn`. Local only, no text, arguments or paths.
+    pub ledger: bool,
+}
+
+impl Default for LearnConfig {
+    fn default() -> Self {
+        Self { ledger: true }
+    }
+}
+
+/// Evidence trace and verdict settings (docs/design/V0.2-ROADMAP.md §B4).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct VerifyConfig {
+    /// Write the evidence trace `<data_dir>/traces/<session>.jsonl`: counts, classes, paths and
+    /// redacted commands of each turn, no tool output or model text.
+    pub trace: bool,
+    /// Extra directory names the working-tree scan after each `bash` call skips.
+    pub ignore: Vec<String>,
+    /// Compute the verdict of each completed turn and emit it (`turn_verdict`, the `[verdict]`
+    /// line of `hae run --format text`). Only non-project layers decide it.
+    pub report: bool,
+    /// Project-relative globs the turn must not change (flag `protected_written`).
+    pub protected: Vec<String>,
+    /// Project-relative paths that must exist at turn end (flag `deliverable_missing`).
+    pub deliverables: Vec<String>,
+    /// The declared check: run with `sh -c` in the project root once per completed turn; exit 0
+    /// is `verified`, anything else `failing` (and `hae run` exit 4). From a project layer it is
+    /// project code (`LoadedConfig::project_verify`), run only once approved.
+    pub command: Option<String>,
+    /// The check's process group is killed after this (`timeout` → `failing`).
+    pub timeout_ms: u64,
+    /// One advisory reminder per turn when a turn about to end is `unchecked` or `failing` and no
+    /// declared check ran; the model gets one more step. Only non-project layers decide it.
+    pub remind: bool,
+    /// `hae run` exits 4 when the verdict is `failing`, `unchecked` or `no_change`, even without
+    /// a declared check. Only non-project layers decide it.
+    pub strict: bool,
+}
+
+impl Default for VerifyConfig {
+    fn default() -> Self {
+        Self {
+            trace: true,
+            ignore: Vec::new(),
+            report: true,
+            protected: Vec::new(),
+            deliverables: Vec::new(),
+            command: None,
+            timeout_ms: 300_000,
+            remind: false,
+            strict: false,
+        }
+    }
+}
+
+/// The knowledge core (docs/design/KNOWLEDGE-CORE.md §5.6). A project layer may only add
+/// `exclude` globs, trim `languages` and turn `git` off; every other key is the user's.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KnowledgeConfig {
+    /// The store, the `knowledge` tool and the `<knowledge_map>` block.
+    pub enabled: bool,
+    /// The map block's budget in tokens (bytes / 4); 0 removes the block.
+    pub map_tokens: u32,
+    /// The longest `knowledge` tool answer, in characters.
+    pub tool_max_chars: usize,
+    /// Languages whose symbols are extracted (`rust`, `typescript`, `javascript`, `python`, `go`,
+    /// `bash`, `swift`, `markdown`); other files are `File` nodes only.
+    pub languages: Vec<String>,
+    /// Extra project-relative globs the walk skips.
+    pub exclude: Vec<String>,
+    /// Read the last 500 commits with a read-only `git log`.
+    pub git: bool,
+    pub max_files: usize,
+    pub max_file_bytes: u64,
+    pub max_nodes: u64,
+    /// The hints between the map and the search tools: a note on a `grep`, `glob` or `list`
+    /// result for a name the map holds, and the fallback line of an empty `knowledge` answer.
+    pub hint: bool,
+    /// RETR: the budget, in tokens (bytes / 4), of the map hits the engine attaches to a user
+    /// message that names something on the map; 0 turns it off.
+    pub retrieve_tokens: u32,
+    pub model: KnowledgeModelConfig,
+}
+
+impl Default for KnowledgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            map_tokens: 600,
+            tool_max_chars: 6_000,
+            languages: [
+                "rust",
+                "typescript",
+                "javascript",
+                "python",
+                "go",
+                "bash",
+                "swift",
+                "markdown",
+            ]
+            .map(String::from)
+            .to_vec(),
+            exclude: Vec::new(),
+            git: true,
+            max_files: 20_000,
+            max_file_bytes: 1_048_576,
+            max_nodes: 200_000,
+            hint: true,
+            retrieve_tokens: 400,
+            model: KnowledgeModelConfig::default(),
+        }
+    }
+}
+
+/// `knowledge.model`: the optional model tier (§3.2). It runs only with a person present (TUI,
+/// web UI), never in `hae run`, `--auto`, plan mode or a subagent.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KnowledgeModelConfig {
+    /// `"turn_end"` (one call after each qualifying turn) or `"off"`.
+    pub mode: String,
+    /// A `provider/model` reference; `None` is the session's model. Another provider receives the
+    /// turn's prompt and answer text.
+    pub model: Option<String>,
+    pub max_tokens_per_turn: u32,
+    pub max_tokens_per_session: u32,
+}
+
+impl Default for KnowledgeModelConfig {
+    fn default() -> Self {
+        Self {
+            mode: "turn_end".to_owned(),
+            model: None,
+            max_tokens_per_turn: 4_000,
+            max_tokens_per_session: 60_000,
+        }
+    }
+}
+
+/// `team`: the team knowledge core (docs/design/KNOWLEDGE-CORE-2.md §5.3 to §5.5, §7, §8.3).
+/// Every key is the user's own: a project layer cannot set any (a repository cannot make a
+/// person publish).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TeamConfig {
+    /// The remote of the team knowledge repository; `None`: no team (0.3.0 has one team per
+    /// person; a list comes with organizations in 0.3.2, audit F5).
+    pub repository: Option<String>,
+    /// `"ask"` (default), `"auto"` (shown in red), `"off"`: what the end of a session does (§5.4).
+    pub publish: String,
+    /// `"work"` (labels only, default) or `"notes"` (also the model tier's note texts).
+    pub level: String,
+    /// Path globs removed from a packet's `touched` and `commits`.
+    pub redact: Vec<String>,
+    /// Regexes removed from a packet's labels and titles (§5.4; TK0 amendment: the design names
+    /// them beside the globs).
+    pub redact_labels: Vec<String>,
+    /// Minutes between background syncs while a surface is open and idle.
+    pub sync_minutes: u32,
+    /// Minutes without a turn that end a session for publishing (audit F6).
+    pub idle_minutes: u32,
+    /// The directive block's budget in tokens (bytes / 4); 0 removes the block.
+    pub directives_tokens: u32,
+    /// The directive block in `yolo` and `--auto` runs too (audit F9).
+    pub directives_unattended: bool,
+    /// Days without an event before a `doing` or `review` card is `stalled`.
+    pub stalled_days: u32,
+    /// Days a packet's file and symbol rows stay in the team store (audit F12).
+    pub detail_days: u32,
+    /// A team repository larger than this (MiB, as the forge reports it) is not cloned.
+    pub max_clone_mib: u64,
+    /// Packets from one author in one day beyond this are withheld (audit F13).
+    pub max_packets_per_day: u32,
+    /// Mirror pinned lanes to the forge's board field (0.3.x; off).
+    pub board_write: bool,
+}
+
+impl Default for TeamConfig {
+    fn default() -> Self {
+        Self {
+            repository: None,
+            publish: "ask".to_owned(),
+            level: "work".to_owned(),
+            redact: [
+                "**/.env*",
+                "**/*secret*",
+                "**/*credential*",
+                "**/id_*",
+                "**/*.pem",
+                "**/*.key",
+            ]
+            .map(String::from)
+            .to_vec(),
+            redact_labels: Vec::new(),
+            sync_minutes: 10,
+            idle_minutes: 30,
+            directives_tokens: 400,
+            directives_unattended: false,
+            stalled_days: 7,
+            detail_days: 90,
+            max_clone_mib: 512,
+            max_packets_per_day: 100,
+            board_write: false,
+        }
+    }
+}
+
+/// `forge.<host>`: one forge (docs/design/KNOWLEDGE-CORE-2.md §9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ForgeConfig {
+    /// `github`, `gitlab`, `gitea`, `azure_devops`; `None`: GitHub for `github.com`.
+    pub kind: Option<String>,
+    /// An environment variable holding a personal access token (`{env:}`-style use, CI).
+    pub token_env: Option<String>,
+    /// The OAuth app's client id (a self-hosted forge's own app).
+    pub client_id: Option<String>,
+    /// The Entra tenant (Azure DevOps).
+    pub tenant: Option<String>,
+}
+
+/// Extension discovery settings (docs/design/V0.1-EXTENSIONS.md §B0).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ExtensionsConfig {
+    /// Read agents and commands from the project's `.hae/`, `.opencode/` and `.claude/`
+    /// directories. `false` for an untrusted clone or a benchmark that must stay neutral. Only
+    /// non-project layers decide it.
+    pub project: bool,
+}
+
+/// Skill discovery settings (docs/design/V0.1-EXTENSIONS.md §B2).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SkillsConfig {
+    /// Extra skill roots, searched after the built-in ones: absolute, `~`-expanded, or relative
+    /// to the defining config file's directory. A project layer's entries must stay inside the
+    /// project.
+    pub paths: Vec<String>,
+}
+
+/// Plugin settings (docs/design/V0.1-EXTENSIONS.md §B5).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Extra plugin directories, each applied just before the layer that lists it: absolute,
+    /// `~`-expanded, or relative to that layer's file. A project layer's entries must stay inside
+    /// the project.
+    pub paths: Vec<String>,
+    /// Plugin names not loaded, from every layer.
+    pub disabled: Vec<String>,
+}
+
+impl Default for ExtensionsConfig {
+    fn default() -> Self {
+        Self { project: true }
+    }
+}
+
+/// LSP diagnostics after `edit`/`write` (docs/design/V0.1-EXTENSIONS.md §B7).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LspConfig {
+    /// Master switch; off by default (each edit waits for the server).
+    pub enabled: bool,
+    /// Longest wait for diagnostics after one edit.
+    pub wait_ms: u64,
+    /// Overrides of the built-in servers and custom servers, by id.
+    pub servers: BTreeMap<String, LspServerConfig>,
+}
+
+impl Default for LspConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            wait_ms: 5_000,
+            servers: BTreeMap::new(),
+        }
+    }
+}
+
+/// `lsp.servers.<id>`; `None` keeps the built-in's value.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LspServerConfig {
+    pub enabled: bool,
+    /// `[program, args…]`; required for a non-built-in id.
+    pub command: Option<Vec<String>>,
+    /// File extensions without dots.
+    pub extensions: Option<Vec<String>>,
+    /// Added to the process environment minus the `provider.api_key_env` names.
+    pub env: BTreeMap<String, String>,
+    /// `initializationOptions`.
+    pub initialization: Option<serde_json::Value>,
+}
+
+impl Default for LspServerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command: None,
+            extensions: None,
+            env: BTreeMap::new(),
+            initialization: None,
+        }
+    }
+}

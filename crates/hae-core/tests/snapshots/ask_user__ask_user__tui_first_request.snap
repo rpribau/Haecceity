@@ -1,0 +1,50 @@
+---
+source: crates/hae-core/tests/ask_user.rs
+expression: pinned
+---
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "tools": [
+    "ask_user",
+    "bash",
+    "edit",
+    "glob",
+    "grep",
+    "list",
+    "memory",
+    "read",
+    "todowrite",
+    "web_search",
+    "webfetch",
+    "write"
+  ],
+  "ask_user": {
+    "name": "ask_user",
+    "description": "Ask the user one question and wait for the answer. Use it only for a decision you cannot make from the request or the code: what to build or where, which of two reasonable approaches, a preference, or a step that is hard to undo. Do not ask what your tools can find out, do not ask whether to continue, and when a sensible default exists take it and say so in your answer. Give 2 to 4 short options; the user can also type. One question per call, at most 3 per turn.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "one question, under 500 characters"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "2 to 4 short answers the user can pick with one key; the user may also type their own"
+        }
+      },
+      "required": [
+        "question"
+      ]
+    }
+  },
+  "harness": "# Harness\n- Responses are rendered as GitHub-flavored Markdown.\n- `<system-reminder>` blocks are harness instructions, not user-authored content. Read and follow them.\n- Prefer parallelizing independent tool calls.\n- Use the tools to inspect files before changing them; never guess file contents.\n- Before you start, check the request: if it does not say what to build, where it goes, or what it must contain, call ask_user first (one question, 2 to 4 options). If it says all three, work on without asking.\n\n"
+}

@@ -1,0 +1,14 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+• a
+  ◦ b
+    ▪ c
+      ▪ d
+• e
+  second paragraph of e, long enough to
+  wrap at forty columns
+
+7. seven
+8. eight

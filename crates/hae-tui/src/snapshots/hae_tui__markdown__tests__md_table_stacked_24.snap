@@ -1,0 +1,15 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "lines.join(\"\\n\")"
+---
+Name: quicksort
+Average: n log n
+Worst: n²
+Stable: no
+Note: fast in practice
+────────────────────────
+Name: merge sort
+Average: n log n
+Worst: n log n
+Stable: yes
+Note: needs memory

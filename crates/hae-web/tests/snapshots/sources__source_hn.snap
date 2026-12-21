@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "hn",
+    "title": "rust release orbit",
+    "url": "https://blog.fixture.test/rust-release-orbit",
+    "snippet": null,
+    "date": "2026-01-01T10:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "hn",
+    "title": "rust release ledger",
+    "url": "https://news.ycombinator.com/item?id=40000001",
+    "snippet": null,
+    "date": "2026-01-31T10:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "hn",
+    "title": "rust release encode",
+    "url": "https://blog.fixture.test/rust-release-encode",
+    "snippet": null,
+    "date": "2026-03-02T10:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

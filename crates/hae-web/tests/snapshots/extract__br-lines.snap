@@ -1,0 +1,28 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Address
+canonical: https://golden.fixture.test/br-lines.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Contact
+
+A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it. A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it.
+
+Harbor Office
+Pier 4
+North Bay
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+--- passages
+519 chars · "Contact" · #

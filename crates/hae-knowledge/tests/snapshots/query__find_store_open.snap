@@ -1,0 +1,62 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "ask(&s, json!({\"action\": \"find\", \"text\": \"store open\"}))"
+---
+{
+  "kind": "found",
+  "text": "store open",
+  "hits": [
+    {
+      "id": 18,
+      "key": "sym:crates/core/src/store.rs::open",
+      "kind": "symbol",
+      "label": "open",
+      "origin": "det",
+      "evidence": {
+        "path": "crates/core/src/store.rs",
+        "start": 10,
+        "end": 30,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 1.0
+    },
+    {
+      "id": 9,
+      "key": "head:docs/guide.md#opening",
+      "kind": "heading",
+      "label": "Opening the store",
+      "origin": "det",
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 3,
+        "end": 9,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.69790936
+    },
+    {
+      "id": 3,
+      "key": "decision:create-folder-first",
+      "kind": "decision",
+      "label": "create the folder before the file",
+      "origin": "model",
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.49252945
+    }
+  ],
+  "searched": 23
+}

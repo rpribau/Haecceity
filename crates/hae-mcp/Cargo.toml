@@ -1,0 +1,46 @@
+[package]
+name = "hae-mcp"
+description = "MCP client manager (rmcp): stdio and streamable-HTTP servers exposed as hae-tools tools."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-protocol.workspace = true
+hae-config.workspace = true
+hae-tools.workspace = true
+hae-provider.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "process", "io-util"] }
+tokio-util.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+process-wrap.workspace = true
+tracing.workspace = true
+# MC6 OAuth (all already in the tree through rmcp and reqwest)
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+sse-stream = "0.2"
+rmcp = { workspace = true, features = [
+  "client", "transport-child-process",
+  "transport-streamable-http-client-reqwest", "reqwest",
+] }
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "net"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-rustls = "0.26"
+tempfile.workspace = true
+wiremock.workspace = true
+http-body-util = "0.1"
+bytes = "1"
+
+[lints]
+workspace = true

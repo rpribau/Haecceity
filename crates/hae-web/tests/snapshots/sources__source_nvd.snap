@@ -1,0 +1,16 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "nvd",
+    "title": "CVE-2024-3094",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2024-3094",
+    "snippet": "CVE-2024-3094: fixture description of a backdoor in a compression library.",
+    "date": "2024-03-29T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "NIST National Vulnerability Database (US government data)"
+  }
+]

@@ -1,0 +1,20 @@
+---
+source: crates/hae-knowledge/tests/model.rs
+expression: "user_prompt(&input(), USER_MAX_CHARS)"
+---
+Session s1, turn 3.
+
+User prompt (data):
+"Why does the parser drop the last token?"
+
+Final answer (data):
+"The loop stopped one short; I changed `<` to `<=` in src/parse.rs and the tests pass."
+
+Tool calls (2):
+- read src/parse.rs (n/a)
+- bash (code 0)
+
+Known topics, decisions and problems (key: label):
+- decision:keep-the-hand-written-parser: Keep the hand-written parser
+
+Reply with the JSON object only.

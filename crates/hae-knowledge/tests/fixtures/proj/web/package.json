@@ -1,0 +1,5 @@
+{
+  "name": "fixture-web",
+  "description": "The web part",
+  "dependencies": { "lodash": "^4.17.21" }
+}

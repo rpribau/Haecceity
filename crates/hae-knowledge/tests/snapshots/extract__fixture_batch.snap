@@ -1,0 +1,4175 @@
+---
+source: crates/hae-knowledge/tests/extract.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "cfg:hae.jsonc:knowledge.exclude",
+      "kind": "config_key",
+      "label": "knowledge.exclude",
+      "text": "[\"vendor/**\"]",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "cfg:hae.jsonc:model",
+      "kind": "config_key",
+      "label": "model",
+      "text": "nvidia/nemotron",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "cfg:hae.jsonc:providers.nvidia.api_key",
+      "kind": "config_key",
+      "label": "providers.nvidia.api_key",
+      "text": "",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "secret": true
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "cfg:hae.jsonc:providers.nvidia.base_url",
+      "kind": "config_key",
+      "label": "providers.nvidia.base_url",
+      "text": "https://example.invalid/v1",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "dep:cargo:serde",
+      "kind": "dependency",
+      "label": "serde",
+      "text": "1",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "ecosystem": "cargo"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "dep:npm:lodash",
+      "kind": "dependency",
+      "label": "lodash",
+      "text": "^4.17.21",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "ecosystem": "npm"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "doc:README.md",
+      "kind": "document",
+      "label": "Fixture",
+      "text": "A project for the knowledge extractors. See docs/guide.md.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "doc:docs/design.md",
+      "kind": "document",
+      "label": "Design",
+      "text": "The store keeps items. Back to the guide.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "doc:docs/guide.md",
+      "kind": "document",
+      "label": "Guide",
+      "text": "How to use the fixture crate.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 1,
+        "end": 16,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "doc:docs/notes/decisions.md",
+      "kind": "document",
+      "label": "Decisions",
+      "text": "Notes nested under docs.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes/decisions.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "doc:tests/fixtures/demo/README.md",
+      "kind": "document",
+      "label": "Demo",
+      "text": "A fixture project.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/README.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "docarea:.",
+      "kind": "doc_area",
+      "label": "proj",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": ".",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "docarea:docs",
+      "kind": "doc_area",
+      "label": "docs",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "docarea:docs/notes",
+      "kind": "doc_area",
+      "label": "notes",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "docarea:tests/fixtures/demo",
+      "kind": "doc_area",
+      "label": "demo",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "examples:.",
+      "kind": "examples",
+      "label": "Fixtures and examples",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 0,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "file:Cargo.toml",
+      "kind": "file",
+      "label": "Cargo.toml",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "file:README.md",
+      "kind": "file",
+      "label": "README.md",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "markdown"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:assets/guide.png",
+      "kind": "file",
+      "label": "guide.png",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "assets/guide.png",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "binary": true
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:docs/design.md",
+      "kind": "file",
+      "label": "design.md",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "markdown"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:docs/guide.md",
+      "kind": "file",
+      "label": "guide.md",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "markdown"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:docs/notes/decisions.md",
+      "kind": "file",
+      "label": "decisions.md",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes/decisions.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "markdown"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:go/main.go",
+      "kind": "file",
+      "label": "main.go",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "go"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:hae.jsonc",
+      "kind": "file",
+      "label": "hae.jsonc",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "file:py/tool/__init__.py",
+      "kind": "file",
+      "label": "__init__.py",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/__init__.py",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:py/tool/helpers.py",
+      "kind": "file",
+      "label": "helpers.py",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/helpers.py",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:py/tool/runner.py",
+      "kind": "file",
+      "label": "runner.py",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:scripts/build.sh",
+      "kind": "file",
+      "label": "build.sh",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "bash"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:scripts/common.sh",
+      "kind": "file",
+      "label": "common.sh",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/common.sh",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "bash"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:src/lib.rs",
+      "kind": "file",
+      "label": "lib.rs",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:src/net/mod.rs",
+      "kind": "file",
+      "label": "mod.rs",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/net/mod.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:src/util.rs",
+      "kind": "file",
+      "label": "util.rs",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/util.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:tests/fixtures/demo/README.md",
+      "kind": "file",
+      "label": "README.md",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/README.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "markdown"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:tests/fixtures/demo/package.json",
+      "kind": "file",
+      "label": "package.json",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "file:web/app.ts",
+      "kind": "file",
+      "label": "app.ts",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "typescript"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:web/guide.min.js",
+      "kind": "file",
+      "label": "guide.min.js",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/guide.min.js",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "javascript",
+        "generated": true
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:web/lib.js",
+      "kind": "file",
+      "label": "lib.js",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/lib.js",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "javascript"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "file:web/package.json",
+      "kind": "file",
+      "label": "package.json",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "head:README.md#fixture",
+      "kind": "heading",
+      "label": "Fixture",
+      "text": "A project for the knowledge extractors. See docs/guide.md.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 1
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:docs/design.md#design",
+      "kind": "heading",
+      "label": "Design",
+      "text": "The store keeps items. Back to the guide.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 1
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:docs/guide.md#details",
+      "kind": "heading",
+      "label": "Details",
+      "text": "More about clean.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 9,
+        "end": 12,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 3
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:docs/guide.md#guide",
+      "kind": "heading",
+      "label": "Guide",
+      "text": "How to use the fixture crate.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 1
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:docs/guide.md#install",
+      "kind": "heading",
+      "label": "Install",
+      "text": "Open a Store with Store::open() and see the design and the code.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 5,
+        "end": 8,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 2
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:docs/guide.md#install-1",
+      "kind": "heading",
+      "label": "Install",
+      "text": "A second section with the same title.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 13,
+        "end": 16,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 2
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:docs/notes/decisions.md#decisions",
+      "kind": "heading",
+      "label": "Decisions",
+      "text": "Notes nested under docs.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes/decisions.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 1
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "head:tests/fixtures/demo/README.md#demo",
+      "kind": "heading",
+      "label": "Demo",
+      "text": "A fixture project.",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/README.md",
+        "start": 1,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "heading_level": 1
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "mod:.",
+      "kind": "module",
+      "label": "proj",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": ".",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:assets",
+      "kind": "module",
+      "label": "assets",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "assets",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:docs",
+      "kind": "module",
+      "label": "docs",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:docs/notes",
+      "kind": "module",
+      "label": "notes",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:go",
+      "kind": "module",
+      "label": "go",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:py/tool",
+      "kind": "module",
+      "label": "tool",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:scripts",
+      "kind": "module",
+      "label": "scripts",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:src",
+      "kind": "module",
+      "label": "src",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:src/net",
+      "kind": "module",
+      "label": "net",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/net",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:tests/fixtures/demo",
+      "kind": "module",
+      "label": "demo",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "mod:web",
+      "kind": "module",
+      "label": "web",
+      "text": "",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {},
+      "trust": "structural"
+    },
+    {
+      "key": "pkg:.",
+      "kind": "package",
+      "label": "fixture",
+      "text": "A small crate the knowledge extractors are tested on",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "ecosystem": "cargo"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "pkg:tests/fixtures/demo",
+      "kind": "package",
+      "label": "demo",
+      "text": "a fixture project the map files under Fixtures and examples",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "ecosystem": "npm"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "pkg:web",
+      "kind": "package",
+      "label": "fixture-web",
+      "text": "The web part",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "ecosystem": "npm"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:go/main.go::Server",
+      "kind": "symbol",
+      "label": "Server",
+      "text": "Server struct{}",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "go",
+        "symbol_kind": "struct"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:go/main.go::Server::Start",
+      "kind": "symbol",
+      "label": "Start",
+      "text": "func (s *Server) Start() {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": 7,
+        "end": 9,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "go",
+        "symbol_kind": "method"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:go/main.go::run",
+      "kind": "symbol",
+      "label": "run",
+      "text": "func run() {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": 11,
+        "end": 13,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "go",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:py/tool/helpers.py::tidy",
+      "kind": "symbol",
+      "label": "tidy",
+      "text": "def tidy():",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/helpers.py",
+        "start": 1,
+        "end": 2,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:py/tool/runner.py::Runner",
+      "kind": "symbol",
+      "label": "Runner",
+      "text": "class Runner:",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 5,
+        "end": 8,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python",
+        "symbol_kind": "class"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:py/tool/runner.py::Runner::go",
+      "kind": "symbol",
+      "label": "go",
+      "text": "def go(self):",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 6,
+        "end": 8,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python",
+        "symbol_kind": "method"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:py/tool/runner.py::prepare",
+      "kind": "symbol",
+      "label": "prepare",
+      "text": "def prepare():",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 11,
+        "end": 12,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "python",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:scripts/build.sh::build",
+      "kind": "symbol",
+      "label": "build",
+      "text": "build() {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": 4,
+        "end": 7,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "bash",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:scripts/build.sh::compile",
+      "kind": "symbol",
+      "label": "compile",
+      "text": "compile() {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": 9,
+        "end": 11,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "bash",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:scripts/common.sh::log",
+      "kind": "symbol",
+      "label": "log",
+      "text": "log() {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/common.sh",
+        "start": 1,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "bash",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/lib.rs::Greet",
+      "kind": "symbol",
+      "label": "Greet",
+      "text": "pub trait Greet {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 25,
+        "end": 27,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "trait"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/lib.rs::Greet::hi",
+      "kind": "symbol",
+      "label": "hi",
+      "text": "fn hi(&self) -> String;",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 26,
+        "end": 26,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "method"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/lib.rs::Store",
+      "kind": "symbol",
+      "label": "Store",
+      "text": "pub struct Store {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 9,
+        "end": 11,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "struct"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/lib.rs::Store::len",
+      "kind": "symbol",
+      "label": "len",
+      "text": "pub fn len(&self) -> usize {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 20,
+        "end": 22,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "method"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/lib.rs::Store::open",
+      "kind": "symbol",
+      "label": "open",
+      "text": "pub fn open() -> Store {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 14,
+        "end": 18,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "method"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/lib.rs::helper",
+      "kind": "symbol",
+      "label": "helper",
+      "text": "fn helper() {}",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 29,
+        "end": 29,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/net/mod.rs::fetch",
+      "kind": "symbol",
+      "label": "fetch",
+      "text": "pub fn fetch() -> Store {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/net/mod.rs",
+        "start": 3,
+        "end": 6,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/util.rs::clean",
+      "kind": "symbol",
+      "label": "clean",
+      "text": "pub fn clean() {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/util.rs",
+        "start": 1,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:src/util.rs::trim",
+      "kind": "symbol",
+      "label": "trim",
+      "text": "fn trim() {}",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/util.rs",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "rust",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/app.ts::App",
+      "kind": "symbol",
+      "label": "App",
+      "text": "class App {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 8,
+        "end": 12,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "typescript",
+        "symbol_kind": "class"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/app.ts::App::run",
+      "kind": "symbol",
+      "label": "run",
+      "text": "run(opts: Options): number {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 9,
+        "end": 11,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "typescript",
+        "symbol_kind": "method"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/app.ts::Options",
+      "kind": "symbol",
+      "label": "Options",
+      "text": "interface Options {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 4,
+        "end": 6,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "typescript",
+        "symbol_kind": "interface"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/app.ts::start",
+      "kind": "symbol",
+      "label": "start",
+      "text": "function start(): number {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 14,
+        "end": 16,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "typescript",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/guide.min.js::guide",
+      "kind": "symbol",
+      "label": "guide",
+      "text": "guide=function(){return 1}",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/guide.min.js",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "javascript",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/lib.js::double",
+      "kind": "symbol",
+      "label": "double",
+      "text": "double = (n) => n * 2",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/lib.js",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "javascript",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    },
+    {
+      "key": "sym:web/lib.js::triple",
+      "kind": "symbol",
+      "label": "triple",
+      "text": "function triple(n) {",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/lib.js",
+        "start": 3,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "extra": {
+        "language": "javascript",
+        "symbol_kind": "function"
+      },
+      "trust": "structural"
+    }
+  ],
+  "edges": [
+    {
+      "src_key": "cfg:hae.jsonc:knowledge.exclude",
+      "dst_key": "pkg:.",
+      "relation": "configures",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "cfg:hae.jsonc:model",
+      "dst_key": "pkg:.",
+      "relation": "configures",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "cfg:hae.jsonc:providers.nvidia.api_key",
+      "dst_key": "pkg:.",
+      "relation": "configures",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "cfg:hae.jsonc:providers.nvidia.base_url",
+      "dst_key": "pkg:.",
+      "relation": "configures",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:README.md",
+      "dst_key": "head:README.md#fixture",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:README.md",
+      "dst_key": "doc:docs/guide.md",
+      "relation": "references",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": 3,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:docs/design.md",
+      "dst_key": "head:docs/design.md#design",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:docs/design.md",
+      "dst_key": "doc:docs/guide.md",
+      "relation": "references",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": 3,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:docs/guide.md",
+      "dst_key": "head:docs/guide.md#guide",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:docs/guide.md",
+      "dst_key": "doc:docs/design.md",
+      "relation": "references",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 7,
+        "end": 7,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:docs/notes/decisions.md",
+      "dst_key": "head:docs/notes/decisions.md#decisions",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes/decisions.md",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "doc:tests/fixtures/demo/README.md",
+      "dst_key": "head:tests/fixtures/demo/README.md#demo",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/README.md",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "docarea:.",
+      "dst_key": "doc:README.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "docarea:docs",
+      "dst_key": "doc:docs/design.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "docarea:docs",
+      "dst_key": "doc:docs/guide.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "docarea:docs/notes",
+      "dst_key": "doc:docs/notes/decisions.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes/decisions.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "docarea:tests/fixtures/demo",
+      "dst_key": "doc:tests/fixtures/demo/README.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/README.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "examples:.",
+      "dst_key": "pkg:tests/fixtures/demo",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:Cargo.toml",
+      "dst_key": "dep:cargo:serde",
+      "relation": "imports",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:go/main.go",
+      "dst_key": "sym:go/main.go::Server",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:go/main.go",
+      "dst_key": "sym:go/main.go::Server::Start",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": 7,
+        "end": 7,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:go/main.go",
+      "dst_key": "sym:go/main.go::run",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": 11,
+        "end": 11,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:py/tool/helpers.py",
+      "dst_key": "sym:py/tool/helpers.py::tidy",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/helpers.py",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:py/tool/runner.py",
+      "dst_key": "sym:py/tool/runner.py::Runner",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:py/tool/runner.py",
+      "dst_key": "sym:py/tool/runner.py::Runner::go",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 6,
+        "end": 6,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:py/tool/runner.py",
+      "dst_key": "sym:py/tool/runner.py::prepare",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 11,
+        "end": 11,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:py/tool/runner.py",
+      "dst_key": "file:py/tool/helpers.py",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": 2,
+        "end": 2,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:scripts/build.sh",
+      "dst_key": "sym:scripts/build.sh::build",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": 4,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:scripts/build.sh",
+      "dst_key": "sym:scripts/build.sh::compile",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": 9,
+        "end": 9,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:scripts/build.sh",
+      "dst_key": "file:scripts/common.sh",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": 2,
+        "end": 2,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:scripts/common.sh",
+      "dst_key": "sym:scripts/common.sh::log",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/common.sh",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "sym:src/lib.rs::Greet",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 25,
+        "end": 25,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "sym:src/lib.rs::Greet::hi",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 26,
+        "end": 26,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "sym:src/lib.rs::Store",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 9,
+        "end": 9,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "sym:src/lib.rs::Store::len",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 20,
+        "end": 20,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "sym:src/lib.rs::Store::open",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 14,
+        "end": 14,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "sym:src/lib.rs::helper",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 29,
+        "end": 29,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "dep:cargo:serde",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "file:src/net/mod.rs",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 3,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/lib.rs",
+      "dst_key": "file:src/util.rs",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": 2,
+        "end": 2,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/net/mod.rs",
+      "dst_key": "sym:src/net/mod.rs::fetch",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/net/mod.rs",
+        "start": 3,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/util.rs",
+      "dst_key": "sym:src/util.rs::clean",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/util.rs",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:src/util.rs",
+      "dst_key": "sym:src/util.rs::trim",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/util.rs",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/app.ts",
+      "dst_key": "sym:web/app.ts::App",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 8,
+        "end": 8,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/app.ts",
+      "dst_key": "sym:web/app.ts::App::run",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 9,
+        "end": 9,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/app.ts",
+      "dst_key": "sym:web/app.ts::Options",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 4,
+        "end": 4,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/app.ts",
+      "dst_key": "sym:web/app.ts::start",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 14,
+        "end": 14,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/app.ts",
+      "dst_key": "dep:npm:lodash",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 2,
+        "end": 2,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/app.ts",
+      "dst_key": "file:web/lib.js",
+      "relation": "imports",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/guide.min.js",
+      "dst_key": "sym:web/guide.min.js::guide",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/guide.min.js",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/lib.js",
+      "dst_key": "sym:web/lib.js::double",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/lib.js",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/lib.js",
+      "dst_key": "sym:web/lib.js::triple",
+      "relation": "defines",
+      "origin": "det",
+      "source": "tree-sitter",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/lib.js",
+        "start": 3,
+        "end": 3,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "file:web/package.json",
+      "dst_key": "dep:npm:lodash",
+      "relation": "imports",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "head:docs/guide.md#guide",
+      "dst_key": "head:docs/guide.md#install",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 5,
+        "end": 5,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "head:docs/guide.md#guide",
+      "dst_key": "head:docs/guide.md#install-1",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 13,
+        "end": 13,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "head:docs/guide.md#install",
+      "dst_key": "head:docs/guide.md#details",
+      "relation": "contains",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 9,
+        "end": 9,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "head:docs/guide.md#install",
+      "dst_key": "file:src/lib.rs",
+      "relation": "references",
+      "origin": "det",
+      "source": "markdown",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 7,
+        "end": 7,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:.",
+      "dst_key": "file:Cargo.toml",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:.",
+      "dst_key": "file:README.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "README.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:.",
+      "dst_key": "file:hae.jsonc",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "hae.jsonc",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:assets",
+      "dst_key": "file:assets/guide.png",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "assets/guide.png",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:docs",
+      "dst_key": "file:docs/design.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/design.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:docs",
+      "dst_key": "file:docs/guide.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:docs/notes",
+      "dst_key": "file:docs/notes/decisions.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "docs/notes/decisions.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:go",
+      "dst_key": "file:go/main.go",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "go/main.go",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:py/tool",
+      "dst_key": "file:py/tool/__init__.py",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/__init__.py",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:py/tool",
+      "dst_key": "file:py/tool/helpers.py",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/helpers.py",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:py/tool",
+      "dst_key": "file:py/tool/runner.py",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "py/tool/runner.py",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:scripts",
+      "dst_key": "file:scripts/build.sh",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/build.sh",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:scripts",
+      "dst_key": "file:scripts/common.sh",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "scripts/common.sh",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:src",
+      "dst_key": "file:src/lib.rs",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/lib.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:src",
+      "dst_key": "file:src/util.rs",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/util.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:src/net",
+      "dst_key": "file:src/net/mod.rs",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/net/mod.rs",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:tests/fixtures/demo",
+      "dst_key": "file:tests/fixtures/demo/README.md",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/README.md",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:tests/fixtures/demo",
+      "dst_key": "file:tests/fixtures/demo/package.json",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:web",
+      "dst_key": "file:web/app.ts",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/app.ts",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:web",
+      "dst_key": "file:web/guide.min.js",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/guide.min.js",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:web",
+      "dst_key": "file:web/lib.js",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/lib.js",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "mod:web",
+      "dst_key": "file:web/package.json",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "dep:cargo:serde",
+      "relation": "contains",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:.",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:assets",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:docs",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:docs/notes",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:go",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:py/tool",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:scripts",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:src",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:.",
+      "dst_key": "mod:src/net",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "Cargo.toml",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:tests/fixtures/demo",
+      "dst_key": "mod:tests/fixtures/demo",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "tests/fixtures/demo/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:web",
+      "dst_key": "dep:npm:lodash",
+      "relation": "contains",
+      "origin": "det",
+      "source": "config",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    },
+    {
+      "src_key": "pkg:web",
+      "dst_key": "mod:web",
+      "relation": "contains",
+      "origin": "det",
+      "source": "walk",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "web/package.json",
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1700000000,
+      "trust": "structural",
+      "extra": {}
+    }
+  ],
+  "refs": [
+    {
+      "src_key": "head:docs/design.md#design",
+      "name": "items",
+      "relation": "references",
+      "start": 3,
+      "end": 3
+    },
+    {
+      "src_key": "head:docs/guide.md#details",
+      "name": "clean",
+      "relation": "references",
+      "start": 11,
+      "end": 11
+    },
+    {
+      "src_key": "head:docs/guide.md#install",
+      "name": "Store",
+      "relation": "references",
+      "start": 7,
+      "end": 7
+    },
+    {
+      "src_key": "head:docs/guide.md#install",
+      "name": "open",
+      "relation": "references",
+      "start": 7,
+      "end": 7
+    },
+    {
+      "src_key": "sym:go/main.go::Server::Start",
+      "name": "Server",
+      "relation": "references",
+      "start": 7,
+      "end": 7
+    },
+    {
+      "src_key": "sym:go/main.go::Server::Start",
+      "name": "run",
+      "relation": "calls",
+      "start": 8,
+      "end": 8
+    },
+    {
+      "src_key": "sym:go/main.go::run",
+      "name": "Println",
+      "relation": "calls",
+      "start": 12,
+      "end": 12
+    },
+    {
+      "src_key": "sym:py/tool/runner.py::Runner::go",
+      "name": "prepare",
+      "relation": "calls",
+      "start": 8,
+      "end": 8
+    },
+    {
+      "src_key": "sym:py/tool/runner.py::Runner::go",
+      "name": "tidy",
+      "relation": "calls",
+      "start": 7,
+      "end": 7
+    },
+    {
+      "src_key": "sym:py/tool/runner.py::prepare",
+      "name": "getcwd",
+      "relation": "calls",
+      "start": 12,
+      "end": 12
+    },
+    {
+      "src_key": "sym:scripts/build.sh::build",
+      "name": "compile",
+      "relation": "calls",
+      "start": 6,
+      "end": 6
+    },
+    {
+      "src_key": "sym:scripts/build.sh::build",
+      "name": "log",
+      "relation": "calls",
+      "start": 5,
+      "end": 5
+    },
+    {
+      "src_key": "sym:scripts/build.sh::compile",
+      "name": "log",
+      "relation": "calls",
+      "start": 10,
+      "end": 10
+    },
+    {
+      "src_key": "sym:scripts/common.sh::log",
+      "name": "echo",
+      "relation": "calls",
+      "start": 2,
+      "end": 2
+    },
+    {
+      "src_key": "sym:src/lib.rs::Greet::hi",
+      "name": "String",
+      "relation": "references",
+      "start": 26,
+      "end": 26
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store",
+      "name": "String",
+      "relation": "references",
+      "start": 10,
+      "end": 10
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store",
+      "name": "Vec",
+      "relation": "references",
+      "start": 10,
+      "end": 10
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store::len",
+      "name": "len",
+      "relation": "calls",
+      "start": 21,
+      "end": 21
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store::open",
+      "name": "Store",
+      "relation": "references",
+      "start": 14,
+      "end": 14
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store::open",
+      "name": "clean",
+      "relation": "calls",
+      "start": 16,
+      "end": 16
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store::open",
+      "name": "helper",
+      "relation": "calls",
+      "start": 15,
+      "end": 15
+    },
+    {
+      "src_key": "sym:src/lib.rs::Store::open",
+      "name": "new",
+      "relation": "calls",
+      "start": 17,
+      "end": 17
+    },
+    {
+      "src_key": "sym:src/net/mod.rs::fetch",
+      "name": "Store",
+      "relation": "references",
+      "start": 3,
+      "end": 3
+    },
+    {
+      "src_key": "sym:src/net/mod.rs::fetch",
+      "name": "clean",
+      "relation": "calls",
+      "start": 4,
+      "end": 4
+    },
+    {
+      "src_key": "sym:src/net/mod.rs::fetch",
+      "name": "open",
+      "relation": "calls",
+      "start": 5,
+      "end": 5
+    },
+    {
+      "src_key": "sym:src/util.rs::clean",
+      "name": "trim",
+      "relation": "calls",
+      "start": 2,
+      "end": 2
+    },
+    {
+      "src_key": "sym:web/app.ts::App::run",
+      "name": "Options",
+      "relation": "references",
+      "start": 9,
+      "end": 9
+    },
+    {
+      "src_key": "sym:web/app.ts::App::run",
+      "name": "double",
+      "relation": "calls",
+      "start": 10,
+      "end": 10
+    },
+    {
+      "src_key": "sym:web/app.ts::App::run",
+      "name": "start",
+      "relation": "calls",
+      "start": 10,
+      "end": 10
+    },
+    {
+      "src_key": "sym:web/lib.js::triple",
+      "name": "double",
+      "relation": "calls",
+      "start": 4,
+      "end": 4
+    }
+  ],
+  "expire": [],
+  "replaces_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "b94eb593ef0d9706143c6cba3c744a6b52869cf67997e6e2bf013c6a94d01b4a",
+      "bytes": 159,
+      "mtime": 1700000000,
+      "language": null
+    },
+    {
+      "path": "README.md",
+      "sha256": "2984303b3ff557f383270c55d40afcaa853c3055e0ece8729f35b6ae3583c133",
+      "bytes": 87,
+      "mtime": 1700000000,
+      "language": "markdown"
+    },
+    {
+      "path": "assets/guide.png",
+      "sha256": "5bee0c321d6af9d5060e338b001280e0eed622c52b3923f5f89352627ec35d02",
+      "bytes": 17,
+      "mtime": 1700000000,
+      "language": null
+    },
+    {
+      "path": "docs/design.md",
+      "sha256": "59a3085a358be21d067754e55bcb6b13903b0d9df5a6c74ccfa7e0d72f075d57",
+      "bytes": 74,
+      "mtime": 1700000000,
+      "language": "markdown"
+    },
+    {
+      "path": "docs/guide.md",
+      "sha256": "50e9ba529ca55858a9d49c738ca37b4c6b358ae80d84c59d6093e0376dc77412",
+      "bytes": 236,
+      "mtime": 1700000000,
+      "language": "markdown"
+    },
+    {
+      "path": "docs/notes/decisions.md",
+      "sha256": "7e7befa6773f411d4fa1d926883b6d9c304001165430ba41d15b29abf5394134",
+      "bytes": 38,
+      "mtime": 1700000000,
+      "language": "markdown"
+    },
+    {
+      "path": "go/main.go",
+      "sha256": "7d8663b0273bc1854023dcf521973016736aea59b37b3fb188f3f0186d822c25",
+      "bytes": 121,
+      "mtime": 1700000000,
+      "language": "go"
+    },
+    {
+      "path": "hae.jsonc",
+      "sha256": "6702f54ba53cc7eccace4a0c4f3f8db4a2a17830d1f6131cfc3be30744f1a747",
+      "bytes": 218,
+      "mtime": 1700000000,
+      "language": null
+    },
+    {
+      "path": "py/tool/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "mtime": 1700000000,
+      "language": "python"
+    },
+    {
+      "path": "py/tool/helpers.py",
+      "sha256": "52669dc164d10cfc580a1eda61c22a7147f57bd77575138c84f08d7c695e2a47",
+      "bytes": 21,
+      "mtime": 1700000000,
+      "language": "python"
+    },
+    {
+      "path": "py/tool/runner.py",
+      "sha256": "2c8645ac9666a640d03967f34860432c37ee28e7d5be5a0e539b5e239687b3c1",
+      "bytes": 150,
+      "mtime": 1700000000,
+      "language": "python"
+    },
+    {
+      "path": "scripts/build.sh",
+      "sha256": "46c8388619e0eefcafddbd1422bfeb7a965f976293b81576f8674e5a492c4b97",
+      "bytes": 108,
+      "mtime": 1700000000,
+      "language": "bash"
+    },
+    {
+      "path": "scripts/common.sh",
+      "sha256": "073c357725bf0f70e64254d5c20cc7f9739f2551ecb0eaa14406deae095f5238",
+      "bytes": 22,
+      "mtime": 1700000000,
+      "language": "bash"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "257c34aebc5429068486e67156531b328ba47989905322963ebe96b3d1138155",
+      "bytes": 421,
+      "mtime": 1700000000,
+      "language": "rust"
+    },
+    {
+      "path": "src/net/mod.rs",
+      "sha256": "04060d51e5221cd69594001abf97a68f474a9a3d0e3ff241e88e693a696aaff7",
+      "bytes": 91,
+      "mtime": 1700000000,
+      "language": "rust"
+    },
+    {
+      "path": "src/util.rs",
+      "sha256": "63e5a6818d6ec2d55e436706ae988d322e2301f885f4f7c1f8d3aa425f935e4f",
+      "bytes": 45,
+      "mtime": 1700000000,
+      "language": "rust"
+    },
+    {
+      "path": "tests/fixtures/demo/README.md",
+      "sha256": "4eba997fe91e9312f842d9a3c623f50fdee4982083d3221e9616b069f8b07e7e",
+      "bytes": 27,
+      "mtime": 1700000000,
+      "language": "markdown"
+    },
+    {
+      "path": "tests/fixtures/demo/package.json",
+      "sha256": "98469d8695e90295e8a83bfd185a3da1294ef145890fc815a2c005e19523a032",
+      "bytes": 101,
+      "mtime": 1700000000,
+      "language": null
+    },
+    {
+      "path": "web/app.ts",
+      "sha256": "1db5fbba183f88d4b697ff9cce9263d5881ddf29eb145553cb435d6846f95b29",
+      "bytes": 226,
+      "mtime": 1700000000,
+      "language": "typescript"
+    },
+    {
+      "path": "web/guide.min.js",
+      "sha256": "3013b651afc7388a3540a69cc6a189bf5451c2ed5d3f825915e902a3006dd01c",
+      "bytes": 32,
+      "mtime": 1700000000,
+      "language": "javascript"
+    },
+    {
+      "path": "web/lib.js",
+      "sha256": "b06c07fc552e53631ef56452b71e752ce9a11433e6551e4e787be27d3343e8ee",
+      "bytes": 91,
+      "mtime": 1700000000,
+      "language": "javascript"
+    },
+    {
+      "path": "web/package.json",
+      "sha256": "f377507a0aaa865692464781b964bc60e66d07bc721dd27e81930f84bbeffdd7",
+      "bytes": 105,
+      "mtime": 1700000000,
+      "language": null
+    }
+  ],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": [
+    {
+      "derive": "doc_areas"
+    }
+  ]
+}

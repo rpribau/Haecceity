@@ -1,0 +1,22 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Nuxt app
+canonical: https://golden.fixture.test/spa-nuxt.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Body)
+shell: ["empty-root"] recovered Some("embedded-data") twins [] md Some("https://golden.fixture.test/spa-nuxt.html.md")
+hidden: {} (0 chars)
+dropped: {"script": 1}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it. A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it.
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+--- passages
+476 chars · "" · #

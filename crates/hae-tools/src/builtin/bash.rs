@@ -1,0 +1,642 @@
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use hae_protocol::{ToolDefinition, keys};
+use process_wrap::tokio::{CommandWrap, KillOnDrop};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+use crate::{Capture, Captured, Tool, ToolContext, ToolError, ToolOutput};
+
+mod permission;
+
+use permission::Analysis;
+pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words};
+
+/// The patterns the permission ask of `command` carries (one per simple command, then the
+/// [`UNPARSED`] / [`INTERPRETER_INPUT`] markers), for reading a stored call without running it
+/// (`hae trace replay`). A heredoc the shell cannot close gives [`UNPARSED`].
+pub fn command_patterns(command: &str) -> Vec<String> {
+    match permission::analyze(command) {
+        Analysis::Ask { patterns, .. } | Analysis::SyntaxError { patterns } => patterns,
+        Analysis::Unterminated => vec![UNPARSED.into()],
+    }
+}
+
+/// `bash`: `$SHELL -c` (non-interactive, stdin null, merged stdout+stderr), default timeout
+/// 120 s, process-group kill on timeout/cancel, tail truncation. Permission `bash` with one
+/// pattern per simple command, nested ones included (see `permission`); `always` = command
+/// prefix + ` *`.
+pub struct BashTool;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BashArgs {
+    /// The command to execute
+    pub command: String,
+    /// Optional timeout in milliseconds
+    pub timeout: Option<u64>,
+    /// The working directory to run the command in. Defaults to the current directory. Use this instead of 'cd' commands.
+    pub workdir: Option<String>,
+    /// Clear, concise description of what this command does in 5-10 words
+    pub description: Option<String>,
+}
+
+const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+const MAX_METADATA_CHARS: usize = 30_000;
+
+/// Text derived from OpenCode (MIT licence): see NOTICE.md.
+const DESCRIPTION: &str = "
+Executes a given bash command with optional timeout, ensuring proper handling and security measures.
+
+All commands run in the current working directory by default. Use the `workdir` parameter if you need to run a command in a different directory. AVOID using `cd <directory> && <command>` patterns - use `workdir` instead.
+
+IMPORTANT: This tool is for terminal operations like git, npm, docker, etc. DO NOT use it for file operations (reading, writing, editing, searching, finding files) - use the specialized tools for this instead.
+
+Before executing the command, please follow these steps:
+
+1. Directory Verification:
+   - If the command will create new directories or files, first use `ls` to verify the parent directory exists and is the correct location
+   - For example, before running \"mkdir foo/bar\", first use `ls foo` to check that \"foo\" exists and is the intended parent directory
+
+2. Command Execution:
+   - Always quote file paths that contain spaces with double quotes (e.g., rm \"path with spaces/file.txt\")
+   - After ensuring proper quoting, execute the command.
+   - Capture the output of the command.
+
+Usage notes:
+  - The command argument is required.
+  - You can specify an optional timeout in milliseconds. If not specified, commands will time out after 120000ms.
+  - If the output exceeds 2000 lines or 51200 bytes, it will be truncated and the full output will be written to a file. You can use Read with offset/limit to read specific sections or Grep to search the full content. Do NOT use `head`, `tail`, or other truncation commands to limit output; the full output will already be captured to a file for more precise searching.
+  - Avoid using Bash with the `find`, `grep`, `cat`, `head`, `tail`, `sed`, `awk`, or `echo` commands, unless explicitly instructed or when these commands are truly necessary for the task. Instead, always prefer using the dedicated tools for these commands:
+    - File search: Use Glob (NOT find or ls)
+    - Content search: Use Grep (NOT grep or rg)
+    - Read files: Use Read (NOT cat/head/tail)
+    - Edit files: Use Edit (NOT sed/awk)
+    - Write files: Use Write (NOT echo >/cat <<EOF)
+    - Communication: Output text directly (NOT echo/printf)
+  - When issuing multiple commands:
+    - If the commands are independent and can run in parallel, make multiple bash tool calls in a single message.
+    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together.
+    - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail
+    - DO NOT use newlines to separate commands (newlines are ok in quoted strings)
+  - Heredocs: quote the delimiter (`<<'EOF'`) unless the body must expand variables; never put a heredoc inside `$(...)`. To run a script, write it to a file with Write and run the file, instead of feeding it to `python3 -`, `sh` or `node` on stdin.
+
+# Git and GitHub
+- Only commit, amend, push, or create PRs when explicitly requested.
+- Before committing, inspect `git status`, `git diff`, and `git log --oneline -10`; stage only intended files and never commit secrets.
+- Pass a commit message through a quoted heredoc on stdin: `git commit -F - <<'EOF'` then the message lines, then `EOF`. Do not use `git commit -m \"$(cat <<'EOF' ...)\"`.
+- Do not update git config, skip hooks, use interactive `-i`, force-push, or create empty commits unless explicitly requested.
+";
+
+/// Commands whose permission prefix spans 2 tokens (`git commit -m x` → `git commit *`).
+const ARITY_2: &[&str] = &[
+    "git",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "cargo",
+    "docker",
+    "brew",
+    "go",
+    "pip",
+    "pip3",
+    "uv",
+    "kubectl",
+    "gh",
+    "make",
+    "poetry",
+    "deno",
+    "rustup",
+    "systemctl",
+    "apt",
+    "apt-get",
+];
+/// T10-004: "always" is offered only for these programs (or program and subcommands), whose
+/// operands name no command to run: read-only tools, and build, test and dependency shapes. A
+/// build runs the project's own code and toolchain config, which is what approving it means;
+/// tools with an option that runs a given command (`find -exec`, `go test -exec`, `make -f`,
+/// `rg --pre`, `sort --compress-program`, `awk`, `sed`, `git rebase -x`) are left out, as is
+/// every wrapper, runner and precommand modifier.
+const ALWAYS: &[&str] = &[
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "pwd",
+    "echo",
+    "which",
+    "file",
+    "stat",
+    "du",
+    "df",
+    "tree",
+    "diff",
+    "cut",
+    "uniq",
+    "tr",
+    "basename",
+    "dirname",
+    "realpath",
+    "date",
+    "cd",
+    "mkdir",
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git branch",
+    "git add",
+    "git commit",
+    "git rev-parse",
+    "git ls-files",
+    "cargo build",
+    "cargo check",
+    "cargo test",
+    "cargo clippy",
+    "cargo fmt",
+    "cargo doc",
+    "npm test",
+    "npm install",
+    "npm ci",
+    "npm run",
+    "pnpm test",
+    "pnpm install",
+    "pnpm run",
+    "yarn test",
+    "yarn install",
+    "yarn run",
+    "bun test",
+    "bun install",
+    "bun run",
+    "uv sync",
+    "pip install",
+    "pip3 install",
+    "docker build",
+    "docker compose up",
+    "docker compose down",
+    "docker compose build",
+    "docker compose ps",
+    "docker compose logs",
+];
+/// Prefixes spanning 3 tokens (`npm run dev` → `npm run dev *`).
+const ARITY_3: &[&str] = &[
+    "npm run",
+    "pnpm run",
+    "yarn run",
+    "bun run",
+    "docker compose",
+];
+
+impl Tool for BashTool {
+    fn name(&self) -> &str {
+        "bash"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        super::definition::<BashArgs>("bash", DESCRIPTION)
+    }
+
+    fn execute(
+        &self,
+        args: serde_json::Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let args: BashArgs = super::parse(args)?;
+            let workdir = match &args.workdir {
+                Some(dir) => super::resolve(&ctx, dir),
+                None => ctx.cwd.clone(),
+            };
+            if !workdir.is_dir() {
+                let hint = match &args.workdir {
+                    Some(dir) if !workdir.exists() => {
+                        super::did_you_mean(&ctx, dir, &workdir).await
+                    }
+                    _ => String::new(),
+                };
+                return Err(ToolError::Failed(format!(
+                    "workdir is not a directory: {}{hint}",
+                    workdir.display()
+                )));
+            }
+            super::check_external(&ctx, &workdir, true).await?;
+            let (patterns, always) = match permission::analyze(&args.command) {
+                Analysis::Ask { patterns, always } => (patterns, always),
+                // A heredoc the shell cannot close: refused unasked, as no pattern can force a
+                // prompt past an allow rule.
+                Analysis::Unterminated => return Err(unterminated(None)),
+                // tree-sitter's grammar has gaps, so the shell decides: its syntax error is
+                // refused, anything it accepts asks (fail closed, never allowed by a command rule).
+                Analysis::SyntaxError { patterns } => {
+                    if let Some(error) = syntax_error(&args.command).await {
+                        return Err(unterminated(Some(error)));
+                    }
+                    (patterns, false)
+                }
+            };
+            if !patterns.is_empty() {
+                let mut always: Vec<String> = if always {
+                    patterns.iter().filter_map(|p| always_pattern(p)).collect()
+                } else {
+                    Vec::new()
+                };
+                always.dedup();
+                super::ask(
+                    &ctx,
+                    keys::BASH,
+                    patterns,
+                    always,
+                    json!({ "command": args.command, "description": args.description }),
+                )
+                .await?;
+            }
+
+            let timeout_ms = args.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);
+            let run = run(&args.command, &workdir, timeout_ms, &ctx).await?;
+            let Captured {
+                mut text,
+                truncated,
+                preview,
+            } = run.output;
+            if text.is_empty() {
+                text = "(no output)".into();
+            }
+            let mut output = text;
+            if run.timed_out {
+                output.push_str(&format!(
+                    "\n\n<shell_metadata>\nshell tool terminated command after exceeding timeout {timeout_ms} ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.\n</shell_metadata>"
+                ));
+            } else if let Some(code) = run.exit.filter(|c| *c != 0) {
+                // Metadata alone left the model reading failed builds as success (hard-baseline).
+                output.push_str(&format!("\n<exit code {code}>"));
+            } else if let Some(signal) = run.signal {
+                output.push_str(&format!("\n<killed by signal {signal}>"));
+            }
+            Ok(ToolOutput {
+                title: args.description.unwrap_or_else(|| args.command.clone()),
+                output,
+                metadata: json!({
+                    "output": preview,
+                    "exit": run.exit,
+                    "truncated": truncated,
+                    "timedOut": run.timed_out,
+                }),
+            })
+        })
+    }
+}
+
+struct RunResult {
+    output: Captured,
+    exit: Option<i32>,
+    /// The signal that ended the shell, when it did not exit (unix only).
+    signal: Option<i32>,
+    timed_out: bool,
+}
+
+async fn run(
+    command: &str,
+    workdir: &std::path::Path,
+    timeout_ms: u64,
+    ctx: &ToolContext,
+) -> Result<RunResult, ToolError> {
+    let (shell, flag) = shell();
+    let child_env = ctx.permissions.child_env();
+    let mut cmd = CommandWrap::with_new(&shell, |c| {
+        c.arg(flag)
+            .arg(command)
+            .current_dir(workdir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in crate::hidden_from_children() {
+            c.env_remove(name);
+        }
+        for (name, value) in &child_env {
+            match value {
+                Some(value) => c.env(name, value),
+                None => c.env_remove(name),
+            };
+        }
+    });
+    #[cfg(unix)]
+    cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+    #[cfg(windows)]
+    cmd.wrap(process_wrap::tokio::JobObject);
+    cmd.wrap(KillOnDrop);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ToolError::Failed(format!("failed to start {shell}: {e}")))?;
+
+    // stdout and stderr are captured into one buffer as chunks arrive (T21-001: bounded by the
+    // output limits). Taking it when the call returns seals it: a background job's later output is
+    // still drained, but not kept.
+    let buffer = Arc::new(Mutex::new(Some(Capture::new(&ctx.limits, &ctx.spill_dir))));
+    let readers = [
+        child.stdout().take().map(|s| pump(s, buffer.clone())),
+        child.stderr().take().map(|s| pump(s, buffer.clone())),
+    ];
+    let mut readers: Vec<_> = readers.into_iter().flatten().collect();
+    // The shell's pid is the group id; it is gone from `child` once the shell is reaped.
+    let pgid = child.id();
+
+    let (mut timed_out, mut cancelled) = (false, false);
+    let status = {
+        let finished = async {
+            // The shell alone: `child.wait()` also waits for background jobs in the group.
+            let status = child.inner_mut().wait().await;
+            // A background job (`server &`) can hold the pipes open, so give readers a grace period.
+            for reader in &mut readers {
+                let _ = tokio::time::timeout(Duration::from_millis(250), reader).await;
+            }
+            if let Some(pgid) = pgid {
+                track_background(pgid);
+            }
+            status
+        };
+        tokio::select! {
+            status = finished => Some(status),
+            () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
+                timed_out = true;
+                None
+            }
+            () = ctx.cancel.cancelled() => {
+                cancelled = true;
+                None
+            }
+        }
+    };
+    let status = match status {
+        Some(status) => status.ok(),
+        None => {
+            let _ = child.start_kill();
+            let status = child.wait().await.ok();
+            // Grandchildren in other groups may keep the pipes open; don't wait on them.
+            for reader in &mut readers {
+                let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
+            }
+            readers.iter().for_each(tokio::task::JoinHandle::abort);
+            status
+        }
+    };
+    if cancelled {
+        return Err(ToolError::Cancelled);
+    }
+    let taken = buffer.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let output = match taken {
+        Some(capture) => capture
+            .finish(MAX_METADATA_CHARS)
+            .map_err(|e| ToolError::Failed(format!("cannot save full output: {e}")))?,
+        None => Captured::default(),
+    };
+    Ok(RunResult {
+        output,
+        exit: status.and_then(|s| s.code()),
+        signal: status.and_then(signal),
+        timed_out,
+    })
+}
+
+#[cfg(unix)]
+fn signal(status: std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&status)
+}
+
+#[cfg(not(unix))]
+fn signal(_status: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// Process groups of `bash` jobs (`server &`) still running after their shell exited.
+#[cfg(unix)]
+static BACKGROUND: Mutex<Vec<nix::unistd::Pid>> = Mutex::new(Vec::new());
+
+/// Remembers a process group whose shell exited but that still has members. A group id is not
+/// reused while a member lives, so a group that answers signal 0 is still the job's.
+#[cfg(unix)]
+fn track_background(pgid: u32) {
+    use nix::{sys::signal::killpg, unistd::Pid};
+    let group = Pid::from_raw(pgid as i32);
+    let mut groups = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+    groups.retain(|g| killpg(*g, None).is_ok());
+    if killpg(group, None).is_ok() {
+        groups.push(group);
+    }
+}
+
+/// Stops the background jobs that `bash` left running, at hae's exit: SIGTERM to each process
+/// group, then SIGKILL to those still alive after half a second.
+#[cfg(unix)]
+pub async fn stop_background_jobs() {
+    use nix::sys::signal::{Signal, killpg};
+    let groups = std::mem::take(&mut *BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()));
+    if groups.is_empty() {
+        return;
+    }
+    for group in &groups {
+        let _ = killpg(*group, Signal::SIGTERM);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for group in groups {
+        if killpg(group, None).is_ok() {
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+}
+
+/// Windows: background jobs share a job object with their shell; nothing is tracked here.
+#[cfg(not(unix))]
+pub async fn stop_background_jobs() {}
+
+#[cfg(not(unix))]
+fn track_background(_pgid: u32) {}
+
+fn pump(
+    mut source: impl AsyncRead + Unpin + Send + 'static,
+    buffer: Arc<Mutex<Option<Capture>>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut chunk = [0u8; 8192];
+        // Reads to EOF even when sealed, so the job is not SIGPIPEd; sealed bytes are dropped.
+        while let Ok(n @ 1..) = source.read(&mut chunk).await {
+            let mut sink = buffer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(capture) = sink.as_mut() {
+                capture.push(&chunk[..n]);
+            }
+        }
+    })
+}
+
+/// `$SHELL` when it is bash or zsh, else `bash` from `PATH` (`cmd /C` on Windows). The permission
+/// check reads commands as bash does; dash and other `sh`s split some words differently (T8-004).
+fn shell() -> (String, &'static str) {
+    if cfg!(windows) {
+        return ("cmd".into(), "/C");
+    }
+    let shell = std::env::var("SHELL").ok().filter(|s| {
+        std::path::Path::new(s)
+            .file_name()
+            .is_some_and(|n| n == "bash" || n == "zsh")
+    });
+    (shell.unwrap_or_else(|| "bash".into()), "-c")
+}
+
+fn unterminated(detail: Option<String>) -> ToolError {
+    let detail = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    ToolError::Failed(format!(
+        "unterminated quote or heredoc, or another syntax error{detail}: the command was not run"
+    ))
+}
+
+/// The shell's own syntax check (`-n`: read, do not execute). `Some(message)` when it rejects
+/// `command`; `None` when it accepts it or the check cannot run.
+async fn syntax_error(command: &str) -> Option<String> {
+    let (shell, flag) = shell();
+    if cfg!(windows) {
+        return None;
+    }
+    let mut check = tokio::process::Command::new(&shell);
+    for name in crate::hidden_from_children() {
+        check.env_remove(name);
+    }
+    let check = check
+        .args(["-n", flag, command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(5), check)
+        .await
+        .ok()?
+        .ok()?;
+    (!out.status.success()).then(|| {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        stderr.lines().next().unwrap_or("").trim().to_string()
+    })
+}
+
+/// `git commit -m x` → `git commit *`; `ls -la` → `ls *`. `None` unless the program and
+/// subcommand are on [`ALWAYS`] and the prefix is plain words: anything else (a wrapper, an
+/// assignment, an option before the subcommand, quoting, an expansion, a wildcard) could store a
+/// rule that allows other commands.
+fn always_pattern(command: &str) -> Option<String> {
+    // The shell's blanks only: `ls\u{a0}-l` is one program to it (T8-009).
+    let tokens: Vec<&str> = command
+        .split([' ', '\t', '\n'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    // Names compared in lower case, as a case-insensitive file system finds them (T8-007).
+    let mut words: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    let program = words.first()?.rsplit('/').next()?.to_string();
+    words[0] = program.clone();
+    let two = format!("{program} {}", words.get(1).map_or("", String::as_str));
+    let arity = if ARITY_3.contains(&two.as_str()) {
+        3
+    } else if ARITY_2.contains(&program.as_str()) {
+        2
+    } else {
+        1
+    };
+    let prefix = tokens.get(..arity)?;
+    // The program may be a path (`./x`, `g++`); a subcommand is a plain name (not `+nightly`).
+    let program_ok = prefix[0]
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._/+-".contains(&b));
+    let subcommands_ok = prefix[1..].iter().all(|t| {
+        t.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    });
+    let listed = [arity.min(2), arity]
+        .iter()
+        .any(|&n| ALWAYS.contains(&words[..n].join(" ").as_str()));
+    (listed && program_ok && subcommands_ok).then(|| format!("{} *", prefix.join(" ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T3-003: after the buffer is taken, a pipe is still read to EOF (no SIGPIPE) but nothing is kept.
+    #[tokio::test]
+    async fn pump_keeps_nothing_once_the_buffer_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = crate::OutputLimits::default();
+        let buffer = Arc::new(Mutex::new(Some(Capture::new(&limits, dir.path()))));
+        pump(std::io::Cursor::new(b"kept".to_vec()), buffer.clone())
+            .await
+            .unwrap();
+        let output = buffer.lock().unwrap().take().unwrap().finish(10).unwrap();
+        assert_eq!(output.text, "kept");
+        pump(std::io::Cursor::new(vec![b'x'; 1 << 20]), buffer.clone())
+            .await
+            .unwrap();
+        assert!(buffer.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn always_patterns_keep_the_command_prefix() {
+        assert_eq!(always_pattern("git commit -m x").unwrap(), "git commit *");
+        assert_eq!(
+            always_pattern("npm run dev --port 1").unwrap(),
+            "npm run dev *"
+        );
+        assert_eq!(always_pattern("ls -la").unwrap(), "ls *");
+        assert_eq!(always_pattern("* x"), None);
+        // T7-006: never a wrapper, an assignment, or a multi-level command without its subcommand.
+        for command in [
+            "sudo ls",
+            "/usr/bin/env ls",
+            "coproc ls",
+            "B=2 ls",
+            "git",
+            "/usr/bin/git -C x status",
+            "npm run --x",
+            "'ls' x",
+            "l\\s x",
+            "${x}ls a",
+            "cargo +nightly build",
+            "git --no-pager log",
+            "go ./... test",
+            "watch ls",
+            // T8-006: program runners and remote or container exec.
+            "uv run pytest",
+            "npx tsc",
+            "docker compose exec app sh",
+            "ssh host ls",
+            // T8-007: names compared in lower case.
+            "SUDO ls",
+            "/usr/bin/ENV ls",
+            // T8-009: only space, tab and newline split words.
+            "ls\u{a0}-l",
+            "git\u{3000}status x",
+            // T10-004: only listed programs and subcommands; never a modifier, runner or exec shape.
+            "noglob ls x",
+            "- ls",
+            "npm x tsc",
+            "docker container exec c ls",
+            "git bisect start",
+            "git submodule status",
+            "mise exec -- ls",
+            "su -c ls",
+            "find . -name x",
+            "go test ./...",
+            "make test",
+            "sh -c x",
+        ] {
+            assert_eq!(always_pattern(command), None, "{command:?}");
+        }
+        assert_eq!(always_pattern("/bin/ls -l").unwrap(), "/bin/ls *");
+        assert_eq!(always_pattern("docker build .").unwrap(), "docker build *");
+        assert_eq!(always_pattern("uv sync").unwrap(), "uv sync *");
+        assert_eq!(always_pattern("cargo test -p x").unwrap(), "cargo test *");
+    }
+}

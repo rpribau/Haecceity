@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: asked
+---
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+  Make the retry budget configurable.                    1  
+                                                            
+    read     src/upload/retry.rs                            
+                                                            
+  The budget is fixed at `3`; I will read it from           
+  `[upload]`.                                               
+                                                            
+  ? run      waits for you                                  
+    runs     | cargo test -p tamarind-http retry            
+    always   would allow, for this chat:                    
+             | cargo test *                                 
+                                                            
+> o run once   a always   r don't run                       
+  f don't run, say why                                      
+  manual - cargo test 10s                    1 waits   hae

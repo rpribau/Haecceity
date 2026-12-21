@@ -1,0 +1,301 @@
+---
+source: crates/hae-knowledge/tests/model.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "decision:fix-the-bound-in-place",
+      "kind": "decision",
+      "label": "Fix the bound in place",
+      "text": "Changed the comparison rather than adding a hae token.",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "extra": {},
+      "trust": "proposed"
+    },
+    {
+      "key": "fact:parser-loop-bound",
+      "kind": "fact",
+      "label": "Parser loop bound",
+      "text": "The token loop must use <= len.",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.9,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "extra": {},
+      "trust": "proposed"
+    },
+    {
+      "key": "problem:last-token-dropped",
+      "kind": "problem",
+      "label": "Last token dropped",
+      "text": "The parser dropped the final token.",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "extra": {},
+      "trust": "proposed"
+    },
+    {
+      "key": "span:src/parse.rs:10-14",
+      "kind": "span",
+      "label": "src/parse.rs:10",
+      "text": "",
+      "origin": "model",
+      "source": "model_evidence",
+      "confidence": 1.0,
+      "evidence": {
+        "path": "src/parse.rs",
+        "start": 10,
+        "end": 14,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "extra": {},
+      "trust": "proposed"
+    },
+    {
+      "key": "topic:parsing",
+      "kind": "topic",
+      "label": "Parsing",
+      "text": "How input is tokenised.",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "extra": {},
+      "trust": "proposed"
+    }
+  ],
+  "edges": [
+    {
+      "src_key": "decision:fix-the-bound-in-place",
+      "dst_key": "turn:s1/3",
+      "relation": "supports",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "decision:fix-the-bound-in-place",
+      "dst_key": "decision:keep-the-hand-written-parser",
+      "relation": "supersedes",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "fact:parser-loop-bound",
+      "dst_key": "span:src/parse.rs:10-14",
+      "relation": "supports",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.9,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "fact:parser-loop-bound",
+      "dst_key": "turn:s1/3",
+      "relation": "supports",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.9,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "problem:last-token-dropped",
+      "dst_key": "commit:abc123",
+      "relation": "supports",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "problem:last-token-dropped",
+      "dst_key": "turn:s1/1",
+      "relation": "supports",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "topic:parsing",
+      "dst_key": "decision:fix-the-bound-in-place",
+      "relation": "groups",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "topic:parsing",
+      "dst_key": "fact:parser-loop-bound",
+      "relation": "groups",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    },
+    {
+      "src_key": "topic:parsing",
+      "dst_key": "mod:src",
+      "relation": "groups",
+      "origin": "model",
+      "source": "model",
+      "confidence": 0.7,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 3,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 1000,
+      "trust": "proposed",
+      "extra": {}
+    }
+  ],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": []
+}

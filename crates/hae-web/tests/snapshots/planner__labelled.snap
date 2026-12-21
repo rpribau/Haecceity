@@ -1,0 +1,450 @@
+---
+source: crates/hae-web/tests/planner.rs
+expression: out
+---
+Named | https://docs.rs/tokio/latest/tokio/sync/struct.Semaphore.html
+    sources: discovery, local-index
+    discover: https://docs.rs/
+    pages: https://docs.rs/tokio/latest/tokio/sync/struct.Semaphore.html
+Named | site:docs.python.org asyncio gather
+    sources: discovery, local-index
+    discover: https://docs.python.org/
+Named | tokio-rs/tokio semaphore deadlock
+    sources: github-repos, github-issues, local-index
+    pages: https://github.com/tokio-rs/tokio
+    q[github-issues]: repo:tokio-rs/tokio semaphore deadlock
+    q[github-repos]: tokio-rs/tokio
+Named | facebook/react useEffect cleanup
+    sources: github-repos, github-issues, local-index
+    pages: https://github.com/facebook/react
+    q[github-issues]: repo:facebook/react useEffect cleanup
+    q[github-repos]: facebook/react
+Named | github.com/rust-lang/rust issue borrow checker
+    sources: github-repos, github-issues, local-index
+    pages: https://github.com/rust-lang/rust
+    q[github-issues]: repo:rust-lang/rust issue borrow checker
+    q[github-repos]: rust-lang/rust
+Named | docs.rs serde_json
+    sources: discovery, local-index
+    discover: https://docs.rs/
+Named | what does kubernetes.io say about pod eviction
+    sources: discovery, local-index
+    discover: https://kubernetes.io/
+Named | crates.io tokio downloads
+    sources: discovery, local-index
+    discover: https://crates.io/
+Named | rust-lang/cargo build scripts
+    sources: github-repos, github-issues, local-index
+    pages: https://github.com/rust-lang/cargo
+    q[github-issues]: repo:rust-lang/cargo build scripts
+    q[github-repos]: rust-lang/cargo
+Named | https://www.rfc-editor.org/rfc/rfc9309
+    sources: discovery, local-index
+    discover: https://www.rfc-editor.org/
+    pages: https://www.rfc-editor.org/rfc/rfc9309
+Named | developer.mozilla.org fetch
+    sources: discovery, local-index
+    discover: https://developer.mozilla.org/
+Named | sveltejs/svelte runes
+    sources: github-repos, github-issues, local-index
+    pages: https://github.com/sveltejs/svelte
+    q[github-issues]: repo:sveltejs/svelte runes
+    q[github-repos]: sveltejs/svelte
+Security | CVE-2021-44228
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | CVE-2024-3094 xz backdoor
+    sources: nvd, github-issues, feeds, local-index
+    q[nvd]: CVE-2024-3094
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | log4j vulnerability
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | openssl 3.0.7 security
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | lodash prototype pollution advisory
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | npm package event-stream exploit
+    sources: nvd, osv, github-issues, feeds, local-index
+    q[osv]: event-stream
+    feeds: security
+Security | tokio vulnerabilities
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | jinja2 sandbox escape vulnerability
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | spring4shell cve
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | is requests 2.31.0 affected by any security issue
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | heartbleed exploit details
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Security | github security advisory for serde
+    sources: nvd, github-issues, feeds, local-index
+    feeds: security
+    coverage: osv Skipped("needs a package name and its ecosystem")
+Standards | RFC 9309 robots exclusion
+    sources: rfc, ietf, mdn, wikipedia, local-index
+    q[rfc]: 9309
+Standards | rfc7231 cache-control
+    sources: rfc, ietf, mdn, wikipedia, local-index
+    q[rfc]: 7231
+Standards | HTTP header Content-Security-Policy spec
+    sources: ietf, mdn, wikipedia, local-index
+Standards | WHATWG fetch spec redirect mode
+    sources: ietf, mdn, discovery, wikipedia, local-index
+    discover: https://www.w3.org/TR/, https://html.spec.whatwg.org/multipage/
+Standards | w3c aria roles
+    sources: ietf, mdn, discovery, wikipedia, local-index
+    discover: https://www.w3.org/TR/, https://html.spec.whatwg.org/multipage/
+Standards | ECMAScript specification array sort stability
+    sources: ietf, mdn, wikipedia, local-index
+Standards | what does the HTML standard say about template elements
+    sources: ietf, mdn, discovery, wikipedia, local-index
+    discover: https://www.w3.org/TR/, https://html.spec.whatwg.org/multipage/
+Standards | ietf draft structured fields
+    sources: ietf, mdn, wikipedia, local-index
+Standards | utf-8 rfc 3629
+    sources: rfc, ietf, mdn, wikipedia, local-index
+    q[rfc]: 3629
+Standards | json schema specification draft 2020-12
+    sources: ietf, mdn, wikipedia, local-index
+Standards | css grid specification
+    sources: ietf, mdn, discovery, wikipedia, local-index
+    discover: https://www.w3.org/TR/, https://html.spec.whatwg.org/multipage/
+Standards | oauth 2.1 spec
+    sources: ietf, mdn, wikipedia, local-index
+Papers | attention is all you need paper
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | arxiv diffusion models survey
+    sources: arxiv, openalex, crossref, europepmc, huggingface, local-index
+Papers | Vaswani et al 2017
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | doi:10.1038/nature14539
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | 10.1145/3292500.3330701
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | preprint on protein folding
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | randomized clinical trial vitamin d
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | study on remote work productivity
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | meta-analysis of sleep and memory
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | llm reasoning chain of thought paper
+    sources: arxiv, openalex, crossref, europepmc, huggingface, local-index
+Papers | mRNA vaccine efficacy studies
+    sources: arxiv, openalex, crossref, europepmc, local-index
+Papers | transformer fine-tuning lora paper
+    sources: arxiv, openalex, crossref, europepmc, huggingface, local-index
+Error | error[E0502]: cannot borrow `x` as mutable because it is also borrowed as immutable
+    sources: stackexchange, github-issues, hn, local-index
+    stackexchange site: stackoverflow
+Error | Traceback (most recent call last) ModuleNotFoundError: No module named 'yaml'
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    q[github-issues]: Traceback most recent call last ModuleNotFoundError: No module named yaml
+    q[hn]: Traceback most recent call last ModuleNotFoundError: No module named yaml
+    q[stackexchange]: Traceback most recent call last ModuleNotFoundError: No module named yaml
+    stackexchange site: stackoverflow
+Error | thread 'main' panicked at 'index out of bounds'
+    sources: stackexchange, github-issues, hn, local-index
+    q[github-issues]: thread main panicked at index out of bounds
+    q[hn]: thread main panicked at index out of bounds
+    q[stackexchange]: thread main panicked at index out of bounds
+    stackexchange site: stackoverflow
+Error | java.lang.NullPointerException in spring boot
+    sources: stackexchange, github-issues, hn, local-index
+    stackexchange site: stackoverflow
+Error | ERR_REQUIRE_ESM node
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://nodejs.org/api/
+    stackexchange site: stackoverflow
+Error | E0277 the trait bound is not satisfied
+    sources: stackexchange, github-issues, hn, local-index
+    stackexchange site: stackoverflow
+Error | segmentation fault in python c extension
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    stackexchange site: stackoverflow
+Error | TypeError: Cannot read properties of undefined (reading 'map')
+    sources: stackexchange, github-issues, hn, local-index
+    q[github-issues]: TypeError: Cannot read properties of undefined reading map
+    q[hn]: TypeError: Cannot read properties of undefined reading map
+    q[stackexchange]: TypeError: Cannot read properties of undefined reading map
+    stackexchange site: stackoverflow
+Error | "undefined reference to `pthread_create'" gcc
+    sources: stackexchange, github-issues, hn, local-index
+    q[github-issues]: "undefined reference to `pthread_create" gcc
+    q[hn]: "undefined reference to `pthread_create" gcc
+    q[stackexchange]: "undefined reference to `pthread_create" gcc
+    stackexchange site: stackoverflow
+Error | psql: error: connection to server on socket failed
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://www.postgresql.org/docs/current/
+    stackexchange site: stackoverflow
+Error | cargo build error: linker `cc` not found
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Error | ImportError: cannot import name 'soft_unicode' from 'markupsafe'
+    sources: stackexchange, github-issues, hn, local-index
+    q[github-issues]: ImportError: cannot import name soft_unicode from markupsafe
+    q[hn]: ImportError: cannot import name soft_unicode from markupsafe
+    q[stackexchange]: ImportError: cannot import name soft_unicode from markupsafe
+    stackexchange site: stackoverflow
+Error | npm ERR! code ERESOLVE unable to resolve dependency tree
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://developer.mozilla.org/en-US/docs/
+    stackexchange site: stackoverflow
+Error | KeyError: 'id' pandas dataframe
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    q[github-issues]: KeyError: id pandas dataframe
+    q[hn]: KeyError: id pandas dataframe
+    q[stackexchange]: KeyError: id pandas dataframe
+    stackexchange site: stackoverflow
+Error | "failed to resolve: use of undeclared crate or module" at src/main.rs:12:5
+    sources: stackexchange, github-issues, discovery, hn, local-index
+    discover: https://doc.rust-lang.org/std/
+    q[github-issues]: "failed to resolve: use of undeclared crate or module" at main.rs
+    q[hn]: "failed to resolve: use of undeclared crate or module" at main.rs
+    q[stackexchange]: "failed to resolve: use of undeclared crate or module" at main.rs
+    stackexchange site: stackoverflow
+Library | std::sync::Mutex poisoning
+    sources: discovery, crates, github-repos, stackexchange, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Library | tokio::select! cancellation safety
+    sources: discovery, crates, github-repos, stackexchange, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Library | python asyncio gather return_exceptions
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    stackexchange site: stackoverflow
+    coverage: pypi Skipped("needs an exact package name")
+Library | how do I read a file line by line in rust
+    sources: discovery, crates, github-repos, stackexchange, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Library | Array.prototype.flatMap
+    sources: github-repos, stackexchange, local-index
+    stackexchange site: stackoverflow
+Library | import numpy as np broadcasting
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    stackexchange site: stackoverflow
+    coverage: pypi Skipped("needs an exact package name")
+Library | react useEffect cleanup function
+    sources: discovery, npm, mdn, github-repos, stackexchange, local-index
+    discover: https://react.dev/reference/
+    stackexchange site: stackoverflow
+Library | django queryset select_related vs prefetch_related
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://docs.djangoproject.com/en/stable/
+    stackexchange site: stackoverflow
+    coverage: pypi Skipped("needs an exact package name")
+Library | serde rename_all attribute
+    sources: discovery, crates, github-repos, stackexchange, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Library | kubectl rollout restart deployment
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://kubernetes.io/docs/
+    stackexchange site: stackoverflow
+Library | postgresql jsonb index
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://www.postgresql.org/docs/current/
+    stackexchange site: stackoverflow
+Library | golang context cancellation
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://go.dev/doc/
+    stackexchange site: stackoverflow
+Library | rust iterator peekable
+    sources: discovery, crates, github-repos, stackexchange, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Library | pandas groupby multiple columns
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    stackexchange site: stackoverflow
+    coverage: pypi Skipped("needs an exact package name")
+Library | HashMap.entry or_insert_with
+    sources: github-repos, stackexchange, local-index
+    stackexchange site: stackoverflow
+Library | how do I parse json in python
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://docs.python.org/3/ (index /3/searchindex.js)
+    stackexchange site: stackoverflow
+    coverage: pypi Skipped("needs an exact package name")
+Library | c# linq groupby
+    sources: discovery, github-repos, stackexchange, local-index
+    discover: https://learn.microsoft.com/en-us/dotnet/
+    stackexchange site: stackoverflow
+    coverage: nuget Skipped("disabled for this process (mapping broke)")
+Library | latest rust release
+    sources: discovery, crates, github-repos, stackexchange, local-index
+    discover: https://doc.rust-lang.org/std/
+    stackexchange site: stackoverflow
+Packages | crate for parsing toml
+    sources: crates, github-repos, local-index
+Packages | npm package for date formatting
+    sources: npm, github-repos, local-index
+Packages | pip install requests
+    sources: pypi, github-repos, local-index
+    q[pypi]: requests
+Packages | python library for pdf generation
+    sources: github-repos, local-index
+    coverage: pypi Skipped("needs an exact package name")
+Packages | best crate for http client
+    sources: crates, github-repos, local-index
+Packages | gem install nokogiri
+    sources: rubygems, github-repos, local-index
+Packages | docker image for postgres 16
+    sources: dockerhub, github-repos, local-index
+Packages | cargo add serde
+    sources: crates, github-repos, local-index
+Packages | npm left-pad
+    sources: npm, github-repos, local-index
+Packages | packages for state management in vue
+    sources: npm, github-repos, local-index
+Packages | module for argument parsing in node
+    sources: npm, github-repos, local-index
+Packages | pypi package for yaml
+    sources: github-repos, local-index
+    coverage: pypi Skipped("needs an exact package name")
+Recent | news about the eu ai act
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | what was announced today
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | spacex launch this week
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | 2026 elections results
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | latest iphone announced
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | breaking news earthquake
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | who won the match yesterday
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: sport
+Recent | openai released a new model
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | latest kernel version
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | tech news this week
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: tech
+Recent | nasa news
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: science
+Recent | stock market today
+    sources: feeds, hn, wikinews, wikipedia, local-index
+    feeds: business
+Recent | uk budget news
+    sources: feeds, hn, wikinews, wikipedia, govuk, local-index
+    feeds: tech
+Comparison | vim vs emacs
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | best laptop for programming
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | compare aws and gcp pricing
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | alternative to notion
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | recommend a static site generator
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | top 10 text editors
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | best password manager
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | signal versus whatsapp privacy
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | sqlite vs duckdb for analytics
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Comparison | best mechanical keyboard switches
+    sources: hn, stackexchange, wikipedia, github-repos, local-index
+    stackexchange site: stackoverflow
+Reference | who is Ada Lovelace
+    sources: wikipedia, wikidata, archive, local-index
+Reference | what is a monad
+    sources: wikipedia, wikidata, archive, local-index
+Reference | when did the berlin wall fall
+    sources: wikipedia, wikidata, archive, local-index
+Reference | define idempotent
+    sources: wikipedia, wikidata, wiktionary, archive, local-index
+Reference | meaning of serendipity
+    sources: wikipedia, wikidata, wiktionary, archive, local-index
+Reference | Alan Turing
+    sources: wikipedia, wikidata, archive, local-index
+Reference | history of the Roman Empire
+    sources: wikipedia, wikidata, archive, local-index
+Reference | where is Timbuktu
+    sources: wikipedia, wikidata, archive, local-index
+Reference | what are prime numbers
+    sources: wikipedia, wikidata, archive, local-index
+Reference | Mount Everest height
+    sources: wikipedia, wikidata, archive, local-index
+Reference | definition of entropy
+    sources: wikipedia, wikidata, wiktionary, archive, local-index
+Reference | when was the transistor invented
+    sources: wikipedia, wikidata, archive, local-index
+Fallback | how to make sourdough bread
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | cheap flights to lisbon
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | good habits for focus
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | tips for sleeping better
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | sourdough starter smells like acetone
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | weather forecast tomorrow
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | how to tie a tie
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow
+Fallback | quiet places to work remotely
+    sources: wikipedia, hn, stackexchange, local-index
+    stackexchange site: stackoverflow

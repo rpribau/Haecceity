@@ -1,0 +1,14 @@
+---
+source: crates/hae-knowledge/tests/observe.rs
+expression: batch
+---
+{
+  "nodes": [],
+  "edges": [],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": []
+}

@@ -1,0 +1,33 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Python code
+canonical: https://golden.fixture.test/code-language.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Reading a file
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+
+```python
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+print(read("notes.txt"))
+```
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+--- passages
+616 chars · "Reading a file" · #

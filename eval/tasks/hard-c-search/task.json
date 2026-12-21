@@ -1,0 +1,12 @@
+{
+  "language": "C",
+  "kind": "search",
+  "tier": "hard",
+  "title": "March report misses a meals entry (cause: CSV escaped-quote handling)",
+  "requires": ["cc"],
+  "protected": ["tests/check.h", "tests/test_main.c", "tests/test_money.c", "tests/test_date.c", "tests/test_csv.c", "tests/test_fmt.c", "tests/test_report.c"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "Our March expense report is wrong: the meals total comes out short, and so does the grand total. The test suite shows it, run `cc -std=c11 -Wall -Werror -Isrc -o run_tests src/*.c tests/*.c && ./run_tests`. Please track down why and fix it. The expected numbers in the tests are right, so don't change the tests.",
+  "check": "cc -std=c11 -Wall -Werror -Isrc -o run_tests src/*.c tests/*.c && ./run_tests"
+}

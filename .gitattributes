@@ -1,0 +1,11 @@
+# Generated files: marked for GitHub (collapsed in reviews, out of the language statistics). Regenerate them,
+# never hand-merge. The web bundle is also hidden from `git diff`.
+crates/hae-serve/web/** linguist-generated=true -diff
+THIRD-PARTY-LICENSES.md linguist-generated=true
+**/snapshots/*.snap linguist-generated=true
+Cargo.lock linguist-generated=true
+ui/package-lock.json linguist-generated=true
+data/models-dev.json linguist-generated=true
+graphify-out/** linguist-generated=true
+# Shell scripts keep LF line endings on every checkout.
+*.sh text eol=lf

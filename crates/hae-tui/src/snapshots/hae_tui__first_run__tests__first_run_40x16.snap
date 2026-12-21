@@ -1,0 +1,20 @@
+---
+source: crates/hae-tui/src/first_run.rs
+expression: "out.join(\"\\n\")"
+---
+  hae learns this project: what is in
+  it, what happened in it, and who did
+  what. To talk about tamarind, it
+  needs a model.
+
+▌ 1  NVIDIA
+  2  OpenRouter
+  3  Anthropic
+  4  A local server
+
+  Keys stay in your environment; hae
+  never writes one to the project.
+  /model changes this later.
+
+  1-4 to choose, or type a provider's…
+  manual · no model                hae

@@ -1,0 +1,9 @@
+{
+  "language": "Python",
+  "kind": "feature",
+  "title": "add Rectangle shape + registry entry (2 files)",
+  "requires": ["python3"],
+  "protected": ["test_shapes.py"],
+  "prompt": "Add a Rectangle shape: in shapes.py add a class `Rectangle(width, height)` with `area()` and `perimeter()` methods, following the style of the existing shapes; then register it under the name \"rectangle\" in registry.py so `registry.make(\"rectangle\", 2, 3)` works. Negative sizes must raise ValueError like the other shapes. test_shapes.py already tests it; do not modify it. Verify with: python3 -m unittest -v",
+  "check": "python3 -m unittest -v"
+}

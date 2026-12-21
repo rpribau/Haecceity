@@ -1,0 +1,14 @@
+{
+  "s1": {
+    "seq": 2,
+    "busy": false,
+    "blocks": [
+      "user: fix the parser",
+      "assistant: Done."
+    ],
+    "pending": [],
+    "todos": 1,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

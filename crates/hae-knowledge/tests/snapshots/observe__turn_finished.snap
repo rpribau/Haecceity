@@ -1,0 +1,39 @@
+---
+source: crates/hae-knowledge/tests/observe.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "turn:s1/1",
+      "kind": "turn",
+      "label": "fix the parser bug",
+      "text": "fix the parser bug\n\nFixed the off-by-one in the parser.",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 104,
+      "extra": {
+        "end": "completed"
+      },
+      "trust": "structural"
+    }
+  ],
+  "edges": [],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": [],
+  "session": "s1"
+}

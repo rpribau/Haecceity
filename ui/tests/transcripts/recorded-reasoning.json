@@ -1,0 +1,15 @@
+{
+  "s1": {
+    "seq": 10,
+    "busy": false,
+    "blocks": [
+      "user: think",
+      "assistant: Done. [thinking 13]",
+      "verdict no_change: no_change: answered, nothing changed"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

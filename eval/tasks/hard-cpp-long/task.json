@@ -1,0 +1,12 @@
+{
+  "language": "C++",
+  "kind": "long-file",
+  "tier": "hard",
+  "title": "fix 2 bugs in near-duplicate blocks of a 900-line records.cpp",
+  "requires": ["c++"],
+  "protected": ["test_records.cpp", "records.hpp"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "Two things broke in the depot record code after the last refactor: a Shipment that goes through encode and decode comes back with its weight and volume swapped, and a perfectly legal 2.5 t container gets rejected as over the weight limit. test_records.cpp shows both: `c++ -std=c++17 -Wall -Werror -o run_tests test_records.cpp records.cpp && ./run_tests`. Please fix records.cpp. Don't touch the tests, and don't change the wire format, other services already read it.",
+  "check": "c++ -std=c++17 -Wall -Werror -o run_tests test_records.cpp records.cpp && ./run_tests"
+}

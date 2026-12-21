@@ -1,0 +1,26 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "osv",
+    "title": "GHSA-fixt-ure0-0001",
+    "url": "https://osv.dev/vulnerability/GHSA-fixt-ure0-0001",
+    "snippet": "Fixture advisory: unchecked input in the parser",
+    "date": "2026-02-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "osv",
+    "title": "RUSTSEC-2026-0001",
+    "url": "https://osv.dev/vulnerability/RUSTSEC-2026-0001",
+    "snippet": "Fixture advisory: use after free",
+    "date": "2026-03-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

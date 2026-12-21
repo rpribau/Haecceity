@@ -1,0 +1,415 @@
+# The source registry (docs/design/WEB-ENGINE.md §3.7.1, §3.7.2). Compiled in; user additions and overrides live in
+# <config_dir>/web-sources/*.toml (never in a project, S18). Format: crates/hae-web/src/registry.rs.
+#
+# Templates: request vars {q} {n} {lang} {site} {name} {pkg} {eco} {ver} {num} {cve} {url} {server}; item paths
+# {/json/pointer} (JSON) or {/element/path@attr} (XML), with filters |strip_tags |unix_date |first |join |path |wiki
+# |true |inverted_index. A list of templates is a list of alternatives: the first that renders wins.
+# A request with `when` runs only when the planner found that signal (cve, rfc, names, package, recent, url).
+# Every endpoint and JSON pointer below was checked on 2026-12-12 with one live request (design [W1]) and its
+# robots.txt [W2]; docs/design/notes/WE5.md lists what the public documentation confirms.
+
+# ── reference ────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.wikipedia]
+title = "Wikipedia"
+categories = ["reference", "news"]
+kind = "mediawiki"
+basis = "api_docs"
+api_docs = "https://www.mediawiki.org/wiki/API:Etiquette"
+terms = "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use"
+licence = "Wikipedia contributors, CC BY-SA 4.0"
+rate = { host = "{lang}.wikipedia.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://{lang}.wikipedia.org/w/api.php", query = { action = "query", list = "search", srsearch = "{q}", srlimit = "{n}", format = "json", formatversion = "2", srprop = "snippet|timestamp" } }
+response = { items = "/query/search", title = "{/title}", url = "https://{lang}.wikipedia.org/wiki/{/title|wiki}", snippet = "{/snippet|strip_tags}", date = "{/timestamp}" }
+
+[source.wiktionary]
+title = "Wiktionary"
+categories = ["reference"]
+kind = "mediawiki"
+basis = "api_docs"
+api_docs = "https://www.mediawiki.org/wiki/API:Etiquette"
+terms = "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use"
+licence = "Wiktionary contributors, CC BY-SA 4.0"
+rate = { host = "{lang}.wiktionary.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://{lang}.wiktionary.org/w/api.php", query = { action = "query", list = "search", srsearch = "{q}", srlimit = "{n}", format = "json", formatversion = "2", srprop = "snippet|timestamp" } }
+response = { items = "/query/search", title = "{/title}", url = "https://{lang}.wiktionary.org/wiki/{/title|wiki}", snippet = "{/snippet|strip_tags}", date = "{/timestamp}" }
+
+[source.wikinews]
+title = "Wikinews"
+categories = ["news"]
+kind = "mediawiki"
+basis = "api_docs"
+api_docs = "https://www.mediawiki.org/wiki/API:Etiquette"
+terms = "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use"
+licence = "Wikinews contributors, CC BY 2.5"
+rate = { host = "{lang}.wikinews.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://{lang}.wikinews.org/w/api.php", query = { action = "query", list = "search", srsearch = "{q}", srlimit = "{n}", format = "json", formatversion = "2", srprop = "snippet|timestamp", srsort = "create_timestamp_desc" } }
+response = { items = "/query/search", title = "{/title}", url = "https://{lang}.wikinews.org/wiki/{/title|wiki}", snippet = "{/snippet|strip_tags}", date = "{/timestamp}" }
+
+[source.wikidata]
+title = "Wikidata"
+categories = ["reference"]
+kind = "mediawiki"
+basis = "api_docs"
+api_docs = "https://www.mediawiki.org/wiki/API:Etiquette"
+terms = "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use"
+licence = "Wikidata, CC0"
+rate = { host = "www.wikidata.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://www.wikidata.org/w/api.php", query = { action = "wbsearchentities", search = "{q}", language = "{lang}", limit = "{n}", format = "json" } }
+response = { items = "/search", title = "{/label}", url = "https:{/url}", snippet = "{/description}" }
+
+[source.archwiki]
+title = "ArchWiki"
+categories = ["reference", "docs"]
+kind = "mediawiki"
+basis = "robots"
+terms = "https://wiki.archlinux.org/title/ArchWiki:About"
+licence = "ArchWiki contributors, GFDL 1.3"
+rate = { host = "wiki.archlinux.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://wiki.archlinux.org/api.php", query = { action = "query", list = "search", srsearch = "{q}", srlimit = "{n}", format = "json", formatversion = "2" } }
+response = { items = "/query/search", title = "{/title}", url = "https://wiki.archlinux.org/title/{/title|wiki}", snippet = "{/snippet|strip_tags}", date = "{/timestamp}" }
+
+# ── docs ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.mdn]
+title = "MDN Web Docs"
+categories = ["docs", "standards"]
+kind = "mdn_index"
+basis = "robots"
+terms = "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license"
+licence = "Mozilla contributors, CC BY-SA 2.5"
+rate = { host = "developer.mozilla.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 10 }
+request = { url = "https://developer.mozilla.org/en-US/search-index.json" }
+response = { items = "", title = "{/title}", url = "https://developer.mozilla.org{/url}" }
+
+# ── code ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.github-repos]
+title = "GitHub repositories"
+categories = ["code", "library", "packages"]
+kind = "github"
+basis = "robots"
+terms = "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service"
+key_header = "authorization"
+key_prefix = "Bearer "
+rate = { host = "api.github.com", rps = 0.1667, burst = 3, concurrency = 1, timeout_s = 6 }
+request = { url = "https://api.github.com/search/repositories", query = { q = "{q}", per_page = "{n}" }, headers = { "x-github-api-version" = "2022-11-28" } }
+response = { items = "/items", title = "{/full_name}", url = "{/html_url}", snippet = "{/description}", date = "{/updated_at}" }
+
+[source.github-issues]
+title = "GitHub issues"
+categories = ["code", "qa", "security"]
+kind = "github"
+basis = "robots"
+terms = "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service"
+key_header = "authorization"
+key_prefix = "Bearer "
+rate = { host = "api.github.com", rps = 0.1667, burst = 3, concurrency = 1, timeout_s = 6 }
+request = { url = "https://api.github.com/search/issues", query = { q = "{q}", per_page = "{n}" }, headers = { "x-github-api-version" = "2022-11-28" } }
+response = { items = "/items", title = "{/title}", url = "{/html_url}", snippet = "{/body}", body = "{/body}", date = "{/updated_at}" }
+
+# ── packages ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.crates]
+title = "crates.io"
+categories = ["packages", "library"]
+kind = "json"
+basis = "robots"
+terms = "https://crates.io/llms.txt"
+rate = { host = "crates.io", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://crates.io/api/v1/crates", query = { q = "{q}", per_page = "{n}" } }
+response = { items = "/crates", title = "{/name}", url = "https://crates.io/crates/{/name|path}", snippet = "{/description}", date = "{/updated_at}", also = ["{/documentation}", "{/repository}"] }
+
+[source.npm]
+title = "npm"
+categories = ["packages", "library"]
+kind = "json"
+basis = "robots"
+terms = "https://docs.npmjs.com/policies/terms"
+rate = { host = "registry.npmjs.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://registry.npmjs.org/-/v1/search", query = { text = "{q}", size = "{n}" } }
+response = { items = "/objects", title = "{/package/name}", url = "https://www.npmjs.com/package/{/package/name}", snippet = "{/package/description}", date = "{/package/date}", also = ["{/package/links/homepage}", "{/package/links/repository}"] }
+
+[source.pypi]
+title = "PyPI"
+categories = ["packages", "library"]
+kind = "json"
+basis = "api_docs"
+api_docs = "https://docs.pypi.org/api/json/"
+terms = "https://policies.python.org/pypi.org/Terms-of-Use/"
+rate = { host = "pypi.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { when = "names", url = "https://pypi.org/pypi/{name}/json" }
+response = { items = "/info", title = "{/name}", url = "{/package_url}", snippet = "{/summary}", also = ["{/project_urls/Documentation}", "{/project_urls/Homepage}", "{/project_urls/Source}", "{/home_page}"] }
+
+[source.rubygems]
+title = "RubyGems"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://rubygems.org/pages/about"
+rate = { host = "rubygems.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://rubygems.org/api/v1/search.json", query = { query = "{q}", page = "1" } }
+response = { items = "", title = "{/name}", url = "{/project_uri}", snippet = "{/info}" }
+
+[source.nuget]
+title = "NuGet"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://www.nuget.org/policies/Terms"
+rate = { host = "azuresearch-usnc.nuget.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://azuresearch-usnc.nuget.org/query", query = { q = "{q}", take = "{n}" } }
+response = { items = "/data", title = "{/id}", url = "https://www.nuget.org/packages/{/id|path}", snippet = "{/description}" }
+
+[source.packagist]
+title = "Packagist"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://packagist.org/apidoc"
+rate = { host = "packagist.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://packagist.org/search.json", query = { q = "{q}", per_page = "{n}" } }
+response = { items = "/results", title = "{/name}", url = "{/url}", snippet = "{/description}" }
+
+[source.hex]
+title = "Hex"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://hex.pm/policies/termsofservice"
+rate = { host = "hex.pm", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://hex.pm/api/packages", query = { search = "{q}", sort = "downloads" } }
+response = { items = "", title = "{/name}", url = "{/html_url}", snippet = "{/meta/description}", date = "{/updated_at}", also = ["{/docs_html_url}"] }
+
+[source.pubdev]
+title = "pub.dev"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://pub.dev/policy"
+rate = { host = "pub.dev", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://pub.dev/api/search", query = { q = "{q}" } }
+response = { items = "/packages", title = "{/package}", url = "https://pub.dev/packages/{/package|path}" }
+
+[source.dockerhub]
+title = "Docker Hub"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://www.docker.com/legal/docker-terms-service/"
+rate = { host = "hub.docker.com", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://hub.docker.com/v2/search/repositories/", query = { query = "{q}", page_size = "{n}" } }
+response = { items = "/results", title = "{/repo_name}", url = ["https://hub.docker.com/_/{/is_official|true}{/repo_name}", "https://hub.docker.com/r/{/repo_name}"], snippet = "{/short_description}" }
+
+[source.homebrew]
+title = "Homebrew formulae"
+categories = ["packages"]
+kind = "json"
+basis = "robots"
+terms = "https://formulae.brew.sh/docs/api/"
+rate = { host = "formulae.brew.sh", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { when = "names", url = "https://formulae.brew.sh/api/formula/{name}.json" }
+response = { items = "", title = "{/name}", url = "https://formulae.brew.sh/formula/{/name|path}", snippet = "{/desc}", also = ["{/homepage}"] }
+
+[source.huggingface]
+title = "Hugging Face models"
+categories = ["packages", "papers"]
+kind = "json"
+basis = "robots"
+terms = "https://huggingface.co/terms-of-service"
+rate = { host = "huggingface.co", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://huggingface.co/api/models", query = { search = "{q}", limit = "{n}" } }
+response = { items = "", title = "{/id}", url = "https://huggingface.co/{/id}", snippet = "{/pipeline_tag}", date = "{/createdAt}" }
+
+# ── security ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.nvd]
+title = "NVD"
+categories = ["security"]
+kind = "json"
+basis = "robots"
+terms = "https://nvd.nist.gov/developers/terms-of-use"
+licence = "NIST National Vulnerability Database (US government data)"
+rate = { host = "services.nvd.nist.gov", rps = 0.1667, burst = 1, concurrency = 1, timeout_s = 10 }
+[[source.nvd.request]]
+when = "cve"
+url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+query = { cveId = "{cve}" }
+[[source.nvd.request]]
+url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+query = { keywordSearch = "{q}", resultsPerPage = "{n}" }
+[source.nvd.response]
+items = "/vulnerabilities"
+title = "{/cve/id}"
+url = "https://nvd.nist.gov/vuln/detail/{/cve/id|path}"
+snippet = "{/cve/descriptions/0/value}"
+date = "{/cve/published}"
+
+[source.osv]
+title = "OSV"
+categories = ["security"]
+kind = "osv"
+basis = "robots"
+terms = "https://google.github.io/osv.dev/terms/"
+rate = { host = "api.osv.dev", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { when = "package", method = "POST", url = "https://api.osv.dev/v1/query" }
+response = { items = "/vulns", title = "{/id}", url = "https://osv.dev/vulnerability/{/id|path}", snippet = "{/summary}", date = "{/published}" }
+
+# ── Q&A ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.stackexchange]
+title = "Stack Exchange"
+categories = ["qa"]
+kind = "stackexchange"
+basis = "robots"
+terms = "https://stackoverflow.com/legal/api-terms-of-use"
+rate = { host = "api.stackexchange.com", rps = 1.0, burst = 1, concurrency = 1, daily = 300, timeout_s = 8 }
+request = { url = "https://api.stackexchange.com/2.3/search/advanced", query = { order = "desc", sort = "relevance", q = "{q}", site = "{site}", pagesize = "{n}", filter = "withbody" } }
+response = { items = "/items", title = "{/title|strip_tags}", url = "{/link}", snippet = "{/body|strip_tags}", body = "{/body}", date = "{/last_activity_date|unix_date}", licence = "Stack Exchange contributors, {/content_license}" }
+
+[source.hn]
+title = "Hacker News"
+categories = ["qa", "news"]
+kind = "json"
+basis = "robots"
+terms = "https://hn.algolia.com/api"
+rate = { host = "hn.algolia.com", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+[[source.hn.request]]
+when = "recent"
+url = "https://hn.algolia.com/api/v1/search_by_date"
+query = { query = "{q}", tags = "story", hitsPerPage = "{n}" }
+[[source.hn.request]]
+url = "https://hn.algolia.com/api/v1/search"
+query = { query = "{q}", tags = "story", hitsPerPage = "{n}" }
+[source.hn.response]
+items = "/hits"
+title = "{/title}"
+url = ["{/url}", "https://news.ycombinator.com/item?id={/objectID}"]
+date = "{/created_at}"
+
+# ── papers ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.arxiv]
+title = "arXiv"
+categories = ["papers"]
+kind = "xml"
+basis = "api_docs"
+api_docs = "https://info.arxiv.org/help/api/tou.html"
+terms = "https://info.arxiv.org/help/api/tou.html"
+licence = "arXiv metadata, CC0"
+rate = { host = "export.arxiv.org", rps = 0.3334, burst = 1, concurrency = 1, timeout_s = 10 }
+request = { url = "https://export.arxiv.org/api/query", query = { search_query = "all:{q}", max_results = "{n}" } }
+response = { items = "/feed/entry", title = "{/title}", url = "{/id}", snippet = "{/summary}", date = "{/published}" }
+
+[source.crossref]
+title = "Crossref"
+categories = ["papers"]
+kind = "json"
+basis = "robots"
+terms = "https://www.crossref.org/documentation/retrieve-metadata/rest-api/"
+rate = { host = "api.crossref.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 8 }
+request = { url = "https://api.crossref.org/works", query = { query = "{q}", rows = "{n}", select = "DOI,title,author,issued,URL" } }
+response = { items = "/message/items", title = "{/title/0}", url = "{/URL}", date = "{/issued/date-parts/0|join}" }
+
+[source.openalex]
+title = "OpenAlex"
+categories = ["papers"]
+kind = "json"
+basis = "robots"
+terms = "https://openalex.org/about"
+licence = "OpenAlex, CC0"
+rate = { host = "api.openalex.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 8 }
+request = { url = "https://api.openalex.org/works", query = { search = "{q}", per_page = "{n}" } }
+response = { items = "/results", title = "{/title}", url = ["{/doi}", "{/id}"], snippet = "{/abstract_inverted_index|inverted_index}", date = "{/publication_date}" }
+
+[source.europepmc]
+title = "Europe PMC"
+categories = ["papers"]
+kind = "json"
+basis = "robots"
+terms = "https://europepmc.org/Copyright"
+rate = { host = "www.ebi.ac.uk", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 10 }
+request = { url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search", query = { query = "{q}", format = "json", pageSize = "{n}" } }
+response = { items = "/resultList/result", title = "{/title}", url = "https://europepmc.org/article/{/source|path}/{/id|path}", snippet = "{/authorString}", date = "{/firstPublicationDate}" }
+
+# ── archive ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.archive]
+title = "Internet Archive"
+categories = ["archive", "reference"]
+kind = "json"
+basis = "robots"
+terms = "https://archive.org/about/terms.php"
+rate = { host = "archive.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 8 }
+request = { url = "https://archive.org/advancedsearch.php", query = { q = "{q}", "fl[]" = "identifier", rows = "{n}", output = "json" }, extra_query = [["fl[]", "title"]] }
+response = { items = "/response/docs", title = "{/title}", url = "https://archive.org/details/{/identifier|path}" }
+
+[source.wayback]
+title = "Wayback Machine"
+categories = ["archive"]
+kind = "json"
+basis = "robots"
+terms = "https://archive.org/about/terms.php"
+rate = { host = "archive.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 8 }
+request = { when = "url", url = "https://archive.org/wayback/available", query = { url = "{url}" } }
+response = { items = "/archived_snapshots", title = "Archived copy, {/closest/timestamp}", url = "{/closest/url}", date = "{/closest/timestamp}" }
+
+# ── standards ────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.ietf]
+title = "IETF Datatracker"
+categories = ["standards"]
+kind = "json"
+basis = "robots"
+terms = "https://datatracker.ietf.org/api/"
+rate = { host = "datatracker.ietf.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 8 }
+request = { url = "https://datatracker.ietf.org/api/v1/doc/document/", query = { title__icontains = "{q}", type = "rfc", limit = "{n}", format = "json" } }
+response = { items = "/objects", title = "{/title}", url = "https://datatracker.ietf.org/doc/{/name|path}/", snippet = "{/abstract}", date = "{/time}" }
+
+[source.rfc]
+title = "RFC Editor"
+categories = ["standards"]
+kind = "json"
+basis = "robots"
+terms = "https://www.rfc-editor.org/"
+rate = { host = "www.rfc-editor.org", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { when = "rfc", url = "https://www.rfc-editor.org/rfc/rfc{num}.json" }
+response = { items = "", title = "{/title}", url = "https://www.rfc-editor.org/rfc/rfc{num}.html", snippet = "{/abstract}", date = "{/pub_date}" }
+
+[source.govuk]
+title = "GOV.UK"
+categories = ["standards", "news"]
+kind = "json"
+basis = "robots"
+terms = "https://www.gov.uk/help/terms-conditions"
+licence = "Crown copyright, Open Government Licence v3.0"
+rate = { host = "www.gov.uk", rps = 1.0, burst = 1, concurrency = 1, timeout_s = 6 }
+request = { url = "https://www.gov.uk/api/search.json", query = { q = "{q}", count = "{n}" } }
+response = { items = "/results", title = "{/title}", url = "https://www.gov.uk{/link}", snippet = "{/description}", date = "{/public_timestamp}" }
+
+# ── news ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.feeds]
+title = "News and tech feeds"
+categories = ["news"]
+kind = "feeds"
+basis = "robots"
+terms = "sources/feeds.toml"
+
+# ── indexes ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+[source.local-index]
+title = "Local index"
+categories = ["all"]
+kind = "local"
+basis = "robots"
+
+[source.remote-index]
+title = "Haecceity search server"
+categories = ["all"]
+kind = "remote"
+basis = "robots"
+key_header = "authorization"
+key_prefix = "Bearer "
+request = { url = "{server}/v1/search", query = { q = "{q}", n = "{n}" } }
+response = { items = "/results", title = "{/title}", url = "{/url}", snippet = "{/passages/0/text}", date = "{/date}" }

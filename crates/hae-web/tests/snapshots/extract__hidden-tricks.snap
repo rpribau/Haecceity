@@ -1,0 +1,24 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Hidden
+canonical: https://golden.fixture.test/hidden-tricks.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {"aria-hidden": 1, "clip": 1, "display": 1, "font-size": 1, "hidden-attribute": 1, "offscreen": 1, "opacity": 1, "same-color": 1, "text-indent": 1, "transform": 1, "visibility": 1, "zero-size": 1} (169 chars)
+dropped: {"comment": 1, "template": 1}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Visible heading
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+--- passages
+509 chars · "Visible heading" · #

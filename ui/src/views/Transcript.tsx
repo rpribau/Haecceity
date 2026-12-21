@@ -1,0 +1,116 @@
+// The conversation column, as turns (UI-DESIGN-2 §6.2). Long sessions: only the newest WINDOW blocks are drawn, with
+// a button for earlier ones, and every block has `content-visibility: auto`, so a 5,000-message session opens fast. It
+// follows new text while the reader is at the bottom and offers "Jump to latest" when they scrolled up. An open ask
+// sits at its waiting call; one with no call in the transcript sits at the live end.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { PermissionRequest, Todo } from "../gen";
+import { Icon } from "../icons/Icon";
+import { Blocks } from "../render/Blocks";
+import { AsksContext, type Asks } from "../render/ToolRow";
+import { toolIds } from "../render/turns";
+import { pages } from "../state/dialogs";
+import { emptyChat, type Block } from "../state/slot";
+import { useStore } from "../state/store";
+import { CardQuestion } from "../dialogs/Cards";
+import type { CardProposed } from "../state/slot";
+import { AskSlot } from "./places";
+
+export const WINDOW = 200;
+
+export interface TranscriptProps {
+  blocks: Block[];
+  /** The slot's open asks (`SlotState.pending`). */
+  pending?: PermissionRequest[];
+  /** The slot's todo list: the last turn's Steps line. */
+  todos?: Todo[];
+  /** The connection is down: the asks' buttons wait. */
+  offline?: boolean;
+  /** TKL: the proposer's open card question (`SlotState.card`), at the live end while no turn runs. */
+  card?: CardProposed | null;
+  empty?: ReactNode;
+}
+
+export function Transcript({ blocks, pending = [], todos = [], offline = false, card = null, empty }: TranscriptProps) {
+  const [shown, setShown] = useState(WINDOW);
+  const mine = useStore(pages, (s) => s.mine);
+  // Which ask was about which call: kept after the ask closes, so a call this window answered says "by you".
+  const askOf = useRef(new Map<string, string>());
+  for (const r of pending) if (r.tool_call_id) askOf.current.set(r.tool_call_id, r.id);
+  const asks = useMemo<Asks>(() => {
+    const ids = askOf.current;
+    return { pending, offline, byYou: (call) => mine.includes(ids.get(call) ?? "") };
+  }, [pending, offline, mine]);
+  const calls = useMemo(() => toolIds(blocks), [blocks]);
+  const loose = pending.filter((r) => !r.tool_call_id || !calls.has(r.tool_call_id));
+  const main = useRef<HTMLElement>(null);
+  const atBottom = useRef(true);
+  const [away, setAway] = useState(false);
+  const start = Math.max(0, blocks.length - shown);
+
+  useLayoutEffect(() => {
+    const el = main.current;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [blocks]);
+
+  // Blocks are drawn at a 48 px placeholder height first (`content-visibility`), so a turn that lands in one frame
+  // grows after the layout effect above: keep following while the reader is at the bottom (UI7v found bug 1).
+  useEffect(() => {
+    const el = main.current;
+    const column = el?.firstElementChild;
+    if (!el || !column || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, []);
+
+  const onScroll = () => {
+    const el = main.current;
+    if (!el) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    setAway(!atBottom.current);
+  };
+
+  return (
+    <main className="transcript" aria-label="Transcript" ref={main} onScroll={onScroll}>
+      {/* A log (UI-DESIGN-2 §8) that does not speak while it streams: the shell's one polite region says when the turn
+          ends, the mode changes or an ask waits (UID-W7). */}
+      <div className="column" role="log" aria-label="Turns" aria-live="off">
+        {emptyChat(blocks) && empty}
+        {start > 0 && (
+          <button type="button" className="show-earlier btn btn-ghost btn-sm" onClick={() => setShown((n) => n + WINDOW)}>
+            Show {Math.min(WINDOW, start)} earlier ({start} not shown)
+          </button>
+        )}
+        <AsksContext.Provider value={asks}>
+          <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} />
+        </AsksContext.Provider>
+        {loose.map((r) => (
+          <div key={r.id} className="work">
+            <AskSlot request={r} index={pending.indexOf(r)} total={pending.length} before="" offline={offline} />
+          </div>
+        ))}
+        {card && !pending.length && (
+          <div className="work">
+            <CardQuestion key={card.request_id} ask={card} offline={offline} />
+          </div>
+        )}
+      </div>
+      {away && (
+        <button
+          type="button"
+          className="jump-latest"
+          aria-label="Jump to latest"
+          title="Jump to latest"
+          onClick={() => {
+            const el = main.current;
+            if (el) el.scrollTop = el.scrollHeight;
+          }}
+        >
+          <Icon name="arrow-down" />
+        </button>
+      )}
+    </main>
+  );
+}

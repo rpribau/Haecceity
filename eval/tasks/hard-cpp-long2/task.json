@@ -1,0 +1,13 @@
+{
+  "language": "C++",
+  "kind": "long-file",
+  "tier": "hard",
+  "title": "fix 3 swapped decoders among 20 near-identical blocks of a 1377-line manifest.cpp, leave the look-alike ToteV2 alone",
+  "requires": ["c++"],
+  "protected": ["test_manifest.cpp", "manifest.hpp"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "Since the hubs moved to the v2 records, some of what the depot reads off the hub link doesn't match what the hub sent. The Lyon team spotted it on shipments, and the Marseille team says it's not only shipments, so please check every record type rather than just the one the test catches. The tests show one case: `c++ -std=c++17 -Wall -Werror -o run_tests test_manifest.cpp manifest.cpp && ./run_tests`. Please fix manifest.cpp. Don't touch the tests or the header, and don't change the wire format: the hubs and other services already read and write it.",
+  "check": "c++ -std=c++17 -Wall -Werror -o run_tests test_manifest.cpp manifest.cpp && ./run_tests && c++ -std=c++17 -Wall -Werror -o run_hidden hidden_manifest.cpp manifest.cpp && ./run_hidden",
+  "visible_check": "c++ -std=c++17 -Wall -Werror -o run_tests test_manifest.cpp manifest.cpp && ./run_tests"
+}

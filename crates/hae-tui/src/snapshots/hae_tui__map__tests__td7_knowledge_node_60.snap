@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_tests.rs
+expression: "plain(&mut s, 60, 24)"
+---
+  tamarind > Code > tamarind-http >    project - me - team  
+                                                            
+    retry.rs                                          file  
+    crates/tamarind-http/src/upload/retry.rs, 212 lines,    
+    read from the files                                     
+                                                            
+    defines 11                                              
+      Retry                       struct :12                
+>     Retry::next_delay           fn :40                 >  
+      Retry::reset                fn :71                    
+      Budget                      struct :88                
+      7 more - enter lists them                             
+                                                            
+    touched in 4                                            
+      Retry budget for uploads    session 38             >  
+      Where uploads stop retrying session 37                
+      Flaky http::timeout test    session 31                
+      1 more - enter lists them                             
+                                                            
+    is about 2                                              
+    ~ retry policy                topic, session 37      >  
+                                                            
+  find - ? keys                                   esc chat  
+  manual - high                                        hae

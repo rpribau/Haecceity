@@ -1,0 +1,49 @@
+[package]
+name = "hae-net"
+description = "The one fetcher of the web engine: URL checks and SSRF, pinned resolution, redirects, declared identity, robots.txt, rate limits, HTTP cache, size caps, block detection, request log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# S24: test-only relaxations (`Net::for_tests`, the fixture resolver). Enabled only from dev-dependencies.
+test-support = []
+
+[dependencies]
+hae-provider.workspace = true
+# `text::visible` for the request log (S23)
+hae-protocol.workspace = true
+chrono.workspace = true
+# request/response parts for `http-cache-semantics` (same `http` 1 as reqwest; already in the lock)
+http = "1"
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "time", "sync", "fs"] }
+# no decoder features: hae-net decodes bodies itself through a counting reader ([A14])
+reqwest.workspace = true
+url.workspace = true
+bytes.workspace = true
+psl.workspace = true
+http-cache-semantics.workspace = true
+httpdate.workspace = true
+sha2.workspace = true
+texting_robots.workspace = true
+flate2.workspace = true
+brotli.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+# the crate's own integration tests run with the test-only relaxations (S24: dev-dependencies only)
+hae-net = { path = ".", features = ["test-support"] }
+# the fixture web (WE4): a dev-dependency cycle cargo allows; integration tests only
+hae-fixture-web = { path = "../hae-fixture-web" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

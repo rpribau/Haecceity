@@ -1,0 +1,442 @@
+# Providers and models
+
+How Haecceity reaches a model: the built-in providers and their key variables, model references, adding your own
+endpoint, local servers, the Anthropic dialect, model profiles, thinking levels, timeouts, the trust rules, and what
+each provider error means. Internals: [`ARCHITECTURE.md`](ARCHITECTURE.md) §1 item 5 and the keys table in §6;
+design notes `design/notes/PV0.md` to `PV3.md` and
+`PV5a.md`.
+
+> **What was tested where.** Requests to NVIDIA Nemotron models were measured on the live NVIDIA API
+> (`docs/research/nemotron.md`, `docs/research/providers.md` §2.3). **Everything else in this guide was tested only
+> against local mock servers and is not verified against a real server**: OpenRouter, OpenAI, Anthropic, Ollama,
+> LM Studio, vLLM, llama.cpp, custom endpoints and discovery. The non-Nemotron NVIDIA models were measured live on
+> 2026-12-07 and, partly, on 2026-12-08 (MiniMax, Mistral, Laguna and Inkling completed a tool round trip; Kimi,
+> Step and GLM are still open): `research/providers-measured.md`.
+
+## 1. Built-in providers
+
+`crates/hae-config/src/providers.rs::BUILTIN_PROVIDERS`:
+
+| id | dialect | base URL | key variable(s) |
+|---|---|---|---|
+| `nvidia` (default) | `openai_chat` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
+| `openrouter` | `openai_chat` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| `openai` | `openai_chat` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `ollama` | `openai_chat` | `http://localhost:11434/v1` | none |
+| `lmstudio` | `openai_chat` | `http://localhost:1234/v1` | none |
+| `vllm` | `openai_chat` | `http://localhost:8000/v1` | none |
+| `llamacpp` | `openai_chat` | `http://localhost:8080/v1` | none |
+| `custom` | `openai_chat` | none: set `providers.custom.base_url` | none |
+| `anthropic` | `anthropic_messages` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` |
+| `claude-subscription` | `claude_code` | none: the `claude` CLI on your Claude subscription (§15) | none (Claude Code's own login) |
+
+- `nvidia`'s settings are the top-level `provider` block (the form before 0.3; `api_key_env` default
+  `["NVIDIA_API_KEY"]`, `requests_per_minute` default 30, and `env_file`, which only `nvidia` reads).
+  `providers.nvidia` overrides it key by key.
+- Every other provider takes `connect_timeout_ms`, `first_byte_timeout_ms`, `stream_idle_timeout_ms` and
+  `max_retries` from the `provider` block, and **not** its `headers`, `api_key`, `env_file` or rate limit.
+- A provider with no key variables sends no `Authorization` (or `x-api-key`) header. LM Studio with auth turned on:
+  `"providers": {"lmstudio": {"api_key_env": ["LM_API_KEY"]}}`.
+- A provider is built the first time a model on it is used, with its own key, so an unused provider needs no key.
+  The main model's provider is built at startup, so a missing key stops Haecceity before the UI.
+
+## 2. Model references
+
+A model is named `provider/model` wherever a model is chosen: `model`, `fallback_models`, `agent.<name>.model`,
+`command.<name>.model`, `--model`, `/model` and the picker (`Config::parse_model_ref`).
+
+- The first segment is a provider id (a built-in or a `providers` key): the rest is the model id on it.
+  `openrouter/anthropic/claude-sonnet-5.5` is model `anthropic/claude-sonnet-5.5` on `openrouter`;
+  `ollama/qwen3:8b` is `qwen3:8b` on `ollama`.
+- Otherwise the whole string is a model id on `nvidia`: `minimaxai/minimax-m3.1-flash`, `qwen3-coder`.
+- **The `nvidia/` exception**: `nvidia/<x>` with no further `/` is NVIDIA's model `nvidia/<x>`, so every 0.2 config
+  keeps working (`nvidia/nemotron-3-ultra-550b-a55b`). With a further `/`, the vendor segment is NVIDIA's:
+  `nvidia/openai/gpt-oss-120b` is NVIDIA's `openai/gpt-oss-120b` (plain `openai/gpt-oss-120b` would go to the
+  `openai` provider).
+
+`hae models [--provider ID]` lists a provider's `/models` as references (default `nvidia`), hiding only names
+that are clearly not chat models (`embed`, `rerank`, `safety`, `guard`, `parse`, `clip`, `gliner`, `detector`, `riva`,
+`whisper`, `tts`). No model id is ever refused. Each agent, subagent and command can run on its own provider.
+
+## 3. Keys
+
+Per provider, the first non-empty value wins: `api_key` (use `"{env:NAME}"` or `"{file:path}"`, not a literal), then
+each variable in `api_key_env` from the environment, then (only `nvidia`) the same names in `provider.env_file`.
+
+Every provider's key variables (the built-in names above, every `api_key_env` name, and every `{env:}` name in an
+`api_key` or in `headers` of your own config) are **key variables**: removed from every process Haecceity starts
+(bash and its jobs, `` !`cmd` ``, hooks, skill scripts, MCP and LSP servers), never expanded by a project config's
+`{env:}`, and redacted in traced commands. A process can still read Haecceity's own environment
+([known limits](EXTENSIONS.md#known-limits-of-the-trust-rules)).
+
+## 4. Your own OpenAI-compatible endpoint
+
+```jsonc
+{
+  "providers": {
+    "acme": {
+      "base_url": "https://llm.acme.example/v1",   // requests go to {base_url}/chat/completions
+      "api_key_env": ["ACME_API_KEY"],
+      "headers": { "x-team": "{env:ACME_TEAM}" },   // headers' {env:} names become key variables too
+      "requests_per_minute": 0                      // 0 = no client-side limit
+    }
+  },
+  "model": "acme/qwen3-coder"
+}
+```
+
+`providers.<id>` keys (`ProviderEntry`): `dialect` (`openai_chat` or `anthropic_messages`), `base_url`, `api_key`,
+`api_key_env` (`[]` = no key), `headers`, `connect_timeout_ms`, `first_byte_timeout_ms`, `stream_idle_timeout_ms`,
+`requests_per_minute`. The built-in `custom` provider is the same with no base URL: `{"providers": {"custom":
+{"base_url": "…"}}}` then `"model": "custom/<id>"`. Not verified against a real server.
+
+## 5. Local servers
+
+Ollama, LM Studio, vLLM and llama.cpp are built in with their default ports and no key; change the address with
+`providers.<id>.base_url` (keep the `/v1` suffix). Not verified against a real server.
+
+- **Discovery** asks the server about the model once per session, with no key and a 5 s limit: Ollama
+  `POST /api/show` (context length, `tools` capability), LM Studio `GET /api/v0/models/<id>` (`max_context_length`),
+  OpenRouter `GET /models` (context length, output limit, `tools`). vLLM and llama.cpp are not asked.
+- An unknown model starts at a **128 000**-token window and learns its real one from the first context-overflow
+  error (§8).
+- Reasoning written inline as `<think>…</think>` (common for local Qwen and DeepSeek builds) is shown as reasoning
+  with `"models": {"qwen3:8b": {"think_tags": true}}`.
+
+## 6. The Anthropic dialect
+
+`anthropic` speaks the Messages API (`POST {base_url}/messages`) with `x-api-key` and
+`anthropic-version: 2026-10-21` (a configured `anthropic-version` or `anthropic-beta` header wins). Thinking is
+`adaptive` when on, `disabled` when off, and `enabled` with `budget_tokens` only when `models.<id>.reasoning_budget`
+is set (older models). Thinking blocks with their signatures are sent back unchanged during a tool loop. Not verified
+against a real server.
+
+Limits (`design/notes/PV5a.md`): `temperature`, `top_p` and `top_k` are never sent (that API version rejects them);
+no client-side rate limiter; the thinking-block memory is per process (a resumed session's earlier turns go back
+without them); no prompt caching, images, citations or server tools; `max_tokens` defaults to 32 000 when nothing
+else sets it; tool results never carry `is_error`.
+
+## 7. Model profiles
+
+What Haecceity sends to a model comes from its profile (`crates/hae-provider/src/profile.rs`), merged lowest
+first:
+
+1. the **models.dev snapshot** `data/models-dev.json` (window, output limit, tool calling, reasoning flag; shared
+   data, a hint; refreshed by `python3 -I scripts/refresh-models.py`, never fetched at runtime);
+2. **built-in measured profiles**, only on `nvidia`: the five Nemotron models (`KNOWN_MODELS` in `models.rs`) and
+   seven models measured on 2026-12-07: `minimaxai/minimax-m3.1-flash`, `mistralai/mistral-large-4-1t-a52b`,
+   `moonshotai/kimi-k3.1-pro`, `poolside/laguna-xs-2.1` (no parallel calls), `stepfun-ai/step-5-preview`,
+   `thinkingmachines/inkling-2-small`, `z-ai/glm-5.3-flash` (360 000 ms first-byte wait); `reasoning_budget` (rejected by
+   every one of them where it was tried) is never sent to them;
+3. what the server reports (**discovery**, §5);
+4. your **`models.<key>`** record (the key is the reference, else the bare model id).
+
+Nothing known: a 128 000 window, `max_tokens` 16 384 but at most a quarter of the window and at most the model's
+output limit, and no thinking, sampling or `parallel_tool_calls` field.
+
+`models.<key>` keys: `context_window`, `max_output_tokens`, `temperature`, `top_p`, `top_k`, `enable_thinking`,
+`reasoning_budget`, `parallel_tool_calls`, `preserve_reasoning_in_history`, `options` (extra body fields, sent
+verbatim), `prompt_addendum`, `reasoning` (`none`, `nemotron`, `toggle`, `effort`, `openrouter`, `anthropic`; other
+words are ignored) and `think_tags`.
+
+A field a server rejects with `400 … Unsupported parameter(s): \`x\`` is dropped and the request retried once, with
+one notice (`…; retrying without \`x\` (not sent to <model> again this session)`).
+
+## 8. Thinking levels
+
+The picker (`/model`), `/model`, `/effort [off|low|medium|high]` offer the levels the profile has; each kind sends
+them its own way:
+
+| kind | who | off | low / medium | high |
+|---|---|---|---|---|
+| `nemotron` | Nemotron | `chat_template_kwargs.enable_thinking: false` | `reasoning_budget` 1024 / 4096 where measured | `enable_thinking: true` |
+| `toggle` | MiniMax M3.1 Flash, `enable_thinking` set | `enable_thinking: false` | not offered | `enable_thinking: true` |
+| `effort` | OpenAI reasoning models (models.dev) | nothing (the model's default) | `reasoning_effort: "low"` / `"medium"` | `"high"` |
+| `openrouter` | OpenRouter reasoning models | `reasoning: {"effort": "none"}` | `{"effort": "low"}` / `"medium"` | `"high"` |
+| `anthropic` | Claude (models.dev) | `thinking: {"type": "disabled"}` | not offered | `{"type": "adaptive"}` |
+| `none` | the other six measured NVIDIA models, unknown models | nothing | not offered | nothing |
+
+A model of kind `none` answers `/effort` with `<model> has no thinking levels`. Reasoning is read from
+`reasoning_content`, from `reasoning`, and (with `think_tags`) from `<think>…</think>`. Only the Nemotron kind was
+measured through hae; for the `toggle` and `effort` fields sent by hand on NVIDIA (MiniMax, Mistral, Kimi,
+Laguna) see `research/providers-measured.md` §4.
+
+## 9. The learned window
+
+On a context-overflow error Haecceity reads the window from the message (`maximum context length is N`, `context
+length of N`, `context window of N`, `N … maximum`), else halves the current one, compacts, and retries once. The
+window is kept per model reference in `<data_dir>/learned-limits.json` (next to `sessions/`) and used whenever it is
+lower than the profile's.
+
+## 10. Timeouts and limits
+
+| Key (per provider) | Default | Meaning |
+|---|---|---|
+| `connect_timeout_ms` | 10 000 | TCP and TLS connect |
+| `first_byte_timeout_ms` | 300 000 | wait for the response headers (a profile can raise it: GLM 360 000) |
+| `stream_idle_timeout_ms` | 120 000 | between two stream chunks; also the whole wait for an error body |
+| `requests_per_minute` | 30 on `nvidia`, none elsewhere | client-side spacing; halved for 60 s after 3 rate limits in a row |
+| `provider.max_retries` | 5 | 5xx, timeouts, transport errors (429 is waited out separately) |
+
+An error body is read up to 64 KiB, and the server's text kept in an error is cut to 2 000 characters.
+
+**No redirects.** Provider requests (both dialects, `/models`, discovery) never follow a redirect: the next hop
+would get the key headers, every configured header and the conversation (T43-002). A 3xx fails the turn with a
+message naming only the target's scheme, host and port; set `base_url` to the new address if you trust it.
+
+## 11. What a project cannot do
+
+A project's `hae.jsonc` cannot set `provider` or `providers` (dropped with the warning `<file>: provider
+settings from a project config are ignored (they could redirect the API key)`, or `providers settings …`), so a
+cloned repository cannot choose where your key goes or add a provider. Its `{env:NAME}` of a key variable becomes
+empty (`… reads the API key; a project config cannot, replaced by nothing`). It can name a model (`model`,
+`agent.<n>.model`, `command.<n>.model`) on a provider you configured, and set `models.<id>` records, except
+`options` (`<file>: models.<id>.options from a project config is ignored`: they would go into the body sent with
+your key).
+
+## 12. Troubleshooting by message
+
+| Message | Meaning and fix |
+|---|---|
+| `no API key found: set NAME (tried: …)` | The provider's key variable is empty. Export it, or set `providers.<id>.api_key_env` (`provider.api_key_env` for `nvidia`). `/doctor` lists each provider in use. |
+| `provider <id>: set providers.<id>.base_url` | `custom`, or a provider you added, has no base URL. |
+| `provider <id>: no such provider` | `hae models --provider <id>` with an id that is neither built in nor configured. |
+| `the provider redirected (<status>) to <origin>; Haecceity does not follow provider redirects, set the provider's base_url to the new address if you trust it` | §10. |
+| `authentication failed (<status>): …` | 401/403: wrong key for this provider, or the key lacks access to the model. |
+| `model <id> unavailable (<status>): …` | 404/410: not deployed for your account or retired; the next `fallback_models` entry is tried. |
+| `bad request: … Unsupported parameter(s): \`x\`` | Retried once without `x` (§7). If it repeats, set the matching `models.<id>` key off. |
+| `context length exceeded: …` | The window is learned and the history compacted (§9). |
+| `rate limited: …` | Waited out (up to 15 minutes per request); lower `requests_per_minute`. |
+| `server error (<status>): …` | Retried up to `provider.max_retries`. |
+| `no response within <ms> ms` | No response headers within `first_byte_timeout_ms`; raise it for slow queues. |
+| `stream idle for <ms> ms` | No chunk within `stream_idle_timeout_ms`. |
+| `transport error: …` | Connect, TLS or reset; check `base_url` and the network (a sandbox proxy needs `SSL_CERT_FILE`). |
+| `cannot decode response: …` | The server's stream is not OpenAI chat (or Messages for `anthropic`): check `dialect` and the `/v1` suffix. |
+| `Claude Code is not installed where Haecceity runs. …`, `Claude Code isn't signed in where Haecceity runs it. …`, `Claude plan limit reached …`, `Incomplete upstream response (…)` | `claude-subscription`: §15.8. |
+| `<model> has no thinking levels` | The model's kind is `none` (§8); set `models.<id>.reasoning` if you know its control. |
+
+## 13. Upgrading from 0.2.0
+
+- Names: NeMoSentinel (`nemo`), later Sentinel (`sentinel`), is now Haecceity (`hae`); config files, directories and
+  variables were renamed. The Sentinel names are still read for one release (directories moved on first run).
+  The full map and how to move existing files: `design/notes/RENAME.md`.
+- Configs: nothing to change. The `provider` block still configures NVIDIA; a model id without a known provider
+  segment is still an NVIDIA id.
+- Sessions: the session file format is 2 (a `provider` key; the model id is the id on that provider). Version 1 files
+  load and resume on `nvidia`; a 0.2 `hae` refuses version 2 files.
+
+## 14. The models.dev data
+
+`data/models-dev.json` is a trimmed copy of `https://models.dev/api.json` (fetched 2026-12-08; providers `nvidia`,
+`openrouter`, `openai`, `anthropic`; fields `context`, `output`, `tool_call`, `reasoning`, `temperature`). models.dev
+is MIT licensed (`Copyright (c) 2025 models.dev`); the full licence text is the file's `license` key and is
+reproduced in [`../NOTICE.md`](../NOTICE.md).
+
+## 15. Claude on your Claude subscription (`claude-subscription`, experimental)
+
+`claude-subscription` runs Claude models on your Claude Pro or Max plan through the **official Claude Code CLI**,
+with no API key. Haecceity keeps its own agent loop, tools, permissions and compaction; Claude Code is only the
+model client. It is a port, in behaviour, of the hermes-agent plugin `claude-subscription-directsdk`. **Tested only against a fake CLI and a local fake server; the live
+path is not verified**.
+
+### 15.1 Set up
+
+1. Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash` (Fable 5.2 needs Claude Code 2.1.321 or
+   later, Haiku 5.5 2.1.293, Sonnet 5.5 2.1.284, Opus 5.5 2.1.280; run `claude update`). Haecceity looks for `claude`
+   on `PATH`, then in `~/.local/bin`, `~/.claude/local`, `~/bin`, `~/.npm-global/bin`, `~/.bun/bin`,
+   `~/.volta/bin`, the mise, asdf and Nix shims, `/opt/homebrew/bin` and `/usr/local/bin`; a `PATH` copy older than
+   2.1.280 is passed over for a newer one there. Elsewhere: `export CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=/path/to/claude`.
+2. Sign in with your Claude account: `claude auth login`. `/doctor` (with a `claude-subscription` model in use)
+   says `claude code: credentials: ✓ (Claude Max)` or the exact command to run.
+3. Pick a model: `hae --model claude-subscription/sonnet`, `"model": "claude-subscription/opus"` in your
+   config, `/model claude-subscription/fable`, or a `claude-subscription` row in the `/model` picker (listed when
+   `claude` is installed).
+
+Authentication belongs to Claude Code: Haecceity never opens, copies, refreshes or prints its login (the Keychain on
+macOS, `~/.claude/.credentials.json` elsewhere, or `CLAUDE_CODE_OAUTH_TOKEN`). The one thing it touches is an empty
+`.oauth_refresh.lock` older than 60 s that a Claude Code that died mid-refresh left behind. `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_FOUNDRY_API_KEY` are never passed to Claude Code (they would bill API usage),
+nor any other provider's key. `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS` and
+`CLAUDE_SUBSCRIPTION_DIRECTSDK_PROXY_AUTH` are key variables (§3): hidden from bash, hooks and every other
+process Haecceity starts, redacted everywhere.
+
+### 15.2 Models
+
+| Route sent to Claude Code | Window | Short names |
+|---|---|---|
+| `claude-sonnet-5-5[1m]` | 1 000 000 | `sonnet`, `sonnet-5.5` |
+| `claude-sonnet-5[1m]` | 1 000 000 | |
+| `claude-haiku-5-5[1m]` | 1 000 000 | `haiku` |
+| `claude-haiku-4-5-20251001` | 200 000 | `claude-haiku-4-5` |
+| `claude-opus-5-5[1m]` | 1 000 000 | `opus` |
+| `claude-opus-5[1m]` | 1 000 000 | |
+| `claude-opus-4-8[1m]` | 1 000 000 | |
+| `claude-fable-5-2[1m]` | 1 000 000 | `fable` |
+| `claude-fable-5-1[1m]` | 1 000 000 | |
+| `claude-mythos-5-2[1m]`, `claude-mythos-5-1[1m]` | 1 000 000 | verified organizations only; never in the picker |
+
+Short, dotted and `anthropic/…` forms resolve to these. Another Claude id is sent as typed and budgeted at 200 000
+(Claude Code's own default for an unknown id); an unknown `…[1m]` id gets no window promise. Another vendor's id
+(`gpt-5.1`, `o3`, `gemini-3-pro`) is refused at once with `Model not found for provider claude-subscription: …`,
+so your `fallback_models` serve the turn. `hae models --provider claude-subscription` asks Claude Code for
+your account's own picker (no model request), adding every pinned route it did not name; signed out, it prints the
+table above.
+
+### 15.3 Thinking
+
+`/effort` and the picker offer `off`, `low`, `medium`, `high`. On: `thinking: adaptive` (not on Haiku 4.5) and the
+effort (`output_config.effort` and `--effort`). Off: `thinking: disabled`, except on the models that refuse it
+(Fable, Opus 5.5, Sonnet 5.5, Haiku 5.5, Mythos), where the lowest effort is sent instead. Thinking is shown as
+reasoning; signed thinking goes back unchanged during a tool loop.
+
+### 15.4 What it costs against your plan
+
+Every request runs as one Claude Code request and counts against your plan's session (5-hour) and weekly limits.
+Claude Code names its caller on every request, and Anthropic decides by that name whether a request counts against
+your plan: **verified on 2026-12-17 with Claude Code 2.1.332**, Claude Code's own name for `claude -p` (`sdk-cli`, what
+Haecceity sends by default, `caller: claude-code-default`) was counted against the plan (`5h-status: allowed`, extra
+usage off), while `hae` was refused as a third-party app ("Third-party apps now draw from your extra usage").
+This is Anthropic's behaviour, not a documented contract, and can change. The original plugin's README measured
+`sdk-cli` drawing the 5-hour window about 1.7x faster per token than a client's own name (anthropics/claude-code#97074;
+Max, Opus 5.5, October 2026; Anthropic documents no weighting). Claude Code asks for the
+one-hour prompt cache on a subscription. **Fable on Pro (and Team/Enterprise standard seats) bills usage credits
+from the first request**; Opus 1M may too on Pro. Past your plan limit the account may draw paid **extra usage**:
+see `extra_usage` below, and turn extra usage off in your account if you never want it. `/usage` adds the plan
+limits Claude Code reports (session, week, per model, extra usage, credits spent, share per surface), then the
+plan-window status of the last answer a turn got in this Haecceity (`Last Claude answer (<time>): 5-hour window:
+allowed, 12% used, resets …`, `7-day window: …`, `Extra usage: rejected, (out_of_credits)`), read from Anthropic's
+`anthropic-ratelimit-unified-*` response headers.
+
+### 15.5 Settings
+
+`providers.claude-subscription.settings` in your own config (a project config cannot set them):
+
+```jsonc
+{
+  "providers": {
+    "claude-subscription": {
+      "settings": {
+        "caller": "claude-code-default",          // claude-code-default | hae: the caller name Claude Code sends
+        "claude_config_dir": "~/.claude-work",   // a login made with CLAUDE_CONFIG_DIR=~/.claude-work claude auth login
+        "max_concurrent": 4,                      // Claude Code processes at once in this Haecceity (about 250 MB each)
+        "claude_code_telemetry": false,           // let Claude Code send its telemetry and error reports
+        "extra_usage": "notify",                  // allow | notify | ask | stop
+        "extra_usage_allowed_until": "",          // ask mode: an ISO time until which extra usage is allowed
+        "extra_usage_reserve_percent": "",        // ask/stop: refuse once a plan window reaches this percent
+        "upstream_url": "",                       // an organization gateway instead of https://api.anthropic.com
+        "upstream_proxy": "",                     // http://host:port CONNECT proxy for that hop
+        "upstream_ca_file": ""                    // a PEM bundle added to the system roots
+      }
+    }
+  }
+}
+```
+
+- **`caller`** (default `claude-code-default`): the name Claude Code gives its caller on every request
+  (`cc_entrypoint` in its billing block, `(external, <name>)` in its User-Agent). `claude-code-default`: Haecceity sets
+  no caller name and removes an inherited one, so Claude Code uses its own for a `claude -p` run (`sdk-cli` in Claude
+  Code 2.1.332); on 2026-12-17 Anthropic counted it against the plan (§15.4). `hae`: Haecceity sets
+  `CLAUDE_CODE_ENTRYPOINT=hae`; on 2026-12-17 Anthropic billed it as a third-party app's extra usage (refused
+  with extra usage off). No other value is accepted (another product's name included):
+  anything else refuses every request with a message naming the two. `HAE_CLAUDE_CALLER=hae|claude-code-default`
+  in the environment overrides the setting for one run without editing config. The original plugin's README measured
+  Claude Code's default `sdk-cli` drawing the 5-hour plan window about 1.7x faster than a client's own name (Max,
+  Opus 5.5, October 2026; Anthropic documents no weighting). Anthropic's classification can change; §32h of
+  `docs/TUI-MANUAL-TEST.md` re-checks it. `HAE_CLAUDE_SHAPE` (§15.9) records the caller in force and the resulting User-Agent and
+  `cc_entrypoint`.
+- **Login directory**: `claude_config_dir`, else `CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`,
+  else Claude Code's default. `~/.claude` itself is never exported (macOS would look for a differently named
+  Keychain item). Claude Code prefers `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) over a directory; a
+  nonempty `claude_config_dir` drops an inherited token.
+- **`max_concurrent`** (default 4): a call past the limit waits in order within its timeout, with one log warning
+  after 2 s; not a whole number of at least 1: 4.
+- **`claude_code_telemetry`** (off): off, Claude Code runs with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+  `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` (the picker and `/usage` probes lift the first two unless you
+  exported them). Always: `DISABLE_AUTOUPDATER`, `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`.
+- **`extra_usage`**: `allow` does nothing; `notify` logs one warning per limit window; `ask` refuses until you set
+  `extra_usage_allowed_until` to the time the refusal names; `stop` refuses until the limit resets. In `ask` and
+  `stop` a process that knows nothing yet asks Claude Code once (`get_usage`, no model request) and refuses when it
+  cannot tell. An unknown value counts as `stop`. A refusal sends the turn to your `fallback_models`.
+- **Gateway** (`upstream_url`, `upstream_proxy`, `upstream_ca_file`): the Claude login's bearer goes to that host
+  (one log warning names it). `upstream_url` must be `https://` (`http://` only on loopback) with no
+  credentials, query or fragment; the proxy's `user:password` goes in `CLAUDE_SUBSCRIPTION_DIRECTSDK_PROXY_AUTH`;
+  gateway auth headers in `ANTHROPIC_CUSTOM_HEADERS`. An invalid value refuses every request (never a silent
+  direct route). An inherited `ANTHROPIC_BASE_URL`, or a Bedrock, Vertex or Foundry switch, is refused.
+
+### 15.6 How a request runs (what is sent, openly)
+
+Each model call starts `claude -p --model <route> --input-format stream-json --output-format stream-json
+--verbose --include-partial-messages --tools '' --system-prompt-file <f> --settings <f> --setting-sources ''
+--strict-mcp-config --disable-slash-commands --max-turns 1 --permission-mode dontAsk --no-session-persistence
+--mcp-config <json> [--effort <e>] --session-id <uuid>` in its own process group, in
+`$XDG_DATA_HOME/hae/plugin-data/claude-subscription/workdir`. Claude Code's own tools, skills, settings files,
+slash commands, memory, `CLAUDE.md` files, `@file` mentions, auto-compaction and retries are off. Haecceity's tools
+are listed to it as `mcp__hae__<name>` by an inert inventory that refuses every call: Haecceity runs the tools.
+The conversation is replayed as stream-json frames. `ANTHROPIC_BASE_URL` is a loopback relay on a random port and
+route that forwards exactly **one** Messages request per call to `api.anthropic.com` (or your gateway) with Claude
+Code's own headers and identity unchanged, and refuses Claude Code's own retries (`HAE_MODEL_ADMISSION_CONSUMED`),
+except one after an expired login (so Claude Code can refresh it) or a connection failure before any byte. It
+adds `eager_input_streaming` to tools and keeps the prompt-cache breakpoints on content the next call replays.
+The environment Claude Code gets: no `CLAUDE_CODE_ENTRYPOINT` (an inherited one removed; `hae` with
+`caller: hae`), `CLAUDE_CODE_DISABLE_ARTIFACT=1`,
+`ENABLE_TOOL_SEARCH=false`, `CLAUDE_CODE_MAX_RETRIES=0`, `DISABLE_AUTO_COMPACT=1`, `DISABLE_COMPACT=1`,
+`CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
+`CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, the traffic flags above, and `USER`/`LOGNAME`
+(without them Claude Code reads as signed out). A parent Claude Code or Agent SDK session's variables are removed
+(`CLAUDECODE`, every `CLAUDE_AGENT_SDK_*`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ID`, …; the list is
+`HOST_SESSION_ENV` in `claude_code/setup.rs`): started from a shell such a session opened (an Orca agent terminal, a
+Claude Code `!` shell), Claude Code would otherwise send `agent-sdk/…` in its User-Agent and run as a nested session.
+The relay speaks HTTP/1.1 and, to `api.anthropic.com` only, gzips bodies of 4 KB or more as Claude Code itself does
+(off with `CLAUDE_CODE_GZIP_REQUEST_BODIES=0`, behind `upstream_proxy`, or with a custom CA variable set).
+
+### 15.7 Limits
+
+- Images, documents and structured output are not sent (Haecceity's requests carry none); `tool_choice` other than
+  automatic and `parallel_tool_calls: false` are refused; `temperature` and `top_p` are dropped (subscription models
+  reject them); `options` may only carry `max_tokens`, `stop_sequences`, `temperature`, `top_p`.
+- One Claude Code process per call (about 250 MB, a spawn each time); the read-idle limit is
+  `first_byte_timeout_ms` (300 s).
+- One login per Haecceity: Hermes' login pool (several accounts in rotation) is not ported.
+- List-price cost is not recorded; Windows is not specially handled.
+
+### 15.8 Troubleshooting by message
+
+| Message | Meaning and fix |
+|---|---|
+| `model … unavailable (503): Claude Code is not installed where Haecceity runs. Install Claude Code with …` | Install it, or set `CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND` to its full path. A pinned path that is gone is named (`… points at <path>, which isn't there …`). |
+| ``model … unavailable (401): Claude Code isn't signed in where Haecceity runs it. Sign in with `claude auth login` …`` | Run that exact command (it names `CLAUDE_CONFIG_DIR=…` when your login lives elsewhere). On macOS, when `claude auth status` says you are signed in but Haecceity runs from a service that cannot read the login Keychain: `claude setup-token` and export the token as `CLAUDE_CODE_OAUTH_TOKEN`. |
+| `claude code: Claude Code would sign in with an Anthropic API key, …` (`/doctor`) | Claude Code is set up for API billing (an API key, a key helper, Bedrock/Vertex/Foundry): run `claude auth login` with your Claude account and remove the switch. |
+| `bad request: OAuth provider refuses conflicting native auth/backend overrides: ANTHROPIC_BASE_URL` | Unset it (or `CLAUDE_CODE_USE_BEDROCK`/`VERTEX`/`FOUNDRY`) where Haecceity starts; use `upstream_url` for a gateway. |
+| `model … unavailable (429): … (plan window resets at <time>)` | Your plan's session or weekly limit is used up; the turn moves to `fallback_models`. Wait for the reset, or allow extra usage in your account. |
+| `rate limited: Incomplete upstream response (first upstream attempt: status 429 …)` | A short throttle while the window is open: waited out and retried. |
+| `model … unavailable (429): Claude plan limit reached (resets at …): this account is now drawing paid extra usage, and the extra_usage setting is 'ask' …` | Set `extra_usage_allowed_until` to the time named, or `extra_usage` to `allow`/`notify`. |
+| `… Could not check whether this Claude account is drawing paid extra usage (…)` | `ask`/`stop` could not ask Claude Code; fix the cause named, or set `extra_usage` to `notify`. |
+| `model … unavailable (…): Claude refused this request and would bill it to extra usage ("Third-party apps now draw from your extra usage") …` | Anthropic classified the request as a third-party app's. With `caller: hae` the message names the setting and the one command that tries the default (`HAE_CLAUDE_CALLER=claude-code-default hae run …`, §15.5 `caller`); with the default caller it is an account matter. Run it again with `HAE_CLAUDE_SHAPE` (§15.9) and keep the line; check your plan's extra-usage settings at https://claude.ai/settings/usage (on Team/Enterprise, your admin). |
+| `Incomplete upstream response (first upstream attempt: status …, capture …, native retries denied: …, upstream said: …) (request_id=req_…)` | The one admitted request failed; the status decides retry (5xx, no status) or not (400). Quote the request id to Anthropic support. |
+| `Native API error: …` | Claude Code answered an error itself (for example `400 Claude Code … does not support this model`: run `claude update`). |
+| `bad request: upstream_url must be an https:// URL …`, `upstream_proxy must be http://host:port …`, `upstream_ca_file '…' is not a readable PEM CA bundle …` | A gateway setting is set but unusable; fix or remove it. |
+| `Invalid native stream-json output: …`, `Native history replay not supported …`, `Native exited before replay acknowledgment …` | The installed Claude Code speaks a different stream-json; `claude update`, and report the version (`claude --version`). The text ends with Claude Code's first stderr lines. |
+| `Claude request timed out after N s waiting for a free Claude Code slot (… running, max_concurrent …)` | Raise `max_concurrent`, or run fewer subagents at once. |
+
+### 15.9 Diagnosing a refused request: `HAE_CLAUDE_SHAPE`
+
+Set `HAE_CLAUDE_SHAPE` to a file path and every `claude-subscription` turn appends one JSON line to it with the
+**shape** of what was sent and what came back, and nothing secret:
+
+```sh
+HAE_CLAUDE_SHAPE=/tmp/claude-shape.jsonl hae run --model claude-subscription/sonnet "di hola"
+cat /tmp/claude-shape.jsonl
+```
+
+Each line has `caller` (the `caller` value in force), `argv` (the relay's route, the temp folder and the session id replaced by `<relay>`, `<tmp>`,
+`<session-id>`), `env_names` (the names of the variables `claude` got, no values), `entrypoint` (the caller name),
+`sent` (method, path, `gzip`, the forwarded headers with values only for `user-agent`, `anthropic-version`,
+`anthropic-beta`, `content-type`, `accept*`, `x-app`; every other header, `authorization` included, as `<len N>`; and
+the body's structure with every text, token and identifier as `<len N>`, except Claude Code's own identity line and the
+billing header's `cc_version`, `cc_entrypoint` and `cch`), `received` (status and the `anthropic-ratelimit-unified-*`
+plan-window headers), `upstream_said` (Anthropic's error message), `native_retries_denied` and `exit_code`. Paste the
+line into a bug report as is. Unset, nothing is written.
+
+`HAE_NO_REAL_CLAUDE=1` is the test harnesses' guard: with it, only an absolute
+`CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND` is ever started (no `PATH` lookup, no install folder, no fallback), so a test
+can never reach a real Claude Code.

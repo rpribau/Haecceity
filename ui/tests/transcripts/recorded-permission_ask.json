@@ -1,0 +1,16 @@
+{
+  "s1": {
+    "seq": 14,
+    "busy": false,
+    "blocks": [
+      "user: run echo",
+      "tool bash running: {\"command\":\"echo hi\",\"description\":\"say hi\"}",
+      "assistant: Ran it.",
+      "verdict no_change: no_change: answered, nothing changed"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

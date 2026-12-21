@@ -1,0 +1,10 @@
+---
+source: crates/hae-core/tests/compaction_digest.rs
+expression: "trace_digest(&[], &turn_verdict(&[], &[]), 1)"
+---
+<trace-digest>
+changes: none
+runs: none
+check: none
+flags: none
+</trace-digest>

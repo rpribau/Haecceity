@@ -1,0 +1,98 @@
+=== default: hae run go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] ask_user
+[tool error] ask_user: The arguments provided to the tool are invalid: unknown tool `ask_user`. Available tools: bash, edit, glob, grep, list, read, todowrite, web_search, webfetch, write
+[verdict] no_change: answered, nothing changed
+
+=== auto: hae run --auto go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] ask_user
+[tool error] ask_user: The arguments provided to the tool are invalid: unknown tool `ask_user`. Available tools: bash, edit, glob, grep, list, read, todowrite, web_search, webfetch, write
+[verdict] no_change: answered, nothing changed
+
+=== manual: hae run --permission-mode manual go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] ask_user
+[tool error] ask_user: The arguments provided to the tool are invalid: unknown tool `ask_user`. Available tools: bash, edit, glob, grep, list, read, todowrite, web_search, webfetch, write
+[verdict] no_change: answered, nothing changed
+
+=== manual_auto: hae run --permission-mode manual --auto go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] ask_user
+[tool error] ask_user: The arguments provided to the tool are invalid: unknown tool `ask_user`. Available tools: bash, edit, glob, grep, list, read, todowrite, web_search, webfetch, write
+[verdict] no_change: answered, nothing changed
+
+=== accept_edits: hae run --permission-mode accept-edits go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] ask_user
+[tool error] ask_user: The arguments provided to the tool are invalid: unknown tool `ask_user`. Available tools: bash, edit, glob, grep, list, read, todowrite, web_search, webfetch, write
+[verdict] no_change: answered, nothing changed
+
+=== plan: hae run --permission-mode plan go
+exit: Some(0)
+--- stdout
+[question] Which colour?
+  - blue
+  - red
+
+
+--- stderr
+[tool] ask_user
+[tool error] ask_user: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== plan_auto: hae run --permission-mode plan --auto go
+exit: Some(2)
+--- stdout
+
+--- stderr
+error: --permission-mode plan (or agent plan) cannot be used with --auto
+
+Usage: hae [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+=== questions: hae run --questions go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] ask_user
+[question] Which colour?
+  - blue
+  - red
+[verdict] no_change: answered, nothing changed
+
+=== questions_auto: hae run --questions --auto go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] ask_user
+[question] Which colour?
+  - blue
+  - red
+[verdict] no_change: answered, nothing changed
+

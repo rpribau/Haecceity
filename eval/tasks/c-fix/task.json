@@ -1,0 +1,9 @@
+{
+  "language": "C",
+  "kind": "fix",
+  "title": "fix max/mean bugs in stats.c",
+  "requires": ["cc"],
+  "protected": ["test_stats.c"],
+  "prompt": "The tests in test_stats.c fail. Find and fix the bugs in stats.c. Do not modify test_stats.c. Verify with: cc -std=c11 -Wall -Werror -o test_stats test_stats.c stats.c && ./test_stats",
+  "check": "cc -std=c11 -Wall -Werror -o test_stats test_stats.c stats.c && ./test_stats"
+}

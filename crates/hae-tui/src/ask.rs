@@ -1,0 +1,897 @@
+//! TD3, the asks (docs/design/TUI-DESIGN.md §4.5-4.10): permission, question and plan as forms
+//! on the grid at the live end. The engine's labels stand at the margin; every value the model or
+//! a project chose stands behind the gutter on every drawn line (`chrome::quoted`, T45-023); what
+//! runs is drawn whole (T44-001) and scrolls in place with `lines 1-5 of 10`, and the choice waits
+//! for its last line (T30-003, T35-001). The choices row is where the keys go; the selected choice
+//! starts on the safe answer. Notes: docs/design/notes/TD3.md.
+
+use hae_protocol::{PermissionMode, PermissionRequest, keys};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{AppState, DialogView, is_plan, is_question, question_options};
+use crate::chrome::{self, Grid, L, MARGIN, lead, lr, pad, quoted, row, styled};
+use crate::render::{diff_visible, trust_lines, visible};
+use crate::theme::{self, Role};
+
+/// The `ask_user` tool's caps, applied again on display (V0.2.1-ASK-USER §5).
+const QUESTION_MAX: usize = 500;
+const OPTION_MAX: usize = 80;
+/// A window on a tall ask shows at least this many of its lines, or the ask says the terminal is
+/// too small and nothing can be approved (T31-005).
+const MIN_WINDOW: usize = 3;
+const ARROWS: theme::Glyph = theme::Glyph("↑↓", "up/down");
+
+/// What a choice does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Act {
+    Once,
+    Always,
+    Reject,
+    Feedback,
+    Mode(PermissionMode),
+}
+
+impl Act {
+    /// Approves something: waits for the end to be shown and the keyboard to be quiet.
+    pub(crate) fn approves(self) -> bool {
+        matches!(self, Act::Once | Act::Always | Act::Mode(_))
+    }
+}
+
+/// One choice of an ask: its key, its words, what it does.
+#[derive(Clone, Debug)]
+pub(crate) struct Choice {
+    pub key: &'static str,
+    pub word: String,
+    pub act: Act,
+}
+
+/// Who holds the keys while an ask waits (§4.5) and which choice is selected. Decided once per
+/// ask, when it comes to the front: the ask takes the keys only when the composer is empty, and
+/// the selection starts on the safe answer. Only Tab moves the keys afterwards.
+#[derive(Clone, Debug)]
+pub(crate) struct AskFocus {
+    pub id: String,
+    pub keys: bool,
+    pub sel: usize,
+}
+
+/// A form: the fixed lines above, the quoted region that may scroll, the fixed lines below.
+struct Form {
+    head: Vec<L>,
+    region: Vec<L>,
+    tail: Vec<L>,
+}
+
+/// The words of a permission ask: the verb in the label column and the four choices.
+struct Words {
+    verb: String,
+    once: &'static str,
+    always: &'static str,
+    reject: &'static str,
+    why: &'static str,
+    /// What an `always` of `*` would allow, in the engine's words.
+    any: String,
+}
+
+fn words(request: &PermissionRequest) -> Words {
+    let w = |verb: &str, once, always, reject, why, any: &str| Words {
+        verb: verb.to_owned(),
+        once,
+        always,
+        reject,
+        why,
+        any: any.to_owned(),
+    };
+    let p = request.permission.as_str();
+    if trust_lines(request).is_some() {
+        return w(
+            "trust",
+            "allow once",
+            "always",
+            "don't allow",
+            "don't, say why",
+            "this item",
+        );
+    }
+    if request.metadata.get("mcp").is_some() {
+        return w(
+            "mcp",
+            "call once",
+            "always this tool",
+            "don't call",
+            "don't, say why",
+            "this tool of this server",
+        );
+    }
+    match p {
+        keys::BASH => w(
+            "run",
+            "run once",
+            "always",
+            "don't run",
+            "don't run, say why",
+            "any command",
+        ),
+        keys::EDIT | "write" | "apply_patch" => w(
+            if p == keys::EDIT { "edit" } else { "write" },
+            "apply once",
+            "always edits",
+            "don't apply",
+            "don't, say why",
+            "edits to any file",
+        ),
+        keys::WEB_SEARCH => w(
+            "web",
+            "search once",
+            "always search",
+            "don't search",
+            "don't, say why",
+            "any search",
+        ),
+        keys::WEBFETCH => w(
+            "web",
+            "fetch once",
+            "always fetch",
+            "don't fetch",
+            "don't, say why",
+            "any fetch",
+        ),
+        keys::SKILL => w(
+            "skill",
+            "load once",
+            "always",
+            "don't load",
+            "don't, say why",
+            "any skill",
+        ),
+        other => {
+            let name = visible(other);
+            Words {
+                verb: chrome::cut(&name, chrome::LABEL),
+                once: "allow once",
+                always: "always",
+                reject: "don't allow",
+                why: "don't, say why",
+                any: format!("any {name}"),
+            }
+        }
+    }
+}
+
+/// Text the model or a project chose, escaped line by line: a newline stays a line (behind the
+/// gutter), an indentation of up to 16 spaces stays as it is, every other hidden character is
+/// shown (T45-013); a deeper indentation is shown as its count, so padding cannot push the rest
+/// of a line out of sight.
+fn lines_visible(text: &str) -> String {
+    let line = |l: &str| {
+        let body = l.trim_start_matches(' ');
+        match l.len() - body.len() {
+            n @ 1..=16 => format!("{}{}", " ".repeat(n), visible(body)),
+            _ => visible(l),
+        }
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Quoted text wrapped exactly and drawn in ink: a command or arguments, where a line starting
+/// with `+` or `-` is not a diff's line (§3.2: green and red only in a diff).
+fn code(g: Grid, label: &str, text: &str) -> Vec<L> {
+    let mut out = quote(g, label, text, true);
+    for line in &mut out {
+        let gutter = theme::glyph(theme::GUTTER);
+        if line.spans.iter().any(|s| s.content == gutter)
+            && let Some(last) = line.spans.last_mut()
+        {
+            last.style = theme::style(Role::Ink);
+        }
+    }
+    out
+}
+
+/// [`quoted`], without the empty label's own line on a narrow grid.
+fn quote(g: Grid, label: &str, text: &str, exact: bool) -> Vec<L> {
+    let mut out = quoted(g, None, label, text, exact);
+    if g.narrow && label.is_empty() && !out.is_empty() {
+        out.remove(0);
+    }
+    out
+}
+
+/// `text` cut to `max` characters; `Some` with the shown text when it was cut.
+fn capped(text: &str, max: usize) -> (String, bool) {
+    if text.chars().count() <= max {
+        (text.to_owned(), false)
+    } else {
+        (text.chars().take(max).collect(), true)
+    }
+}
+
+/// The diff's lines without its file header: the lines before the first `@@` (T50-001).
+fn diff_body(diff: &str) -> Vec<&str> {
+    let mut in_hunk = !diff.lines().any(|l| l.starts_with("@@")); // no hunk marker: no header
+    (diff.lines())
+        .filter(|l| {
+            in_hunk |= l.starts_with("@@");
+            in_hunk
+                || !(l.starts_with("---")
+                    || l.starts_with("+++")
+                    || l.starts_with("Index:")
+                    || l.starts_with("===="))
+        })
+        .collect()
+}
+
+/// `+8 −2` of a diff.
+fn counts(diff: &str) -> String {
+    let (mut add, mut del) = (0, 0);
+    for l in diff_body(diff) {
+        if l.starts_with('+') {
+            add += 1;
+        } else if l.starts_with('-') {
+            del += 1;
+        }
+    }
+    format!("+{add} {}{del}", theme::glyph(theme::MINUS))
+}
+
+/// An engine field: label at the margin, the engine's words from the value column.
+fn field(g: Grid, label: &str, text: &str, role: Role) -> Vec<L> {
+    row(g, None, label, vec![styled(text, role)], Vec::new())
+}
+
+impl AppState {
+    /// The choices of the front ask, in order (§4.5, §4.10). A question has none: its digits and
+    /// keys are on its key row.
+    pub(crate) fn choices(&self, request: &PermissionRequest) -> Vec<Choice> {
+        let c = |key, word: &str, act| Choice {
+            key,
+            word: word.to_owned(),
+            act,
+        };
+        if is_question(request) {
+            return Vec::new();
+        }
+        if is_plan(request) {
+            let mut out = vec![
+                c(
+                    "m",
+                    "start, asking before edits and commands",
+                    Act::Mode(PermissionMode::Manual),
+                ),
+                c(
+                    "e",
+                    "start, accepting edits, asking for commands",
+                    Act::Mode(PermissionMode::AcceptEdits),
+                ),
+                c(
+                    "a",
+                    "start in auto: no asks, the guards stay",
+                    Act::Mode(PermissionMode::Auto),
+                ),
+            ];
+            if self.yolo {
+                out.push(c(
+                    "y",
+                    "start in yolo: no asks at all",
+                    Act::Mode(PermissionMode::Yolo),
+                ));
+            }
+            out.push(c("r", "keep planning", Act::Reject));
+            out.push(c(
+                "f",
+                "keep planning, and say what to change",
+                Act::Feedback,
+            ));
+            return out;
+        }
+        let w = words(request);
+        let mut out = vec![c("o", w.once, Act::Once)];
+        if !request.always.is_empty() {
+            out.push(c("a", w.always, Act::Always));
+        }
+        out.push(c("r", w.reject, Act::Reject));
+        out.push(c("f", w.why, Act::Feedback));
+        out
+    }
+
+    /// Where the selection starts: on "don't" for a permission, so a stray Enter refuses; on
+    /// `m` for a plan (§4.10: start, still asking before every edit and command).
+    pub(crate) fn safe_choice(&self, request: &PermissionRequest) -> usize {
+        self.choices(request)
+            .iter()
+            .position(|c| c.act == Act::Reject || matches!(c.act, Act::Mode(_)))
+            .unwrap_or(0)
+    }
+
+    /// The selected choice of the front ask, as last settled.
+    pub(crate) fn selected(&self) -> Option<Choice> {
+        let request = self.front_request()?;
+        let focus = self.ask_focus.as_ref().filter(|f| f.id == request.id)?;
+        self.choices(request).get(focus.sel).cloned()
+    }
+
+    /// The ask holds the keys: one is open and, as decided when it came to the front (or moved
+    /// there by Tab), the composer does not have them.
+    pub(crate) fn ask_has_keys(&self) -> bool {
+        let Some(request) = self.front_request() else {
+            return false;
+        };
+        match self.ask_focus.as_ref().filter(|f| f.id == request.id) {
+            Some(f) => f.keys,
+            None => self.input.is_empty(),
+        }
+    }
+
+    /// Decide focus and selection for an ask that just came to the front; nothing for one that
+    /// already had them, so typing, a paste or an emptied composer never moves the keys.
+    pub(crate) fn settle_focus(&mut self) {
+        let Some(request) = self.front_request() else {
+            self.ask_focus = None;
+            return;
+        };
+        if self.ask_focus.as_ref().is_some_and(|f| f.id == request.id) {
+            return;
+        }
+        self.ask_focus = Some(AskFocus {
+            id: request.id.clone(),
+            keys: self.input.is_empty(),
+            sel: self.safe_choice(request),
+        });
+    }
+
+    /// Move the selection by `step` among the choices drawn now: the approving ones only once
+    /// the ask's end has been shown.
+    pub(crate) fn move_choice(&mut self, step: isize) {
+        let Some(request) = self.front_request() else {
+            return;
+        };
+        let shown = self.dialog_end_shown();
+        let choices = self.choices(request);
+        let Some(f) = self.ask_focus.as_mut() else {
+            return;
+        };
+        let mut i = f.sel as isize;
+        loop {
+            i += step;
+            if i < 0 || i >= choices.len() as isize {
+                return;
+            }
+            if shown || !choices[i as usize].act.approves() {
+                f.sel = i as usize;
+                return;
+            }
+        }
+    }
+
+    /// The form of an ask: what it is, what runs or is sent, what `always` would allow.
+    fn form(&self, request: &PermissionRequest, g: Grid) -> Form {
+        let wait = || styled("waits for you", Role::Attn);
+        let more = self.open_requests();
+        let of = |spans: &mut Vec<Span<'static>>| {
+            if more > 1 {
+                let dot = theme::glyph(theme::SEP);
+                spans.push(styled(format!(" {dot} 1 of {more}"), Role::Quiet));
+            }
+        };
+        let mark = || Some(styled(theme::glyph(theme::WAIT), Role::Attn));
+        let mut head = vec![Line::default()];
+        let mut region = Vec::new();
+        let mut tail = Vec::new();
+        let meta = &request.metadata;
+        let text = |k: &str| meta.get(k).and_then(|v| v.as_str());
+
+        if is_plan(request) {
+            let plan = text("plan").unwrap_or_default();
+            let n = plan.lines().count();
+            let unit = if n == 1 { "line" } else { "lines" };
+            let dot = theme::glyph(theme::SEP);
+            let mut value = vec![
+                styled("ready", Role::Attn),
+                styled(
+                    format!(
+                        " {dot} the plan above, {n} {unit} {dot} nothing changed while planning"
+                    ),
+                    Role::Quiet,
+                ),
+            ];
+            of(&mut value);
+            head.extend(row(g, mark(), "plan", value, Vec::new()));
+            region = self.plan_rows(request, g);
+            return Form { head, region, tail };
+        }
+
+        if is_question(request) {
+            let mut value = vec![styled("a question for you", Role::Attn)];
+            of(&mut value);
+            head.extend(row(g, mark(), "ask", value, Vec::new()));
+            let (question, cut) = capped(text("question").unwrap_or_default(), QUESTION_MAX);
+            region.extend(quote(g, "", &visible(&question), false));
+            if cut {
+                region.extend(field(
+                    g,
+                    "cut",
+                    &format!(
+                        "the question is longer; its first {QUESTION_MAX} characters are shown"
+                    ),
+                    Role::Attn,
+                ));
+            }
+            let options = question_options(request);
+            for (i, option) in options.iter().enumerate() {
+                let (shown, cut) = capped(option, OPTION_MAX);
+                region.extend(quoted(
+                    g,
+                    None,
+                    &(i + 1).to_string(),
+                    &visible(&shown),
+                    false,
+                ));
+                if cut {
+                    region.extend(field(
+                        g,
+                        "cut",
+                        &format!("the first {OPTION_MAX} characters; choosing sends it whole"),
+                        Role::Attn,
+                    ));
+                }
+            }
+            if !options.is_empty() {
+                tail.extend(field(g, "or", "write your own answer", Role::Ink));
+            }
+            return Form { head, region, tail };
+        }
+
+        let w = words(request);
+        let mut value = vec![wait()];
+        let web = matches!(
+            request.permission.as_str(),
+            keys::WEB_SEARCH | keys::WEBFETCH
+        );
+        if web {
+            let what = if request.permission == keys::WEB_SEARCH {
+                "a search"
+            } else {
+                "a request"
+            };
+            value[0] = styled(
+                format!("waits for you: {what} leaves this machine"),
+                Role::Attn,
+            );
+        }
+        if let Some(diff) = text("diff") {
+            let dot = theme::glyph(theme::SEP);
+            value.push(styled(format!(" {dot} {}", counts(diff)), Role::Quiet));
+        }
+        of(&mut value);
+        head.extend(row(g, mark(), &w.verb, value, Vec::new()));
+
+        let trust = trust_lines(request);
+        if let Some(items) = &trust {
+            // A project item: everything about it is the project's text, so all of it is quoted.
+            region.extend(code(g, "item", &items.join("\n")));
+            region.extend(code(
+                g,
+                "runs",
+                &lines_visible(&request.patterns.join("\n")),
+            ));
+        } else {
+            if let Some(path) = text("filepath") {
+                head.extend(code(g, "file", &visible(path)));
+            }
+            if let Some(mcp) = meta.get("mcp") {
+                let get = |k: &str| mcp.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+                head.extend(code(g, "server", &visible(get("server"))));
+                head.extend(code(g, "tool", &visible(get("tool"))));
+            }
+            let mut what = false;
+            if let Some(command) = text("command") {
+                region.extend(code(g, "runs", &lines_visible(command)));
+                what = true;
+            } else if request.permission == keys::BASH {
+                region.extend(code(
+                    g,
+                    "runs",
+                    &lines_visible(&request.patterns.join("\n")),
+                ));
+                what = true;
+            }
+            if let Some(diff) = text("diff") {
+                let body: Vec<String> = diff_body(diff).into_iter().map(diff_visible).collect();
+                region.extend(quoted(g, None, "diff", &body.join("\n"), true));
+                what = true;
+            }
+            if let Some(args) = meta.get("arguments").filter(|a| !a.is_null()) {
+                let pretty = serde_json::to_string_pretty(args).unwrap_or_default();
+                region.extend(code(g, "args", &lines_visible(&pretty)));
+                what = true;
+            }
+            if let Some(query) = text("query") {
+                region.extend(quoted(g, None, "query", &visible(query), false));
+                what = true;
+            }
+            if let Some(url) = text("url") {
+                region.extend(code(g, "url", &visible(url)));
+                what = true;
+            }
+            // A command that runs a file of an approved installed skill (TR4 §4.7), or a skill
+            // not the person's own: which skill, its file, the file's first lines.
+            for script in meta
+                .get("skill_scripts")
+                .and_then(|s| s.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let get = |k: &str| script.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+                region.extend(code(g, "skill", &visible(get("skill"))));
+                region.extend(code(g, "file", &visible(get("file"))));
+                let head_lines: Vec<String> = (script.get("head").and_then(|h| h.as_array()))
+                    .into_iter()
+                    .flatten()
+                    .map(|l| visible(l.as_str().unwrap_or_default()))
+                    .collect();
+                if !head_lines.is_empty() {
+                    region.extend(code(g, "begins", &head_lines.join("\n")));
+                }
+                what = true;
+            }
+            if !what {
+                region.extend(code(g, "for", &lines_visible(&request.patterns.join("\n"))));
+            }
+            if request.permission == keys::BASH
+                && let Some(why) = text("description").filter(|d| !d.trim().is_empty())
+            {
+                tail.extend(quoted(g, None, "why", &visible(why), false));
+            }
+            // WE12 (WEB-ENGINE.md §1.5): the hosts a search's plan contacts, the engine's values.
+            if request.permission == keys::WEB_SEARCH
+                && let Some(hosts) = meta.get("hosts").and_then(|h| h.as_array())
+                && !hosts.is_empty()
+            {
+                let hosts: Vec<String> = hosts
+                    .iter()
+                    .filter_map(|h| h.as_str())
+                    .map(visible)
+                    .collect();
+                tail.extend(field(g, "contacts", &hosts.join(", "), Role::Ink));
+            }
+            if request.permission == keys::WEB_SEARCH {
+                tail.extend(field(g, "sends", "the query; no file, no key", Role::Ink));
+            }
+        }
+        if !request.always.is_empty() {
+            if request.always.iter().all(|p| p == "*") {
+                let any = format!("would allow {} for this chat", w.any);
+                tail.extend(field(g, "always", &any, Role::Ink));
+            } else {
+                // The rule is derived from the model's call: quoted, never on the choices row.
+                tail.extend(field(g, "always", "would allow, for this chat:", Role::Ink));
+                tail.extend(code(g, "", &lines_visible(&request.always.join("\n"))));
+            }
+        }
+        Form { head, region, tail }
+    }
+
+    /// The plan's choices as a vertical list (§4.10): the key in the label column, the lit cell
+    /// on the selected row while the ask has the keys; the approving rows quiet until they act.
+    fn plan_rows(&self, request: &PermissionRequest, g: Grid) -> Vec<L> {
+        let focus = self.ask_has_keys() && self.feedback.is_none();
+        let sel = self
+            .ask_focus
+            .as_ref()
+            .filter(|f| f.id == request.id)
+            .map(|f| f.sel);
+        let live = self.approve_live();
+        let kw = if g.narrow { 3 } else { chrome::LABEL };
+        let mut out = Vec::new();
+        for (i, c) in self.choices(request).iter().enumerate() {
+            let selected = sel == Some(i);
+            let right = if selected && focus && !g.narrow {
+                vec![styled("enter", Role::Quiet)]
+            } else {
+                Vec::new()
+            };
+            let role = match () {
+                _ if c.act.approves() && !live => Role::Quiet,
+                _ if selected => Role::Strong,
+                _ => Role::Ink,
+            };
+            let room =
+                g.w.saturating_sub(2 * MARGIN + 2 + kw + if right.is_empty() { 0 } else { 6 })
+                    .max(1);
+            for (j, l) in chrome::wrap(&c.word, room).into_iter().enumerate() {
+                let mut spans = if j == 0 {
+                    lead(selected && focus)
+                } else {
+                    vec![pad(MARGIN)]
+                };
+                spans.push(pad(2));
+                let key = if j == 0 { c.key } else { "" };
+                spans.push(styled(chrome::pad_to(key, kw), Role::Strong));
+                spans.push(styled(l, role));
+                out.push(lr(
+                    spans,
+                    if j == 0 { right.clone() } else { Vec::new() },
+                    g.w,
+                ));
+            }
+        }
+        out
+    }
+
+    /// The row where the ask's keys go (§4.5): its choices, the selected one reversed, the lit
+    /// cell when the ask has the keys; `tab` at the right when the composer has them; why the
+    /// approving keys do not act yet. The feedback editor takes its place while open.
+    pub(crate) fn keys_row(&self, request: &PermissionRequest, g: Grid) -> Vec<L> {
+        let focus = self.ask_has_keys();
+        if let Some(fb) = &self.feedback {
+            let label = if is_plan(request) {
+                "what to change: "
+            } else if is_question(request) {
+                "your answer: "
+            } else {
+                "why not: "
+            };
+            let mut left = lead(focus);
+            left.push(styled(label, Role::Quiet));
+            left.push(styled(fb.clone(), Role::Ink));
+            let dot = theme::glyph(theme::SEP);
+            let right = vec![styled(format!("enter sends {dot} esc back"), Role::Quiet)];
+            return vec![lr(left, right, g.w)];
+        }
+        let shown = self.dialog_end_shown();
+        let live = self.approve_live();
+        let e = theme::glyph(theme::ELLIPSIS);
+        let note = if shown && !live {
+            Some(if self.keys_restarted_wait() {
+                format!("release the keys{e}")
+            } else {
+                format!("wait{e}")
+            })
+        } else {
+            None
+        };
+        let mut items: Vec<(String, String, bool, Role)> = Vec::new();
+        let sel = self
+            .ask_focus
+            .as_ref()
+            .filter(|f| f.id == request.id)
+            .map(|f| f.sel);
+        if is_plan(request) {
+            let dot = theme::glyph(theme::SEP);
+            let arrows = theme::glyph(ARROWS);
+            let hint = format!("{arrows} choose {dot} enter starts {dot} f say what to change");
+            items.push((String::new(), hint, false, Role::Quiet));
+        } else if is_question(request) {
+            let n = question_options(request).len();
+            let role = if live || !shown {
+                Role::Ink
+            } else {
+                Role::Quiet
+            };
+            match n {
+                0 => {}
+                1 => items.push(("1".into(), "choose".into(), false, role)),
+                n => items.push((format!("1-{n}"), "choose".into(), false, role)),
+            }
+            items.push(("w".into(), "write an answer".into(), false, Role::Ink));
+            items.push(("r".into(), "skip, end the turn".into(), false, Role::Ink));
+        } else {
+            for (i, c) in self.choices(request).into_iter().enumerate() {
+                // The approving choices appear once the whole ask has been on screen.
+                if c.act.approves() && !shown {
+                    continue;
+                }
+                let role = if c.act.approves() && !live {
+                    Role::Quiet
+                } else {
+                    Role::Ink
+                };
+                items.push((c.key.into(), c.word, sel == Some(i), role));
+            }
+        }
+        let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+        let mut cur = lead(focus && !is_plan(request));
+        let mut used = false;
+        for (k, word, selected, role) in items {
+            let item_w = k.width() + usize::from(!k.is_empty()) + word.width();
+            if used && chrome::width(&cur) + 3 + item_w > g.w.saturating_sub(MARGIN) {
+                rows.push(std::mem::replace(&mut cur, lead(false)));
+                used = false;
+            }
+            if used {
+                cur.push(pad(3));
+            }
+            used = true;
+            let (kr, wr) = if selected {
+                (Role::Sel, Role::Sel)
+            } else if role == Role::Quiet {
+                (Role::Quiet, Role::Quiet)
+            } else {
+                (Role::Strong, role)
+            };
+            if !k.is_empty() {
+                cur.push(styled(k, kr));
+                cur.push(styled(" ", wr));
+            }
+            cur.push(styled(chrome::cut(&word, g.inner()), wr));
+        }
+        // Without the keys, how to reach the ask is what the row says; with them, why it waits.
+        let right: Vec<Span<'static>> = match (note, focus) {
+            (_, false) => vec![styled("tab", Role::Quiet)],
+            (Some(n), true) => vec![styled(n, Role::Attn)],
+            (None, true) => Vec::new(),
+        };
+        rows.push(cur);
+        let last = rows.pop().unwrap_or_default();
+        let mut out: Vec<L> = rows.into_iter().map(Line::from).collect();
+        if right.is_empty() || chrome::width(&last) + chrome::width(&right) + MARGIN < g.w {
+            out.push(lr(last, right, g.w));
+        } else {
+            out.push(Line::from(last));
+            out.push(lr(vec![pad(MARGIN)], right, g.w));
+        }
+        out
+    }
+
+    /// The most rows the key row can take for this ask at this width (its note included), so
+    /// the composer's place can be sized before the frame decides what is live.
+    pub(crate) fn keys_row_height(&self, request: &PermissionRequest, g: Grid) -> usize {
+        // Measured with every choice drawn and the longest note: never shorter than a frame.
+        let items: Vec<String> = if is_plan(request) || self.feedback.is_some() {
+            return 1;
+        } else if is_question(request) {
+            vec![
+                "1-4 choose".into(),
+                "w write an answer".into(),
+                "r skip, end the turn".into(),
+            ]
+        } else {
+            self.choices(request)
+                .iter()
+                .map(|c| format!("{} {}", c.key, chrome::cut(&c.word, g.inner())))
+                .collect()
+        };
+        let mut rows = 1;
+        let mut used = MARGIN;
+        let mut first = true;
+        for it in items {
+            let w = it.width();
+            if !first && used + 3 + w > g.w.saturating_sub(MARGIN) {
+                rows += 1;
+                used = MARGIN;
+                first = true;
+            }
+            used += if first { w } else { 3 + w };
+            first = false;
+        }
+        if used + "release the keys…".width() + 2 * MARGIN >= g.w {
+            rows += 1;
+        }
+        rows
+    }
+
+    /// The ask's lines at the live end and its key row. `max` is the room above the gap row;
+    /// `in_composer`: the key row stands in the composer's place (the ask has the keys and the
+    /// composer is empty), else under the form. Records what this frame shows (`DialogView`): a
+    /// tall form scrolls in place, and the choice waits until its last line has been drawn.
+    pub(crate) fn ask_lines(
+        &mut self,
+        request: &PermissionRequest,
+        g: Grid,
+        max: usize,
+        in_composer: bool,
+    ) -> (Vec<L>, Vec<L>) {
+        let now = (self.clock)();
+        let previous = self.dialog_view.take().filter(|v| v.id == request.id);
+        if previous.is_none() {
+            self.dialog_scroll = 0;
+        }
+        let wait = previous
+            .as_ref()
+            .map_or_else(|| self.must_wait(), |v| v.wait);
+        let keys_h = if in_composer {
+            0
+        } else {
+            self.keys_row_height(request, g)
+        };
+        let room = max.saturating_sub(keys_h);
+        let Form { head, region, tail } = self.form(request, g);
+        let (lines, window, at_end) = self.fit(g, head, region, tail, room);
+        let too_small = window == 0 && !at_end;
+        let seen = at_end || (!too_small && previous.as_ref().is_some_and(|v| v.seen));
+        // The wait runs from the first frame of an unbroken run that drew the end (T35-001).
+        let since = at_end.then(|| previous.as_ref().and_then(|v| v.since).unwrap_or(now));
+        self.dialog_view = Some(DialogView {
+            id: request.id.clone(),
+            room: window,
+            seen,
+            since,
+            wait,
+        });
+        // Redrawn on the next tick so the key row changes when the keys go live.
+        self.dirty |= at_end && !self.approve_live();
+        // The plan's rows are drawn with what this frame made live.
+        let lines = if is_plan(request) && !too_small {
+            let Form { head, region, tail } = self.form(request, g);
+            self.fit(g, head, region, tail, room).0
+        } else {
+            lines
+        };
+        let keys = self.keys_row(request, g);
+        if in_composer {
+            (lines, keys)
+        } else {
+            ([lines, keys].concat(), Vec::new())
+        }
+    }
+
+    /// The form in `room` rows: whole when it fits; else its quoted region in a window with the
+    /// engine's `lines a-b of n` under it (the whole form in the window when even the fixed
+    /// lines do not leave room); else one line saying the terminal is too small. Returns the
+    /// lines, the window's height (0 when not windowed) and whether the last line is drawn.
+    fn fit(
+        &mut self,
+        g: Grid,
+        head: Vec<L>,
+        region: Vec<L>,
+        tail: Vec<L>,
+        room: usize,
+    ) -> (Vec<L>, usize, bool) {
+        if g.w > 0 && head.len() + region.len() + tail.len() <= room {
+            return ([head, region, tail].concat(), 0, true);
+        }
+        let n_all = head.len() + region.len() + tail.len();
+        // the taller of the two markers, with the widest numbers
+        let marker_h = (self.marker(g, n_all, n_all - 1, n_all).len())
+            .max(self.marker(g, n_all, n_all, n_all).len());
+        let (pre, body, post) = if room >= head.len() + tail.len() + marker_h + MIN_WINDOW {
+            (head, region, tail)
+        } else {
+            (Vec::new(), [head, region, tail].concat(), Vec::new())
+        };
+        let window = room.saturating_sub(pre.len() + post.len() + marker_h);
+        if g.w == 0 || window < MIN_WINDOW {
+            let text = "the terminal is too small to show this ask; enlarge it to decide";
+            let lines = chrome::wrap(text, g.inner().max(1))
+                .into_iter()
+                .map(|l| Line::from(vec![pad(MARGIN), styled(l, Role::Attn)]))
+                .take(room.max(1))
+                .collect();
+            return (lines, 0, false);
+        }
+        let n = body.len();
+        let top = self.dialog_scroll.min(n - window);
+        self.dialog_scroll = top;
+        let below = n - (top + window);
+        let mut out = pre;
+        out.extend(body.into_iter().skip(top).take(window));
+        out.extend(self.marker(g, top + 1, top + window, n));
+        out.extend(post);
+        (out, window, below == 0)
+    }
+
+    /// The engine's line under a window: which lines are shown and what the choice waits for.
+    fn marker(&self, g: Grid, a: usize, b: usize, n: usize) -> Vec<L> {
+        let dot = theme::glyph(theme::SEP);
+        let (text, role) = if b < n {
+            (
+                format!(
+                    "lines {a}-{b} of {n} {dot} pgdn scrolls; the choice waits for the last line"
+                ),
+                Role::Attn,
+            )
+        } else {
+            (
+                format!("lines {a}-{b} of {n} {dot} pgup scrolls back"),
+                Role::Quiet,
+            )
+        };
+        let indent = if g.narrow { MARGIN + 4 } else { g.vcol() };
+        chrome::wrap(&text, g.w.saturating_sub(indent + MARGIN).max(1))
+            .into_iter()
+            .map(|l| Line::from(vec![pad(indent), styled(l, role)]))
+            .collect()
+    }
+}

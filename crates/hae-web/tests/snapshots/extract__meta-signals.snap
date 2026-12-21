@@ -1,0 +1,22 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Signals
+canonical: https://golden.fixture.test/meta-signals.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: true, no_search: false, noindex: true, nosnippet: true }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Signals
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+--- passages
+379 chars · "Signals" · #

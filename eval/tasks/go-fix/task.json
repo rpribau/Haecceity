@@ -1,0 +1,9 @@
+{
+  "language": "Go",
+  "kind": "fix",
+  "title": "fix TopWords counting/sorting",
+  "requires": ["go"],
+  "protected": ["freq_test.go"],
+  "prompt": "The tests in freq_test.go fail. Find and fix the bugs in freq.go. Do not modify freq_test.go. Verify with: go test ./...",
+  "check": "go test ./..."
+}

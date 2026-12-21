@@ -1,0 +1,189 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "ask(&s, json!({\"action\": \"open\", \"name\": \"turn:s1/1\"}))"
+---
+{
+  "kind": "opened",
+  "node": {
+    "id": 22,
+    "key": "turn:s1/1",
+    "kind": "turn",
+    "level": 2,
+    "label": "why does open fail on a new folder",
+    "text": "why does open fail on a new folder; it now creates the folder first",
+    "origin": "det",
+    "source": "fixture",
+    "confidence": 1.0,
+    "evidence": {
+      "path": null,
+      "start": null,
+      "end": null,
+      "session": "s1",
+      "turn": null,
+      "message": null,
+      "commit": null
+    },
+    "valid_from": 201,
+    "valid_to": null,
+    "observed_at": 300,
+    "expired_at": null,
+    "extra": {},
+    "first_seen_at": 300,
+    "added_session": "s1",
+    "trust": "structural"
+  },
+  "parents": [
+    {
+      "id": 14,
+      "key": "ses:s1",
+      "kind": "session",
+      "label": "fix the store",
+      "origin": "det",
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.0
+    }
+  ],
+  "groups": [
+    {
+      "relation": "contains",
+      "outgoing": true,
+      "total": 2,
+      "nodes": [
+        {
+          "id": 1,
+          "key": "call:s1/1/1",
+          "kind": "call",
+          "label": "read crates/core/src/store.rs",
+          "origin": "det",
+          "evidence": {
+            "path": null,
+            "start": null,
+            "end": null,
+            "session": "s1",
+            "turn": null,
+            "message": null,
+            "commit": null
+          },
+          "score": 2.0
+        },
+        {
+          "id": 23,
+          "key": "verdict:s1/1",
+          "kind": "verdict",
+          "label": "verified",
+          "origin": "det",
+          "evidence": {
+            "path": null,
+            "start": null,
+            "end": null,
+            "session": "s1",
+            "turn": null,
+            "message": null,
+            "commit": null
+          },
+          "score": 1.0
+        }
+      ]
+    },
+    {
+      "relation": "contains",
+      "outgoing": false,
+      "total": 1,
+      "nodes": [
+        {
+          "id": 14,
+          "key": "ses:s1",
+          "kind": "session",
+          "label": "fix the store",
+          "origin": "det",
+          "evidence": {
+            "path": null,
+            "start": null,
+            "end": null,
+            "session": "s1",
+            "turn": null,
+            "message": null,
+            "commit": null
+          },
+          "score": 3.0
+        }
+      ]
+    },
+    {
+      "relation": "about",
+      "outgoing": true,
+      "total": 1,
+      "nodes": [
+        {
+          "id": 10,
+          "key": "mod:crates/core/src",
+          "kind": "module",
+          "label": "src",
+          "origin": "det",
+          "evidence": {
+            "path": null,
+            "start": null,
+            "end": null,
+            "session": null,
+            "turn": null,
+            "message": null,
+            "commit": null
+          },
+          "score": 4.0
+        }
+      ]
+    },
+    {
+      "relation": "supports",
+      "outgoing": false,
+      "total": 1,
+      "nodes": [
+        {
+          "id": 3,
+          "key": "decision:create-folder-first",
+          "kind": "decision",
+          "label": "create the folder before the file",
+          "origin": "model",
+          "evidence": {
+            "path": null,
+            "start": null,
+            "end": null,
+            "session": null,
+            "turn": null,
+            "message": null,
+            "commit": null
+          },
+          "score": 2.0
+        }
+      ]
+    }
+  ],
+  "evidence": [],
+  "notes": [
+    {
+      "id": 3,
+      "key": "decision:create-folder-first",
+      "kind": "decision",
+      "label": "create the folder before the file",
+      "origin": "model",
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.0
+    }
+  ]
+}

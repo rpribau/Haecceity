@@ -1,0 +1,54 @@
+[package]
+name = "hae-web"
+description = "The web engine: extraction, source registry and adapters, discovery, planner, ranking and passages, result framing, the Index trait and the Web orchestration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-net.workspace = true
+hae-protocol.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "process", "io-util"] }
+tokio-util.workspace = true
+futures.workspace = true
+url.workspace = true
+chrono.workspace = true
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
+quick-xml.workspace = true
+feed-rs.workspace = true
+pdf-extract.workspace = true
+dom_smoothie.workspace = true
+# sources/*.toml (registry data, WE5)
+toml_edit.workspace = true
+# WE6: registrable domains for link-following (§3.8)
+psl.workspace = true
+# WE11: the client of a loopback `hae-search` (`adapters/remote.rs`; `Net` refuses loopback by design)
+reqwest.workspace = true
+# T45F: compatibility forms for S2's shape checks (already in the lock through `pdf-extract`)
+unicode-bidi = "0.3"
+unicode-normalization = "0.1"
+
+# WE3: the PDF child limits its own CPU and address space (already in the lock through `hae`)
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["resource", "time"] }
+
+[dev-dependencies]
+hae-fixture-web = { path = "../hae-fixture-web" }
+hae-net = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+insta.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

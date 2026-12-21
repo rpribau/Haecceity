@@ -1,0 +1,18 @@
+{
+  "s1": {
+    "seq": 15,
+    "busy": false,
+    "blocks": [
+      "user: one",
+      "assistant: First.",
+      "verdict no_change: no_change: answered, nothing changed",
+      "user: two",
+      "assistant: Second.",
+      "verdict no_change: no_change: answered, nothing changed"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

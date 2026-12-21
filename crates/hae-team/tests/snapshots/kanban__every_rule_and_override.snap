@@ -1,0 +1,21 @@
+---
+source: crates/hae-team/tests/kanban.rs
+expression: "out.join(\"\\n\")"
+---
+nothing: backlog by default
+closed issue: done by forge
+forge close over a lead's pin: done by forge
+merged pull request card: done by forge
+member pin: next by pin:acct:github.com/bob
+lead over a newer member: doing by pin:acct:github.com/lead stalled
+assignee over a newer member: next by pin:acct:github.com/carol
+newest member: doing by pin:acct:github.com/bob stalled
+pin over an inferred review: next by pin:acct:github.com/bob
+open pull request: review by inferred:pr
+open pull request, quiet: review by inferred:pr stalled
+linked pull request merged: done by forge
+branch on a non-default branch stays doing: doing by inferred:branch
+branch quiet: backlog by default
+confirmed session: doing by inferred:session
+confirmed session, quiet: doing by inferred:session stalled
+proposed links never move a card: backlog by default

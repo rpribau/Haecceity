@@ -1,0 +1,33 @@
+[package]
+name = "hae-tui"
+description = "ratatui front end: renders AgentEvents, sends Ops."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-protocol.workspace = true
+hae-config.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros"] }
+futures.workspace = true
+serde_json.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+ratatui-textarea.workspace = true
+pulldown-cmark.workspace = true
+syntect.workspace = true
+two-face = { workspace = true, features = ["syntect-default-fancy"] }
+# already pulled in by ratatui; needed directly for display-width wrapping
+unicode-width = "0.2"
+# already pulled in by jsonschema; general categories for the trust dialog's allow rule
+unicode-general-category = "1.1"
+
+[dev-dependencies]
+insta.workspace = true
+# TD6: the `/team` and `/kanban` replies' real shapes (`hae_team::views`), serialized in tests
+hae-team.workspace = true
+
+[lints]
+workspace = true

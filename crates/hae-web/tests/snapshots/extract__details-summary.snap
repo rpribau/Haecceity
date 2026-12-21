@@ -1,0 +1,28 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Details
+canonical: https://golden.fixture.test/details-summary.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# FAQ
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+
+Why two keepers?
+
+So that one can sleep while the other counts.
+
+A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it. A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it.
+--- passages
+550 chars · "FAQ" · #

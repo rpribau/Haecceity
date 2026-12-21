@@ -1,0 +1,39 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Code prefixes
+canonical: https://golden.fixture.test/code-prefixes.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Prefixes
+
+A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it. A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it.
+
+```go
+func main() {
+	fmt.Println("hi")
+}
+```
+
+```rust
+fn main() { println!("hi"); }
+```
+
+```
+no language here
+  indented line
+```
+
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+--- passages
+619 chars · "Prefixes" · #

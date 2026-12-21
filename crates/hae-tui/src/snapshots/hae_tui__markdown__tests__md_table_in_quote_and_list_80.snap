@@ -1,0 +1,16 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+│ ┌───┬───┐
+│ │ a │ b │
+│ ├───┼───┤
+│ │ 1 │ 2 │
+│ └───┴───┘
+
+• item
+  ┌───┬───┐
+  │ x │ y │
+  ├───┼───┤
+  │ 3 │ 4 │
+  └───┴───┘

@@ -1,0 +1,1214 @@
+//! The team repository's `git` commands (docs/design/KNOWLEDGE-CORE-2.md §5.2 "Git hygiene",
+//! §5.5; audit F13). The command set and its flags: TK0, FROZEN; running them, `init`, `join`,
+//! the clone size check and the object-store reads: TK2.
+//!
+//! Every command here, like every read of the **code** repository, is built by
+//! `hae_knowledge::safe_git` (T49-001). The team clone's commands need the person's own
+//! credentials, so they run in its team scope (the person's global git config and environment,
+//! no system config, no repository key that names a program), plus the flags below; readers take
+//! file contents from the object store (`git show HEAD:<path>`), never from the working tree.
+
+/// Before the subcommand on every team-clone call. `file` is allowed besides `https` and `ssh`
+/// (TK0 amendment: a remote the person names may be a local path, and every test uses `file://`
+/// repositories; submodules are off, so a hostile repository cannot reach another protocol).
+pub const GIT_FLAGS: &[&str] = &[
+    "--no-pager",
+    "-c",
+    "core.symlinks=false",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "protocol.ssh.allow=always",
+    "-c",
+    "protocol.file.allow=always",
+];
+/// Set on every team-clone call (the rest of the environment is the user's).
+pub const GIT_ENV: &[(&str, &str)] = &[("GIT_TERMINAL_PROMPT", "0")];
+/// The fetch's deadline (§5.5): offline is not an error.
+pub const FETCH_DEADLINE_SECS: u64 = 5;
+/// A sync's time budget (T10); the rest waits for the next sync.
+pub const SYNC_BUDGET_SECS: u64 = 30;
+/// Retries of a push on a non-fast-forward before the packet stays in the outbox (§5.2).
+pub const PUSH_RETRIES: u32 = 3;
+/// The only branch Haecceity reads.
+pub const REMOTE: &str = "origin";
+
+/// The fixed command set: nothing else runs in the team clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Git {
+    /// A clone of the default branch only.
+    Clone {
+        remote: String,
+        dir: String,
+    },
+    Fetch,
+    /// `merge --ff-only origin/<branch>`: a rewritten history is refused (T9).
+    MergeFfOnly {
+        branch: String,
+    },
+    /// `rebase origin/<branch>` of the person's own commits before a push.
+    Rebase {
+        branch: String,
+    },
+    Push {
+        branch: String,
+    },
+    Add {
+        paths: Vec<String>,
+    },
+    Commit {
+        message: String,
+    },
+    /// `show <rev>:<path>`: a file's bytes from the object store.
+    Show {
+        rev: String,
+        path: String,
+    },
+    /// `cat-file --batch`: many files' bytes from the object store in one process (TK6: a sync
+    /// read two `show`s per packet, 33 ms each); the `<rev>:<path>` lines go on its stdin.
+    CatFileBatch,
+    /// `diff --name-only <from> <to>`: what changed since the last applied commit.
+    DiffNames {
+        from: String,
+        to: String,
+    },
+    /// `ls-tree -r --name-only <rev>`: every file, for a rebuild.
+    LsTree {
+        rev: String,
+    },
+    /// `ls-tree -r <rev>`: every file with its blob id (T48A: which version of a file the head
+    /// holds, to find the commit that introduced it).
+    LsTreeBlobs {
+        rev: String,
+    },
+    /// `log --topo-order --raw` of `<rev>` (T48A): the commit graph and every file version, the
+    /// order a signer cannot choose (`build::History`). Merges list only what differs from every
+    /// parent (`--diff-merges=c`).
+    Log {
+        rev: String,
+    },
+    /// `merge-base --is-ancestor <a> <b>`: succeeds when `a` is `b` or one of its ancestors.
+    IsAncestor {
+        a: String,
+        b: String,
+    },
+    /// `rev-parse <rev>`.
+    RevParse {
+        rev: String,
+    },
+    /// `symbolic-ref --short refs/remotes/origin/HEAD`: the default branch.
+    DefaultBranch,
+    /// `reset --hard --no-recurse-submodules <rev>`: drops a commit whose push failed, so the
+    /// clone never holds unpushed work (TK2 amendment, approved by the coordinator). [`run`]
+    /// refuses it outside a team clone and for any `rev` but a full hex sha or
+    /// `origin/<default branch>`.
+    ResetHard {
+        rev: String,
+    },
+}
+
+impl Git {
+    /// The full argument list after `git`: [`GIT_FLAGS`] then the subcommand.
+    pub fn args(&self) -> Vec<String> {
+        let mut out: Vec<String> = GIT_FLAGS.iter().map(|s| (*s).to_owned()).collect();
+        let own = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        out.extend(match self {
+            Git::Clone { remote, dir } => {
+                let mut v = own(&["clone", "--single-branch", "--no-recurse-submodules", "--"]);
+                v.extend([remote.clone(), dir.clone()]);
+                v
+            }
+            Git::Fetch => own(&["fetch", "--no-recurse-submodules", "--no-tags", REMOTE]),
+            Git::MergeFfOnly { branch } => {
+                let mut v = own(&["merge", "--ff-only", "--no-edit"]);
+                v.push(format!("{REMOTE}/{branch}"));
+                v
+            }
+            Git::Rebase { branch } => {
+                let mut v = own(&["rebase"]);
+                v.push(format!("{REMOTE}/{branch}"));
+                v
+            }
+            Git::Push { branch } => {
+                let mut v = own(&["push", "--no-recurse-submodules", REMOTE]);
+                v.push(format!("HEAD:refs/heads/{branch}"));
+                v
+            }
+            Git::Add { paths } => {
+                let mut v = own(&["add", "--"]);
+                v.extend(paths.iter().cloned());
+                v
+            }
+            Git::Commit { message } => {
+                let mut v = own(&["commit", "--no-verify", "--no-gpg-sign", "-m"]);
+                v.push(message.clone());
+                v
+            }
+            Git::Show { rev, path } => vec!["show".into(), format!("{rev}:{path}")],
+            Git::CatFileBatch => own(&["cat-file", "--batch"]),
+            Git::DiffNames { from, to } => {
+                let mut v = own(&["diff", "--name-only", "--no-renames"]);
+                v.extend([from.clone(), to.clone(), "--".into()]);
+                v
+            }
+            Git::LsTree { rev } => {
+                let mut v = own(&["ls-tree", "-r", "--name-only"]);
+                v.push(rev.clone());
+                v
+            }
+            Git::LsTreeBlobs { rev } => {
+                let mut v = own(&["ls-tree", "-r"]);
+                v.push(rev.clone());
+                v
+            }
+            Git::Log { rev } => {
+                let mut v = own(&[
+                    "log",
+                    "--topo-order",
+                    "--root",
+                    "--raw",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--diff-merges=c",
+                    "--format=%x00%H %P",
+                    "--end-of-options",
+                ]);
+                v.extend([rev.clone(), "--".into()]);
+                v
+            }
+            Git::IsAncestor { a, b } => {
+                let mut v = own(&["merge-base", "--is-ancestor", "--end-of-options"]);
+                v.extend([a.clone(), b.clone()]);
+                v
+            }
+            Git::RevParse { rev } => {
+                let mut v = own(&["rev-parse", "--verify", "--end-of-options"]);
+                v.push(rev.clone());
+                v
+            }
+            Git::DefaultBranch => own(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
+            Git::ResetHard { rev } => {
+                let mut v = own(&["reset", "--hard", "--no-recurse-submodules"]);
+                v.push(rev.clone());
+                v
+            }
+        });
+        out
+    }
+}
+
+/// The fixed author of every team-clone commit (TK2 deviation): the signature names who wrote a
+/// file, git's author line is free text anyone can set, and the person's own email in a shared
+/// repository would undo the email hash pseudonym of §3.5. Git's commit time is still stamped.
+pub const COMMIT_AUTHOR: (&str, &str) = ("hae", "hae@users.noreply.invalid");
+
+/// Every team-clone command starts here: `hae_knowledge::safe_git` in its team scope (the
+/// person's global config and credentials, no system config, refused when the clone's own config
+/// names a program, every fixed-name program key overridden; T49-001).
+fn git_command(dir: &std::path::Path) -> crate::Result<std::process::Command> {
+    use hae_knowledge::safe_git;
+    safe_git::command(dir, safe_git::Scope::Team, &[]).map_err(|e| refuse(&e))
+}
+
+/// Haecceity as its own `GIT_ASKPASS` for the team clone's network commands (§5.2, audit F13):
+/// set by the binary when the team's remote is `https` and `hae forge login` (or the
+/// person's `forge.<host>.token_env`) holds a token for its host. Only `clone`, `fetch` and
+/// `push` see it, in their own environment; the token itself is never in an argument, an
+/// environment variable, a log or the clone's config: the helper process reads it again from
+/// the person's sign-in when git asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Askpass {
+    /// The `hae` binary.
+    pub program: std::path::PathBuf,
+    /// The forge host whose token answers (a prompt for any other host gets nothing).
+    pub host: String,
+    /// Where each git run's one-time ticket is kept (`<data_dir>/forge-auth/askpass`, out of
+    /// the tools' reach, MC6).
+    pub tickets: std::path::PathBuf,
+}
+
+/// Set on git's environment with the host; the binary enters askpass mode when it sees it.
+pub const ASKPASS_ENV: &str = "HAE_GIT_ASKPASS";
+
+/// Set on git's environment with the run's one-time ticket (T48-016): the binary answers only
+/// a caller that holds a live ticket for the host, which only that git process was given.
+pub const ASKPASS_TICKET_ENV: &str = "HAE_GIT_ASKPASS_TICKET";
+
+/// A one-time askpass ticket (T48-016): a random secret given to one git process alone, and a
+/// 0600 file named by its hash (so listing the folder does not reveal it) holding the host. The
+/// file is removed when the ticket drops, after git exits.
+pub struct Ticket {
+    /// The secret git gets in [`ASKPASS_TICKET_ENV`].
+    pub secret: String,
+    file: std::path::PathBuf,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+fn ticket_file(dir: &std::path::Path, secret: &str) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    dir.join(format!("{:x}", Sha256::digest(secret.as_bytes())))
+}
+
+/// A new ticket for `host` in `dir`.
+pub fn issue_ticket(dir: &std::path::Path, host: &str) -> std::io::Result<Ticket> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let file = ticket_file(dir, &secret);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&file)?.write_all(host.as_bytes())?;
+    Ok(Ticket { secret, file })
+}
+
+/// `secret` is a live ticket for `host` in `dir`.
+pub fn ticket_valid(dir: &std::path::Path, secret: &str, host: &str) -> bool {
+    secret.len() == 64
+        && secret.bytes().all(|b| b.is_ascii_hexdigit())
+        && std::fs::read_to_string(ticket_file(dir, secret)).is_ok_and(|h| h == host)
+}
+
+static ASKPASS: std::sync::RwLock<Option<Askpass>> = std::sync::RwLock::new(None);
+
+/// The helper for this process's team-clone commands (`None`: the person's own git
+/// credentials only).
+pub fn set_askpass(askpass: Option<Askpass>) {
+    if let Ok(mut slot) = ASKPASS.write() {
+        *slot = askpass;
+    }
+}
+
+/// The helper's answer to git's `prompt` for `host`: `x-access-token` as the user name and the
+/// token as the password, only when the prompt names `https://` and exactly `host`.
+pub fn askpass_answer(prompt: &str, host: &str, token: &str) -> Option<String> {
+    let url = prompt.split('\'').nth(1)?;
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split('/').next()?;
+    let named = authority.rsplit('@').next()?;
+    if !named.eq_ignore_ascii_case(host) {
+        return None;
+    }
+    if prompt.starts_with("Username") {
+        Some("x-access-token".to_owned())
+    } else if prompt.starts_with("Password") {
+        Some(token.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Run one command in `dir` (the clone; `None` for `clone`), with [`GIT_ENV`], a deadline and
+/// stderr scrubbed into [`crate::TeamError::Git`]. `ResetHard` runs only inside a team clone
+/// (`…/team/<16 hex>/repo` with its own `.git`) and only to a full hex sha or
+/// `origin/<default branch>`; anything else is refused before git runs.
+pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crate::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    if let Git::ResetHard { rev } = git {
+        let dir = dir.ok_or_else(|| refuse("reset needs the team clone"))?;
+        if !is_team_clone(dir) {
+            return Err(refuse("reset runs only inside a team clone"));
+        }
+        let sha = rev.len() >= 40 && rev.chars().all(|c| c.is_ascii_hexdigit());
+        if !sha {
+            let branch = default_branch(dir)?;
+            if *rev != format!("{REMOTE}/{branch}") {
+                return Err(refuse("reset only to a commit id or the default branch"));
+            }
+        }
+    }
+    // `clone` runs in the folder that will hold the clone (never the process's own folder: a
+    // project whose config git would read on the way).
+    let cwd = match (dir, git) {
+        (Some(dir), _) => dir.to_path_buf(),
+        (None, Git::Clone { dir, .. }) => std::path::Path::new(dir)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| refuse("a clone needs a folder"))?,
+        (None, _) => return Err(refuse("git needs the team clone")),
+    };
+    let mut command = git_command(&cwd)?;
+    // Held until git exits: the ticket's file goes with it.
+    let mut _ticket = None;
+    if matches!(git, Git::Clone { .. } | Git::Fetch | Git::Push { .. })
+        && let Some(a) = ASKPASS.read().ok().and_then(|a| a.clone())
+    {
+        let ticket = issue_ticket(&a.tickets, &a.host)
+            .map_err(|e| crate::TeamError::Git(format!("cannot prepare git's sign-in: {e}")))?;
+        command
+            .env("GIT_ASKPASS", &a.program)
+            .env(ASKPASS_ENV, &a.host)
+            .env(ASKPASS_TICKET_ENV, &ticket.secret);
+        _ticket = Some(ticket);
+    }
+    command
+        .args(git.args())
+        .envs(GIT_ENV.iter().copied())
+        .env("GIT_AUTHOR_NAME", COMMIT_AUTHOR.0)
+        .env("GIT_AUTHOR_EMAIL", COMMIT_AUTHOR.1)
+        .env("GIT_COMMITTER_NAME", COMMIT_AUTHOR.0)
+        .env("GIT_COMMITTER_EMAIL", COMMIT_AUTHOR.1);
+    let mut child = command
+        .spawn()
+        .map_err(|e| crate::TeamError::Git(format!("cannot run git: {e}")))?;
+    let pipe = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = pipe(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = pipe(child.stderr.take().map(|p| Box::new(p) as _));
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < Duration::from_secs(deadline_secs) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(crate::TeamError::Git(format!(
+                    "{} did not finish in {deadline_secs} s",
+                    git.name()
+                )));
+            }
+            Err(e) => return Err(crate::TeamError::Git(format!("cannot run git: {e}"))),
+        }
+    };
+    let (stdout, stderr) = (
+        stdout.join().unwrap_or_default(),
+        stderr.join().unwrap_or_default(),
+    );
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        // The line that says why (`! [rejected]`, `fatal:`, `error:`), else the first.
+        let said = |l: &&str| {
+            let l = l.trim_start();
+            l.starts_with('!') || l.starts_with("fatal:") || l.starts_with("error:")
+        };
+        let first = (stderr.lines().find(said))
+            .or_else(|| stderr.lines().find(|l| !l.trim().is_empty()))
+            .unwrap_or("failed");
+        return Err(crate::TeamError::Git(format!(
+            "{}: {}",
+            git.name(),
+            hae_protocol::text::scrub(first.trim(), &[])
+        )));
+    }
+    Ok(stdout)
+}
+
+fn refuse(why: &str) -> crate::TeamError {
+    crate::TeamError::Git(format!("refused: {why}"))
+}
+
+/// `dir` is a clone Haecceity made: canonically `…/team/<16 hex>/repo`, holding its own `.git`
+/// folder (not a file pointing elsewhere).
+fn is_team_clone(dir: &std::path::Path) -> bool {
+    let Ok(dir) = dir.canonicalize() else {
+        return false;
+    };
+    let names: Vec<&str> = (dir.components().rev().take(3))
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    matches!(names.as_slice(), ["repo", hash, "team"]
+        if hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        && dir.join(".git").is_dir()
+}
+
+impl Git {
+    /// The subcommand's name, for messages (never the arguments: a remote may hold a token).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Git::Clone { .. } => "git clone",
+            Git::Fetch => "git fetch",
+            Git::MergeFfOnly { .. } => "git merge --ff-only",
+            Git::Rebase { .. } => "git rebase",
+            Git::Push { .. } => "git push",
+            Git::Add { .. } => "git add",
+            Git::Commit { .. } => "git commit",
+            Git::Show { .. } => "git show",
+            Git::CatFileBatch => "git cat-file",
+            Git::DiffNames { .. } => "git diff",
+            Git::LsTree { .. } | Git::LsTreeBlobs { .. } => "git ls-tree",
+            Git::Log { .. } => "git log",
+            Git::IsAncestor { .. } => "git merge-base",
+            Git::RevParse { .. } => "git rev-parse",
+            Git::DefaultBranch => "git symbolic-ref",
+            Git::ResetHard { .. } => "git reset",
+        }
+    }
+}
+
+/// Local git work is fast; only the network has [`FETCH_DEADLINE_SECS`] (push and clone get the
+/// sync budget).
+pub const LOCAL_DEADLINE_SECS: u64 = 10;
+
+/// The default branch of the clone (`origin/HEAD`), else the branch recorded at init or join.
+pub fn default_branch(clone: &std::path::Path) -> crate::Result<String> {
+    if let Ok(out) = run(Some(clone), &Git::DefaultBranch, LOCAL_DEADLINE_SECS) {
+        let name = String::from_utf8_lossy(&out).trim().to_owned();
+        if let Some(branch) = name.strip_prefix("origin/") {
+            return Ok(branch.to_owned());
+        }
+    }
+    let state = crate::state::State::load_at(&clone.with_file_name("state.json"))?;
+    Ok(state.branch.unwrap_or_else(|| INIT_BRANCH.to_owned()))
+}
+
+/// The branch `init` creates in an empty repository.
+pub const INIT_BRANCH: &str = "main";
+
+/// `git rev-parse <rev>` as text.
+pub fn rev_parse(clone: &std::path::Path, rev: &str) -> crate::Result<String> {
+    let out = run(
+        Some(clone),
+        &Git::RevParse { rev: rev.into() },
+        LOCAL_DEADLINE_SECS,
+    )?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
+/// A file's bytes at `rev`, from the object store (never the working tree; audit F13).
+pub fn show(clone: &std::path::Path, rev: &str, path: &str) -> crate::Result<Vec<u8>> {
+    run(
+        Some(clone),
+        &Git::Show {
+            rev: rev.into(),
+            path: path.into(),
+        },
+        LOCAL_DEADLINE_SECS,
+    )
+}
+
+/// The bytes of `paths` at `rev` from the object store, with one `git cat-file --batch` (the
+/// same flags, environment and deadline as [`run`]); a path that is not a blob there is absent.
+pub fn show_many(
+    clone: &std::path::Path,
+    rev: &str,
+    paths: &[String],
+) -> crate::Result<std::collections::HashMap<String, Vec<u8>>> {
+    let names: Vec<String> = paths.iter().map(|p| format!("{rev}:{p}")).collect();
+    let found = cat_many(clone, &names)?;
+    Ok(paths
+        .iter()
+        .zip(names)
+        .filter_map(|(p, n)| found.get(&n).map(|b| (p.clone(), b.clone())))
+        .collect())
+}
+
+/// The bytes of each object `names` (`<rev>:<path>`) names, with one `git cat-file --batch`
+/// (the same flags, environment and deadline as [`run`]); a name that is not a blob is absent.
+pub(crate) fn cat_many(
+    clone: &std::path::Path,
+    paths: &[String],
+) -> crate::Result<std::collections::HashMap<String, Vec<u8>>> {
+    Ok(cat_many_ids(clone, paths)?
+        .into_iter()
+        .map(|(name, (_, bytes))| (name, bytes))
+        .collect())
+}
+
+/// [`cat_many`] with each blob's object id (T48A: a signed record is known by its bytes).
+pub(crate) fn cat_many_ids(
+    clone: &std::path::Path,
+    paths: &[String],
+) -> crate::Result<std::collections::HashMap<String, (String, Vec<u8>)>> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let mut out = std::collections::HashMap::new();
+    if paths.is_empty() {
+        return Ok(out);
+    }
+    let mut command = git_command(clone)?;
+    let mut child = command
+        .args(Git::CatFileBatch.args())
+        .envs(GIT_ENV.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| crate::TeamError::Git(format!("cannot run git: {e}")))?;
+    let mut input = String::new();
+    for p in paths {
+        // a path with a newline cannot be asked for on one line: read it with `show`
+        if !p.contains('\n') {
+            input.push_str(p);
+            input.push('\n');
+        }
+    }
+    let mut stdin = child.stdin.take().expect("piped");
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed().as_secs() < SYNC_BUDGET_SECS => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(crate::TeamError::Git("git cat-file did not finish".into()));
+            }
+        }
+    }
+    let _ = writer.join();
+    let buf = reader.join().unwrap_or_default();
+    let mut at = 0;
+    for p in paths.iter().filter(|p| !p.contains('\n')) {
+        let Some(end) = buf[at..].iter().position(|b| *b == b'\n') else {
+            break;
+        };
+        let head = String::from_utf8_lossy(&buf[at..at + end]).into_owned();
+        at += end + 1;
+        let mut words = head.rsplitn(3, ' ');
+        let (size, kind, oid) = (words.next(), words.next(), words.next());
+        if head.ends_with(" missing") || head.ends_with(" ambiguous") {
+            continue;
+        }
+        let Some(size) = size.and_then(|s| s.parse::<usize>().ok()) else {
+            break;
+        };
+        if at + size > buf.len() {
+            break;
+        }
+        if kind == Some("blob") {
+            let oid = oid.unwrap_or_default().to_owned();
+            out.insert(p.clone(), (oid, buf[at..at + size].to_vec()));
+        }
+        at += size + 1;
+    }
+    Ok(out)
+}
+
+/// Every file at `rev` (regular blobs and links alike: a link's target text is never followed,
+/// readers only `show` blobs).
+pub fn ls_tree(clone: &std::path::Path, rev: &str) -> crate::Result<Vec<String>> {
+    let out = run(
+        Some(clone),
+        &Git::LsTree { rev: rev.into() },
+        LOCAL_DEADLINE_SECS,
+    )?;
+    Ok(lines(&out))
+}
+
+/// Every file at `rev` with its blob id.
+pub(crate) fn ls_tree_blobs(
+    clone: &std::path::Path,
+    rev: &str,
+) -> crate::Result<std::collections::HashMap<String, String>> {
+    let out = run(
+        Some(clone),
+        &Git::LsTreeBlobs { rev: rev.into() },
+        LOCAL_DEADLINE_SECS,
+    )?;
+    // `<mode> SP <type> SP <object> TAB <file>`
+    Ok(lines(&out)
+        .into_iter()
+        .filter_map(|l| {
+            let (meta, path) = l.split_once('\t')?;
+            let mut words = meta.split(' ');
+            let (_, kind, blob) = (words.next()?, words.next()?, words.next()?);
+            (kind == "blob").then(|| (path.to_owned(), blob.to_owned()))
+        })
+        .collect())
+}
+
+/// `a` is `b` or one of its ancestors.
+pub(crate) fn is_ancestor(clone: &std::path::Path, a: &str, b: &str) -> bool {
+    let (a, b) = (a.into(), b.into());
+    run(Some(clone), &Git::IsAncestor { a, b }, LOCAL_DEADLINE_SECS).is_ok()
+}
+
+/// [`Git::Log`]'s output at `rev`.
+pub(crate) fn log(clone: &std::path::Path, rev: &str) -> crate::Result<Vec<u8>> {
+    run(Some(clone), &Git::Log { rev: rev.into() }, SYNC_BUDGET_SECS)
+}
+
+fn lines(out: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Paths changed between two commits.
+pub fn diff_names(clone: &std::path::Path, from: &str, to: &str) -> crate::Result<Vec<String>> {
+    let out = run(
+        Some(clone),
+        &Git::DiffNames {
+            from: from.into(),
+            to: to.into(),
+        },
+        LOCAL_DEADLINE_SECS,
+    )?;
+    Ok(lines(&out))
+}
+
+/// A clone the forge reports above `max_mib` is refused before `clone` runs (audit F13). The
+/// size comes from the adapter (TK3); `None` (unknown) is allowed.
+pub fn check_clone_size(reported_kib: Option<u64>, max_mib: u64) -> crate::Result<()> {
+    match reported_kib {
+        Some(kib) if kib > max_mib.saturating_mul(1024) => Err(crate::TeamError::Invalid(format!(
+            "the team repository is {} MiB, above team.max_clone_mib ({max_mib}); not cloned",
+            kib / 1024
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Clone the remote into `team.clone_dir()` when it is not there yet.
+fn ensure_clone(team: &crate::TeamPaths) -> crate::Result<()> {
+    let clone = team.clone_dir();
+    if clone.join(".git").is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&team.dir).map_err(|source| crate::TeamError::Io {
+        path: team.dir.clone(),
+        source,
+    })?;
+    run(
+        None,
+        &Git::Clone {
+            remote: team.remote.clone(),
+            dir: clone.to_string_lossy().into_owned(),
+        },
+        SYNC_BUDGET_SECS,
+    )?;
+    Ok(())
+}
+
+/// This machine's publishing key, made (0600) when it has none. `true` when it was new.
+fn ensure_key(team: &crate::TeamPaths) -> crate::Result<(crate::sign::PrivateKey, bool)> {
+    if let Some(key) = crate::sign::load_key(&team.publish_key())? {
+        return Ok((key, false));
+    }
+    let key = crate::sign::generate()?;
+    crate::sign::save_key(&team.publish_key(), &key)?;
+    Ok((key, true))
+}
+
+/// `(host, login)` of `acct:<host>/<login>`.
+pub fn account_parts(account: &str) -> crate::Result<(String, String)> {
+    account
+        .strip_prefix("acct:")
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(host, login)| {
+            !host.is_empty()
+                && !login.is_empty()
+                && login
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                && !login.starts_with('.')
+        })
+        .map(|(h, l)| (h.to_ascii_lowercase(), l.to_owned()))
+        .ok_or_else(|| {
+            crate::TeamError::Invalid(format!(
+                "not an account (acct:<host>/<login>): {}",
+                hae_protocol::text::visible(account)
+            ))
+        })
+}
+
+/// `hae team init <remote>`: the layout, the roster with the creator as lead, the README;
+/// returns the lines to print (branch protection, the branch forms the proposer recognises, the
+/// lead key's fingerprint for members).
+pub fn init(team: &crate::TeamPaths, lead: &str, now: u64) -> crate::Result<Vec<String>> {
+    let (host, login) = account_parts(lead)?;
+    ensure_clone(team)?;
+    let clone = team.clone_dir();
+    if run(
+        Some(&clone),
+        &Git::RevParse { rev: "HEAD".into() },
+        LOCAL_DEADLINE_SECS,
+    )
+    .is_ok()
+        && show(&clone, "HEAD", crate::roster::ROSTER_FILE).is_ok()
+    {
+        return Err(crate::TeamError::Invalid(
+            "this repository already holds a team; use `hae team join`".into(),
+        ));
+    }
+    let branch = default_branch(&clone)?;
+    let (key, _) = ensure_key(team)?;
+    let public = key.public_key();
+    let fingerprint = crate::sign::fingerprint(public);
+    let entry = crate::KeyEntry {
+        fingerprint: fingerprint.clone(),
+        public: Some(
+            public
+                .to_openssh()
+                .map_err(|e| crate::TeamError::Invalid(format!("key: {e}")))?,
+        ),
+        since: now,
+        until: None,
+    };
+    let id = hae_knowledge::normalize_remote(&team.remote).unwrap_or_default();
+    let name: String = id
+        .rsplit('/')
+        .next()
+        .unwrap_or("team")
+        .chars()
+        .take(crate::roster::NAME_MAX)
+        .collect();
+    let owner = id.rsplit_once('/').map(|(o, _)| o.to_owned());
+    let roster = crate::Roster {
+        v: crate::FILE_VERSION,
+        version: 1,
+        name,
+        organization: (owner.as_ref())
+            .filter(|o| !o.starts_with("file/"))
+            .map(|o| format!("org:{o}")),
+        scope: crate::Scope {
+            organizations: owner
+                .iter()
+                .filter(|o| !o.starts_with("file/"))
+                .cloned()
+                .collect(),
+            repositories: Vec::new(),
+        },
+        leads: vec![crate::Member {
+            account: lead.to_owned(),
+            status: crate::MemberStatus::Active,
+            since: now,
+            keys: vec![entry.clone()],
+        }],
+        members: Vec::new(),
+        policy: Default::default(),
+    };
+    let identity = crate::Identity {
+        v: crate::FILE_VERSION,
+        login: login.clone(),
+        primary: lead.to_owned(),
+        accounts: Vec::new(),
+        display: login.clone(),
+        keys: vec![entry],
+        email_hashes: Vec::new(),
+    };
+    let vocabulary = crate::Vocabulary {
+        v: crate::FILE_VERSION,
+        version: 1,
+        concepts: Vec::new(),
+        other: Default::default(),
+    };
+    let mut paths = Vec::new();
+    write_signed(
+        &clone,
+        crate::roster::ROSTER_FILE,
+        &json_bytes(&roster)?,
+        &key,
+        &mut paths,
+    )?;
+    write_signed(
+        &clone,
+        crate::vocabulary::VOCABULARY_FILE,
+        &json_bytes(&vocabulary)?,
+        &key,
+        &mut paths,
+    )?;
+    let identity_path = format!("people/{login}/{}", crate::identity::IDENTITY_FILE);
+    write_signed(
+        &clone,
+        &identity_path,
+        &json_bytes(&identity)?,
+        &key,
+        &mut paths,
+    )?;
+    write_file(&clone, "README.md", README.as_bytes())?;
+    paths.push("README.md".into());
+    run(Some(&clone), &Git::Add { paths }, LOCAL_DEADLINE_SECS)?;
+    run(
+        Some(&clone),
+        &Git::Commit {
+            message: "hae team init".into(),
+        },
+        LOCAL_DEADLINE_SECS,
+    )?;
+    run(
+        Some(&clone),
+        &Git::Push {
+            branch: branch.clone(),
+        },
+        SYNC_BUDGET_SECS,
+    )?;
+    // A clone of an empty repository tracks no branch (no fetch refspec, no `origin/HEAD`):
+    // clone again now that the remote has one, so this clone fetches like every member's.
+    std::fs::remove_dir_all(&clone).map_err(|source| crate::TeamError::Io {
+        path: clone.clone(),
+        source,
+    })?;
+    ensure_clone(team)?;
+    let mut state = crate::state::State::load(team)?;
+    state.branch = Some(branch.clone());
+    state.account = Some(lead.to_owned());
+    // The creator's own key anchors the first roster on this machine (§5.2).
+    if !state.anchors.contains(&fingerprint) {
+        state.anchors.push(fingerprint.clone());
+    }
+    state.save(team)?;
+    let mut lines = vec![
+        format!("team repository ready: {} (branch {branch})", hae_protocol::text::safe_url(&team.remote)),
+        format!("your lead key: {fingerprint}"),
+        key.public_key()
+            .to_openssh()
+            .map_err(|e| crate::TeamError::Invalid(format!("key: {e}")))?,
+        "members compare this fingerprint when they join (`hae team join <remote> --lead-key <fingerprint>`), or add it to your forge account as an SSH signing key so the forge vouches for it".into(),
+        format!("recommended: protect branch {branch} (no force pushes, require linear history; require pull requests for team/), and a CODEOWNERS line `team/ @{login}`; hae verifies signatures, and dates them by the history: a rewritten history, or a merge of a branch forked earlier, misleads a member who joins after it"),
+        "branch names that link a card: <n>-…, …-<n>, …/<n>-…, #<n>, issue-<n>, GH-<n>".into(),
+        format!("add your own publishing key as an SSH signing key (never an authentication key): {}", signing_key_page(&host)),
+    ];
+    // T48-019: the exact setting where the forge has one (GitHub's branch protection).
+    if host == "github.com" {
+        lines.insert(5, format!("on GitHub: the team repository › Settings › Branches › Add branch protection rule for {branch}: tick \"Require linear history\", leave \"Allow force pushes\" off"));
+    }
+    Ok(lines)
+}
+
+const README: &str = "# Team knowledge\n\nThis repository is a Haecceity team knowledge repository \
+(`hae team init`). Members publish small signed work records under `people/<login>/`; \
+leads keep `team/` (roster, vocabulary, directives). Every file is checked against its \
+`.sig` signature; a file that does not verify is withheld by every reader. No conversation \
+text is ever written here.\n";
+
+/// Where a person adds a signing key on their forge (GitHub's page; other forges: their
+/// SSH keys page).
+fn signing_key_page(host: &str) -> String {
+    if host == "github.com" {
+        "https://github.com/settings/ssh/new (key type: Signing Key)".into()
+    } else {
+        format!("https://{host} → your SSH keys, usage: signing")
+    }
+}
+
+/// `hae team join <remote>`: clone, identity file, publishing key; returns the lines to print
+/// (the key to add as a **signing** key, the page, the warning).
+pub fn join(
+    team: &crate::TeamPaths,
+    account: &str,
+    display: &str,
+    now: u64,
+) -> crate::Result<Vec<String>> {
+    let (host, login) = account_parts(account)?;
+    ensure_clone(team)?;
+    let clone = team.clone_dir();
+    if rev_parse(&clone, "HEAD").is_err() {
+        let _ = std::fs::remove_dir_all(&clone);
+        return Err(crate::TeamError::Invalid(
+            "the repository is empty: a lead runs `hae team init` first".into(),
+        ));
+    }
+    let branch = default_branch(&clone)?;
+    let (key, _) = ensure_key(team)?;
+    let public = key.public_key();
+    let fingerprint = crate::sign::fingerprint(public);
+    let openssh = public
+        .to_openssh()
+        .map_err(|e| crate::TeamError::Invalid(format!("key: {e}")))?;
+    let display: String = display.chars().take(crate::identity::DISPLAY_MAX).collect();
+    let mut state = crate::state::State::load(team)?;
+    state.branch = Some(branch);
+    state.account = Some(account.to_owned());
+    state.save(team)?;
+    let path = format!("people/{login}/{}", crate::identity::IDENTITY_FILE);
+    let outcome = write_with_retry(team, "hae team join", |clone, head| {
+        let mut identity = match show(clone, head, &path) {
+            Ok(bytes) => serde_json::from_slice::<crate::Identity>(&bytes)
+                .map_err(|e| crate::TeamError::Invalid(format!("{path}: {e}")))?,
+            Err(_) => crate::Identity {
+                v: crate::FILE_VERSION,
+                login: login.clone(),
+                primary: account.to_owned(),
+                accounts: Vec::new(),
+                display: display.clone(),
+                keys: Vec::new(),
+                email_hashes: Vec::new(),
+            },
+        };
+        if identity.primary != account {
+            return Err(crate::TeamError::Invalid(format!(
+                "{path} belongs to {}",
+                hae_protocol::text::visible(&identity.primary)
+            )));
+        }
+        if identity.keys.iter().any(|k| k.fingerprint == fingerprint) {
+            return Ok(Vec::new());
+        }
+        if identity.keys.len() >= crate::identity::KEYS_MAX {
+            return Err(crate::TeamError::Invalid(
+                "too many keys in the identity file".into(),
+            ));
+        }
+        // The newest machine's key is appended; the file is signed with it (§3.5).
+        identity.keys.push(crate::KeyEntry {
+            fingerprint: fingerprint.clone(),
+            public: Some(openssh.clone()),
+            since: now,
+            until: None,
+        });
+        let mut paths = Vec::new();
+        write_signed(clone, &path, &json_bytes(&identity)?, &key, &mut paths)?;
+        Ok(paths)
+    })?;
+    let mut lines = vec![match &outcome {
+        crate::VerbOutcome::Pushed { .. } => {
+            format!("joined as {}", hae_protocol::text::visible(account))
+        }
+        crate::VerbOutcome::Queued { reason } => format!(
+            "joined locally; the identity file is not pushed yet ({reason}): run `hae team join` again"
+        ),
+    }];
+    lines.extend([
+        format!("your publishing key ({fingerprint}):"),
+        openssh,
+        format!("add it to your forge account as an SSH signing key (not an authentication key): {}", signing_key_page(&host)),
+        "never add it as an authentication key: it would then be an SSH credential for every repository of the account".into(),
+        format!("or ask a lead to vouch for it: `hae team roster add {login} --key {fingerprint}`"),
+    ]);
+    Ok(lines)
+}
+
+/// Pretty JSON and a final newline: the exact bytes that are signed.
+pub(crate) fn json_bytes<T: serde::Serialize>(value: &T) -> crate::Result<Vec<u8>> {
+    let mut bytes =
+        serde_json::to_vec_pretty(value).map_err(|e| crate::TeamError::Invalid(e.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Write `rel` in the clone's working tree (parents made); the path must be relative and plain.
+pub(crate) fn write_file(clone: &std::path::Path, rel: &str, bytes: &[u8]) -> crate::Result<()> {
+    if rel.starts_with('/')
+        || rel
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Err(crate::TeamError::Invalid(format!("bad path {rel}")));
+    }
+    let path = clone.join(rel);
+    let io = |source| crate::TeamError::Io {
+        path: path.clone(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(io)?;
+    }
+    std::fs::write(&path, bytes).map_err(io)
+}
+
+/// `rel` and `rel.sig` written; both pushed onto `paths`.
+pub(crate) fn write_signed(
+    clone: &std::path::Path,
+    rel: &str,
+    bytes: &[u8],
+    key: &crate::sign::PrivateKey,
+    paths: &mut Vec<String>,
+) -> crate::Result<()> {
+    let sig = crate::sign::sign(key, bytes)?;
+    write_file(clone, rel, bytes)?;
+    let sig_path = format!("{rel}{}", crate::sign::SIG_SUFFIX);
+    write_file(clone, &sig_path, sig.as_bytes())?;
+    paths.extend([rel.to_owned(), sig_path]);
+    Ok(())
+}
+
+/// One git writer on a team clone at a time in this process: a sync's fetch and merge and a verb's add, commit, push
+/// or reset on the same working tree at once collide on `.git/index.lock` (WE14: a publish failed with "Unable to
+/// create … index.lock: File exists" while the session's sync merged). Held by [`write_with_retry`] and
+/// [`crate::sync_within`]; neither calls the other.
+/// shortcut: one lock for every clone of the process, not one per clone; per clone if a process ever syncs teams in parallel.
+pub(crate) fn clone_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One write to the team repository (§5.2 "Conflicts", audit F11): fetch → `merge --ff-only`
+/// (a failure is a rewritten history, T9) → `edit` on the fresh head (it reads with [`show`] at
+/// the sha it is given and returns the paths it wrote; none: nothing to do) → commit → push. A
+/// rejected push is undone with `reset --hard` to the head it started from and the whole step
+/// repeats on the new head, [`PUSH_RETRIES`] times, then `Queued`. Offline is `Queued` at once.
+/// The clone never keeps an unpushed commit, so nothing waits in it: the caller keeps its input
+/// (the outbox for packets; the verb itself, re-runnable).
+pub(crate) fn write_with_retry<F>(
+    team: &crate::TeamPaths,
+    message: &str,
+    mut edit: F,
+) -> crate::Result<crate::VerbOutcome>
+where
+    F: FnMut(&std::path::Path, &str) -> crate::Result<Vec<String>>,
+{
+    let clone = team.clone_dir();
+    if !clone.join(".git").is_dir() {
+        return Err(crate::TeamError::NoTeam);
+    }
+    let _one = clone_lock();
+    let branch = default_branch(&clone)?;
+    let mut reason = String::from("the push was refused");
+    for _ in 0..PUSH_RETRIES {
+        if let Err(e) = run(Some(&clone), &Git::Fetch, FETCH_DEADLINE_SECS) {
+            return Ok(crate::VerbOutcome::Queued {
+                reason: format!("offline ({e})"),
+            });
+        }
+        fast_forward(&clone, &branch)?;
+        let base = rev_parse(&clone, "HEAD")?;
+        let paths = edit(&clone, &base)?;
+        if paths.is_empty() {
+            return Ok(crate::VerbOutcome::Pushed { commit: base });
+        }
+        let committed =
+            run(Some(&clone), &Git::Add { paths }, LOCAL_DEADLINE_SECS).and_then(|_| {
+                run(
+                    Some(&clone),
+                    &Git::Commit {
+                        message: message.to_owned(),
+                    },
+                    LOCAL_DEADLINE_SECS,
+                )
+            });
+        let pushed = committed.and_then(|_| {
+            run(
+                Some(&clone),
+                &Git::Push {
+                    branch: branch.clone(),
+                },
+                SYNC_BUDGET_SECS,
+            )
+        });
+        match pushed {
+            Ok(_) => {
+                return Ok(crate::VerbOutcome::Pushed {
+                    commit: rev_parse(&clone, "HEAD")?,
+                });
+            }
+            Err(e) => {
+                reason = e.to_string();
+                run(
+                    Some(&clone),
+                    &Git::ResetHard { rev: base },
+                    LOCAL_DEADLINE_SECS,
+                )?;
+            }
+        }
+    }
+    Ok(crate::VerbOutcome::Queued { reason })
+}
+
+/// `merge --ff-only origin/<branch>`; a refusal means the remote's history was rewritten (T9).
+pub(crate) fn fast_forward(clone: &std::path::Path, branch: &str) -> crate::Result<()> {
+    // An empty remote (just initialised elsewhere) has no `origin/<branch>` yet: nothing to merge.
+    if rev_parse(clone, &format!("{REMOTE}/{branch}")).is_err() {
+        return Ok(());
+    }
+    run(
+        Some(clone),
+        &Git::MergeFfOnly {
+            branch: branch.to_owned(),
+        },
+        LOCAL_DEADLINE_SECS,
+    )
+    .map(drop)
+    .map_err(|_| {
+        crate::TeamError::Git(
+            "the team repository's history diverged from this clone (rewritten or force-pushed); \
+             hae only fast-forwards and applied nothing new"
+                .into(),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_carries_the_hygiene_flags_first() {
+        let cmd = Git::Show {
+            rev: "HEAD".into(),
+            path: "team/roster.json".into(),
+        };
+        let args = cmd.args();
+        assert_eq!(&args[..GIT_FLAGS.len()], GIT_FLAGS);
+        assert_eq!(&args[GIT_FLAGS.len()..], ["show", "HEAD:team/roster.json"]);
+        let clone = Git::Clone {
+            remote: "-oops".into(),
+            dir: "repo".into(),
+        }
+        .args();
+        // A remote that looks like an option is after `--`.
+        let dashdash = clone.iter().position(|a| a == "--").unwrap();
+        assert_eq!(&clone[dashdash + 1..], ["-oops", "repo"]);
+        assert!(
+            Git::MergeFfOnly {
+                branch: "main".into()
+            }
+            .args()
+            .ends_with(&[
+                "merge".into(),
+                "--ff-only".into(),
+                "--no-edit".into(),
+                "origin/main".into()
+            ])
+        );
+    }
+
+    #[test]
+    fn the_askpass_answers_only_its_host_over_https() {
+        let t = "gho_secret";
+        let host = "github.com";
+        assert_eq!(
+            askpass_answer("Username for 'https://github.com': ", host, t).as_deref(),
+            Some("x-access-token")
+        );
+        assert_eq!(
+            askpass_answer(
+                "Password for 'https://x-access-token@github.com': ",
+                host,
+                t
+            )
+            .as_deref(),
+            Some(t)
+        );
+        for prompt in [
+            "Password for 'https://x-access-token@evil.example': ",
+            "Password for 'https://github.com.evil.example': ",
+            "Password for 'http://github.com': ",
+            "Enter passphrase for key '/home/x/.ssh/id_ed25519': ",
+            "Password: ",
+        ] {
+            assert_eq!(askpass_answer(prompt, host, t), None, "{prompt}");
+        }
+    }
+}

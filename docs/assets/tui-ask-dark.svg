@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="756" height="436" viewBox="0 0 756 436" role="img">
+<rect width="756" height="436" rx="8" fill="#161615"/>
+<g font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15">
+<text y="53" x="36 45 54 63" fill="#ebebe6" font-weight="700">Make</text>
+<text y="53" x="81 90 99" fill="#ebebe6" font-weight="700">the</text>
+<text y="53" x="117 126 135 144 153" fill="#ebebe6" font-weight="700">retry</text>
+<text y="53" x="171 180 189 198 207 216" fill="#ebebe6" font-weight="700">budget</text>
+<text y="53" x="234 243 252 261 270 279 288 297 306 315 324 333" fill="#ebebe6" font-weight="700">configurable</text>
+<text y="53" x="351 360 369" fill="#ebebe6" font-weight="700">and</text>
+<text y="53" x="387 396 405 414 423 432 441" fill="#ebebe6" font-weight="700">respect</text>
+<text y="53" x="459 468 477 486 495 504 513 522 531 540 549 558" fill="#ebebe6" font-weight="700">Retry-After.</text>
+<text y="53" x="711" fill="#9a9a93">1</text>
+<text y="93" x="54 63 72 81" fill="#9a9a93">read</text>
+<text y="93" x="135" fill="#ebebe6">2</text>
+<text y="93" x="153 162 171 180 189 198" fill="#ebebe6">files,</text>
+<text y="93" x="216 225 234 243 252 261 270 279" fill="#ebebe6">searched</text>
+<text y="93" x="297 306 315 324" fill="#ebebe6">once</text>
+<text y="93" x="612 621 630 639 648 657" fill="#9a9a93">ctrl+o</text>
+<text y="93" x="675 684 693 702 711" fill="#9a9a93">opens</text>
+<text y="133" x="36 45 54" fill="#ebebe6">The</text>
+<text y="133" x="72 81 90 99 108 117" fill="#ebebe6">budget</text>
+<text y="133" x="135 144" fill="#ebebe6">is</text>
+<text y="133" x="162 171 180 189 198" fill="#ebebe6">fixed</text>
+<text y="133" x="216 225" fill="#ebebe6">at</text>
+<text y="133" x="243" fill="#9a9a93">`</text>
+<text y="133" x="252" fill="#ebebe6">3</text>
+<text y="133" x="261" fill="#9a9a93">`</text>
+<text y="133" x="270" fill="#ebebe6">.</text>
+<text y="133" x="288" fill="#ebebe6">I</text>
+<text y="133" x="306 315 324 333" fill="#ebebe6">will</text>
+<text y="133" x="351 360 369 378" fill="#ebebe6">read</text>
+<text y="133" x="396 405" fill="#ebebe6">it</text>
+<text y="133" x="423 432 441 450" fill="#ebebe6">from</text>
+<text y="133" x="468" fill="#9a9a93">`</text>
+<text y="133" x="477 486 495 504 513 522 531 540" fill="#ebebe6">[upload]</text>
+<text y="133" x="549" fill="#9a9a93">`</text>
+<text y="133" x="567 576 585" fill="#ebebe6">and</text>
+<text y="133" x="603 612 621 630" fill="#ebebe6">wait</text>
+<text y="133" x="648 657" fill="#ebebe6">as</text>
+<text y="133" x="675 684 693 702" fill="#ebebe6">long</text>
+<text y="153" x="36 45" fill="#ebebe6">as</text>
+<text y="153" x="63 72 81" fill="#ebebe6">the</text>
+<text y="153" x="99 108 117 126 135 144 153 162" fill="#ebebe6">server's</text>
+<text y="153" x="180" fill="#9a9a93">`</text>
+<text y="153" x="189 198 207 216 225 234 243 252 261 270 279" fill="#ebebe6">Retry-After</text>
+<text y="153" x="288" fill="#9a9a93">`</text>
+<text y="153" x="306 315 324 333 342" fill="#ebebe6">asks.</text>
+<text y="193" x="36" fill="#f1b35a">?</text>
+<text y="193" x="54 63 72 81" fill="#9a9a93">edit</text>
+<text y="193" x="135 144 153 162 171" fill="#f1b35a">waits</text>
+<text y="193" x="189 198 207" fill="#f1b35a">for</text>
+<text y="193" x="225 234 243" fill="#f1b35a">you</text>
+<text y="193" x="261" fill="#9a9a93">·</text>
+<text y="193" x="279 288" fill="#9a9a93">+2</text>
+<text y="193" x="306 315" fill="#9a9a93">−1</text>
+<text y="213" x="54 63 72 81" fill="#9a9a93">diff</text>
+<text y="213" x="135" fill="#9a9a93">┃</text>
+<text y="213" x="153 162" fill="#9a9a93">@@</text>
+<text y="213" x="180 189 198 207 216" fill="#9a9a93">-12,3</text>
+<text y="213" x="234 243 252 261 270" fill="#9a9a93">+12,4</text>
+<text y="213" x="288 297" fill="#9a9a93">@@</text>
+<text y="233" x="135" fill="#9a9a93">┃</text>
+<text y="233" x="162 171 180" fill="#ebebe6">pub</text>
+<text y="233" x="198 207 216 225 234 243" fill="#ebebe6">struct</text>
+<text y="233" x="261 270 279 288 297" fill="#ebebe6">Retry</text>
+<text y="233" x="315" fill="#ebebe6">{</text>
+<text y="253" x="135" fill="#9a9a93">┃</text>
+<text y="253" x="153" fill="#f0918a">-</text>
+<text y="253" x="198 207 216 225" fill="#f0918a">max:</text>
+<text y="253" x="243 252 261 270" fill="#f0918a">u32,</text>
+<text y="273" x="135" fill="#9a9a93">┃</text>
+<text y="273" x="153" fill="#7fcf9c">+</text>
+<text y="273" x="198 207 216 225 234 243 252" fill="#7fcf9c">budget:</text>
+<text y="273" x="270 279 288 297" fill="#7fcf9c">u32,</text>
+<text y="293" x="135" fill="#9a9a93">┃</text>
+<text y="293" x="153" fill="#7fcf9c">+</text>
+<text y="293" x="198 207 216 225 234 243" fill="#7fcf9c">after:</text>
+<text y="293" x="261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405" fill="#7fcf9c">Option&lt;Duration&gt;,</text>
+<text y="313" x="135" fill="#9a9a93">┃</text>
+<text y="313" x="162" fill="#ebebe6">}</text>
+<text y="333" x="54 63 72 81 90 99" fill="#9a9a93">always</text>
+<text y="333" x="135 144 153 162 171" fill="#ebebe6">would</text>
+<text y="333" x="189 198 207 216 225" fill="#ebebe6">allow</text>
+<text y="333" x="243 252 261 270 279" fill="#ebebe6">edits</text>
+<text y="333" x="297 306" fill="#ebebe6">to</text>
+<text y="333" x="324 333 342" fill="#ebebe6">any</text>
+<text y="333" x="360 369 378 387" fill="#ebebe6">file</text>
+<text y="333" x="405 414 423" fill="#ebebe6">for</text>
+<text y="333" x="441 450 459 468" fill="#ebebe6">this</text>
+<text y="333" x="486 495 504 513" fill="#ebebe6">chat</text>
+<text y="393" x="18" fill="#ebebe6" font-weight="700">▌</text>
+<text y="393" x="36" fill="#ebebe6" font-weight="700">o</text>
+<text y="393" x="54 63 72 81 90" fill="#ebebe6">apply</text>
+<text y="393" x="108 117 126 135" fill="#ebebe6">once</text>
+<text y="393" x="171" fill="#ebebe6" font-weight="700">a</text>
+<text y="393" x="189 198 207 216 225 234" fill="#ebebe6">always</text>
+<text y="393" x="252 261 270 279 288" fill="#ebebe6">edits</text>
+<rect x="324" y="378" width="117" height="20" fill="#ebebe6"/>
+<text y="393" x="324" fill="#161615">r</text>
+<text y="393" x="342 351 360 369 378" fill="#161615">don't</text>
+<text y="393" x="396 405 414 423 432" fill="#161615">apply</text>
+<text y="393" x="468" fill="#ebebe6" font-weight="700">f</text>
+<text y="393" x="486 495 504 513 522 531" fill="#ebebe6">don't,</text>
+<text y="393" x="549 558 567" fill="#ebebe6">say</text>
+<text y="393" x="585 594 603" fill="#ebebe6">why</text>
+<text y="413" x="36 45 54 63 72 81" fill="#ebebe6">manual</text>
+<text y="413" x="99" fill="#9a9a93">·</text>
+<text y="413" x="117 126 135 144 153 162 171" fill="#ebebe6">working</text>
+<text y="413" x="189 198" fill="#ebebe6">0s</text>
+<text y="413" x="216" fill="#9a9a93">·</text>
+<text y="413" x="234 243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459" fill="#9a9a93">nemotron-3-ultra-550b-a55b</text>
+<text y="413" x="477" fill="#9a9a93">·</text>
+<text y="413" x="495 504 513 522" fill="#9a9a93">high</text>
+<text y="413" x="603" fill="#f1b35a">1</text>
+<text y="413" x="621 630 639 648 657" fill="#f1b35a">waits</text>
+<text y="413" x="693 702 711" fill="#9a9a93">hae</text>
+</g></svg>

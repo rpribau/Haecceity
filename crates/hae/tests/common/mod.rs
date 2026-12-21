@@ -1,0 +1,606 @@
+//! Shared harness for the end-to-end tests: a scripted mock of the NVIDIA chat endpoint on a
+//! raw 127.0.0.1 socket (so it can stall, cut or reset a stream) and a runner for the real
+//! `hae` binary in an isolated HOME/XDG tempdir.
+#![allow(dead_code)]
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hae_protocol::{AgentEvent, TurnEnd};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+pub const BIN: &str = env!("CARGO_BIN_EXE_hae");
+
+/// One scripted answer to `POST /chat/completions`.
+#[derive(Clone)]
+pub enum Reply {
+    /// SSE `data:` payloads followed by `[DONE]`.
+    Sse(Vec<String>),
+    /// SSE payloads, then the connection closes cleanly without `[DONE]`.
+    Cut(Vec<String>),
+    /// Chunked SSE payloads, then the connection closes before the terminating chunk.
+    Reset(Vec<String>),
+    /// SSE payloads, then nothing more (the socket stays open).
+    Stall(Vec<String>),
+    /// A non-2xx answer with this body.
+    Status(u16, String),
+}
+
+pub struct MockNvidia {
+    pub addr: std::net::SocketAddr,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+    requests: Arc<Mutex<Vec<Value>>>,
+    heads: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockNvidia {
+    pub async fn start(replies: Vec<Reply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let replies = Arc::new(Mutex::new(VecDeque::from(replies)));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let (r, q, h) = (replies.clone(), requests.clone(), heads.clone());
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(serve(socket, r.clone(), q.clone(), h.clone()));
+            }
+        });
+        Self {
+            addr,
+            replies,
+            requests,
+            heads,
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// JSON bodies of every chat request received so far.
+    pub fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    /// Lowercased request heads (request line and headers) of every request, in order.
+    pub fn heads(&self) -> Vec<String> {
+        self.heads.lock().unwrap().clone()
+    }
+
+    pub fn push(&self, reply: Reply) {
+        self.replies.lock().unwrap().push_back(reply);
+    }
+}
+
+async fn serve(
+    mut socket: TcpStream,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+    requests: Arc<Mutex<Vec<Value>>>,
+    heads: Arc<Mutex<Vec<String>>>,
+) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let head_end = loop {
+        let Ok(n @ 1..) = socket.read(&mut chunk).await else {
+            return;
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+    heads.lock().unwrap().push(head.clone());
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    while buf.len() < head_end + length {
+        let Ok(n @ 1..) = socket.read(&mut chunk).await else {
+            return;
+        };
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    if head.starts_with("get /models") {
+        let body = json!({"data": [{"id": "nvidia/nemotron-3-ultra-550b-a55b"}]}).to_string();
+        let _ = socket
+            .write_all(response(200, "application/json", &body).as_bytes())
+            .await;
+        return;
+    }
+    if !head.starts_with("post /chat/completions") {
+        // Anything else (model discovery, PV2) is not part of the script.
+        let _ = socket
+            .write_all(response(404, "application/json", r#"{"message":"not found"}"#).as_bytes())
+            .await;
+        return;
+    }
+    let body: Value = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
+    requests.lock().unwrap().push(body);
+    let reply = replies
+        .lock()
+        .unwrap()
+        .pop_front()
+        .unwrap_or_else(|| Reply::Status(400, r#"{"message":"mock script exhausted"}"#.into()));
+    let sse = |payloads: &[String]| -> String {
+        payloads.iter().map(|p| format!("data: {p}\n\n")).collect()
+    };
+    let stream_head =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    match reply {
+        Reply::Status(status, body) => {
+            let _ = socket
+                .write_all(response(status, "application/json", &body).as_bytes())
+                .await;
+        }
+        Reply::Sse(payloads) => {
+            let text = format!("{stream_head}{}data: [DONE]\n\n", sse(&payloads));
+            let _ = socket.write_all(text.as_bytes()).await;
+        }
+        Reply::Cut(payloads) => {
+            let _ = socket
+                .write_all(format!("{stream_head}{}", sse(&payloads)).as_bytes())
+                .await;
+        }
+        Reply::Reset(payloads) => {
+            let body = sse(&payloads);
+            let text = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(text.as_bytes()).await;
+        }
+        Reply::Stall(payloads) => {
+            let _ = socket
+                .write_all(format!("{stream_head}{}", sse(&payloads)).as_bytes())
+                .await;
+            tokio::time::sleep(Duration::from_secs(120)).await;
+        }
+    }
+    let _ = socket.shutdown().await;
+}
+
+fn response(status: u16, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} Mock\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+// ---- SSE payload builders (shapes from nemotron.md §2/§3) ----
+
+pub fn text(s: &str) -> String {
+    json!({"choices":[{"index":0,"delta":{"content":s}}]}).to_string()
+}
+
+pub fn reasoning(s: &str) -> String {
+    json!({"choices":[{"index":0,"delta":{"reasoning_content":s}}]}).to_string()
+}
+
+pub fn call(index: usize, id: &str, name: &str, args: &str) -> String {
+    json!({"choices":[{"index":0,"delta":{"tool_calls":[
+        {"index":index,"id":id,"type":"function","function":{"name":name,"arguments":args}}
+    ]}}]})
+    .to_string()
+}
+
+/// Only an `arguments` fragment for the call at `index`.
+pub fn args(index: usize, fragment: &str) -> String {
+    json!({"choices":[{"index":0,"delta":{"tool_calls":[
+        {"index":index,"function":{"arguments":fragment}}
+    ]}}]})
+    .to_string()
+}
+
+pub fn finish(reason: &str) -> String {
+    json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]}).to_string()
+}
+
+pub fn usage(prompt: u64, completion: u64) -> String {
+    json!({"choices":[],"usage":{"prompt_tokens":prompt,"completion_tokens":completion,
+        "total_tokens":prompt + completion}})
+    .to_string()
+}
+
+/// A complete text answer.
+pub fn answer(s: &str) -> Reply {
+    Reply::Sse(vec![text(s), finish("stop")])
+}
+
+/// One response carrying these whole `(id, name, arguments)` tool calls.
+pub fn calls(list: &[(&str, &str, Value)]) -> Reply {
+    let mut payloads: Vec<String> = list
+        .iter()
+        .enumerate()
+        .map(|(i, (id, name, a))| call(i, id, name, &a.to_string()))
+        .collect();
+    payloads.push(finish("tool_calls"));
+    Reply::Sse(payloads)
+}
+
+// ---- the binary ----
+
+/// A tempdir HOME with a `project/` working directory (canonical path, so macOS `/var` →
+/// `/private/var` links do not make project files look external).
+pub struct Project {
+    pub home: TempDir,
+    pub dir: PathBuf,
+}
+
+impl Project {
+    pub fn new() -> Self {
+        let home = TempDir::new().unwrap();
+        let dir = home.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        // This person has seen the web engine's first-use notice (WE9, §1.5); `web_notice.rs`
+        // tests the notice itself.
+        let web = home.path().join("data/hae/web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("notice-shown"), "").unwrap();
+        Self { home, dir }
+    }
+
+    pub fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+
+    pub fn write(&self, rel: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.path(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    pub fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.path(rel)).unwrap()
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.home.path().join("data/hae/sessions")
+    }
+
+    /// Every saved session file as JSON.
+    pub fn sessions(&self) -> Vec<Value> {
+        let Ok(dir) = std::fs::read_dir(self.sessions_dir()) else {
+            return Vec::new();
+        };
+        dir.flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap())
+            .collect()
+    }
+}
+
+/// `base` deep-merged with `extra` (objects merge, everything else replaces).
+pub fn merge(base: &mut Value, extra: &Value) {
+    match (base, extra) {
+        (Value::Object(b), Value::Object(e)) => {
+            for (k, v) in e {
+                merge(b.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (b, e) => *b = e.clone(),
+    }
+}
+
+/// Inline config: the mock as provider, no rate limiter, no retries unless `extra` says so.
+pub fn config(server: &MockNvidia, extra: Value) -> Value {
+    let mut config = json!({
+        "provider": {
+            "base_url": server.url(),
+            "api_key": "test-key",
+            "requests_per_minute": 0,
+            "max_retries": 0,
+            "stream_idle_timeout_ms": 5000,
+        }
+    });
+    merge(&mut config, &extra);
+    config
+}
+
+pub struct Run {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub elapsed: Duration,
+}
+
+impl Run {
+    /// stdout parsed as JSON-lines events (`--format json`).
+    pub fn events(&self) -> Vec<AgentEvent> {
+        self.stdout
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad event {l}: {e}")))
+            .collect()
+    }
+
+    pub fn turn_end(&self) -> Option<TurnEnd> {
+        self.events().into_iter().rev().find_map(|e| match e {
+            AgentEvent::TurnFinished { reason } => Some(reason),
+            _ => None,
+        })
+    }
+
+    /// `(output, is_error)` of every finished tool call, in event order.
+    pub fn tool_results(&self) -> Vec<(String, bool)> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCallFinished {
+                    output, is_error, ..
+                } => Some((output, is_error)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn permission_asks(&self) -> Vec<(String, Vec<String>)> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::PermissionRequested { request } => {
+                    Some((request.permission, request.patterns))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// TR2: the trust items the run announced pending, as `(permission, patterns)` of their
+    /// dialog. Nothing asks for them any more: `permission_asks` must not list them.
+    pub fn trust_pending(&self) -> Vec<(String, Vec<String>)> {
+        let asks = self.permission_asks();
+        assert!(
+            !asks
+                .iter()
+                .any(|(p, _)| p == "project_code" || p == "mcp_project_server"),
+            "a trust ask opened as a dialog: {asks:?}"
+        );
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::TrustPending { request, .. } => {
+                    Some((request.permission, request.patterns))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn text(&self) -> String {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl std::fmt::Debug for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "exit {:?} after {:?}\n--- stdout\n{}\n--- stderr\n{}",
+            self.code, self.elapsed, self.stdout, self.stderr
+        )
+    }
+}
+
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Run `hae <args>` in `project.dir` with `config` as `HAE_CONFIG_CONTENT`; killed after
+/// [`RUN_TIMEOUT`].
+pub async fn hae(project: &Project, config: &Value, args: &[&str]) -> Run {
+    hae_env(project, config, args, &[]).await
+}
+
+pub async fn hae_env(
+    project: &Project,
+    config: &Value,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Run {
+    let mut cmd = Command::new(BIN);
+    cmd.args(args)
+        .current_dir(&project.dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("SHELL", "/bin/sh")
+        .env("HOME", project.home.path())
+        .env("HAE_CONFIG_CONTENT", config.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (var, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        cmd.env(var, project.home.path().join(dir));
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    tokio::task::spawn_blocking(move || run_with_timeout(cmd, RUN_TIMEOUT))
+        .await
+        .unwrap()
+}
+
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Run {
+    let start = Instant::now();
+    let mut child = cmd.spawn().unwrap();
+    let pipe = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut s = Vec::new();
+            let _ = r.read_to_end(&mut s);
+            String::from_utf8_lossy(&s).into_owned()
+        })
+    };
+    let out = pipe(Box::new(child.stdout.take().unwrap()));
+    let err = pipe(Box::new(child.stderr.take().unwrap()));
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let elapsed = start.elapsed();
+    Run {
+        success: status.is_some_and(|s| s.success()),
+        code: status.and_then(|s| s.code()),
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+        elapsed,
+    }
+}
+
+/// `target/<profile>/examples/fixture_server` from `hae-mcp` (built by `cargo test --workspace`).
+pub fn mcp_fixture() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let path = exe
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join("fixture_server");
+    assert!(
+        path.exists(),
+        "build the MCP fixture first (cargo test --workspace builds it): {}",
+        path.display()
+    );
+    path
+}
+
+/// The messages of the request at `i`, by role, as `(role, content-or-tool-call-id)`.
+pub fn roles(request: &Value) -> Vec<String> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Tool names offered in a request.
+pub fn tool_names(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .map(|t| {
+                    t["function"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `role: tool` messages of a request as `(tool_call_id, content)`.
+pub fn tool_messages(request: &Value) -> Vec<(String, String)> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| {
+            (
+                m["tool_call_id"].as_str().unwrap_or_default().to_owned(),
+                m["content"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+pub fn exists(path: &Path) -> bool {
+    path.exists()
+}
+
+/// In a pty test's key list: approve the first pending trust item on the trust screen for this
+/// session (or approve and remember it) the way a person does (TR3): wait for the notice, type
+/// `/trust`, Enter, Enter on the selected (first pending) item, scroll to its end, `→` (twice to
+/// remember), a pause, Enter, Esc. No code is read or typed anywhere.
+pub const TRUST_SESSION: &str = "\u{0}trust-session";
+pub const TRUST_REMEMBER: &str = "\u{0}trust-remember";
+
+/// Write one entry of a pty test's key list; [`TRUST_SESSION`] and [`TRUST_REMEMBER`] drive the
+/// trust screen, reading what hae has drawn so far into `raw` (`rows`×`cols`).
+pub fn send_keys(
+    writer: &mut impl std::io::Write,
+    raw: &Mutex<Vec<u8>>,
+    size: (u16, u16),
+    keys: &str,
+) {
+    let arrows = match keys {
+        TRUST_SESSION => 1,
+        TRUST_REMEMBER => 2,
+        _ => {
+            writer.write_all(keys.as_bytes()).unwrap();
+            writer.flush().unwrap();
+            return;
+        }
+    };
+    let mut send = |text: &str, pause: u64| {
+        writer.write_all(text.as_bytes()).unwrap();
+        writer.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(pause));
+    };
+    let wait_for = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !screen_text(&raw.lock().unwrap(), size).contains(what) {
+            assert!(Instant::now() < deadline, "{what:?} never on screen");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for("/trust");
+    for c in "/trust".chars() {
+        send(&c.to_string(), 60);
+    }
+    send("\r", 0);
+    // TD4: the trust place's key rows
+    wait_for("enter reads it");
+    std::thread::sleep(Duration::from_millis(450));
+    send("\r", 0);
+    wait_for("enter decides");
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in 0..6 {
+        send("\x1b[6~", 80);
+    }
+    for _ in 0..arrows {
+        send("\x1b[C", 300);
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    send("\r", 400);
+    send("\x1b", 300);
+}
+
+/// The text of the screen `raw` draws.
+pub fn screen_text(raw: &[u8], (rows, cols): (u16, u16)) -> String {
+    let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+    let mut parser = vt100::Parser::new(size(rows), size(cols), 0);
+    parser.process(raw);
+    parser.screen().contents()
+}

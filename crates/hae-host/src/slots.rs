@@ -1,0 +1,1030 @@
+//! Slots (UI3, `docs/design/UI.md` §2.2; WIRE-V1 §4-§6): the host owns engines as slots, numbers
+//! their events, keeps a replay ring and a snapshot per slot, fans events out to any number of
+//! subscribers without ever waiting for one, and gates the ops that answer asks or decide trust.
+//! No transport: a server (UI4b) maps its connections and JSON-RPC methods onto [`Slots`].
+//!
+//! Locks: one `std` mutex for the slot table and one per slot, never held across an `await`; the
+//! reader task only `try_send`s, so a stalled client cannot delay an engine.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hae_protocol::catalog::SessionSummary;
+use hae_protocol::wire::{
+    AttachResult, CloseReason, ClosedParams, Notification, ResyncParams, ResyncReason, RpcError,
+    SessionEventParams, SessionListParams, SessionListResult, SessionOpenParams, SessionOpenResult,
+    SessionPromptParams, Snapshot, TrustListResult, codes,
+};
+use hae_protocol::{AgentEvent, Op, PermissionMode, TrustDecision, TrustKind, keys, visible};
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use crate::gate::{self, ConnectionInfo, Listing};
+use crate::ring::{RING_BYTES, RING_EVENTS, Replay, Ring};
+use crate::snapshot::State;
+use crate::{Host, SpawnOptions};
+
+/// One numbered thing a slot's subscribers receive, in `seq` order.
+#[derive(Debug, Clone, PartialEq)]
+// The event is the common case; boxing it would add an allocation per notice.
+#[allow(clippy::large_enum_variant)]
+pub enum Notice {
+    /// `session/event`.
+    Event { seq: u64, event: AgentEvent },
+    /// `session/prompt`: a prompt the slot accepted.
+    Prompt {
+        seq: u64,
+        text: String,
+        queued: bool,
+    },
+}
+
+impl Notice {
+    pub fn seq(&self) -> u64 {
+        match self {
+            Self::Event { seq, .. } | Self::Prompt { seq, .. } => *seq,
+        }
+    }
+
+    /// The JSON-RPC notification of this notice in `slot`.
+    pub fn notification(&self, slot: &str) -> Notification {
+        let (method, params) = match self {
+            Self::Event { seq, event } => (
+                "session/event",
+                serde_json::to_value(SessionEventParams {
+                    slot: slot.to_owned(),
+                    seq: *seq,
+                    event: event.clone(),
+                }),
+            ),
+            Self::Prompt { seq, text, queued } => (
+                "session/prompt",
+                serde_json::to_value(SessionPromptParams {
+                    slot: slot.to_owned(),
+                    seq: *seq,
+                    text: text.clone(),
+                    queued: *queued,
+                }),
+            ),
+        };
+        Notification {
+            jsonrpc: hae_protocol::wire::JsonRpc::V2,
+            method: method.to_owned(),
+            params: params.unwrap_or_default(),
+        }
+    }
+
+    /// Bytes of its serialized form (the ring's budget).
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Event { event, .. } => serde_json::to_string(event).map_or(0, |s| s.len()),
+            Self::Prompt { text, .. } => text.len() + 64,
+        }
+    }
+}
+
+/// Per-connection messages that are not a slot's numbered notices.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    /// `session/resync`: this connection's queue for `slot` overflowed and was dropped.
+    Resync(ResyncParams),
+    /// `session/closed`.
+    Closed(ClosedParams),
+    /// `host/sessions_changed`.
+    SessionsChanged,
+}
+
+/// Limits and switches of a [`Slots`].
+#[derive(Debug, Clone)]
+pub struct SlotsConfig {
+    /// `max_live_sessions` (WIRE §3).
+    pub max_live: usize,
+    /// A slot with no subscriber and no turn closes after this long.
+    pub idle_after: Duration,
+    /// Notices queued per subscription before it is dropped (WIRE §6).
+    pub queue: usize,
+    pub ring_bytes: usize,
+    pub ring_events: usize,
+    /// The server started with `--yolo` and passed its checks.
+    pub yolo_allowed: bool,
+    /// How long a closing slot's engine gets to stop.
+    pub close_wait: Duration,
+}
+
+impl Default for SlotsConfig {
+    fn default() -> Self {
+        Self {
+            max_live: 4,
+            idle_after: Duration::from_secs(600),
+            queue: 2048,
+            ring_bytes: RING_BYTES,
+            ring_events: RING_EVENTS,
+            yolo_allowed: false,
+            close_wait: Duration::from_secs(5),
+        }
+    }
+}
+
+/// One `TrustDecide` the gate passed (trust design §8.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustLogEntry {
+    pub connection_id: String,
+    pub kind: TrustKind,
+    pub id: String,
+    pub decision: hae_protocol::TrustDecision,
+}
+
+struct Conn {
+    info: ConnectionInfo,
+    control: mpsc::UnboundedSender<Control>,
+    /// The last `trust/list` per slot.
+    listings: HashMap<String, Listing>,
+}
+
+struct Sub {
+    conn: String,
+    tx: mpsc::Sender<Notice>,
+    control: mpsc::UnboundedSender<Control>,
+}
+
+struct Live {
+    state: State,
+    ring: Ring,
+    subs: Vec<Sub>,
+    /// Last attach or detach; the idle clock.
+    touched: Instant,
+    /// The engine sent `SessionStarted`; `open` waits for it.
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Set by `close_slot`: the reason `session/closed` gives.
+    closing: Option<CloseReason>,
+}
+
+struct Slot {
+    id: String,
+    ops: mpsc::Sender<Op>,
+    /// Stops the engine when it does not stop by itself within `close_wait`.
+    abort: tokio::task::AbortHandle,
+    reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The `auto_respond` connection that opened it, if any.
+    auto_owner: Option<String>,
+    live: Mutex<Live>,
+}
+
+#[derive(Default)]
+struct Table {
+    next_slot: u64,
+    next_conn: u64,
+    slots: BTreeMap<String, Arc<Slot>>,
+    conns: HashMap<String, Conn>,
+}
+
+/// The slot table of one host. Cheap to clone.
+#[derive(Clone)]
+pub struct Slots {
+    host: Arc<Host>,
+    config: SlotsConfig,
+    table: Arc<Mutex<Table>>,
+    /// Serialises `open`, so the limit and the "live elsewhere" checks hold.
+    opening: Arc<tokio::sync::Mutex<()>>,
+    trust_log: Arc<Mutex<Vec<TrustLogEntry>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn error(code: i64, message: impl Into<String>, data: Option<serde_json::Value>) -> RpcError {
+    RpcError {
+        code,
+        message: message.into(),
+        data,
+    }
+}
+
+fn unknown_slot(slot: &str) -> RpcError {
+    error(
+        codes::UNKNOWN_SLOT_OR_SESSION,
+        "unknown slot",
+        Some(json!({ "slot": visible(slot) })),
+    )
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl Slots {
+    pub fn new(host: Arc<Host>, config: SlotsConfig) -> Self {
+        Self {
+            host,
+            config,
+            table: Arc::default(),
+            opening: Arc::default(),
+            trust_log: Arc::default(),
+        }
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    pub fn config(&self) -> &SlotsConfig {
+        &self.config
+    }
+
+    /// A new connection (after the transport's `initialize` checks): its id and its control
+    /// channel. `trust_screen` counts only on a paired connection (WIRE §3).
+    pub fn connect(&self, mut info: ConnectionInfo) -> (String, mpsc::UnboundedReceiver<Control>) {
+        info.trust_screen &= info.paired;
+        let (control, rx) = mpsc::unbounded_channel();
+        let mut table = lock(&self.table);
+        table.next_conn += 1;
+        let id = format!("c{}", table.next_conn);
+        table.conns.insert(
+            id.clone(),
+            Conn {
+                info,
+                control,
+                listings: HashMap::new(),
+            },
+        );
+        (id, rx)
+    }
+
+    /// The connection is gone: its subscriptions and listings go with it.
+    pub fn disconnect(&self, conn: &str) {
+        let slots: Vec<Arc<Slot>> = {
+            let mut table = lock(&self.table);
+            table.conns.remove(conn);
+            table.slots.values().cloned().collect()
+        };
+        for slot in slots {
+            let mut live = lock(&slot.live);
+            let before = live.subs.len();
+            live.subs.retain(|s| s.conn != conn);
+            if live.subs.len() != before {
+                live.touched = Instant::now();
+            }
+        }
+    }
+
+    fn conn_info(&self, conn: &str) -> Result<ConnectionInfo, RpcError> {
+        lock(&self.table)
+            .conns
+            .get(conn)
+            .map(|c| c.info.clone())
+            .ok_or_else(|| error(codes::NOT_INITIALIZED, "unknown connection", None))
+    }
+
+    fn slot(&self, id: &str) -> Option<Arc<Slot>> {
+        lock(&self.table).slots.get(id).cloned()
+    }
+
+    /// The slot as `conn` may see it: an `auto` slot exists only for its owner (audit A6).
+    fn visible_slot(&self, conn: &str, id: &str) -> Result<Arc<Slot>, RpcError> {
+        match self.slot(id) {
+            Some(slot) if slot.auto_owner.as_deref().is_none_or(|o| o == conn) => Ok(slot),
+            _ => Err(unknown_slot(id)),
+        }
+    }
+
+    /// The live slot showing `session_id`, if any.
+    fn slot_of_session(&self, session_id: &str) -> Option<Arc<Slot>> {
+        let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
+        slots
+            .into_iter()
+            .find(|s| lock(&s.live).state.session_id == session_id)
+    }
+
+    fn broadcast(&self, control: Control) {
+        for conn in lock(&self.table).conns.values() {
+            let _ = conn.control.send(control.clone());
+        }
+    }
+
+    /// The trust decisions passed so far, oldest first.
+    pub fn trust_log(&self) -> Vec<TrustLogEntry> {
+        lock(&self.trust_log).clone()
+    }
+
+    /// Ids of the live slots `conn` may see.
+    pub fn slot_ids(&self, conn: &str) -> Vec<String> {
+        lock(&self.table)
+            .slots
+            .values()
+            .filter(|s| s.auto_owner.as_deref().is_none_or(|o| o == conn))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// `session/open` (WIRE §4.1). The opener is subscribed from the snapshot's `seq` on.
+    pub async fn open(
+        &self,
+        conn: &str,
+        params: SessionOpenParams,
+    ) -> Result<(SessionOpenResult, mpsc::Receiver<Notice>), RpcError> {
+        let info = self.conn_info(conn)?;
+        let _opening = self.opening.lock().await;
+        if params.mode == Some(PermissionMode::Yolo) && !self.config.yolo_allowed {
+            return Err(error(
+                codes::YOLO_NOT_ALLOWED,
+                "yolo needs hae serve --yolo",
+                None,
+            ));
+        }
+        let resume = if params.latest == Some(true) && params.resume.is_none() {
+            Some(
+                self.host
+                    .resolve_resume(true, None)
+                    .map_err(|_| {
+                        error(
+                            codes::UNKNOWN_SLOT_OR_SESSION,
+                            "no session to continue",
+                            Some(json!({ "session": null })),
+                        )
+                    })?
+                    .unwrap_or_default(),
+            )
+        } else {
+            params.resume.clone()
+        };
+        if let Some(id) = &resume
+            && let Some(slot) = self.slot_of_session(id)
+        {
+            if slot.auto_owner.as_deref().is_some_and(|o| o != conn) {
+                return Err(error(
+                    codes::SESSION_LIVE_ELSEWHERE,
+                    "the session is live in an auto-responding slot",
+                    Some(json!({ "slot": slot.id, "auto": true })),
+                ));
+            }
+            let (snapshot, rx) = self.subscribe(&slot, conn, None);
+            let snapshot = match snapshot {
+                AttachResult::Snapshot { snapshot } => *snapshot,
+                AttachResult::Replay { .. } => unreachable!("no after_seq"),
+            };
+            return Ok((
+                SessionOpenResult {
+                    slot: slot.id.clone(),
+                    attached: true,
+                    snapshot,
+                },
+                rx,
+            ));
+        }
+        let history = match &resume {
+            Some(id) => self.host.history(Some(id)).map_err(|_| {
+                error(
+                    codes::UNKNOWN_SLOT_OR_SESSION,
+                    "unknown session",
+                    Some(json!({ "session": visible(id) })),
+                )
+            })?,
+            None => Vec::new(),
+        };
+        let live = lock(&self.table).slots.len();
+        if live >= self.config.max_live {
+            let idle = {
+                let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
+                slots
+                    .into_iter()
+                    .filter(|s| {
+                        let l = lock(&s.live);
+                        l.subs.is_empty() && !l.state.busy && l.closing.is_none()
+                    })
+                    .min_by_key(|s| lock(&s.live).touched)
+            };
+            match idle {
+                Some(slot) => self.close_slot(&slot, CloseReason::Idle).await,
+                None => {
+                    return Err(error(
+                        codes::SLOT_LIMIT,
+                        "too many live sessions; close one first",
+                        Some(json!({ "limit": self.config.max_live })),
+                    ));
+                }
+            }
+        }
+        // S2: a new chat starts with the config as it is now (`/config set` may have saved).
+        let loaded = self.host.current();
+        let mode = params.mode.unwrap_or_else(|| {
+            (loaded.config.tui.permission_mode).unwrap_or(PermissionMode::Manual)
+        });
+        let auto = info.auto_respond;
+        let handle = self.host.spawn_with(
+            loaded,
+            SpawnOptions {
+                resume: resume.clone(),
+                mode,
+                yolo: self.config.yolo_allowed,
+                // An auto slot approves nothing: no trust screen, the headless ledger mode.
+                headless: auto,
+                questions: !auto,
+            },
+        );
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let id = {
+            let mut table = lock(&self.table);
+            table.next_slot += 1;
+            format!("s{}", table.next_slot)
+        };
+        let slot = Arc::new(Slot {
+            id: id.clone(),
+            ops: handle.ops,
+            abort: handle.task.abort_handle(),
+            reader: Mutex::new(None),
+            auto_owner: auto.then(|| conn.to_owned()),
+            live: Mutex::new(Live {
+                state: State::new(resume.unwrap_or_default(), mode, history),
+                ring: Ring::new(self.config.ring_bytes, self.config.ring_events),
+                subs: Vec::new(),
+                touched: Instant::now(),
+                started: Some(started_tx),
+                closing: None,
+            }),
+        });
+        lock(&self.table).slots.insert(id.clone(), slot.clone());
+        let reader = tokio::spawn(self.clone().read(slot.clone(), handle.events, handle.task));
+        *lock(&slot.reader) = Some(reader);
+        if started_rx.await.is_err() {
+            lock(&self.table).slots.remove(&id);
+            return Err(error(
+                codes::INTERNAL_ERROR,
+                "the engine stopped before it started",
+                Some(json!({ "message": "engine exit" })),
+            ));
+        }
+        let (snapshot, rx) = self.subscribe(&slot, conn, None);
+        let AttachResult::Snapshot { snapshot } = snapshot else {
+            unreachable!("no after_seq")
+        };
+        self.broadcast(Control::SessionsChanged);
+        Ok((
+            SessionOpenResult {
+                slot: id,
+                attached: false,
+                snapshot: *snapshot,
+            },
+            rx,
+        ))
+    }
+
+    /// Subscribes `conn` (replacing an earlier subscription of it) and answers under the slot's
+    /// lock, so every notice after the answer reaches the new receiver exactly once (WIRE §4.3).
+    fn subscribe(
+        &self,
+        slot: &Slot,
+        conn: &str,
+        after_seq: Option<u64>,
+    ) -> (AttachResult, mpsc::Receiver<Notice>) {
+        let control = lock(&self.table).conns.get(conn).map(|c| c.control.clone());
+        let mut live = lock(&slot.live);
+        let last = live.state.seq;
+        let replay = after_seq.map(|after| live.ring.after(after, last));
+        let (answer, backlog) = match replay {
+            Some(Replay::Entries(entries)) => (
+                AttachResult::Replay {
+                    from_seq: after_seq.unwrap_or(0) + 1,
+                    to_seq: last,
+                },
+                entries,
+            ),
+            _ => (
+                AttachResult::Snapshot {
+                    snapshot: Box::new(live.state.snapshot(&slot.id, slot.auto_owner.is_some())),
+                },
+                Vec::new(),
+            ),
+        };
+        let (tx, rx) = mpsc::channel(self.config.queue + backlog.len());
+        for notice in backlog {
+            let _ = tx.try_send(notice);
+        }
+        live.subs.retain(|s| s.conn != conn);
+        if let Some(control) = control {
+            live.subs.push(Sub {
+                conn: conn.to_owned(),
+                tx,
+                control,
+            });
+        }
+        live.touched = Instant::now();
+        (answer, rx)
+    }
+
+    /// `session/attach`.
+    pub fn attach(
+        &self,
+        conn: &str,
+        slot: &str,
+        after_seq: Option<u64>,
+    ) -> Result<(AttachResult, mpsc::Receiver<Notice>), RpcError> {
+        self.conn_info(conn)?;
+        let slot = self.visible_slot(conn, slot)?;
+        Ok(self.subscribe(&slot, conn, after_seq))
+    }
+
+    /// `session/detach`.
+    pub fn detach(&self, conn: &str, slot: &str) -> Result<(), RpcError> {
+        let slot = self.visible_slot(conn, slot)?;
+        let left = {
+            let mut live = lock(&slot.live);
+            live.subs.retain(|s| s.conn != conn);
+            live.touched = Instant::now();
+            live.subs.is_empty()
+        };
+        // TK6 (§5.3): nobody shows this chat any more: its session ends for the team.
+        if left {
+            let _ = slot.ops.try_send(Op::SessionLeft {});
+        }
+        Ok(())
+    }
+
+    /// `session/close`: refused while a turn runs (-32005).
+    pub async fn close(&self, conn: &str, slot: &str) -> Result<(), RpcError> {
+        let slot = self.visible_slot(conn, slot)?;
+        if lock(&slot.live).state.busy {
+            return Err(error(
+                codes::BUSY,
+                "a turn is running; interrupt it first",
+                None,
+            ));
+        }
+        self.close_slot(&slot, CloseReason::Closed).await;
+        Ok(())
+    }
+
+    /// Stops the engine (at most `close_wait`), removes the slot, says why to its subscribers.
+    async fn close_slot(&self, slot: &Arc<Slot>, reason: CloseReason) {
+        {
+            let mut live = lock(&slot.live);
+            if live.closing.is_some() {
+                return;
+            }
+            live.closing = Some(reason);
+        }
+        let _ = slot.ops.send(Op::Shutdown).await;
+        // The reader ends with the engine task and sends `session/closed`.
+        let reader = lock(&slot.reader).take();
+        if let Some(mut reader) = reader
+            && tokio::time::timeout(self.config.close_wait, &mut reader)
+                .await
+                .is_err()
+        {
+            slot.abort.abort();
+            let _ = reader.await;
+        }
+    }
+
+    /// The slot's reader: numbers each engine event, keeps the ring and the state, offers it to
+    /// every subscriber without waiting. Ends when the engine stops.
+    async fn read(
+        self,
+        slot: Arc<Slot>,
+        mut events: mpsc::Receiver<AgentEvent>,
+        mut task: tokio::task::JoinHandle<()>,
+    ) {
+        // UI5: an auto slot's asks are answered here, with `hae run`'s policy (never approves).
+        let auto = slot.auto_owner.is_some();
+        let mut mode = lock(&slot.live).state.mode;
+        let mut responder = auto.then(|| crate::auto_respond::responder(mode));
+        // The engine's op router holds the event sender while `ops` lives, so the end of the
+        // engine task, not of the channel, ends the slot; what it sent before still counts.
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Some(event) => {
+                        let Some(r) = responder.as_mut() else {
+                            self.receive(&slot, event);
+                            continue;
+                        };
+                        let reply = r.on_event(&event);
+                        let notice = r.take_notice();
+                        let turn_over = matches!(event, AgentEvent::TurnFinished { .. });
+                        if let AgentEvent::ModeChanged { mode: now } = &event {
+                            mode = *now;
+                        }
+                        let rebuild = turn_over || matches!(event, AgentEvent::ModeChanged { .. });
+                        // Subscribers see the ask before its answer resolves it.
+                        self.receive(&slot, event);
+                        if let Some(line) = notice {
+                            tracing::info!(slot = %slot.id, "{line}");
+                        }
+                        if let Some(op) = reply {
+                            let _ = slot.ops.send(op).await;
+                        }
+                        if rebuild {
+                            // Doom counts are per turn, as in `hae run`; plan follows the mode.
+                            *r = crate::auto_respond::responder(mode);
+                        }
+                    }
+                    None => break,
+                },
+                _ = &mut task => {
+                    while let Ok(event) = events.try_recv() {
+                        self.receive(&slot, event);
+                    }
+                    break;
+                }
+            }
+        }
+        let (session_id, reason) = {
+            let mut live = lock(&slot.live);
+            live.started.take();
+            live.subs.clear();
+            (
+                live.state.session_id.clone(),
+                live.closing.unwrap_or(CloseReason::EngineExit),
+            )
+        };
+        // Every connection that may see the slot hears it is gone, attached or not (an idle
+        // slot has no subscriber by definition).
+        let closed = Control::Closed(ClosedParams {
+            slot: slot.id.clone(),
+            session_id,
+            reason,
+            message: None,
+        });
+        let mut table = lock(&self.table);
+        table.slots.remove(&slot.id);
+        for (id, conn) in &table.conns {
+            if slot.auto_owner.as_deref().is_none_or(|o| o == id) {
+                let _ = conn.control.send(closed.clone());
+            }
+            let _ = conn.control.send(Control::SessionsChanged);
+        }
+    }
+
+    fn receive(&self, slot: &Slot, event: AgentEvent) {
+        let loaded = matches!(event, AgentEvent::SessionLoaded { .. });
+        let started = matches!(event, AgentEvent::SessionStarted { .. });
+        {
+            let mut live = lock(&slot.live);
+            let seq = live.state.seq + 1;
+            self.publish(slot, &mut live, Notice::Event { seq, event });
+            if started && let Some(tx) = live.started.take() {
+                let _ = tx.send(());
+            }
+        }
+        if loaded {
+            self.broadcast(Control::SessionsChanged);
+        }
+    }
+
+    /// Numbers nothing itself: `notice` carries the next `seq`. Ring, state, then a
+    /// non-blocking offer to each subscriber; a full queue drops that subscription and queues
+    /// one `session/resync`.
+    fn publish(&self, slot: &Slot, live: &mut Live, notice: Notice) {
+        live.ring.push(notice.clone());
+        let store = self.host.store();
+        let reload = |id: &str| store.load(id).ok().map(|s| (s.messages, s.title));
+        live.state.apply(&notice, &reload);
+        live.subs
+            .retain(|sub| match sub.tx.try_send(notice.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    let _ = sub.control.send(Control::Resync(ResyncParams {
+                        slot: slot.id.clone(),
+                        reason: ResyncReason::SlowClient,
+                    }));
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
+    }
+
+    /// `session/op` with the host's gates (WIRE §4.2).
+    pub async fn op(&self, conn: &str, slot_id: &str, op: Op) -> Result<(), RpcError> {
+        let info = self.conn_info(conn)?;
+        let slot = self.visible_slot(conn, slot_id)?;
+        let subscribed = lock(&slot.live).subs.iter().any(|s| s.conn == conn);
+        if !subscribed {
+            return Err(error(
+                codes::UNKNOWN_SLOT_OR_SESSION,
+                "attach to the slot before sending it ops",
+                Some(json!({ "slot": visible(slot_id) })),
+            ));
+        }
+        let owner = slot.auto_owner.as_deref() == Some(conn);
+        match &op {
+            Op::Shutdown => {
+                return Err(error(
+                    codes::OP_NOT_ALLOWED,
+                    "use session/close to stop a slot",
+                    None,
+                ));
+            }
+            // S2: writing your config file is a person's act on a paired page.
+            Op::Command { name, args }
+                if hae_core::commands::writes_config(name, args)
+                    && !gate::config_write(&info, slot.auto_owner.is_some()) =>
+            {
+                return Err(error(
+                    codes::OP_NOT_ALLOWED,
+                    "/config set comes only from a paired browser a person uses, or the terminal",
+                    None,
+                ));
+            }
+            Op::PermissionReply { request_id, reply } => {
+                self.answer(&slot, &info, owner, request_id, |permission| {
+                    gate::reply_allowed(&info, permission, reply)
+                        .map_err(gate::trust_error)
+                        .map(|()| Some(reply.clone()))
+                })?;
+            }
+            Op::SetMode {
+                approve: Some(request_id),
+                mode,
+            } => {
+                if *mode == PermissionMode::Yolo && !self.config.yolo_allowed {
+                    // The engine refuses it too; refusing here keeps the plan ask pending.
+                    return Err(error(
+                        codes::YOLO_NOT_ALLOWED,
+                        "yolo needs hae serve --yolo",
+                        None,
+                    ));
+                }
+                self.answer(&slot, &info, owner, request_id, |permission| {
+                    if permission == keys::EXIT_PLAN {
+                        Ok(Some(hae_protocol::PermissionReply::Once))
+                    } else {
+                        Err(error(
+                            codes::INVALID_PARAMS,
+                            "approve names a request that is not a plan",
+                            Some(json!({ "field": "approve" })),
+                        ))
+                    }
+                })?;
+            }
+            Op::TrustDecide {
+                kind,
+                id,
+                hash,
+                decision,
+            } => {
+                let (listing, version) = {
+                    let table = lock(&self.table);
+                    let listing = table
+                        .conns
+                        .get(conn)
+                        .and_then(|c| c.listings.get(slot_id).cloned());
+                    (listing, lock(&slot.live).state.trust_version)
+                };
+                gate::trust_decide(
+                    &info,
+                    listing.as_ref(),
+                    version,
+                    *kind,
+                    id,
+                    hash,
+                    Instant::now(),
+                )
+                .map_err(gate::trust_error)?;
+                let entry = TrustLogEntry {
+                    connection_id: conn.to_owned(),
+                    kind: *kind,
+                    id: id.clone(),
+                    decision: *decision,
+                };
+                tracing::info!(
+                    target: "hae::trust",
+                    connection_id = %entry.connection_id,
+                    kind = ?entry.kind,
+                    id = %visible(&entry.id),
+                    decision = ?entry.decision,
+                    "trust_decide"
+                );
+                lock(&self.trust_log).push(entry);
+                // This slot first. Remember and Forget change the project's store, so every other
+                // live slot follows (each engine re-checks the hash); Session and Reject stay in
+                // the chat they were taken in (T44-004, owner's decision 2026-12-19, UI-DECISIONS
+                // D3). An auto slot approves nothing, so it gets no Remember, but a Forget removes
+                // trust and reaches it too: it must stop running what the person forgot (T44-015).
+                let reaches = |s: &Slot| match decision {
+                    TrustDecision::Forget => true,
+                    TrustDecision::Remember => s.auto_owner.is_none(),
+                    TrustDecision::Session | TrustDecision::Reject => false,
+                };
+                if *decision == TrustDecision::Forget {
+                    self.host.forget_stored(*kind, id);
+                }
+                let others: Vec<Arc<Slot>> = lock(&self.table)
+                    .slots
+                    .values()
+                    .filter(|s| s.id != slot.id && reaches(s))
+                    .cloned()
+                    .collect();
+                let _ = slot.ops.send(op.clone()).await;
+                for other in others {
+                    let _ = other.ops.send(op.clone()).await;
+                }
+                return Ok(());
+            }
+            Op::LoadSession { id } => {
+                if let Some(other) = self.slot_of_session(id)
+                    && other.id != slot.id
+                {
+                    let mut data = json!({ "slot": other.id });
+                    if other.auto_owner.is_some() {
+                        data["auto"] = true.into();
+                    }
+                    return Err(error(
+                        codes::SESSION_LIVE_ELSEWHERE,
+                        "the session is live in another slot",
+                        Some(data),
+                    ));
+                }
+            }
+            Op::UserInput { text } => {
+                // Every subscriber sees the prompt, numbered before the turn it starts.
+                let mut live = lock(&slot.live);
+                let seq = live.state.seq + 1;
+                let queued = live.state.busy || live.state.prompts.iter().any(|(_, s)| !*s);
+                self.publish(
+                    &slot,
+                    &mut live,
+                    Notice::Prompt {
+                        seq,
+                        text: text.clone(),
+                        queued,
+                    },
+                );
+            }
+            _ => {}
+        }
+        slot.ops.send(op).await.map_err(|_| unknown_slot(slot_id))
+    }
+
+    /// Accepts one answer to pending ask `request_id` from an entitled subscriber, once: the
+    /// ask leaves the pending set before the op reaches the engine, so a second answer gets
+    /// -32014 with the reply that won.
+    fn answer(
+        &self,
+        slot: &Slot,
+        info: &ConnectionInfo,
+        owner: bool,
+        request_id: &str,
+        check: impl FnOnce(&str) -> Result<Option<hae_protocol::PermissionReply>, RpcError>,
+    ) -> Result<(), RpcError> {
+        if !gate::may_answer(info, owner, slot.auto_owner.is_some()) {
+            return Err(error(
+                codes::OP_NOT_ALLOWED,
+                "this connection may not answer this slot's asks",
+                Some(json!({ "reason": "not_entitled" })),
+            ));
+        }
+        let mut live = lock(&slot.live);
+        let Some(at) = live.state.pending.iter().position(|r| r.id == request_id) else {
+            let won = live.state.resolved.get(request_id).cloned().flatten();
+            return Err(error(
+                codes::ALREADY_ANSWERED,
+                "that ask is not pending (answered already, or its turn ended)",
+                Some(json!({ "resolved_by": won })),
+            ));
+        };
+        let reply = check(&live.state.pending[at].permission)?;
+        let request = live.state.pending.remove(at);
+        live.state.resolved.insert(request.id, reply);
+        Ok(())
+    }
+
+    /// `trust/list`: the slot's last `TrustState`, remembered for this connection's decisions.
+    pub fn trust_list(&self, conn: &str, slot_id: &str) -> Result<TrustListResult, RpcError> {
+        self.conn_info(conn)?;
+        let slot = self.visible_slot(conn, slot_id)?;
+        let (items, version) = {
+            let live = lock(&slot.live);
+            (live.state.trust.clone(), live.state.trust_version)
+        };
+        let listing = Listing {
+            at: Instant::now(),
+            version,
+            hashes: items
+                .iter()
+                .map(|e| ((e.item.kind(), e.item.id.clone()), e.hash.clone()))
+                .collect(),
+        };
+        if let Some(c) = lock(&self.table).conns.get_mut(conn) {
+            c.listings.insert(slot_id.to_owned(), listing);
+        }
+        Ok(TrustListResult {
+            items,
+            listed_at_ms: now_ms(),
+        })
+    }
+
+    /// The current snapshot of a slot `conn` may see.
+    pub fn snapshot(&self, conn: &str, slot_id: &str) -> Result<Snapshot, RpcError> {
+        let slot = self.visible_slot(conn, slot_id)?;
+        let live = lock(&slot.live);
+        Ok(live.state.snapshot(&slot.id, slot.auto_owner.is_some()))
+    }
+
+    /// `session/list`: this project's sessions, newest first; `live_slot` never names an auto
+    /// slot (audit A6).
+    pub fn list(&self, params: &SessionListParams) -> Result<SessionListResult, RpcError> {
+        let store = self.host.store();
+        let root = self.host.project_root();
+        let summaries = store.list().map_err(|e| {
+            error(
+                codes::INTERNAL_ERROR,
+                "cannot list sessions",
+                Some(json!({ "message": e.to_string() })),
+            )
+        })?;
+        let live: HashMap<String, String> = {
+            let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
+            slots
+                .iter()
+                .filter(|s| s.auto_owner.is_none())
+                .map(|s| (lock(&s.live).state.session_id.clone(), s.id.clone()))
+                .collect()
+        };
+        let query = params.query.as_deref().map(str::to_lowercase);
+        let config = &self.host.loaded().config;
+        let rows: Vec<SessionSummary> = summaries
+            .into_iter()
+            .filter(|s| s.project.as_deref() == Some(root))
+            .filter_map(|s| store.load(&s.id).ok())
+            .map(|session| {
+                let first_prompt = session.messages.iter().find_map(|m| match m {
+                    hae_protocol::Message::User { content } => {
+                        Some(visible(content).chars().take(120).collect::<String>())
+                    }
+                    _ => None,
+                });
+                SessionSummary {
+                    live_slot: live.get(&session.id).cloned(),
+                    title: session.title.clone(),
+                    updated_ms: session.updated_at * 1000,
+                    created_ms: session.created_at * 1000,
+                    model: config.model_ref(&session.provider, &session.model),
+                    first_prompt,
+                    id: session.id,
+                }
+            })
+            .filter(|row| {
+                query.as_ref().is_none_or(|q| {
+                    [&row.title, &row.first_prompt]
+                        .iter()
+                        .any(|f| f.as_deref().is_some_and(|t| t.to_lowercase().contains(q)))
+                })
+            })
+            .collect();
+        let start: usize = params
+            .cursor
+            .as_deref()
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let limit = params.limit.unwrap_or(50).clamp(1, 200) as usize;
+        let end = (start + limit).min(rows.len());
+        Ok(SessionListResult {
+            next_cursor: (end < rows.len()).then(|| end.to_string()),
+            sessions: rows.get(start..end).unwrap_or_default().to_vec(),
+        })
+    }
+
+    /// Closes every slot with no subscriber and no turn that has been so for `idle_after`.
+    pub async fn close_idle(&self) {
+        let now = Instant::now();
+        let idle: Vec<Arc<Slot>> = {
+            let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
+            slots
+                .into_iter()
+                .filter(|s| {
+                    let l = lock(&s.live);
+                    l.subs.is_empty()
+                        && !l.state.busy
+                        && now.saturating_duration_since(l.touched) >= self.config.idle_after
+                })
+                .collect()
+        };
+        for slot in idle {
+            self.close_slot(&slot, CloseReason::Idle).await;
+        }
+    }
+
+    /// A task that runs [`Slots::close_idle`] every `every`.
+    pub fn spawn_idle_closer(&self, every: Duration) -> tokio::task::JoinHandle<()> {
+        let slots = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            loop {
+                tick.tick().await;
+                slots.close_idle().await;
+            }
+        })
+    }
+
+    /// Server stop: every slot closes with `server_stopping`.
+    pub async fn shutdown(&self) {
+        let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
+        for slot in slots {
+            self.close_slot(&slot, CloseReason::ServerStopping).await;
+        }
+    }
+}

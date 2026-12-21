@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/geo", "crates/route"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0"
+license = "MIT"

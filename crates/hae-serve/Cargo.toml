@@ -1,0 +1,36 @@
+[package]
+name = "hae-serve"
+description = "`hae serve`: the web UI and the wire v1 on 127.0.0.1 (HTTP, WebSocket, stdio), pairing and tokens."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-protocol.workspace = true
+hae-host.workspace = true
+axum = { workspace = true, default-features = false, features = ["http1", "tokio", "ws", "json"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros", "signal", "process", "io-std"] }
+futures.workspace = true
+# T44-010: the connections axum::serve does not bound (a header-read deadline needs hyper's timer)
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# pairing secret and tokens: the OS random source, base64url without padding
+getrandom = "0.3"
+base64 = "0.22"
+
+[dev-dependencies]
+hae-config.workspace = true
+hae-provider.workspace = true
+hae-tui.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+tokio-tungstenite = "0.29"
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+See the docs (https://example.com/docs) and https://example.com.
+
+[image: a crab]
+
+line one
+line two
+
+┌───┐
+│ a │
+├───┤
+│ x │
+│ y │
+└───┘
+
+<details>kept</details>

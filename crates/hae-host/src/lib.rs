@@ -1,0 +1,605 @@
+//! The host library (UI1b, `docs/design/UI.md` §2.1): everything between the parsed command line
+//! and a running engine, shared by every front end. `hae` (TUI and headless `run`) uses it
+//! today; `hae serve` (UI4b), its slots (UI3) and the ACP adapter start engines through the
+//! same [`Host`]. The order of the checks is the order `main.rs` had, so every stderr line and
+//! exit code stays the same.
+
+pub mod auto_respond;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use hae_config::AgentMode;
+use hae_config::{LoadOptions, LoadedConfig};
+use hae_core::{EngineDeps, EngineHandle, SessionStore};
+use hae_protocol::commands::{self as cmd, Busy, CommandDef, Group, Run};
+use hae_protocol::{Message, PermissionMode};
+use hae_provider::{Provider, ProviderSet};
+use hae_tools::ToolRegistry;
+
+pub use hae_protocol::catalog::{CommandInfo, CommandSource, ModelChoice};
+
+pub mod gate;
+mod ring;
+pub mod slots;
+mod snapshot;
+
+pub use gate::ConnectionInfo;
+pub use ring::{RING_BYTES, RING_EVENTS};
+pub use slots::{Control, Notice, Slots, SlotsConfig, TrustLogEntry};
+
+/// The snapshot after each of `notices`, computed by the code a slot runs, with `file(seq)`
+/// standing in for the session file read at the idle point `seq`. For conformance tests.
+#[doc(hidden)]
+pub fn snapshots_after_each(
+    slot: &str,
+    mode: PermissionMode,
+    history: Vec<Message>,
+    notices: &[Notice],
+    file: &dyn Fn(u64) -> Option<Vec<Message>>,
+) -> Vec<hae_protocol::wire::Snapshot> {
+    let mut state = snapshot::State::new(String::new(), mode, history);
+    notices
+        .iter()
+        .map(|notice| {
+            let seq = notice.seq();
+            let reload = |_: &str| file(seq).map(|m| (m, None));
+            state.apply(notice, &reload);
+            state.snapshot(slot, false)
+        })
+        .collect()
+}
+
+/// The config of `cwd` with the command line's overrides: `--model`, `--agent` and
+/// `hae run --check` (an explicit check always runs and counts: exit 4 is read from the
+/// verdict, T38-003). The options are returned too: their `env` feeds [`providers`].
+pub fn load_config(
+    cwd: PathBuf,
+    model: Option<&str>,
+    agent: Option<&str>,
+    check: Option<&str>,
+) -> Result<(LoadOptions, LoadedConfig)> {
+    let mut options = LoadOptions::from_process(cwd);
+    let mut overrides = serde_json::Map::new();
+    if let Some(model) = model {
+        overrides.insert("model".into(), model.into());
+    }
+    if let Some(agent) = agent {
+        overrides.insert("default_agent".into(), agent.into());
+    }
+    if let Some(check) = check {
+        overrides.insert(
+            "verify".into(),
+            serde_json::json!({ "command": check, "report": true }),
+        );
+    }
+    if !overrides.is_empty() {
+        options.cli_overrides = Some(overrides.into());
+    }
+    let loaded = hae_config::load(&options)?;
+    Ok((options, loaded))
+}
+
+/// Every configured provider; none is contacted and no key is checked yet.
+pub fn providers(loaded: &LoadedConfig, options: &LoadOptions) -> ProviderSet {
+    ProviderSet::new(&loaded.config, &options.env, loaded.project_root.clone())
+}
+
+/// `<state_dir>/learn/ledger.jsonl`, the failure ledger `hae learn` reads.
+pub fn ledger_path() -> Option<PathBuf> {
+    hae_config::state_dir().map(|d| d.join("learn").join("ledger.jsonl"))
+}
+
+/// What a front end lists: the model picker, the slash commands that are not built-ins of the
+/// front end, core's built-ins, the primary agents and the models agents pin.
+#[derive(Debug, Clone)]
+pub struct Catalogs {
+    pub models: Vec<ModelChoice>,
+    /// Custom commands, ready skills and core's `learn` (built-ins come from their defs).
+    pub commands: Vec<CommandInfo>,
+    /// Core's built-ins (`learn` only while its agent exists).
+    pub core_builtins: Vec<CommandDef>,
+    pub agents: Vec<String>,
+    /// agent → model, for every agent that pins one.
+    pub pinned: BTreeMap<String, String>,
+}
+
+/// One loaded config, its providers, catalogs and session store; engines are started from it.
+pub struct Host {
+    loaded: LoadedConfig,
+    providers: Arc<dyn Provider>,
+    catalogs: Catalogs,
+    store: SessionStore,
+    data: PathBuf,
+    /// `<state_dir>`: the trust store and the ledger.
+    state: Option<PathBuf>,
+    cwd: PathBuf,
+    /// The front end's own built-ins (`/help` lists them, files cannot take their names).
+    front_end: Vec<CommandDef>,
+    /// S2: how to load the config again for each new engine (`hae serve`), so a change
+    /// `/config set` saved applies to new chats; `None` keeps the config loaded at start.
+    reload: Option<LoadOptions>,
+    /// WE9: the process's web engine, built on first use from the start's config (one `Net`, so one
+    /// per-host bucket for every chat; a `web` change applies at the next start). `None` inside when
+    /// it could not be built.
+    web: std::sync::OnceLock<Option<Arc<hae_core::web::WebStack>>>,
+}
+
+/// How [`Host::spawn`] starts an engine.
+#[derive(Debug, Clone)]
+pub struct SpawnOptions {
+    /// A session id to continue (see [`Host::resolve_resume`]).
+    pub resume: Option<String>,
+    pub mode: PermissionMode,
+    /// `--yolo` was given: yolo is reachable.
+    pub yolo: bool,
+    /// A run without a person at a screen (`hae run`): ledger mode `run`, no trust screen.
+    pub headless: bool,
+    /// `ask_user` is offered in every mode (`EngineDeps::questions`).
+    pub questions: bool,
+}
+
+impl Host {
+    /// Checks what the engine would otherwise only report as an event, so the error reaches
+    /// stderr first: the main model's provider (a missing key or `base_url`; other providers on
+    /// first use), the agents, the data directory.
+    pub fn new(
+        loaded: LoadedConfig,
+        providers: ProviderSet,
+        cwd: PathBuf,
+        front_end: Vec<CommandDef>,
+    ) -> Result<Self> {
+        let model = loaded
+            .config
+            .model
+            .as_deref()
+            .unwrap_or(hae_config::DEFAULT_MODEL);
+        providers.get(&loaded.config.parse_model_ref(model).0)?;
+        let data = hae_config::data_dir().context("cannot determine the data directory")?;
+        let mut host = Self::from_parts(
+            loaded,
+            Arc::new(providers),
+            cwd,
+            front_end,
+            data,
+            hae_config::state_dir(),
+        )?;
+        let env = hae_config::legacy::process_env();
+        host.catalogs.models.extend(claude_choices(&env));
+        Ok(host)
+    }
+
+    /// [`Host::new`] without the provider check, on given folders: an embedder's or a test's
+    /// provider, `data` for sessions and tool output, `state` for the trust store and ledger.
+    pub fn from_parts(
+        loaded: LoadedConfig,
+        providers: Arc<dyn Provider>,
+        cwd: PathBuf,
+        front_end: Vec<CommandDef>,
+        data: PathBuf,
+        state: Option<PathBuf>,
+    ) -> Result<Self> {
+        let resolved = hae_core::resolve_agents(&loaded.config)?.0;
+        let learn = resolved.contains_key("learn");
+        let core_builtins: Vec<CommandDef> = hae_core::commands::builtin_commands()
+            .into_iter()
+            .filter(|d| learn || d.name != "learn")
+            .collect();
+        let commands = slash_commands(&loaded, &front_end, learn);
+        let models = model_choices(&loaded.config);
+        let pinned = resolved
+            .values()
+            .filter_map(|a| Some((a.name.clone(), a.model.clone()?)))
+            .collect();
+        let agents: Vec<String> = resolved
+            .into_values()
+            .filter(|a| a.mode != AgentMode::Subagent && !a.hidden)
+            .map(|a| a.name)
+            .collect();
+        let store = SessionStore {
+            dir: data.join("sessions"),
+        };
+        Ok(Self {
+            loaded,
+            providers,
+            catalogs: Catalogs {
+                models,
+                commands,
+                core_builtins,
+                agents,
+                pinned,
+            },
+            store,
+            data,
+            state,
+            cwd,
+            front_end,
+            reload: None,
+            web: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// Use `web` as the process's web engine (tests: one over the fixture web) instead of building it.
+    pub fn with_web(self, web: Arc<hae_core::web::WebStack>) -> Self {
+        let _ = self.web.set(Some(web));
+        self
+    }
+
+    /// The process's web engine (`hae_core::web::build` on first use).
+    pub fn web(&self) -> Option<Arc<hae_core::web::WebStack>> {
+        self.web
+            .get_or_init(|| {
+                let config_dir = hae_config::config_dir();
+                hae_core::web::build(
+                    &self.loaded,
+                    &self.data,
+                    self.state.as_deref(),
+                    config_dir.as_deref(),
+                )
+                .map_err(|e| tracing::warn!(error = %e, "web engine not started"))
+                .ok()
+                .map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// Load the config again with `options` for every new engine ([`Host::current`]).
+    pub fn with_reload(mut self, options: LoadOptions) -> Self {
+        self.reload = Some(options);
+        self
+    }
+
+    /// The config a new engine starts with: loaded again when [`Host::with_reload`] was given
+    /// (a load that fails now keeps the config of the start, with a log line), else the start's.
+    pub fn current(&self) -> LoadedConfig {
+        match self.reload.as_ref().map(hae_config::load) {
+            Some(Ok(loaded)) => loaded,
+            Some(Err(err)) => {
+                tracing::warn!(error = %err, "config reload failed; new chats keep the config of the start");
+                self.loaded.clone()
+            }
+            None => self.loaded.clone(),
+        }
+    }
+
+    pub fn loaded(&self) -> &LoadedConfig {
+        &self.loaded
+    }
+
+    pub fn catalogs(&self) -> &Catalogs {
+        &self.catalogs
+    }
+
+    pub fn store(&self) -> &SessionStore {
+        &self.store
+    }
+
+    pub fn project_root(&self) -> &std::path::Path {
+        &self.loaded.project_root
+    }
+
+    /// Forget's store write, done once here before any slot hears the Forget (T44-015): every
+    /// engine then drops its copy of an approval that is no longer on disk, an unattended slot's
+    /// included (engines read the store once, at open).
+    pub fn forget_stored(&self, kind: hae_protocol::TrustKind, id: &str) {
+        let mut store = hae_core::TrustStore::open(self.state.as_deref(), self.project_root());
+        if let Err(e) = store.forget(kind, id) {
+            tracing::warn!(target: "hae::trust", error = %e, "forget: the trust store was not changed");
+        }
+    }
+
+    /// The front end's own built-ins (the TUI's, or `hae serve`'s web commands).
+    pub fn front_end(&self) -> &[CommandDef] {
+        &self.front_end
+    }
+
+    /// Every built-in: core's, then the front end's.
+    pub fn builtin_defs(&self) -> Vec<CommandDef> {
+        let mut defs = hae_core::commands::builtin_commands();
+        defs.extend(self.front_end.iter().copied());
+        defs
+    }
+
+    /// `--continue` (the latest session of this project) or `--session <id>`.
+    pub fn resolve_resume(&self, latest: bool, id: Option<String>) -> Result<Option<String>> {
+        Ok(match (latest, id) {
+            (true, _) => Some(
+                self.store
+                    .latest(&self.loaded.project_root)?
+                    .context("no session to continue")?
+                    .id,
+            ),
+            (false, id) => id,
+        })
+    }
+
+    /// The transcript of `resume`, shown before the first prompt (T29-002); empty for none.
+    pub fn history(&self, resume: Option<&str>) -> Result<Vec<Message>> {
+        Ok(match resume {
+            Some(id) => self.store.load(id)?.messages,
+            None => Vec::new(),
+        })
+    }
+
+    /// Starts an engine on a clone of the loaded config, with the built-in tools, MCP started,
+    /// the ledger when `learn.ledger` is on, and the front end's built-ins.
+    pub fn spawn(&self, s: SpawnOptions) -> EngineHandle {
+        self.spawn_with(self.loaded.clone(), s)
+    }
+
+    /// [`Host::spawn`] on `loaded` (from [`Host::current`]).
+    pub fn spawn_with(&self, loaded: LoadedConfig, s: SpawnOptions) -> EngineHandle {
+        let ledger = (self.state.as_ref())
+            .map(|d| d.join("learn").join("ledger.jsonl"))
+            .filter(|_| loaded.config.learn.ledger)
+            .map(|path| hae_core::Ledger {
+                path,
+                mode: if s.headless { "run" } else { "tui" }.to_owned(),
+            });
+        hae_core::spawn_with_mode(
+            EngineDeps {
+                config: loaded,
+                provider: self.providers.clone(),
+                tools: ToolRegistry::with_builtins(),
+                start_mcp: true,
+                store: self.store.clone(),
+                resume: s.resume,
+                cwd: self.cwd.clone(),
+                spill_dir: self.data.join("tool-output"),
+                ledger,
+                questions: s.questions,
+                trust_state_dir: self.state.clone(),
+                commands: self.front_end.clone(),
+                trust_screen: !s.headless,
+                knowledge: None,
+                team: None,
+                config_reload: self.reload.clone(),
+                web: self.web(),
+            },
+            s.mode,
+            s.yolo,
+        )
+    }
+}
+
+/// The model picker's rows: the measured profiles (the Nemotron table first), as the engine sees
+/// them without `models.<id>`; then configured `models` keys that look like chat models.
+pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
+    use hae_provider::profile::{builtin_ids, resolve};
+    let nvidia = hae_config::DEFAULT_PROVIDER;
+    let choice = |id: &str,
+                  provider: &str,
+                  profile: hae_provider::ModelProfile,
+                  note: Option<String>| ModelChoice {
+        id: id.to_owned(),
+        provider: provider.to_owned(),
+        context_window: profile.context_window.unwrap_or(0),
+        reasoning: profile.thinks(),
+        // The picker's `low`/`medium` (PV3: also the effort kinds' words).
+        verified_budgets: profile.level_budgets(),
+        note,
+        name: Some(short_name(id)),
+        aliases: Vec::new(),
+    };
+    let mut models: Vec<_> = builtin_ids()
+        .into_iter()
+        .map(|id| {
+            let profile = resolve(nvidia, id, None, None);
+            let note = profile.note.clone();
+            choice(id, nvidia, profile, note)
+        })
+        .collect();
+    models.extend(
+        config
+            .models
+            .iter()
+            .filter(|(id, _)| {
+                hae_provider::profile::builtin(nvidia, id).is_none()
+                    && hae_provider::looks_like_chat(id)
+            })
+            .map(|(id, ov)| {
+                let (provider, model) = config.parse_model_ref(id);
+                let profile = resolve(&provider, &model, None, Some(ov));
+                choice(
+                    id,
+                    &provider,
+                    profile,
+                    Some("not in hae's table".to_owned()),
+                )
+            }),
+    );
+    models
+}
+
+/// A row's name: the id's last path segment (`nvidia/nemotron-3-ultra` → `nemotron-3-ultra`);
+/// the provider is the group heading.
+fn short_name(id: &str) -> String {
+    id.rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+/// The pinned Claude routes of `claude-subscription` (CS1), offered when Claude Code is installed
+/// where Haecceity runs (a `PATH` and install-directory lookup; nothing is started). Access-gated
+/// models are never listed from the table. `hae models --provider claude-subscription` asks
+/// the account's own picker.
+pub fn claude_choices(env: &std::collections::BTreeMap<String, String>) -> Vec<ModelChoice> {
+    use hae_provider::claude_code::{catalog, setup};
+    if !setup::installed(env) {
+        return Vec::new();
+    }
+    let provider = hae_config::CLAUDE_SUBSCRIPTION;
+    catalog::picker_routes()
+        .into_iter()
+        .map(|(route, canonical)| {
+            let profile = hae_provider::profile::resolve(provider, &route, None, None);
+            ModelChoice {
+                id: format!("{provider}/{route}"),
+                provider: provider.to_owned(),
+                context_window: profile.context_window.unwrap_or(0),
+                reasoning: profile.thinks(),
+                verified_budgets: profile.level_budgets(),
+                note: None,
+                name: Some(catalog::label(canonical)),
+                // `sonnet`, `claude-sonnet-5-5`: what a config may name for this row.
+                aliases: (catalog::ALIASES.iter())
+                    .filter(|(_, target)| *target == canonical)
+                    .map(|(alias, _)| *alias)
+                    .chain([canonical])
+                    .filter(|a| *a != route)
+                    .map(|a| format!("{provider}/{a}"))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The slash commands that are not built-ins: custom commands, then ready skills (SK4: yours and
+/// the project's, ready with the built-in tools and `user-invocable`, never under a built-in's or
+/// a command's name; installed skills are left out, their approval is only known to the engine),
+/// then core's `learn` while its agent exists and no `command.learn` replaces it.
+pub fn slash_commands(
+    loaded: &LoadedConfig,
+    front_end: &[CommandDef],
+    learn: bool,
+) -> Vec<CommandInfo> {
+    let mut builtins = hae_core::commands::builtin_commands();
+    builtins.extend(front_end.iter().copied());
+    let row = |name: &str, summary: String, takes_args, source, project| CommandInfo {
+        name: name.to_owned(),
+        aliases: Vec::new(),
+        summary,
+        args: String::new(),
+        takes_args,
+        group: Group::Extensions,
+        run: Run::Turn,
+        source,
+        project,
+        busy: Busy::Wait,
+        hidden: false,
+    };
+    let mut commands: Vec<_> = loaded
+        .config
+        .command
+        .iter()
+        .map(|(name, command)| {
+            row(
+                name,
+                command
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "custom command".to_owned()),
+                command.template.contains("$ARGUMENTS")
+                    || (1..=9).any(|i| command.template.contains(&format!("${i}"))),
+                CommandSource::Custom,
+                loaded.project_commands.contains(name),
+            )
+        })
+        .collect();
+    for skill in &loaded.skills {
+        if !skill.user_invocable()
+            || cmd::find(&builtins, &skill.name).is_some()
+            || loaded.config.command.contains_key(&skill.name)
+            || hae_config::readiness(skill, hae_config::BUILTIN_TOOLS).is_err()
+        {
+            continue;
+        }
+        let hint = skill.argument_hint();
+        commands.push(row(
+            &skill.name,
+            match hint {
+                Some(hint) => format!("{hint}  {}", skill.description),
+                None => skill.description.clone(),
+            },
+            hint.is_some(),
+            CommandSource::Skill,
+            skill.origin == hae_config::ConfigOrigin::Project,
+        ));
+    }
+    if learn
+        && !loaded.config.command.contains_key("learn")
+        && let Some(def) = builtins.iter().find(|d| d.name == "learn")
+    {
+        commands.push(CommandInfo::builtin(def));
+    }
+    commands
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_choices_name_their_provider() {
+        let mut config = hae_config::Config::default();
+        config.models.insert(
+            "openrouter/acme/chat-1".into(),
+            serde_json::from_value(serde_json::json!({ "context_window": 1000 })).unwrap(),
+        );
+        let models = model_choices(&config);
+        assert!(
+            models
+                .iter()
+                .filter(|m| m.note.as_deref() != Some("not in hae's table"))
+                .all(|m| m.provider == hae_config::DEFAULT_PROVIDER)
+        );
+        let custom = models
+            .iter()
+            .find(|m| m.id == "openrouter/acme/chat-1")
+            .unwrap();
+        assert_eq!(custom.provider, "openrouter");
+        assert_eq!(custom.context_window, 1000);
+    }
+
+    #[test]
+    fn claude_rows_only_when_claude_code_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = |path: &std::path::Path| {
+            std::collections::BTreeMap::from([
+                ("PATH".to_owned(), path.display().to_string()),
+                ("HOME".to_owned(), path.display().to_string()),
+                (
+                    hae_provider::claude_code::setup::OVERRIDE_ENV.to_owned(),
+                    path.join("claude").display().to_string(),
+                ),
+            ])
+        };
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let rows = claude_choices(&env(dir.path()));
+        assert_eq!(rows.len(), 9);
+        assert_eq!(rows[0].id, "claude-subscription/claude-sonnet-5-5[1m]");
+        assert_eq!(rows[0].context_window, 1_000_000);
+        assert!(rows[0].reasoning);
+        // UIB1: a person reads the model's name; the id and the aliases a config may use stay.
+        assert_eq!(rows[0].shown(), "Sonnet 5.5");
+        assert_eq!(rows[0].note, None);
+        assert!(rows[0].answers_to("claude-subscription/sonnet"));
+        assert!(rows[0].answers_to("claude-subscription/claude-sonnet-5-5"));
+        assert!(!rows[1].answers_to("claude-subscription/sonnet"));
+        let haiku45 = rows.iter().find(|r| r.shown() == "Haiku 4.5").unwrap();
+        assert_eq!(haiku45.id, "claude-subscription/claude-haiku-4-5-20251001");
+        assert!(haiku45.answers_to("claude-subscription/claude-haiku-4-5"));
+        assert!(rows.iter().all(|r| !r.shown().contains('/')));
+    }
+
+    #[test]
+    fn table_rows_are_named_by_their_last_segment() {
+        let rows = model_choices(&hae_config::Config::default());
+        let ultra = rows
+            .iter()
+            .find(|m| m.id == "nvidia/nemotron-3-ultra-550b-a55b")
+            .unwrap();
+        assert_eq!(ultra.shown(), "nemotron-3-ultra-550b-a55b");
+        assert_eq!(short_name("plain"), "plain");
+    }
+}

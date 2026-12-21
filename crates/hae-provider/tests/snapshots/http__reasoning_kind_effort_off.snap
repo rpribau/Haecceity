@@ -1,0 +1,7 @@
+---
+source: crates/hae-provider/tests/http.rs
+expression: thinking
+---
+{
+  "reasoning_effort": "none"
+}

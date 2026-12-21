@@ -1,0 +1,18 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "screen(&mut s, 28, 14).backend()"
+---
+"  Model   for this session  "
+"                            "
+"  nemotron-3-ultra-550b-a…  "
+"▌ nemotron-3.5-super-vl-1…  "
+"  nemotron-3-nano-omni-30…  "
+"  nemotron-3.5-lightning-…  "
+"  nemotron-3.5-bolt-e4b     "
+"                            "
+"  thinking   ‹ low ›        "
+"                            "
+"  ↑↓ model · ←→ thinking    "
+"  enter keeps               "
+"  type to filter            "
+"  manual               hae  "

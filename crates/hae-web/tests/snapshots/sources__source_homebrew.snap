@@ -1,0 +1,18 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "homebrew",
+    "title": "ripgrep",
+    "url": "https://formulae.brew.sh/formula/ripgrep",
+    "snippet": "ripgrep: Gossip lantern sorts vector timber delta meadow cursor.",
+    "date": null,
+    "also": [
+      "https://docs.fixture.test/ripgrep/"
+    ],
+    "body": null,
+    "licence": null
+  }
+]

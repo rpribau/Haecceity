@@ -1,0 +1,130 @@
+[
+  {
+    "input": "",
+    "output": ""
+  },
+  {
+    "input": "plain text",
+    "output": "plain text"
+  },
+  {
+    "input": "two\nlines",
+    "output": "two\\nlines"
+  },
+  {
+    "input": "tab\there",
+    "output": "tab\\there"
+  },
+  {
+    "input": "carriage\r\nreturn",
+    "output": "carriage\\r\\nreturn"
+  },
+  {
+    "input": "\u001b[31mred\u001b[0m",
+    "output": "\\u{1b}[31mred\\u{1b}[0m"
+  },
+  {
+    "input": "bell\u0007",
+    "output": "bell\\u{7}"
+  },
+  {
+    "input": "nul\u0000byte",
+    "output": "nul\\u{0}byte"
+  },
+  {
+    "input": "del",
+    "output": "del\\u{7f}"
+  },
+  {
+    "input": "c1 31m",
+    "output": "c1 \\u{9b}31m"
+  },
+  {
+    "input": "right-to-left ‮gnp.exe",
+    "output": "right-to-left \\u{202e}gnp.exe"
+  },
+  {
+    "input": "isolate ⁦x⁩",
+    "output": "isolate \\u{2066}x\\u{2069}"
+  },
+  {
+    "input": "zero​width",
+    "output": "zero\\u{200b}width"
+  },
+  {
+    "input": "joiner a‍b",
+    "output": "joiner a\\u{200d}b"
+  },
+  {
+    "input": "bom﻿",
+    "output": "bom\\u{feff}"
+  },
+  {
+    "input": "soft­hyphen",
+    "output": "soft\\u{ad}hyphen"
+  },
+  {
+    "input": "nbsp here",
+    "output": "nbsp\\u{a0}here"
+  },
+  {
+    "input": "ideographic　space",
+    "output": "ideographic\\u{3000}space"
+  },
+  {
+    "input": "four    spaces",
+    "output": "four␠×4spaces"
+  },
+  {
+    "input": "three   spaces",
+    "output": "three   spaces"
+  },
+  {
+    "input": "\n\n\n\n\nfive newlines",
+    "output": "\\n×5five newlines"
+  },
+  {
+    "input": "emoji 👍🏽 family 👨‍👩‍👧",
+    "output": "emoji 👍🏽 family 👨\\u{200d}👩\\u{200d}👧"
+  },
+  {
+    "input": "accent é and combining é",
+    "output": "accent é and combining é"
+  },
+  {
+    "input": "日本語のテキスト",
+    "output": "日本語のテキスト"
+  },
+  {
+    "input": "unassigned ͸",
+    "output": "unassigned \\u{378}"
+  },
+  {
+    "input": "private use ",
+    "output": "private use \\u{e000}"
+  },
+  {
+    "input": "tag 󠁁",
+    "output": "tag \\u{e0041}"
+  },
+  {
+    "input": "variation ️",
+    "output": "variation \\u{fe0f}"
+  },
+  {
+    "input": "<script>alert(1)</script>",
+    "output": "<script>alert(1)</script>"
+  },
+  {
+    "input": "`code` and *stars* and [link](http://x)",
+    "output": "`code` and *stars* and [link](http://x)"
+  },
+  {
+    "input": "line separator paragraph",
+    "output": "line\\u{2028}separator\\u{2029}paragraph"
+  },
+  {
+    "input": "\\n is not a newline",
+    "output": "\\n is not a newline"
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "language": "Rust",
+  "kind": "feature",
+  "title": "add stats::median + Summary.median (2 files)",
+  "requires": ["cargo"],
+  "protected": ["tests/summary.rs"],
+  "prompt": "Add a median to the summary: (1) in src/stats.rs add `pub fn median(xs: &[f64]) -> Option<f64>` (None for an empty slice; the average of the two middle values for an even length; the input must not be mutated or required to be sorted); (2) in src/lib.rs add a `pub median: Option<f64>` field to `Summary` and fill it in `summarize`. tests/summary.rs already uses both; do not modify it. Verify with: cargo test --offline",
+  "check": "cargo test --offline"
+}

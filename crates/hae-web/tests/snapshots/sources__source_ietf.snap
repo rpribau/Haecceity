@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "ietf",
+    "title": "http semantics queue",
+    "url": "https://datatracker.ietf.org/doc/rfc9000/",
+    "snippet": "Relay helix checks index verify schedule ember handle delta. http semantics Quiver oxide records notify marble lease pivot lattice vector.",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "ietf",
+    "title": "http semantics encode",
+    "url": "https://datatracker.ietf.org/doc/rfc9001/",
+    "snippet": "Notify worker resumes relay pivot ember async lease timeout. http semantics Join fetch splits island gossip ember notify harbor signal signal.",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "ietf",
+    "title": "http semantics ember",
+    "url": "https://datatracker.ietf.org/doc/rfc9002/",
+    "snippet": "Worker pivot rejects runtime lantern index beacon zephyr meadow helix zephyr keyring. http semantics Needle cobalt checks oxide token verify limit index.",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

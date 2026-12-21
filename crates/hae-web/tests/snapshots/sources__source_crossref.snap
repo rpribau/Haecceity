@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "crossref",
+    "title": "protein folding lease",
+    "url": "https://doi.org/10.5555/fixture.0",
+    "snippet": null,
+    "date": "2025-01-03T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "crossref",
+    "title": "protein folding encode",
+    "url": "https://doi.org/10.5555/fixture.1",
+    "snippet": null,
+    "date": "2025-02-03T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "crossref",
+    "title": "protein folding guard",
+    "url": "https://doi.org/10.5555/fixture.2",
+    "snippet": null,
+    "date": "2025-03-03T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

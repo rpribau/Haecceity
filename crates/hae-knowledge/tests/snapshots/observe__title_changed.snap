@@ -1,0 +1,37 @@
+---
+source: crates/hae-knowledge/tests/observe.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "ses:s1",
+      "kind": "session",
+      "label": "Parser fix",
+      "text": "",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 0,
+      "extra": {},
+      "trust": "structural"
+    }
+  ],
+  "edges": [],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": [],
+  "session": "s1"
+}

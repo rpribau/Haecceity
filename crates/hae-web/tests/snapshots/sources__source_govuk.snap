@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "govuk",
+    "title": "tax return permit",
+    "url": "https://www.gov.uk/guidance/tax-return-permit",
+    "snippet": "Deadline token waits for summit lattice window permit cobalt handle marble schedule runtime timber. tax return Runtime valley returns mutex valley permit token borrow queue timber umbra keyring encode.",
+    "date": "2026-01-01T09:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "Crown copyright, Open Government Licence v3.0"
+  },
+  {
+    "source": "govuk",
+    "title": "tax return fabric",
+    "url": "https://www.gov.uk/guidance/tax-return-fabric",
+    "snippet": "Juniper pivot returns timber quiver gossip quiver bridge cache orbit kernel quiver. tax return Ledger yarrow drops encode ledger kestrel token tensor.",
+    "date": "2026-01-31T09:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "Crown copyright, Open Government Licence v3.0"
+  },
+  {
+    "source": "govuk",
+    "title": "tax return channel",
+    "url": "https://www.gov.uk/guidance/tax-return-channel",
+    "snippet": "Worker quartz releases cursor deadline timber timeout runtime buffer. tax return Socket harbor sorts index relay packet timber quiver ember unwind schedule schedule lease.",
+    "date": "2026-03-02T09:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "Crown copyright, Open Government Licence v3.0"
+  }
+]

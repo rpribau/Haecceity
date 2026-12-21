@@ -1,0 +1,74 @@
+//! The engine: everything between a user prompt and the final answer, with no UI dependency.
+//!
+//! A front end calls [`spawn`] and then talks to the engine only through the
+//! `hae_protocol::{Op, AgentEvent}` channels in [`EngineHandle`]. The loop is described in
+//! `docs/ARCHITECTURE.md` §4.
+
+mod agent;
+mod command;
+pub mod commands;
+mod compaction;
+mod engine;
+mod error;
+mod hooks;
+// KC0b: the knowledge core's engine glue (KC4) and model tier adapter (KC3).
+pub mod knowledge;
+pub mod knowledge_model;
+mod learn;
+mod ledger;
+mod lsp;
+mod memory;
+mod permission;
+mod prompt;
+pub mod responder;
+pub mod retrieve;
+mod retry;
+mod run;
+mod session;
+mod session_search;
+mod skill;
+mod staging;
+mod task;
+pub mod team;
+pub mod team_forge;
+mod trace;
+mod trust_state;
+mod trust_store;
+mod verdict;
+pub mod web;
+
+pub use agent::{AgentProfile, builtin_agents, resolve_agents};
+pub use command::expand_command;
+pub use compaction::{
+    PRUNE_MINIMUM_TOKENS, PRUNE_PROTECT_TOKENS, PRUNED_TOOL_OUTPUT, estimate_tokens, is_overflow,
+    prune, trace_digest,
+};
+pub use engine::{EngineDeps, EngineHandle, spawn, spawn_with_mode};
+pub use error::CoreError;
+/// `hae mcp get --probe` and `test` (MC4): the binary reaches hae-mcp only through core.
+pub use hae_mcp::auth as mcp_auth;
+pub use hae_mcp::probe as mcp_probe;
+pub use hae_mcp::timeouts as mcp_timeouts;
+pub use learn::{LEARNED_CAP, LEARNED_FILE, read_learned};
+pub use ledger::{LEDGER_VERSION, Ledger, ModelReport, Report, TurnRecord, rotated, summarize};
+pub use lsp::lsp_statuses;
+pub use permission::{PermissionManager, default_ruleset, evaluate, wildcard_match};
+pub use prompt::{EnvInfo, MAX_STEPS_PROMPT, build_system_prompt, load_instructions};
+pub use responder::Responder;
+pub use retry::backoff_delay;
+pub use session::{SESSION_FORMAT_VERSION, Session, SessionStore, SessionSummary};
+pub use session_search::{
+    Found, Hit, MAX_SESSIONS, hide_credentials as hide_session_credentials,
+    search as search_sessions,
+};
+pub use trace::{
+    CallClass, ExitStatus, LOOK_ONLY, MAX_TRACE_BYTES, TRACE_FORMAT_VERSION, Trace, TraceHeader,
+    TraceRecord, TreeDelta, redact_command, scan_tree,
+};
+pub use trust_store::{
+    ApprovalFields, StoredApproval, TRUST_STORE_VERSION, TrustContext, TrustStore, WrittenForm,
+    content_not_bound, default_store_root, entry_key, entry_name, hashed_text, item_hash,
+    plugin_item, skill_content_hash, skill_files, skill_item, store_root, team_key_item,
+    team_store_dir,
+};
+pub use verdict::{judge, summary};

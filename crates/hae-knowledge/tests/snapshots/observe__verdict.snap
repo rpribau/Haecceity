@@ -1,0 +1,60 @@
+---
+source: crates/hae-knowledge/tests/observe.rs
+expression: batch
+---
+{
+  "nodes": [
+    {
+      "key": "verdict:s1/1",
+      "kind": "verdict",
+      "label": "verified",
+      "text": "tests ran and passed",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 103,
+      "extra": {
+        "class": "verified"
+      },
+      "trust": "structural"
+    }
+  ],
+  "edges": [
+    {
+      "src_key": "turn:s1/1",
+      "dst_key": "verdict:s1/1",
+      "relation": "contains",
+      "origin": "det",
+      "source": "engine",
+      "confidence": 1.0,
+      "evidence": {
+        "path": null,
+        "start": null,
+        "end": null,
+        "session": "s1",
+        "turn": 1,
+        "message": null,
+        "commit": null
+      },
+      "valid_from": 103,
+      "trust": "structural",
+      "extra": {}
+    }
+  ],
+  "refs": [],
+  "expire": [],
+  "replaces_files": [],
+  "gone_files": [],
+  "seen_files": [],
+  "derive": [],
+  "session": "s1"
+}

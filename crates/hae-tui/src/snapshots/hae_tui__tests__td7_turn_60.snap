@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "plain(&mut s, 60, 24)"
+---
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+  Make the retry budget configurable.                    1  
+                                                            
+    read     src/upload/retry.rs                            
+                                                            
+  The budget is fixed at `3`; I will read it from           
+  `[upload]`.                                               
+                                                            
+    run      cargo test -p tamarind-http retry              
+                             exit 0 - 12.0s - once, by you  
+                                                            
+> Ask - / commands - @ files - ? keys                       
+  manual - nemotron-3-ultra-550b-a55b - high           hae

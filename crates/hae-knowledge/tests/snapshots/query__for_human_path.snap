@@ -1,0 +1,10 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "for_human(&ask(&s,\njson!({\"action\": \"path\", \"from\": \"answer\", \"to\": \"Opening the store\"})))"
+---
+symbol answer (sym:crates/core/src/query.rs::answer)  crates/core/src/query.rs:5-40
+  <-defines- file query.rs (file:crates/core/src/query.rs)  crates/core/src/query.rs
+  <-contains- module src (mod:crates/core/src)
+  -contains-> file store.rs (file:crates/core/src/store.rs)  crates/core/src/store.rs
+  -defines-> symbol open (sym:crates/core/src/store.rs::open)  crates/core/src/store.rs:10-30
+  <-references- heading Opening the store (head:docs/guide.md#opening)  docs/guide.md:3-9

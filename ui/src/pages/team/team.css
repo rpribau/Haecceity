@@ -1,0 +1,442 @@
+/* The Team place (KNOWLEDGE-CORE-2 §10.3; UI-DESIGN-2 §4 tokens, the mock's app.css "Pages"). Tokens only: amber is
+   "needs you" (new, held, stalled, offline, waiting to publish), red is the one risky setting (publish without asking),
+   dashed is "proposed, not confirmed"; everything else is ink on paper. No card inside a card, no box around a list. */
+
+/* Full bleed inside the shell's place, like the explorer: the head stays, the view scrolls (or is the map). */
+.place-body:has(> .place-inner > .team) {
+  display: flex;
+  overflow: hidden;
+}
+.place-inner:has(> .team) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+}
+
+.team {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.team-head {
+  padding: var(--space-4) var(--space-8) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.team-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+
+.team-state .grow {
+  flex: 1;
+}
+
+.team-name,
+.team-title {
+  margin: 0;
+  font-size: var(--t-title);
+  font-weight: var(--weight-semibold);
+  line-height: var(--lh-title);
+}
+
+.team-title {
+  margin-bottom: var(--space-1);
+}
+
+.team-meta {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.team-auto {
+  color: var(--fail);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-medium);
+}
+
+.team-notes {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+.team-notes > li {
+  padding: 2px 0;
+}
+
+.team-withheld {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+.team-tabs {
+  display: flex;
+  gap: var(--space-5);
+  margin-top: var(--space-3);
+  overflow-x: auto;
+}
+
+.team-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-6) var(--space-8) var(--space-12);
+}
+
+.team-view.is-map {
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+
+.team-empty {
+  margin: var(--space-8);
+  color: var(--ink-2);
+}
+
+.team-lede {
+  max-width: 68ch;
+  margin: 0 0 var(--space-4);
+  color: var(--ink-2);
+}
+
+.team-sub {
+  margin: var(--space-6) 0 var(--space-2);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.team-accuracy {
+  margin: 0 0 var(--space-4);
+  font-size: var(--t-meta);
+}
+
+/* A name or a thing that opens in place: text that is a button. */
+.team-person {
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 2px;
+}
+
+.team-person:hover {
+  text-decoration-color: currentColor;
+}
+
+/* ── Rows (directives, sessions, concepts, a person's work) ── */
+.team-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--space-3);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.team-row > .row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.team-row > .row-meta,
+.row-meta {
+  grid-column: 1;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+
+.team-row > .row-acts {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  gap: var(--space-1);
+}
+
+.team-row > .dir-text,
+.team-row > .team-confirm {
+  grid-column: 1 / -1;
+}
+
+.team-row.is-quiet > .row-main {
+  color: var(--ink-3);
+}
+
+.team-confirm,
+.triage-other,
+.tcard-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.team-more {
+  margin-top: var(--space-4);
+  color: var(--ink-2);
+}
+
+/* ── Forms (the lead's new directive, a concept) ── */
+.dir-form {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 40rem;
+  margin-top: var(--space-6);
+}
+
+.dir-form .dir-field {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dir-form fieldset.dir-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.dir-form fieldset label,
+.dir-form .field-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-sm);
+}
+
+.dir-form legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+}
+
+.dir-form .dir-field > span,
+.dir-form legend {
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-medium);
+}
+
+.dir-form textarea.field {
+  height: auto;
+  padding: var(--space-2) var(--space-3);
+  resize: vertical;
+}
+
+.team-view select {
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+  font: inherit;
+}
+
+
+/* ── The board ── */
+.board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(200px, 1fr));
+  gap: var(--space-4);
+  overflow-x: auto;
+  padding-bottom: var(--space-2);
+}
+
+.lane {
+  min-width: 0;
+  padding: var(--space-2);
+  border-radius: var(--r-l);
+  background: var(--sunk);
+}
+
+.lane[data-over] {
+  background: var(--press);
+}
+
+.lane-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 var(--space-1) var(--space-2);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-semibold);
+}
+
+.lane-count {
+  color: var(--ink-3);
+  font-weight: var(--weight-regular);
+}
+
+.lane-cards {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tcard {
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.tcard[draggable="true"] {
+  cursor: grab;
+}
+
+.tcard-title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  color: var(--ink);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.tcard-ref {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.tcard-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-1-5);
+}
+
+.tcard-chips:empty {
+  display: none;
+}
+
+/* Proposed, not confirmed: the dashed outline means "maybe" everywhere (UI-DESIGN-2 §4.3). */
+.chip-maybe {
+  border: 1px dashed var(--ink-3);
+  background: transparent;
+}
+
+.tcard-meta {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+
+.tcard-more {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+.tcard-history {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+.tcard-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.unplanned {
+  margin-top: var(--space-8);
+}
+
+.unplanned-repo h4 {
+  margin: var(--space-4) 0 0;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-medium);
+}
+
+/* ── Triage ── */
+.triage-groups {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.triage-group {
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.proposal {
+  margin-top: var(--space-3);
+}
+
+.proposal-head {
+  margin: 0;
+}
+
+.proposal-head b {
+  font-weight: var(--weight-semibold);
+}
+
+.proposal-reasons {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+.triage-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+@media (max-width: 860px) {
+  .team-head {
+    padding: var(--space-3) var(--space-4) 0;
+  }
+  .team-view {
+    padding: var(--space-4) var(--space-4) var(--space-12);
+  }
+  .board {
+    grid-template-columns: repeat(5, minmax(240px, 80vw));
+  }
+  .team-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .team-row > .row-acts {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}

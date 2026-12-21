@@ -1,0 +1,93 @@
+=== default: hae run go
+exit: Some(0)
+--- stdout
+
+
+--- stderr
+[tool] read
+[permission] rejected external_directory /etc/* (use --auto to allow)
+[tool error] read: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== auto: hae run --auto go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] read
+[verdict] no_change: answered, nothing changed
+
+=== manual: hae run --permission-mode manual go
+exit: Some(0)
+--- stdout
+
+
+--- stderr
+[tool] read
+[permission] rejected external_directory /etc/* (use --auto to allow)
+[tool error] read: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== manual_auto: hae run --permission-mode manual --auto go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] read
+[verdict] no_change: answered, nothing changed
+
+=== accept_edits: hae run --permission-mode accept-edits go
+exit: Some(0)
+--- stdout
+
+
+--- stderr
+[tool] read
+[permission] rejected external_directory /etc/* (use --auto to allow)
+[tool error] read: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== plan: hae run --permission-mode plan go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] read
+[permission] rejected external_directory /etc/* (headless plan run)
+[tool error] read: not available in a headless plan run; use read, grep, glob, list
+[verdict] no_change: answered, nothing changed
+
+=== plan_auto: hae run --permission-mode plan --auto go
+exit: Some(2)
+--- stdout
+
+--- stderr
+error: --permission-mode plan (or agent plan) cannot be used with --auto
+
+Usage: hae [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+=== questions: hae run --questions go
+exit: Some(0)
+--- stdout
+
+
+--- stderr
+[tool] read
+[permission] rejected external_directory /etc/* (use --auto to allow)
+[tool error] read: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== questions_auto: hae run --questions --auto go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] read
+[verdict] no_change: answered, nothing changed
+

@@ -1,0 +1,16 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "screen(&mut s, 24, 12).backend()"
+---
+"    line 84             "
+"    line 85             "
+"    line 86             "
+"    line 87             "
+"    line 88             "
+"    line 89             "
+"    line 90             "
+"    line 91             "
+"    line 92             "
+"  ↓ new                 "
+"▌ enter queues a mess…  "
+"  manual           hae  "

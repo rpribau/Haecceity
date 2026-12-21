@@ -1,0 +1,12 @@
+---
+source: crates/hae-tui/src/markdown.rs
+expression: "texts(&lines).join(\"\\n\")"
+---
+┌───────────┬──────────────────────────────────────────────────────────────────┐
+│ Name      │ Note                                                             │
+├───────────┼──────────────────────────────────────────────────────────────────┤
+│ quicksort │ in place, fast on average, but its worst case is quadratic on    │
+│           │ sorted input unless the pivot is chosen with care                │
+├───────────┼──────────────────────────────────────────────────────────────────┤
+│ merge     │ stable                                                           │
+└───────────┴──────────────────────────────────────────────────────────────────┘

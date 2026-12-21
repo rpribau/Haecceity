@@ -1,0 +1,13 @@
+{
+  "s1": {
+    "seq": 43,
+    "busy": false,
+    "blocks": [
+      "assistant: Reading the files… done"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

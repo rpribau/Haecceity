@@ -1,0 +1,8 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "for_human(&ask(&s, json!({\"action\": \"find\", \"text\": \"store open\"})))"
+---
+3 hits for "store open" (23 nodes searched)
+  1.00  symbol open (sym:crates/core/src/store.rs::open)  crates/core/src/store.rs:10-30
+  0.70  heading Opening the store (head:docs/guide.md#opening)  docs/guide.md:3-9
+  0.49  decision create the folder before the file (decision:create-folder-first) [model]

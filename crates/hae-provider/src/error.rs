@@ -1,0 +1,255 @@
+//! Typed provider errors. NVIDIA error bodies come in three shapes (`{status,title,detail}`,
+//! `{message,type,code}`, plain text); `message` holds whichever text was found.
+
+use std::time::Duration;
+
+/// The key-missing line: the first variable to set, then everything consulted (an env file is a
+/// path, not a variable to set) (PV4).
+fn missing_key(tried: &[String]) -> String {
+    let set = match tried.iter().find(|t| !t.contains(['/', '\\'])) {
+        Some(name) => format!("no API key found: set {name}"),
+        None => "no API key found: set provider.api_key_env to the variable that holds it".into(),
+    };
+    if tried.is_empty() {
+        set
+    } else {
+        format!("{set} (tried: {})", tried.join(", "))
+    }
+}
+
+/// Failure talking to the API.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ProviderError {
+    /// No key found; `tried` lists the env var names (and env file) consulted.
+    #[error("{}", missing_key(tried))]
+    MissingApiKey { tried: Vec<String> },
+    /// A provider cannot be built from the config (no `base_url`, bad header). Never retried.
+    #[error("provider {provider}: {message}")]
+    Config { provider: String, message: String },
+    /// The provider answered with a redirect. Provider requests never follow one: the next hop
+    /// would get the key headers and the conversation (T43-002). `target` is the scheme, host
+    /// and port of the `Location`. Never retried.
+    #[error(
+        "the provider redirected ({status}) to {target}; Haecceity does not follow provider \
+         redirects, set the provider's base_url to the new address if you trust it"
+    )]
+    Redirected { status: u16, target: String },
+    /// 401/403. Never retried.
+    #[error("authentication failed ({status}): {message}")]
+    Auth { status: u16, message: String },
+    /// 404 for a listed-but-undeployed function or 410 for a retired model: try a fallback.
+    #[error("model {model} unavailable ({status}): {message}")]
+    ModelUnavailable {
+        model: String,
+        status: u16,
+        message: String,
+    },
+    /// 400; the message is shown verbatim (it is informative).
+    #[error("bad request: {message}")]
+    BadRequest { message: String },
+    /// 400 naming body fields the server does not accept (`Unsupported parameter(s): `x``).
+    /// Core retries once without them ([`crate::ChatRequest::without_param`]).
+    #[error("bad request: {message}")]
+    UnsupportedParam { names: Vec<String>, message: String },
+    /// The prompt exceeds the model's context; core compacts instead of retrying.
+    #[error("context length exceeded: {message}")]
+    ContextOverflow { message: String },
+    /// 429, or 503 with `Retry-After`. `retry_after` is the server's wait, uncapped (core caps it).
+    /// NVIDIA sends no `Retry-After`, so core falls back to backoff.
+    #[error("rate limited: {message}")]
+    RateLimited {
+        message: String,
+        retry_after: Option<Duration>,
+    },
+    /// 5xx.
+    #[error("server error ({status}): {message}")]
+    Server { status: u16, message: String },
+    /// Connect/reset/TLS failures.
+    #[error("transport error: {0}")]
+    Transport(String),
+    /// No response headers within `first_byte_timeout_ms` (slow queues answer after minutes).
+    #[error("no response within {ms} ms")]
+    FirstByteTimeout { ms: u64 },
+    /// No SSE chunk within `stream_idle_timeout_ms`.
+    #[error("stream idle for {ms} ms")]
+    StreamIdle { ms: u64 },
+    /// Malformed SSE/JSON from the server.
+    #[error("cannot decode response: {0}")]
+    Decode(String),
+}
+
+impl ProviderError {
+    /// True for `RateLimited`, `Server`, `Transport`, `FirstByteTimeout` and `StreamIdle`.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited { .. }
+                | Self::Server { .. }
+                | Self::Transport(_)
+                | Self::FirstByteTimeout { .. }
+                | Self::StreamIdle { .. }
+        )
+    }
+
+    /// Map a non-2xx response to an error. `model` is the requested id (for `ModelUnavailable`).
+    pub(crate) fn from_status(
+        status: u16,
+        body: &str,
+        model: &str,
+        retry_after: Option<Duration>,
+    ) -> Self {
+        Self::from_message(status, error_message(body), model, retry_after)
+    }
+
+    /// An error event inside a 200 stream (`{"error": {...}}`, measured on NVIDIA, providers.md
+    /// §1.1 H11), mapped like a status response. `code` (or `status`) gives the status; without
+    /// one it is a server error.
+    pub(crate) fn from_stream_error(error: &serde_json::Value, model: &str) -> Self {
+        let status = ["code", "status"]
+            .iter()
+            .find_map(|k| match error.get(*k)? {
+                serde_json::Value::Number(n) => n.as_u64(),
+                serde_json::Value::String(s) => s.parse().ok(),
+                _ => None,
+            })
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| (400..600).contains(n))
+            .unwrap_or(500);
+        let message = match error {
+            serde_json::Value::String(s) => s.clone(),
+            v => error_message(&v.to_string()),
+        };
+        Self::from_message(status, message, model, None)
+    }
+
+    fn from_message(
+        status: u16,
+        message: String,
+        model: &str,
+        retry_after: Option<Duration>,
+    ) -> Self {
+        let message = cut(message);
+        match status {
+            401 | 403 => Self::Auth { status, message },
+            404 | 410 => Self::ModelUnavailable {
+                model: model.to_owned(),
+                status,
+                message,
+            },
+            429 => Self::RateLimited {
+                message,
+                retry_after,
+            },
+            503 if retry_after.is_some() => Self::RateLimited {
+                message,
+                retry_after,
+            },
+            500..=599 => Self::Server { status, message },
+            400 if is_context_overflow(&message) => Self::ContextOverflow { message },
+            400 if !unsupported_params(&message).is_empty() => Self::UnsupportedParam {
+                names: unsupported_params(&message),
+                message,
+            },
+            400 => Self::BadRequest { message },
+            _ => Self::BadRequest {
+                message: format!("HTTP {status}: {message}"),
+            },
+        }
+    }
+}
+
+/// The most of an error body that is read (T43-004).
+pub(crate) const ERROR_BODY_CAP: usize = 64 * 1024;
+/// The most of a server's error text kept in a `ProviderError` (characters).
+pub(crate) const ERROR_TEXT_CAP: usize = 2_000;
+
+/// `message` cut to [`ERROR_TEXT_CAP`] characters, marked when cut.
+pub(crate) fn cut(message: String) -> String {
+    match message.char_indices().nth(ERROR_TEXT_CAP) {
+        Some((at, _)) => format!("{}… (cut)", &message[..at]),
+        None => message,
+    }
+}
+
+/// The body of an error response: at most [`ERROR_BODY_CAP`] bytes, and only what arrives
+/// within `limit` (T43-004: a body that never ends must not hang the turn).
+pub(crate) async fn error_body(mut response: reqwest::Response, limit: Duration) -> String {
+    let mut body = Vec::new();
+    let read = async {
+        while body.len() < ERROR_BODY_CAP {
+            match response.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                _ => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(limit, read).await;
+    body.truncate(ERROR_BODY_CAP);
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+/// A redirect response as [`ProviderError::Redirected`] (scheme, host and port of its
+/// `Location`, never its path or query); `None` for any other status.
+pub(crate) fn redirected(response: &reqwest::Response) -> Option<ProviderError> {
+    let status = response.status();
+    if !status.is_redirection() {
+        return None;
+    }
+    let target = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|l| response.url().join(l).ok())
+        .map(|u| {
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!("{}://{}{port}", u.scheme(), u.host_str().unwrap_or(""))
+        })
+        .unwrap_or_else(|| "an address it did not name".to_owned());
+    Some(ProviderError::Redirected {
+        status: status.as_u16(),
+        target,
+    })
+}
+
+/// `detail` / `message` / `error.message` / `title` from a JSON body, else the trimmed raw text.
+fn error_message(body: &str) -> String {
+    let json: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    json.as_ref()
+        .and_then(|v| {
+            ["/detail", "/message", "/error/message", "/title"]
+                .iter()
+                .find_map(|p| v.pointer(p)?.as_str())
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| body.trim().to_owned())
+}
+
+/// The backticked names after `Unsupported parameter` (NVIDIA: "Validation: Unsupported
+/// parameter(s): `reasoning_budget`", measured on 5 models, providers.md §2.3).
+fn unsupported_params(message: &str) -> Vec<String> {
+    // Matches `Unsupported` and `unsupported` without lowercasing (byte offsets stay valid).
+    let Some(at) = message.find("nsupported parameter") else {
+        return Vec::new();
+    };
+    message[at..]
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+// shortcut: no context-overflow 400 was observed live (nemotron.md §6), so match the usual
+// vLLM/OpenAI phrasings; extend when a real NVIDIA body is captured.
+fn is_context_overflow(message: &str) -> bool {
+    let m = message.to_lowercase();
+    [
+        "context length",
+        "context_length",
+        "maximum context",
+        "context window",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+}

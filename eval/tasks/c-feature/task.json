@@ -1,0 +1,9 @@
+{
+  "language": "C",
+  "kind": "feature",
+  "title": "add count_words to strutil (.h + .c)",
+  "requires": ["cc"],
+  "protected": ["test_strutil.c"],
+  "prompt": "Add a function `size_t count_words(const char *s)` to the strutil library: declare it in strutil.h and implement it in strutil.c. It returns the number of words, where words are separated by any run of whitespace (space, tab, newline); leading/trailing whitespace is ignored; NULL or an empty string gives 0. test_strutil.c already uses it; do not modify it. Verify with: cc -std=c11 -Wall -Werror -o test_strutil test_strutil.c strutil.c && ./test_strutil",
+  "check": "cc -std=c11 -Wall -Werror -o test_strutil test_strutil.c strutil.c && ./test_strutil"
+}

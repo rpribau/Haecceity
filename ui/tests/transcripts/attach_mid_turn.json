@@ -1,0 +1,15 @@
+{
+  "s1": {
+    "seq": 10,
+    "busy": true,
+    "blocks": [
+      "assistant: I'll run them.",
+      "tool bash running (rejected: use cargo nextest instead): {\"command\":\"cargo test -p parser\"}",
+      "assistant (streaming): Switching to nextest."
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

@@ -1,0 +1,13 @@
+model = "some-model"
+
+[mcp_servers.docs]
+command = "npx"
+args = ["-y", "docs-mcp"]
+env = { LOG_LEVEL = "info" }
+env_vars = ["DOCS_TOKEN"]
+startup_timeout_sec = 20
+
+[mcp_servers.figma]
+url = "https://mcp.figma.com/mcp"
+bearer_token_env_var = "FIGMA_TOKEN"
+enabled_tools = ["get_*"]

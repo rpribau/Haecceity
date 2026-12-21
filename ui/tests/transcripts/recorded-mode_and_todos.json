@@ -1,0 +1,17 @@
+{
+  "s1": {
+    "seq": 15,
+    "busy": false,
+    "blocks": [
+      "/mode plain: mode: auto",
+      "user: plan it",
+      "tool todowrite running: {\"todos\":[{\"content\":\"check\",\"status\":\"pending\",\"priority\":\"high\"}]}",
+      "assistant: Planned.",
+      "verdict no_change: no_change: answered, nothing changed"
+    ],
+    "pending": [],
+    "todos": 1,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

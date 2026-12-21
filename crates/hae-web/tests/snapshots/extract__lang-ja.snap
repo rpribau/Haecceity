@@ -1,0 +1,24 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: 日本語のページ
+canonical: https://golden.fixture.test/lang-ja.html
+lang: Some("ja")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# 港の台帳
+
+港の番人は毎晩すべての灯りを台帳に記録します。夜明け前に二度確認します。港の番人は毎晩すべての灯りを台帳に記録します。夜明け前に二度確認します。港の番人は毎晩すべての灯りを台帳に記録します。夜明け前に二度確認します。港の番人は毎晩すべての灯りを台帳に記録します。夜明け前に二度確認します。港の番人は毎晩すべての灯りを台帳に記録します。夜明け前に二度確認します。港の番人は毎晩すべての灯りを台帳に記録します。夜明け前に二度確認します。
+
+作業者は許可を持ってバッファに書き込みます。作業者は許可を持ってバッファに書き込みます。作業者は許可を持ってバッファに書き込みます。作業者は許可を持ってバッファに書き込みます。作業者は許可を持ってバッファに書き込みます。作業者は許可を持ってバッファに書き込みます。
+--- passages
+358 chars · "港の台帳" · #

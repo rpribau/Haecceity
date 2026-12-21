@@ -1,0 +1,171 @@
+/* Chat controls in the visual system (UI-VISUAL §8.12, §8.13, §8.19): composer, slash popup, pickers and menus, the
+   starter chips and the unpaired card. The shell (sidebar, header, banner, toasts, palette) is in layout.css. */
+
+/* ── Status stack ── */
+.status-stack {
+  margin-bottom: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line);
+  font-size: var(--size-small);
+  line-height: var(--leading-ui);
+}
+
+.status-stack:empty {
+  display: none;
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 26px;
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.status-line .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.status-line.state-warn {
+  color: var(--attn);
+}
+
+.status-line.retry .icon {
+  color: var(--attn);
+}
+
+.status-line .spin {
+  color: var(--ink);
+}
+
+.todos summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 26px;
+  color: var(--ink-2);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  list-style: none;
+}
+
+.todos summary::-webkit-details-marker {
+  display: none;
+}
+
+.todos summary .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+
+.todos ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todos li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 26px;
+  color: var(--ink-2);
+}
+
+.todos li .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--ink-3);
+}
+
+/* On the first screen the composer sits mid-stage: the slash popup opens downwards, over the starter chips. */
+.stage:has(.empty-ready) .slash-popup {
+  top: calc(100% + var(--space-2));
+  bottom: auto;
+}
+
+/* ── Empty state, starter chips, the mode line ── */
+
+/* The unpaired tab and other first-run words: one calm card */
+
+.notice-danger {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--fail-bg);
+}
+
+.notice-danger .icon {
+  margin-top: 2px;
+  color: var(--fail);
+}
+
+.working {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--size-small);
+}
+
+.working .icon {
+  color: var(--ink);
+}
+
+/* ── Medium and compact ── */
+@media (max-width: 639.98px) {
+  .picker,
+  .agent-menu,
+  .mode-menu {
+    left: 0;
+    right: 0;
+    width: auto;
+  }
+  .slash-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .slash-summary {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+
+.picker-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 44px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+}
+
+.picker-search input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  font-size: var(--size-ui);
+}
+
+.picker-search input::placeholder {
+  color: var(--ink-3);
+}
+
+.picker-search input:focus-visible {
+  outline: none;
+}
+
+.picker-search:focus-within {
+  box-shadow: inset 0 -2px 0 var(--focus);
+}
+
+.picker .menu-label {
+  list-style: none;
+}

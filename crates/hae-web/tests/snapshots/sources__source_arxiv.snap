@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "arxiv",
+    "title": "attention transformers permit",
+    "url": "http://arxiv.org/abs/2601.00001v1",
+    "snippet": "Packet token resumes oxide kernel delta handle packet cursor glacier schedule kernel. attention transformers Mutex valley resumes bridge socket ledger needle beacon schedule bridge index helix.",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "arXiv metadata, CC0"
+  },
+  {
+    "source": "arxiv",
+    "title": "attention transformers zephyr",
+    "url": "http://arxiv.org/abs/2601.00002v1",
+    "snippet": "Deadline ember measures lease lattice timber async daemon handle kernel index borrow fetch. attention transformers Guard daemon guards handle cursor token cursor keyring.",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "arXiv metadata, CC0"
+  },
+  {
+    "source": "arxiv",
+    "title": "attention transformers encode",
+    "url": "http://arxiv.org/abs/2601.00003v1",
+    "snippet": "Kestrel unwind returns kernel index oxide ember island timber token zephyr zephyr. attention transformers Verify fetch returns needle limit signal quartz ember beacon.",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [],
+    "body": null,
+    "licence": "arXiv metadata, CC0"
+  }
+]

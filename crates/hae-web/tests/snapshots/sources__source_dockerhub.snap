@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "dockerhub",
+    "title": "http-client-quiver",
+    "url": "https://hub.docker.com/_/http-client-quiver",
+    "snippet": "Orbit token carries meadow marble schedule summit lattice. http client Quiver yarrow splits timber token socket runtime yarrow.",
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "dockerhub",
+    "title": "fixture/http-client-willow",
+    "url": "https://hub.docker.com/r/fixture/http-client-willow",
+    "snippet": "Pivot window guards kestrel deadline lantern queue guard cursor. http client Ledger deadline guards limit worker async timber channel juniper signal limit lattice.",
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "dockerhub",
+    "title": "fixture/http-client-cache",
+    "url": "https://hub.docker.com/r/fixture/http-client-cache",
+    "snippet": "Timeout glacier waits for needle pivot lantern gossip socket limit notify fetch. http client Window token joins helix summit signal window pivot runtime gossip tensor.",
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

@@ -1,0 +1,71 @@
+---
+source: crates/hae-team/tests/packet.rs
+expression: view(&packet)
+---
+{
+  "v": 1,
+  "id": "<uuid v7>",
+  "author": "acct:github.com/alice",
+  "key": "SHA256:alice",
+  "level": "work",
+  "built_at": 1700042400,
+  "session": {
+    "ref": "s:d916f1307eba60d9",
+    "title": "Fix the invoice export timeout",
+    "day": "2023-11-15",
+    "verdict": "checked"
+  },
+  "repository": {
+    "key": "repo:github.com/acme/billing",
+    "branch": "feat/42-export-timeout",
+    "base": "main",
+    "head": "3f9c00000000000000000000000000000000abcd"
+  },
+  "touched": [
+    {
+      "path": "crates/billing/src/timeout.rs",
+      "change": "edited",
+      "symbols": []
+    },
+    {
+      "path": "docs/exports.md",
+      "change": "read",
+      "symbols": []
+    }
+  ],
+  "commits": [
+    "3f9c00000000000000000000000000000000abcd"
+  ],
+  "cards": [
+    {
+      "key": "card:github.com/acme/billing#42",
+      "trust": "structural",
+      "by": "branch"
+    }
+  ],
+  "concepts": [
+    "invoice-export"
+  ],
+  "notes": [
+    {
+      "kind": "topic",
+      "label": "invoice csv export",
+      "trust": "proposed",
+      "text": null,
+      "evidence": []
+    },
+    {
+      "kind": "decision",
+      "label": "Retry three times before failing the export",
+      "trust": "proposed",
+      "text": null,
+      "evidence": [
+        {
+          "path": "crates/billing/src/timeout.rs",
+          "start": 40,
+          "end": 61
+        }
+      ]
+    }
+  ]
+}

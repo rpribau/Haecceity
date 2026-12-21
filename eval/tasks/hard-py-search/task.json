@@ -1,0 +1,12 @@
+{
+  "language": "Python",
+  "kind": "search",
+  "tier": "hard",
+  "title": "Lewis (HS) quote is too cheap (cause: missing comma in zones.REMOTE_AREAS)",
+  "requires": ["python3"],
+  "protected": ["tests/__init__.py", "tests/test_units.py", "tests/test_address.py", "tests/test_zones.py", "tests/test_tracking.py", "tests/test_quote.py"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "A customer on the Isle of Lewis (postcode HS1 2AB) was quoted £7.06 for a small parcel, which is way below what it costs us to ship there; a parcel to Inverness gets £14.86, and that one is right. There are failing tests for it, run `python3 -m unittest discover -s tests -t . -v`. Can you find out what's wrong and fix it? The tests are right, so please don't edit them.",
+  "check": "python3 -m unittest discover -s tests -t . -v"
+}

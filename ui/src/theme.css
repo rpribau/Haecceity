@@ -1,0 +1,258 @@
+/* Haecceity visual tokens (UI-DESIGN-2 §4, values from docs/design/ui-mock-2/app.css). The ONLY file with colour
+   literals. Light is the base; the app always sets <html data-theme> ("dark" or "light", resolved from the system or
+   the person's choice by theme.ts), and dark redefines only what differs: its own palette, not an inversion.
+   The 0.2 colour names (--bg-*, --text*, --accent*, --warn, --danger …) are gone (W7): use these. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fonts/Inter-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fonts/Inter-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF,
+    U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces: work surface / floating and asking / sidebar, code, outline */
+  --paper: #fafaf8;
+  --raised: #ffffff;
+  --sunk: #f2f2ef;
+
+  /* Ink ladder: text 15.4:1, secondary >= 7:1, meta >= 4.5:1 on every surface */
+  --ink: #1b1b19;
+  --ink-2: #4f4f4b;
+  --ink-3: #686863; /* mock #6b6b66 fell to 4.4:1 on a hovered sidebar row */
+  --line: rgb(27 27 25 / 0.08);
+  --line-2: rgb(27 27 25 / 0.15);
+  --hover: rgb(27 27 25 / 0.045);
+  --press: rgb(27 27 25 / 0.08);
+  --primary: #1b1b19;
+  --on-primary: #ffffff;
+  --focus: #2563d6;
+
+  /* Colour is a word: one meaning each, always with a word or a shape beside it */
+  --attn: #8f5200; /* needs you */
+  --attn-bg: #fff3df;
+  --attn-line: #f0c77c;
+  --ok: #17703f; /* verified by a run */
+  --ok-bg: #e8f4ec;
+  --fail: #b3261e; /* failed, and destructive actions */
+  --fail-bg: #fdecea;
+  --conv: #1d5aa6; /* came from a conversation */
+  --conv-bg: #e9f0fa;
+  --model: #6a45b8; /* proposed by the model (drawn dashed) */
+  --model-bg: #f0ebfa;
+
+  /* Diff */
+  --add-bg: #e6f4ea;
+  --add-ink: #116329;
+  --del-bg: #fbe9e9;
+  --del-ink: #a40e26;
+
+  /* Elevation: only floating things (composer, the ask, popovers) */
+  --scrim: rgb(20 20 18 / 0.28);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 28px rgb(0 0 0 / 0.1);
+
+  /* The knowledge map */
+  --edge: #cfcfc8;
+  --edge-strong: #8a8a83;
+  --node: #ffffff;
+  --node-ring: #7f7f79;
+
+  /* Syntax (on --sunk) */
+  --syn-keyword: #7a3ec8;
+  --syn-string: #1f7a3d;
+  --syn-number: #a04e0a;
+  --syn-comment: #666a72;
+  --syn-function: #1f5fbf;
+  --syn-type: #0b6f7c;
+
+  /* A light shadow under the composer and the asks */
+  --shadow-1: 0 1px 2px rgb(16 18 24 / 0.06);
+
+  /* Type (Design §4.2): Inter with cv11 and ss03; monospace for machine text only */
+  --t-hero: 26px; /* project name on the empty screen, pairing title; 600, -0.02em */
+  --t-page: 22px; /* Settings page titles; 600 */
+  --t-title: 17px; /* inspector title, Review item title; 600 */
+  --t-body: 15px; /* prose, the request (500), plan steps */
+  --t-ui: 13.5px; /* rows, buttons, the work log, menus */
+  --t-meta: 12px; /* captions, counts, paths in results */
+  --t-mono: 12.5px; /* commands, paths, diffs, code */
+  --lh-hero: 1.2;
+  --lh-page: 1.25;
+  --lh-title: 1.3;
+  --lh-body: 1.6;
+  --lh-ui: 1.45;
+  --lh-meta: 1.4;
+  --lh-mono: 1.6;
+  --tracking-hero: -0.02em;
+  --font-features: "cv11", "ss03";
+
+  /* Radius by role (Design §4.4) */
+  --r-s: 6px; /* rows, small controls */
+  --r-m: 8px; /* buttons, code, fields */
+  --r-l: 12px; /* composer, the ask, popovers */
+  --r-xl: 14px; /* the palette */
+
+  /* Motion (Design §4.5): only to show where something came from or went; 0 under reduced motion */
+  --fast: 110ms; /* hover eases back (paints at once) */
+  --move: 220ms; /* the narrow sidebar sheet */
+  --unfold: 260ms; /* map children moving out from their parent */
+  --camera: 300ms; /* the map's camera fitting the selection */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* 0.2 type, space, radii and sizes: unchanged until each package moves to the tokens above */
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", "Segoe UI Mono", Consolas,
+    "Liberation Mono", monospace;
+  --size-meta: 12px; /* timestamps, chips, status bar, group labels */
+  --size-small: 13px; /* tool rows, code, secondary lines */
+  --size-ui: 14px; /* controls, rows, menus, body of cards */
+  --size-composer: 16px; /* editor (16 keeps iOS from zooming) */
+  --size-transcript: 16px; /* prose */
+  --size-title: 18px; /* card and drawer titles */
+  --size-page: 24px; /* page H1 */
+  --size-display: 28px; /* empty-state greeting */
+  --leading-tight: 1.25;
+  --leading-ui: 1.45;
+  --leading-prose: 1.7;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --tracking-display: -0.022em;
+  --tracking-title: -0.014em;
+
+  /* Space (4 px grid) */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Radius by role */
+  --radius-xs: 4px; /* kbd, inline code, diff gutter */
+  --radius-chip: 6px; /* chips, badges, status pills */
+  --radius-control: 8px; /* buttons, inputs, rows, menu items */
+  --radius-card: 12px; /* cards, code blocks, tool cards, popovers, toasts */
+  --radius-sheet: 16px; /* approval cards, dialogs, drawers' inner edge */
+  --radius-bubble: 20px; /* the user's message */
+  --radius-composer: 24px;
+  --radius-full: 999px;
+
+  /* Sizes */
+  --rail-width: 56px;
+  --sidebar-width: 272px;
+  --column-width: 48rem; /* transcript and composer measure */
+  --page-width: 60rem; /* Capabilities pages */
+  --band-height: 52px;
+  --statusbar-height: 28px;
+  --control-sm: 28px;
+  --control-md: 36px;
+  --control-lg: 40px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+
+  /* 0.2 motion */
+  --motion-hover: 120ms;
+  --motion-menu: 180ms;
+  --motion-drawer: 240ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Layers */
+  --z-sticky: 10;
+  --z-sheet: 30;
+  --z-drawer: 35;
+  --z-popover: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+}
+
+/* Dark: surfaces get lighter as they rise (--sunk < --paper < --raised). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --paper: #161615;
+  --raised: #20201e;
+  --sunk: #111110;
+
+  --ink: #ebebe6;
+  --ink-2: #b3b3ac;
+  --ink-3: #91918a; /* mock #8c8c85 fell to 4.2:1 on a hovered raised row */
+  --line: rgb(235 235 230 / 0.08);
+  --line-2: rgb(235 235 230 / 0.15);
+  --hover: rgb(235 235 230 / 0.05);
+  --press: rgb(235 235 230 / 0.09);
+  --primary: #ebebe6;
+  --on-primary: #161615;
+  --focus: #7aa7ff;
+
+  --attn: #f1b35a;
+  --attn-bg: rgb(241 179 90 / 0.12);
+  --attn-line: rgb(241 179 90 / 0.45);
+  --ok: #5cc28a;
+  --ok-bg: rgb(92 194 138 / 0.12);
+  --fail: #ff7d72;
+  --fail-bg: rgb(255 125 114 / 0.12);
+  --conv: #84b3f2;
+  --conv-bg: rgb(132 179 242 / 0.13);
+  --model: #b9a3f7;
+  --model-bg: rgb(185 163 247 / 0.14);
+
+  --add-bg: rgb(63 185 80 / 0.13);
+  --add-ink: #85e0a0;
+  --del-bg: rgb(248 81 73 / 0.13);
+  --del-ink: #ffa198;
+
+  --scrim: rgb(0 0 0 / 0.5);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 32px rgb(0 0 0 / 0.45);
+
+  --edge: #3a3a37;
+  --edge-strong: #77776f;
+  --node: #20201e;
+  --node-ring: #6e6e67;
+
+  --syn-keyword: #c9a8ff;
+  --syn-string: #9ad9a4;
+  --syn-number: #f2b880;
+  --syn-comment: #8d929b;
+  --syn-function: #8cc4ff;
+  --syn-type: #79d2d6;
+
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0ms;
+    --move: 0ms;
+    --unfold: 0ms;
+    --camera: 0ms;
+    --motion-hover: 0ms;
+    --motion-menu: 0ms;
+    --motion-drawer: 0ms;
+  }
+}

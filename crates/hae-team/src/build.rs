@@ -1,0 +1,1955 @@
+//! The team store builder (docs/design/KNOWLEDGE-CORE-2.md §5.5; audit F4, F8, F11, F12, F13;
+//! TK2): every file of the clone's head read from the object store, verified against a vouched
+//! key valid at the file's own time, and applied to the team store in the fixed order (identity
+//! files, roster, vocabulary, directives, packets by id, withdrawals, card lines, team cards). A
+//! file that does not verify is withheld: no row in any store, a line in `/team status`.
+
+use crate::history::{At, History};
+use crate::identity::{IDENTITY_FILE, Identity, KeyEntry};
+use crate::packet::Packet;
+use crate::repo;
+use crate::roster::{MemberStatus, ROSTER_FILE, Roster};
+use crate::sign;
+use crate::state::State;
+use crate::vocabulary::{ConceptStatus, PROPOSALS_DIR, VOCABULARY_FILE, Vocabulary};
+use crate::{SyncReport, TeamPaths, Withheld};
+use hae_knowledge::{
+    Batch, Evidence, NewEdge, NewNode, Node, NodeKind, Origin, Relation, Store, Trust,
+};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+const SOURCE: &str = "team";
+
+/// What a repository path is (anything else, or a path in the wrong directory, is ignored).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    // In apply order.
+    Identity { login: String },
+    Roster,
+    Vocabulary,
+    Proposal,
+    Directive { id: String },
+    // `id` first: packets apply in id order (UUID v7, time-ordered) across authors.
+    Packet { id: String, login: String },
+    Withdrawn { login: String },
+    Cards { login: String },
+    TeamCard { id: String },
+}
+
+fn safe_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('.')
+        && s.len() <= 100
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+pub(crate) fn classify(path: &str) -> Option<Kind> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let stem = |name: &str, ext: &str| {
+        name.strip_suffix(ext)
+            .filter(|s| safe_name(s))
+            .map(str::to_owned)
+    };
+    match parts.as_slice() {
+        ["team", "roster.json"] => Some(Kind::Roster),
+        ["team", "ontology", "vocabulary.json"] => Some(Kind::Vocabulary),
+        ["team", "ontology", "proposals", f] => stem(f, ".json").map(|_| Kind::Proposal),
+        ["team", "directives", f] => stem(f, ".md").map(|id| Kind::Directive { id }),
+        ["people", login, f] if safe_name(login) => match *f {
+            IDENTITY_FILE => Some(Kind::Identity {
+                login: (*login).into(),
+            }),
+            crate::cards::WITHDRAWN_FILE => Some(Kind::Withdrawn {
+                login: (*login).into(),
+            }),
+            f if f.starts_with("cards.") && f.ends_with(".jsonl") => Some(Kind::Cards {
+                login: (*login).into(),
+            }),
+            _ => None,
+        },
+        ["people", login, "packets", yyyy, mm, f]
+            if safe_name(login)
+                && yyyy.len() == 4
+                && mm.len() == 2
+                && (yyyy.chars().chain(mm.chars())).all(|c| c.is_ascii_digit()) =>
+        {
+            stem(f, ".json").map(|id| Kind::Packet {
+                login: (*login).into(),
+                id,
+            })
+        }
+        ["cards", f] => stem(f, ".json").map(|id| Kind::TeamCard { id }),
+        _ => None,
+    }
+}
+
+/// The clone at one commit, read from the object store only, with its history (T48A).
+pub(crate) struct Reader<'a> {
+    pub clone: &'a Path,
+    pub head: String,
+    /// Every path the history ever held (T48-009: a removal is not a signed act, so it changes
+    /// nothing; a record ends only by a signed withdrawal of someone allowed).
+    pub files: BTreeSet<String>,
+    /// The head's files only (the proposals a lead triages).
+    pub at_head: BTreeSet<String>,
+    pub history: History,
+    /// `<rev>:<path>` → (blob id, bytes), read ahead in one `git cat-file --batch`.
+    cache: RefCell<HashMap<String, (String, Vec<u8>)>>,
+    /// Packet id → the files carrying it ([`Reader::packet_owner`]).
+    owners: RefCell<Option<HashMap<String, Vec<String>>>>,
+    /// The head this reader applied before (T48-014: a record it held outranks one it did not).
+    pub known: Option<At>,
+}
+
+/// One signed version of a file (T48-013, T48-014): its bytes, the key that signed them, and
+/// every commit that introduced its signature's bytes (any path; oldest first). The record is
+/// the signature: a re-commit, a removal and re-add, a rename or a merge of the same bytes adds
+/// commits to `at` and never moves its first.
+pub(crate) struct Version {
+    pub bytes: Vec<u8>,
+    pub fp: String,
+    pub at: Vec<At>,
+}
+
+/// [`Reader::rank`].
+pub(crate) type Rank = (bool, At);
+
+impl Version {
+    /// The record's place among claims: its first commit (git's topological order).
+    fn first(&self) -> At {
+        self.at.first().copied().unwrap_or_default()
+    }
+}
+
+/// Every signed version a path ever had, oldest record first, and why its last state (the
+/// newest commit that changed it or its signature) is not one (an unsigned change).
+pub(crate) struct Versions {
+    pub signed: Vec<Version>,
+    pub current: Option<&'static str>,
+}
+
+impl Reader<'_> {
+    pub(crate) fn open<'a>(clone: &'a Path, head: &str) -> crate::Result<Reader<'a>> {
+        let at_head: BTreeSet<String> = repo::ls_tree_blobs(clone, head)?.into_keys().collect();
+        let history = History::load(clone, head)?;
+        Ok(Reader {
+            clone,
+            head: head.to_owned(),
+            files: (history.paths().cloned())
+                .chain(at_head.iter().cloned())
+                .collect(),
+            at_head,
+            history,
+            cache: Default::default(),
+            owners: Default::default(),
+            known: None,
+        })
+    }
+
+    /// The commits whose `path` and signature hold each version (every commit that changed
+    /// either), oldest first.
+    fn version_commits(&self, path: &str) -> Vec<At> {
+        let mut commits = self.history.versions(path);
+        commits.extend(
+            self.history
+                .versions(&format!("{path}{}", sign::SIG_SUFFIX)),
+        );
+        commits.sort_unstable();
+        commits.dedup();
+        commits
+    }
+
+    fn version_names(&self, path: &str) -> impl Iterator<Item = String> + '_ {
+        let sig = format!("{path}{}", sign::SIG_SUFFIX);
+        let path = path.to_owned();
+        (self.version_commits(&path).into_iter()).flat_map(move |at| {
+            let sha = self.history.sha(at);
+            [format!("{sha}:{path}"), format!("{sha}:{sig}")]
+        })
+    }
+
+    /// Reads every version of `paths` and their signatures in one process (a sync of many
+    /// packets; the roster and identity walks).
+    pub(crate) fn prefetch<'p>(&self, paths: impl Iterator<Item = &'p String>) {
+        let names: Vec<String> = {
+            let cache = self.cache.borrow();
+            (paths.flat_map(|p| self.version_names(p).collect::<Vec<_>>()))
+                .filter(|n| !cache.contains_key(n))
+                .collect()
+        };
+        if let Ok(found) = repo::cat_many_ids(self.clone, &names) {
+            self.cache.borrow_mut().extend(found);
+        }
+    }
+
+    fn read_name(&self, name: &str) -> Option<(String, Vec<u8>)> {
+        if let Some(found) = self.cache.borrow_mut().remove(name) {
+            return Some(found);
+        }
+        repo::cat_many_ids(self.clone, &[name.to_owned()])
+            .ok()?
+            .remove(name)
+    }
+
+    /// Every signed version of `path` (T48-013, T48-014). A version is a pair of bytes and
+    /// signature some commit held together; one whose signature verifies is a record, dated by
+    /// the commits that introduced its signature. The record set never loses a version: an
+    /// unsigned overwrite or truncation only adds a pair that does not verify.
+    pub(crate) fn versions(&self, path: &str) -> Versions {
+        let sig = format!("{path}{}", sign::SIG_SUFFIX);
+        let commits = self.version_commits(path);
+        // Each pair once; a verified one's first commit.
+        let mut seen: BTreeMap<(String, String), Option<At>> = BTreeMap::new();
+        let mut out = Versions {
+            signed: Vec::new(),
+            current: None,
+        };
+        let mut current = None;
+        for commit in commits {
+            let sha = self.history.sha(commit);
+            let Some((blob, bytes)) = self.read_name(&format!("{sha}:{path}")) else {
+                continue;
+            };
+            let Some((sig_blob, sig)) = self.read_name(&format!("{sha}:{sig}")) else {
+                (out.current, current) = (Some("unsigned"), None);
+                continue;
+            };
+            let pair = (blob, sig_blob.clone());
+            let first = match seen.get(&pair) {
+                Some(first) => *first,
+                None => {
+                    let first = verified(bytes, sig).ok().map(|(bytes, fp)| {
+                        let mut at = self.history.intros(&sig_blob).to_vec();
+                        if at.is_empty() {
+                            at.push(commit);
+                        }
+                        let v = Version { bytes, fp, at };
+                        let first = v.first();
+                        out.signed.push(v);
+                        first
+                    });
+                    seen.insert(pair, first);
+                    first
+                }
+            };
+            (out.current, current) = (first.is_none().then_some("unverified"), first);
+        }
+        // The last state replays an older record than the newest one: changes nothing.
+        if current.is_some_and(|c| out.signed.iter().any(|v| v.first() > c)) {
+            out.current = Some("rolled back");
+        }
+        out.signed.sort_by_key(Version::first);
+        out
+    }
+
+    /// A record's rank among claims (T48-014), lowest first: one the head this reader applied
+    /// before held outranks one it did not (a later commit, a merge of a branch forked earlier
+    /// included, never moves a claim it decided), then its first commit.
+    pub(crate) fn rank(&self, v: &Version) -> Rank {
+        let new = !self.known.is_some_and(|k| self.history.held(&v.at, &[k]));
+        (new, v.first())
+    }
+
+    /// The file that owns packet `id` (T48-001, T48-014): of the packet files carrying that id
+    /// (any person may name a file after any id), `decided` when it still stands, else the one
+    /// whose standing record ranks first; `rank` gives a file's (`None`: none stands). Also
+    /// whether the id is contested.
+    pub(crate) fn packet_owner(
+        &self,
+        id: &str,
+        decided: Option<&String>,
+        rank: impl Fn(&str) -> Option<Rank>,
+    ) -> (Option<String>, bool) {
+        let mut owners = self.owners.borrow_mut();
+        let owners = owners.get_or_insert_with(|| {
+            let mut out: HashMap<String, Vec<String>> = HashMap::new();
+            for path in &self.files {
+                if let Some(Kind::Packet { id, .. }) = classify(path) {
+                    out.entry(id).or_default().push(path.clone());
+                }
+            }
+            out
+        });
+        let Some(files) = owners.get(id) else {
+            return (None, false);
+        };
+        if let [only] = files.as_slice() {
+            return (Some(only.clone()), false);
+        }
+        if let Some(d) = decided.filter(|d| files.contains(d) && rank(d).is_some()) {
+            return (Some(d.clone()), true);
+        }
+        let owner = (files.iter())
+            .filter_map(|f| Some((rank(f)?, f)))
+            .min()
+            .map(|(_, f)| f.clone());
+        (owner, true)
+    }
+}
+
+/// The newest signed version of `path` that `check` accepts (T48-013): a newer version refused
+/// (unsigned, a key not valid, another person's) leaves the one before standing. Also why the
+/// file's last state is not what stands, for `/team status`.
+fn standing<T>(
+    reader: &Reader,
+    path: &str,
+    mut check: impl FnMut(&Version) -> Result<T, String>,
+) -> (Option<(T, Version)>, Option<String>) {
+    let versions = reader.versions(path);
+    let mut why = versions.current.map(str::to_owned);
+    let newest = versions.signed.len();
+    for (i, v) in versions.signed.into_iter().enumerate().rev() {
+        match check(&v) {
+            Ok(t) => return (Some((t, v)), why),
+            Err(e) if i + 1 == newest => _ = why.get_or_insert(e),
+            Err(_) => {}
+        }
+    }
+    (None, why)
+}
+
+fn verified(bytes: Vec<u8>, sig: Vec<u8>) -> Result<(Vec<u8>, String), &'static str> {
+    let sig = String::from_utf8(sig).map_err(|_| "unverified")?;
+    let key = sign::signer(&sig).map_err(|_| "unverified")?;
+    sign::verify(&key, &bytes, &sig).map_err(|_| "unverified")?;
+    Ok((bytes, sign::fingerprint(&key)))
+}
+
+/// Per key or name, the commits where a window closed.
+type Ends = BTreeMap<String, Vec<At>>;
+
+/// The reason a key is refused for a file introduced after its window closed.
+const NOT_VALID: &str = "key not valid at the file's time";
+
+/// Who may sign what at this head (§3.5, T48A): the accepted roster, the verified identity
+/// files, and where each window ended in the repository's history.
+pub(crate) struct Trusted<'r> {
+    pub roster: Option<Roster>,
+    pub identities: BTreeMap<String, Identity>,
+    forge: BTreeMap<String, Vec<String>>,
+    /// `<login> <fingerprint>` → where this reader noticed the forge stopped listing it.
+    forge_ends: Ends,
+    distrusted: Vec<String>,
+    history: &'r History,
+    /// A roster key's `until`: the accepted version that first stated it.
+    roster_ends: Ends,
+    /// `member <login>` / `lead <login>` → the accepted version that first marked it `left`.
+    left: Ends,
+    /// Per login, an identity key's `until`: the verified version that first stated it.
+    identity_ends: BTreeMap<String, Ends>,
+}
+
+fn login_of(account: &str) -> Option<&str> {
+    account
+        .strip_prefix("acct:")?
+        .split_once('/')
+        .map(|(_, l)| l)
+}
+
+/// `person:<host>/<login>` of `acct:<host>/<login>`.
+pub fn person_key(account: &str) -> String {
+    format!(
+        "person:{}",
+        account.strip_prefix("acct:").unwrap_or(account)
+    )
+}
+
+impl Trusted<'_> {
+    /// Every roster entry (lead or member) of `login`.
+    fn roster_keys(&self, login: &str) -> Vec<KeyEntry> {
+        let Some(r) = &self.roster else {
+            return Vec::new();
+        };
+        (r.leads.iter().chain(&r.members))
+            .filter(|m| login_of(&m.account) == Some(login))
+            .flat_map(|m| m.keys.iter().cloned())
+            .collect()
+    }
+
+    /// A window that ended at `end` does not hold a record that exists from `at`.
+    fn ended(&self, end: Option<&Vec<At>>, at: &[At]) -> bool {
+        end.is_some_and(|end| !self.history.held(at, end))
+    }
+
+    /// The one vouching rule (§3.5, T48-003, T48-004): `login`'s key `fp` signs a file
+    /// introduced at `at` when no window closed on it before (the person's identity `until`
+    /// always; the roster's when the roster lists the key, which then decides; else the forge's
+    /// removal), and it is vouched: by the roster, by the forge (listing it now, or until it
+    /// stopped), or by `own`, the keys of the person's last verified identity file (rotation, a
+    /// second machine), whose own windows are `own_ends`.
+    fn key_ok(
+        &self,
+        login: &str,
+        fp: &str,
+        at: &[At],
+        own: &[KeyEntry],
+        own_ends: Option<&Ends>,
+    ) -> Result<(), String> {
+        if self.ended(own_ends.and_then(|e| e.get(fp)), at) {
+            return Err(NOT_VALID.into());
+        }
+        if self.roster_keys(login).iter().any(|k| k.fingerprint == fp) {
+            if self.ended(self.roster_ends.get(fp), at) {
+                return Err(NOT_VALID.into());
+            }
+            return Ok(());
+        }
+        let forge_end = self.forge_ends.get(&format!("{login} {fp}"));
+        if self.ended(forge_end, at) {
+            return Err(NOT_VALID.into());
+        }
+        let forge = (self.forge.get(login)).is_some_and(|keys| keys.iter().any(|k| k == fp));
+        if forge || forge_end.is_some() || own.iter().any(|k| k.fingerprint == fp) {
+            Ok(())
+        } else {
+            Err("unknown key".into())
+        }
+    }
+
+    /// `login`'s key `fp` may sign a file introduced at `at`: not distrusted, not a member who
+    /// left before `at`, and [`Trusted::key_ok`] with the verified identity file.
+    pub(crate) fn member_key(&self, login: &str, fp: &str, at: &[At]) -> Result<(), String> {
+        let identity = self.identities.get(login);
+        let account = identity.map(|i| i.primary.clone());
+        if (self.distrusted.iter())
+            .any(|d| Some(d) == account.as_ref() || login_of(d) == Some(login))
+        {
+            return Err("distrusted".into());
+        }
+        if self.ended(self.left.get(&format!("member {login}")), at) {
+            return Err("left".into());
+        }
+        let own = identity.map(|i| i.keys.as_slice()).unwrap_or_default();
+        self.key_ok(login, fp, at, own, self.identity_ends.get(login))
+    }
+
+    /// `fp` is a lead's key, live at `at` in the accepted roster: that lead's account.
+    pub(crate) fn lead_key(&self, fp: &str, at: &[At]) -> Result<String, String> {
+        let roster = self.roster.as_ref().ok_or("no verified roster")?;
+        let lead = (roster.leads.iter())
+            .find(|l| l.keys.iter().any(|k| k.fingerprint == fp))
+            .ok_or("not a lead's key")?;
+        if self.distrusted.contains(&lead.account) {
+            return Err("distrusted".into());
+        }
+        let login = login_of(&lead.account).unwrap_or_default();
+        if self.ended(self.roster_ends.get(fp), at)
+            || self.ended(self.left.get(&format!("lead {login}")), at)
+        {
+            return Err(NOT_VALID.into());
+        }
+        Ok(lead.account.clone())
+    }
+
+    /// `login` is a lead of the accepted roster who had not left at `at` (§8.1: a lead confirms
+    /// any link and withdraws any record).
+    pub(crate) fn is_lead(&self, login: &str, at: &[At]) -> bool {
+        self.roster
+            .as_ref()
+            .is_some_and(|r| r.leads.iter().any(|l| login_of(&l.account) == Some(login)))
+            && !self.ended(self.left.get(&format!("lead {login}")), at)
+    }
+}
+
+fn withheld(path: &str, reason: impl Into<String>) -> Withheld {
+    let login = match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["people", login, ..] => (*login).to_owned(),
+        _ => "team".to_owned(),
+    };
+    Withheld {
+        login,
+        file: path.to_owned(),
+        reason: reason.into(),
+    }
+}
+
+/// `fp` is a key of an active lead in `r` that no `until` closed: the key that may sign the next
+/// roster.
+fn live_lead<'r>(r: &'r Roster, fp: &str) -> Option<&'r crate::Member> {
+    (r.leads.iter()).find(|l| {
+        l.status == MemberStatus::Active
+            && (l.keys.iter()).any(|k| k.fingerprint == fp && k.until.is_none())
+    })
+}
+
+/// What the roster walk found: the accepted roster, why the newest version was refused, and
+/// where each of its windows began.
+struct RosterWalk {
+    roster: Option<Roster>,
+    refused: Option<Withheld>,
+    ends: Ends,
+    left: Ends,
+}
+
+/// The roster accepted by the version chain (§5.2, audit F4, T48-002), walked over every signed
+/// version in the repository's history, oldest record first (T48-013, T48-014: an unsigned
+/// overwrite adds no version, a re-commit moves none): a version is accepted when it is above the last
+/// accepted one and signed by a live lead key of that one. The first is anchored by something
+/// the roster does not choose: a lead whose key the forge lists for that login **and** whom the
+/// forge names admin or maintainer of the team repository (`state.forge_leads`), a fingerprint
+/// the person compared (`state.anchors`), or the roster this reader accepted before. Each
+/// accepted version dates the windows it opens (a key's `until`, a member's `left`) at its
+/// commit: a file introduced after that commit is outside the window, whatever it states.
+fn accept_roster(reader: &Reader, state: &State) -> RosterWalk {
+    let mut walk = RosterWalk {
+        roster: None,
+        refused: None,
+        ends: BTreeMap::new(),
+        left: BTreeMap::new(),
+    };
+    let mut accepted_at: Option<Vec<At>> = None;
+    let mut last: Option<String> = None;
+    let mut versions = reader.versions(ROSTER_FILE);
+    // In the order the leads signed (the roster's own version), not where commits put them.
+    let parsed = |v: &Version| serde_json::from_slice::<Roster>(&v.bytes).ok();
+    versions
+        .signed
+        .sort_by_cached_key(|v| (parsed(v).map(|r| r.version), reader.rank(v)));
+    for Version { bytes, fp, at } in versions.signed {
+        let step = (|| -> Result<Option<Roster>, String> {
+            let roster = serde_json::from_slice::<Roster>(&bytes).map_err(|_| "malformed")?;
+            match &walk.roster {
+                Some(prev) if roster.version < prev.version => Err("rolled back".into()),
+                Some(prev) if roster.version == prev.version => match roster == *prev {
+                    true => Ok(None),
+                    false => Err("rolled back".into()),
+                },
+                Some(prev) => match live_lead(prev, &fp) {
+                    Some(_) => Ok(Some(roster)),
+                    None => Err("unverified".into()),
+                },
+                None => {
+                    let lead = live_lead(&roster, &fp).ok_or("unverified")?;
+                    let login = login_of(&lead.account).unwrap_or_default();
+                    let forge = state.forge_leads.iter().any(|l| l == login)
+                        && (state.forge_keys.get(login)).is_some_and(|keys| keys.contains(&fp));
+                    if forge
+                        || state.anchors.contains(&fp)
+                        || state.roster.as_ref() == Some(&roster)
+                    {
+                        Ok(Some(roster))
+                    } else {
+                        Err(format!(
+                            "unanchored: compare the lead key {fp} with the one `hae team init` printed, then accept it"
+                        ))
+                    }
+                }
+            }
+        })();
+        last = step.as_ref().err().cloned();
+        if let Ok(Some(roster)) = step {
+            for m in roster.leads.iter().chain(&roster.members) {
+                for k in m.keys.iter().filter(|k| k.until.is_some()) {
+                    (walk.ends.entry(k.fingerprint.clone())).or_insert_with(|| at.clone());
+                }
+            }
+            for (role, list) in [("lead", &roster.leads), ("member", &roster.members)] {
+                for m in list {
+                    let name = format!("{role} {}", login_of(&m.account).unwrap_or_default());
+                    match m.status {
+                        MemberStatus::Left => {
+                            _ = walk.left.entry(name).or_insert_with(|| at.clone())
+                        }
+                        MemberStatus::Active => _ = walk.left.remove(&name),
+                    }
+                }
+            }
+            walk.roster = Some(roster);
+            accepted_at = Some(at);
+        }
+    }
+    // The roster this reader accepted before is never given up for an older one.
+    if let Some(kept) = &state.roster
+        && walk
+            .roster
+            .as_ref()
+            .is_none_or(|r| r.version < kept.version)
+    {
+        walk.roster = Some(kept.clone());
+        let at = accepted_at.unwrap_or_else(|| vec![0]);
+        for k in (kept.leads.iter().chain(&kept.members)).flat_map(|m| &m.keys) {
+            if k.until.is_some() {
+                (walk.ends.entry(k.fingerprint.clone())).or_insert_with(|| at.clone());
+            }
+        }
+        last.get_or_insert_with(|| "rolled back".into());
+    }
+    let why = versions.current.map(str::to_owned).or(last);
+    walk.refused = why.map(|why| withheld(ROSTER_FILE, why));
+    walk
+}
+
+/// Who may sign what at this head (T48A): the roster walk, then every identity file walked over
+/// its versions; plus the forge's signing keys and the person's distrusts from `state`.
+fn trust<'r>(reader: &'r Reader, state: &State, out: &mut Vec<Withheld>) -> Trusted<'r> {
+    let roster = ROSTER_FILE.to_owned();
+    reader.prefetch(
+        (reader.files.iter())
+            .filter(|p| matches!(classify(p), Some(Kind::Identity { .. })))
+            .chain([&roster]),
+    );
+    let walk = accept_roster(reader, state);
+    out.extend(walk.refused);
+    let history = &reader.history;
+    let mut trusted = Trusted {
+        roster: walk.roster,
+        identities: BTreeMap::new(),
+        forge: state.forge_keys.clone(),
+        forge_ends: (state.forge_ends.iter())
+            .map(|(k, sha)| (k.clone(), vec![history.at_of(sha).unwrap_or_default()]))
+            .collect(),
+        distrusted: state.distrusted.clone(),
+        history,
+        roster_ends: walk.ends,
+        left: walk.left,
+        identity_ends: BTreeMap::new(),
+    };
+    verify_identities(reader, &mut trusted, out);
+    trusted
+}
+
+/// Every identity file, verified (§3.5, T48-003): its signed versions are walked oldest record
+/// first (T48-013, T48-014) and a version stands when its login is its folder and its signer is one of its keys, vouched for
+/// the login at that version's commit by [`Trusted::key_ok`] with the previous verified
+/// version's keys and windows (a key once given an `until` keeps it). A version that does not
+/// verify leaves the previous one standing (a second machine's key not vouched yet); two files
+/// claiming one account or one key are both withheld.
+fn verify_identities(reader: &Reader, trusted: &mut Trusted, out: &mut Vec<Withheld>) {
+    let mut found: Vec<(String, String, Identity, Ends)> = Vec::new();
+    for path in &reader.files {
+        let Some(Kind::Identity { login }) = classify(path) else {
+            continue;
+        };
+        let mut current: Option<Identity> = None;
+        let mut ends: Ends = BTreeMap::new();
+        let mut last = None;
+        let versions = reader.versions(path);
+        for Version { bytes, fp, at } in versions.signed {
+            let step = (|| -> Result<Identity, String> {
+                let identity = match serde_json::from_slice::<Identity>(&bytes) {
+                    Ok(i)
+                        if i.login == login
+                            && login_of(&i.primary) == Some(login.as_str())
+                            && i.keys.len() <= crate::identity::KEYS_MAX
+                            && i.accounts.len() <= crate::identity::ACCOUNTS_MAX
+                            && i.display.chars().count() <= crate::identity::DISPLAY_MAX =>
+                    {
+                        i
+                    }
+                    _ => return Err("malformed".into()),
+                };
+                if !identity.keys.iter().any(|k| k.fingerprint == fp) {
+                    return Err("signed by a key the file does not list".into());
+                }
+                let own = current
+                    .as_ref()
+                    .map(|i| i.keys.as_slice())
+                    .unwrap_or_default();
+                trusted.key_ok(&login, &fp, &at, own, Some(&ends))?;
+                Ok(identity)
+            })();
+            match step {
+                Ok(identity) => {
+                    for k in identity.keys.iter().filter(|k| k.until.is_some()) {
+                        (ends.entry(k.fingerprint.clone())).or_insert_with(|| at.clone());
+                    }
+                    current = Some(identity);
+                    last = None;
+                }
+                Err(why) => last = Some(why),
+            }
+        }
+        if let Some(why) = versions.current.map(str::to_owned).or(last) {
+            out.push(withheld(path, why));
+        }
+        if let Some(identity) = current {
+            found.push((path.clone(), login, identity, ends));
+        }
+    }
+    // One account, one key: one identity file (no silent merge).
+    let mut claims: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, (_, _, id, _)) in found.iter().enumerate() {
+        let names = std::iter::once(&id.primary)
+            .chain(&id.accounts)
+            .cloned()
+            .chain(id.keys.iter().map(|k| k.fingerprint.clone()));
+        for name in names.collect::<BTreeSet<_>>() {
+            claims.entry(name).or_default().push(i);
+        }
+    }
+    let twice: BTreeSet<usize> = claims
+        .values()
+        .filter(|v| v.len() > 1)
+        .flatten()
+        .copied()
+        .collect();
+    for (i, (path, login, identity, ends)) in found.into_iter().enumerate() {
+        if twice.contains(&i) {
+            out.push(withheld(&path, "claimed twice"));
+        } else {
+            trusted.identities.insert(login.clone(), identity);
+            trusted.identity_ends.insert(login, ends);
+        }
+    }
+}
+
+fn node(key: &str, kind: NodeKind, label: &str, at: u64) -> NewNode {
+    NewNode {
+        key: key.to_owned(),
+        kind,
+        label: label.to_owned(),
+        text: String::new(),
+        origin: Origin::Det,
+        source: SOURCE.into(),
+        confidence: 1.0,
+        evidence: Evidence::default(),
+        valid_from: at,
+        extra: json!({}),
+        trust: Trust::Structural,
+        author: None,
+        packet: None,
+    }
+}
+
+fn edge(src: &str, dst: &str, relation: Relation, at: u64) -> NewEdge {
+    NewEdge {
+        src_key: src.to_owned(),
+        dst_key: dst.to_owned(),
+        relation,
+        origin: Origin::Det,
+        source: SOURCE.into(),
+        confidence: 1.0,
+        evidence: Evidence::default(),
+        valid_from: at,
+        trust: Trust::Structural,
+        author: None,
+        packet: None,
+        extra: json!({}),
+    }
+}
+
+/// A shared node (a repository, a card) only when the store has none: another writer (the
+/// forge mirror) owns its label.
+fn placeholder(
+    store: &dyn Store,
+    batch: &mut Batch,
+    key: &str,
+    kind: NodeKind,
+    label: &str,
+    at: u64,
+) {
+    let present = matches!(store.node(key), Ok(Some(n)) if n.expired_at.is_none());
+    if !present && !batch.nodes.iter().any(|n| n.key == key) {
+        batch.nodes.push(node(key, kind, label, at));
+    }
+}
+
+fn repo_label(repo_key: &str) -> String {
+    let id = repo_key.strip_prefix("repo:").unwrap_or(repo_key);
+    let mut parts = id.rsplitn(3, '/');
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(owner)) => format!("{owner}/{name}"),
+        _ => id.to_owned(),
+    }
+}
+
+fn host_of(account: &str) -> &str {
+    account
+        .strip_prefix("acct:")
+        .and_then(|a| a.split_once('/'))
+        .map_or("", |(h, _)| h)
+}
+
+/// Unix seconds of a `YYYY-MM-DD` (UTC midnight).
+fn date_secs(day: &str) -> Option<u64> {
+    let d = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    u64::try_from(d.and_hms_opt(0, 0, 0)?.and_utc().timestamp()).ok()
+}
+
+/// The reason of a file left for the next sync when the sync's budget ran out (T10).
+pub const DEFERRED: &str = "deferred: the sync's time budget ran out; applied at the next sync";
+
+/// Apply `paths` (changed since the last applied commit, plus files withheld before) at the
+/// reader's head. `full`: every file (a rebuild, or a newly accepted roster). Past `deadline`
+/// (the sync's 30 s budget, T10) the remaining files are withheld as [`DEFERRED`], so the next
+/// sync applies them (withheld files are retried) and nothing is applied twice.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply(
+    team: &TeamPaths,
+    store: &dyn Store,
+    state: &mut State,
+    reader: &Reader,
+    mut paths: BTreeSet<String>,
+    full: bool,
+    now: u64,
+    deadline: Option<std::time::Instant>,
+) -> crate::Result<SyncReport> {
+    let mut report = SyncReport {
+        head: Some(reader.head.clone()),
+        ..SyncReport::default()
+    };
+    let mut out: Vec<Withheld> = Vec::new();
+    note_forge_removals(state, reader);
+    let trusted = trust(reader, state, &mut out);
+    let roster_changed = trusted.roster != state.roster;
+    if full || roster_changed {
+        paths.extend(reader.files.iter().cloned());
+    }
+    paths.extend(state.withheld.iter().map(|w| w.file.clone()));
+    // A signature's change is its file's change.
+    let paths: BTreeSet<String> = paths
+        .into_iter()
+        .map(|p| {
+            p.strip_suffix(sign::SIG_SUFFIX)
+                .map_or(p.clone(), str::to_owned)
+        })
+        .collect();
+    let mut kinds: Vec<(Kind, String)> = paths
+        .iter()
+        .filter_map(|p| classify(p).map(|k| (k, p.clone())))
+        .collect();
+    kinds.sort();
+    reader.prefetch(kinds.iter().map(|(_, p)| p));
+    // Withholds of identity files are known already; the rest come from the apply below.
+    let identity_withheld: BTreeSet<String> = out.iter().map(|w| w.file.clone()).collect();
+    let mut cards_done: BTreeSet<String> = BTreeSet::new();
+    let mut roster_deferred = false;
+    for (kind, path) in kinds {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            roster_deferred |= kind == Kind::Roster;
+            out.push(withheld(&path, DEFERRED));
+            continue;
+        }
+        let result = match &kind {
+            _ if identity_withheld.contains(&path) => Ok(false),
+            Kind::Identity { login } => match trusted.identities.get(login) {
+                Some(identity) => apply_identity(store, identity, now).map(|_| true),
+                None => Ok(false),
+            },
+            Kind::Roster => match &trusted.roster {
+                Some(r) if roster_changed || full => {
+                    apply_roster(team, store, r, now).map(|_| true)
+                }
+                _ => Ok(false),
+            },
+            Kind::Vocabulary => {
+                apply_vocabulary(store, state, &trusted, reader, &path, now, &mut out)
+            }
+            Kind::Proposal => {
+                verify_proposal(&trusted, reader, &path, &mut out);
+                Ok(false)
+            }
+            Kind::Directive { id } => apply_directive(
+                team,
+                store,
+                state,
+                &trusted,
+                reader,
+                &path,
+                id,
+                now,
+                &mut out,
+                &mut report,
+            ),
+            Kind::Packet { login, id } => apply_packet(
+                store, state, &trusted, reader, &path, login, id, now, &mut out,
+            ),
+            Kind::Withdrawn { login } => apply_withdrawn(
+                team, store, state, &trusted, reader, &path, login, now, &mut out,
+            ),
+            Kind::Cards { login } => {
+                if cards_done.insert(login.clone()) {
+                    apply_cards(store, &trusted, reader, login, now, &mut out)
+                } else {
+                    Ok(false)
+                }
+            }
+            Kind::TeamCard { id } => apply_team_card(
+                team, store, state, &trusted, reader, &path, id, now, &mut out,
+            ),
+        };
+        if result? {
+            report.applied += 1;
+        }
+    }
+    // A deferred roster is accepted again (and every file re-applied) by the next sync.
+    if !roster_deferred {
+        state.roster = trusted.roster.clone();
+    }
+    state.identities = trusted.identities.clone();
+    state.merged = reader.history.merges();
+    note_day(state, reader, now);
+    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out.dedup_by(|a, b| a.file == b.file);
+    state.withheld = out.clone();
+    report.withheld = out;
+    Ok(report)
+}
+
+fn expire(store: &dyn Store, key: String, now: u64) -> crate::Result<()> {
+    store.apply(
+        Batch {
+            expire: vec![key],
+            ..Batch::default()
+        },
+        now,
+    )?;
+    Ok(())
+}
+
+/// §3.5, T48-004: a key the forge listed for a login and no longer lists ends where this reader
+/// noticed (the last commit it applied while the key was listed), unless the roster lists it.
+fn note_forge_removals(state: &mut State, reader: &Reader) {
+    let noticed = state
+        .last_applied
+        .clone()
+        .unwrap_or_else(|| reader.head.clone());
+    for (login, listed) in &state.forge_keys {
+        let seen = state.forge_seen.entry(login.clone()).or_default();
+        for fp in seen.iter().filter(|fp| !listed.contains(fp)) {
+            (state.forge_ends)
+                .entry(format!("{login} {fp}"))
+                .or_insert_with(|| noticed.clone());
+        }
+        for fp in listed {
+            if !seen.contains(fp) {
+                seen.push(fp.clone());
+            }
+        }
+    }
+}
+
+/// Days this reader keeps for the daily cap (one head per day).
+const DAYS_KEPT: usize = 400;
+
+/// T48-010: the head this reader applied today, for the daily cap's days.
+fn note_day(state: &mut State, reader: &Reader, now: u64) {
+    state.joined.get_or_insert_with(|| reader.head.clone());
+    state.days.insert(crate::day_of(now), reader.head.clone());
+    // shortcut: past DAYS_KEPT days, older packets fall back to their stated day (as before the
+    // reader joined); keep more if a rebuild must re-count older ones exactly.
+    while state.days.len() > DAYS_KEPT {
+        if let Some((_, head)) = state.days.pop_first() {
+            state.joined = Some(head);
+        }
+    }
+}
+
+/// The day a packet that exists from `at` counts toward its author's daily cap (T48-010): the
+/// first day this reader's applied head held it, so a stated date moves nothing (nor a re-commit,
+/// T48-014); today when it is new. What the reader found when it joined counts by its stated
+/// day, never later than `now`.
+fn cap_day(state: &State, history: &History, at: &[At], built_at: u64, now: u64) -> String {
+    let joined = state.joined.as_deref().and_then(|j| history.at_of(j));
+    if joined.is_none_or(|j| history.held(at, &[j])) {
+        return crate::day_of(built_at.min(now));
+    }
+    // Each day's head descends from the day before's (`--ff-only`): the first one holding `at`.
+    let days: Vec<(&String, At)> = (state.days.iter())
+        .filter_map(|(day, head)| Some((day, history.at_of(head)?)))
+        .collect();
+    let first = days.partition_point(|(_, head)| !history.held(at, &[*head]));
+    days.get(first)
+        .map_or_else(|| crate::day_of(now), |(day, _)| (*day).clone())
+}
+
+fn apply_identity(store: &dyn Store, identity: &Identity, now: u64) -> crate::Result<()> {
+    let mut b = Batch::default();
+    let person = person_key(&identity.primary);
+    let mut p = node(&person, NodeKind::Person, &identity.display, now);
+    p.extra = json!({
+        "login": identity.login,
+        "keys": identity.keys.iter().map(|k| &k.fingerprint).collect::<Vec<_>>(),
+        "email_hashes": identity.email_hashes,
+    });
+    b.nodes.push(p);
+    for account in std::iter::once(&identity.primary).chain(&identity.accounts) {
+        let host = host_of(account);
+        if host.is_empty() {
+            continue;
+        }
+        let login = login_of(account).unwrap_or_default();
+        b.nodes.push(node(account, NodeKind::Account, login, now));
+        b.nodes
+            .push(node(&format!("forge:{host}"), NodeKind::Forge, host, now));
+        b.edges
+            .push(edge(&person, account, Relation::HasAccount, now));
+        b.edges.push(edge(
+            account,
+            &format!("forge:{host}"),
+            Relation::HostedOn,
+            now,
+        ));
+    }
+    store.apply(b, now)?;
+    Ok(())
+}
+
+fn apply_roster(
+    team: &TeamPaths,
+    store: &dyn Store,
+    roster: &Roster,
+    now: u64,
+) -> crate::Result<()> {
+    let mut b = Batch::default();
+    let team_key = team.key();
+    let mut t = node(&team_key, NodeKind::Team, &roster.name, now);
+    t.extra = json!({"version": roster.version, "scope": roster.scope});
+    b.nodes.push(t);
+    if let Some(org) = &roster.organization {
+        let label = org.rsplit('/').next().unwrap_or(org);
+        b.nodes.push(node(org, NodeKind::Organization, label, now));
+        b.edges.push(edge(&team_key, org, Relation::MemberOf, now));
+    }
+    for (role, members) in [("lead", &roster.leads), ("member", &roster.members)] {
+        for m in members {
+            let person = person_key(&m.account);
+            let login = login_of(&m.account).unwrap_or(&m.account);
+            placeholder(store, &mut b, &person, NodeKind::Person, login, now);
+            let mut e = edge(&person, &team_key, Relation::MemberOf, now);
+            e.extra = json!({
+                "role": role,
+                "status": match m.status { MemberStatus::Active => "active", MemberStatus::Left => "left" },
+                "since": m.since,
+            });
+            b.edges.push(e);
+        }
+    }
+    store.apply(b, now)?;
+    Ok(())
+}
+
+fn apply_vocabulary(
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    let old = state.vocabulary_version;
+    let (found, why) = standing(reader, path, |v| {
+        let lead = trusted.lead_key(&v.fp, &v.at)?;
+        let vocab = match serde_json::from_slice::<Vocabulary>(&v.bytes) {
+            Ok(v) if v.check().is_ok() => v,
+            _ => return Err("malformed".into()),
+        };
+        if old.is_some_and(|old| vocab.version < old) {
+            return Err("rolled back".into());
+        }
+        Ok((lead, vocab))
+    });
+    out.extend(why.map(|why| withheld(path, why)));
+    let Some(((lead, vocab), _)) = found else {
+        return Ok(false);
+    };
+    let mut b = Batch::default();
+    for c in &vocab.concepts {
+        let key = format!("concept:{}", c.slug);
+        let mut n = node(&key, NodeKind::Concept, &c.label, now);
+        n.origin = Origin::User;
+        n.trust = Trust::Confirmed;
+        n.author = Some(c.author.clone().unwrap_or_else(|| lead.clone()));
+        n.text = c.definition.clone().unwrap_or_default();
+        n.extra = json!({
+            "status": match c.status { ConceptStatus::Active => "active", ConceptStatus::Retired => "retired" },
+            "locked": c.locked,
+            "aliases": c.aliases,
+            "replaced_by": c.replaced_by,
+            "since": c.since,
+        });
+        b.nodes.push(n);
+    }
+    for c in &vocab.concepts {
+        if let Some(into) = &c.replaced_by
+            && vocab.concept(into).is_some()
+        {
+            let mut e = edge(
+                &format!("concept:{into}"),
+                &format!("concept:{}", c.slug),
+                Relation::Supersedes,
+                now,
+            );
+            e.origin = Origin::User;
+            e.trust = Trust::Confirmed;
+            e.author = Some(lead.clone());
+            b.edges.push(e);
+        }
+    }
+    store.apply(b, now)?;
+    state.vocabulary_version = Some(vocab.version);
+    Ok(true)
+}
+
+/// The verified vocabulary at this head (for packets and the CLI), if any.
+pub(crate) fn read_vocabulary(reader: &Reader, trusted: &Trusted) -> Option<Vocabulary> {
+    let (found, _) = standing(reader, VOCABULARY_FILE, |v| {
+        trusted.lead_key(&v.fp, &v.at)?;
+        serde_json::from_slice::<Vocabulary>(&v.bytes)
+            .ok()
+            .filter(|v| v.check().is_ok())
+            .ok_or_else(|| "malformed".to_owned())
+    });
+    found.map(|(vocab, _)| vocab)
+}
+
+/// The standing version of the proposal at `path` (signed by its author's key live at its time).
+fn verify_proposal(
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    out: &mut Vec<Withheld>,
+) -> Option<crate::ConceptProposal> {
+    let (found, why) = standing(reader, path, |v| {
+        let p: crate::ConceptProposal =
+            serde_json::from_slice(&v.bytes).map_err(|_| "malformed".to_owned())?;
+        let login = login_of(&p.author).ok_or("malformed")?;
+        trusted.member_key(login, &v.fp, &v.at)?;
+        Ok(p)
+    });
+    out.extend(why.map(|why| withheld(path, why)));
+    found.map(|(p, _)| p)
+}
+
+fn now_of(rfc3339: &str) -> u64 {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .ok()
+        .and_then(|t| u64::try_from(t.timestamp()).ok())
+        .unwrap_or(0)
+}
+
+/// `f` over the clone's head with its signers verified, as a sync would (without applying).
+fn with_trusted<T>(
+    team: &TeamPaths,
+    f: impl FnOnce(&Reader, &Trusted) -> crate::Result<T>,
+) -> crate::Result<T> {
+    let clone = team.clone_dir();
+    let head = repo::rev_parse(&clone, "HEAD")?;
+    let reader = Reader::open(&clone, &head)?;
+    let mut state = State::load(team)?;
+    note_forge_removals(&mut state, &reader);
+    let trusted = trust(&reader, &state, &mut Vec::new());
+    f(&reader, &trusted)
+}
+
+/// Every verified concept proposal at the clone's head (the lead's triage, TK4).
+pub fn proposals(team: &TeamPaths, _now: u64) -> crate::Result<Vec<crate::ConceptProposal>> {
+    with_trusted(team, |reader, trusted| {
+        let mut found = Vec::new();
+        for path in
+            (reader.at_head.iter()).filter(|p| p.starts_with(PROPOSALS_DIR) && p.ends_with(".json"))
+        {
+            found.extend(verify_proposal(trusted, reader, path, &mut Vec::new()));
+        }
+        Ok(found)
+    })
+}
+
+/// The verified vocabulary at the clone's head (a packet's `concepts`), if any.
+pub fn vocabulary(team: &TeamPaths, _now: u64) -> crate::Result<Option<Vocabulary>> {
+    with_trusted(team, |reader, trusted| Ok(read_vocabulary(reader, trusted)))
+}
+
+/// The accepted roster at the clone's head (scope, role), if any.
+pub fn roster(team: &TeamPaths, _now: u64) -> crate::Result<Option<Roster>> {
+    with_trusted(team, |_, trusted| Ok(trusted.roster.clone()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_directive(
+    team: &TeamPaths,
+    store: &dyn Store,
+    state: &State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    id: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+    report: &mut SyncReport,
+) -> crate::Result<bool> {
+    // A lead's signed withdrawal retracts it for good (T48-009): the old bytes committed again
+    // stay retracted.
+    if state.withdrawn.contains(&format!("directive:{id}")) {
+        return Ok(false);
+    }
+    let (found, why) = standing(reader, path, |v| {
+        let directive = match std::str::from_utf8(&v.bytes)
+            .ok()
+            .map(crate::directive::parse)
+        {
+            Some(Ok(d)) if d.front.id == id => d,
+            _ => return Err("malformed".into()),
+        };
+        let lead = trusted.lead_key(&v.fp, &v.at)?;
+        if lead != directive.front.author {
+            return Err("the author is not the signer".into());
+        }
+        if !state.allowed.iter().any(|a| a == id) {
+            for text in [&directive.front.title, &directive.body] {
+                if let Some(why) = hae_protocol::text::suspicious(text) {
+                    return Err(format!(
+                        "suspicious: {why} (`/team allow {id}` to accept it)"
+                    ));
+                }
+            }
+        }
+        Ok((directive, lead))
+    });
+    out.extend(why.map(|why| withheld(path, why)));
+    let Some(((directive, lead), _)) = found else {
+        return Ok(false);
+    };
+    let front = &directive.front;
+    let created = crate::directive::created_at(front).unwrap_or(0);
+    let key = format!("directive:{id}");
+    let was_live = matches!(store.node(&key), Ok(Some(n)) if n.expired_at.is_none());
+    let mut b = Batch::default();
+    let mut n = node(
+        &key,
+        NodeKind::Directive,
+        &front.title,
+        date_secs(&front.valid_from).unwrap_or(created),
+    );
+    n.text = directive.body.clone();
+    n.origin = Origin::User;
+    n.trust = Trust::Confirmed;
+    n.author = Some(lead.clone());
+    n.extra = json!({
+        "priority": front.priority,
+        "created": front.created,
+        "valid_from": front.valid_from,
+        "valid_to": front.valid_to,
+        "applies_to": front.applies_to,
+        "supersedes": front.supersedes,
+    });
+    b.nodes.push(n);
+    let user_edge = |src: &str, dst: &str, relation| {
+        let mut e = edge(src, dst, relation, now);
+        e.origin = Origin::User;
+        e.trust = Trust::Confirmed;
+        e.author = Some(lead.clone());
+        e
+    };
+    b.nodes.push(node(
+        &lead,
+        NodeKind::Account,
+        login_of(&lead).unwrap_or(&lead),
+        now,
+    ));
+    b.edges.push(user_edge(&lead, &key, Relation::Authored));
+    for target in &front.applies_to {
+        let dst = if target == "team" {
+            team.key()
+        } else if target.starts_with("repo:") {
+            placeholder(
+                store,
+                &mut b,
+                target,
+                NodeKind::Repository,
+                &repo_label(target),
+                now,
+            );
+            target.clone()
+        } else {
+            target.clone()
+        };
+        b.edges.push(user_edge(&key, &dst, Relation::AppliesTo));
+    }
+    if let Some(old) = &front.supersedes {
+        b.edges.push(user_edge(
+            &key,
+            &format!("directive:{old}"),
+            Relation::Supersedes,
+        ));
+    }
+    store.apply(b, now)?;
+    if !was_live && crate::directive::live_at(front, now) && !state.muted.iter().any(|m| m == id) {
+        report.new_directives += 1;
+    }
+    Ok(true)
+}
+
+/// The caps and shape a reader checks on a packet (§5.3, T1).
+fn packet_ok(p: &Packet, id: &str, fp: &str) -> Result<(), &'static str> {
+    use crate::packet::*;
+    let path_ok = |path: &str| {
+        !path.is_empty()
+            && !path.starts_with('/')
+            && !path.starts_with('~')
+            && !path.contains('\\')
+            && path
+                .split('/')
+                .all(|c| !c.is_empty() && c != "." && c != "..")
+    };
+    let n = |s: &str| s.chars().count();
+    let fits = p.v == crate::FILE_VERSION
+        && p.id == id
+        && p.key == fp
+        && p.touched.len() <= TOUCHED_MAX
+        && p.commits.len() <= COMMITS_MAX
+        && p.notes.len() <= NOTES_MAX
+        && p.cards.len() <= CARDS_MAX
+        && p.concepts.len() <= CONCEPTS_MAX
+        && n(&p.session.title) <= TITLE_MAX
+        && p.repository.key.starts_with("repo:")
+        && [&p.repository.branch, &p.repository.base]
+            .iter()
+            .all(|b| b.as_deref().is_none_or(|b| n(b) <= TITLE_MAX))
+        && chrono::NaiveDate::parse_from_str(&p.session.day, "%Y-%m-%d").is_ok()
+        && p.touched
+            .iter()
+            .all(|t| path_ok(&t.path) && t.symbols.len() <= SYMBOLS_PER_FILE_MAX)
+        && p.commits
+            .iter()
+            .all(|c| c.len() <= 64 && c.chars().all(|c| c.is_ascii_hexdigit()))
+        && p.notes.iter().all(|note| {
+            n(&note.label) <= NOTE_LABEL_MAX
+                && note.evidence.len() <= EVIDENCE_PER_NOTE_MAX
+                && note.evidence.iter().all(|e| path_ok(&e.path))
+                && match (&note.text, p.level) {
+                    (None, _) => true,
+                    (Some(t), Level::Notes) => n(t) <= NOTE_TEXT_MAX,
+                    (Some(_), crate::packet::Level::Work) => false,
+                }
+        });
+    if fits { Ok(()) } else { Err("malformed") }
+}
+
+/// A version of the packet people/`login`/…/`id`.json, when it verifies for `login`: signed by a
+/// key of the login live where the record exists, its author the login's verified account, within
+/// the caps, and not dated in the future (T48-010).
+fn verify_packet(
+    trusted: &Trusted,
+    v: &Version,
+    login: &str,
+    id: &str,
+    now: u64,
+) -> Result<Packet, String> {
+    if v.bytes.len() > crate::packet::PACKET_MAX_BYTES {
+        return Err("too large".into());
+    }
+    let identity = (trusted.identities.get(login)).ok_or("no verified identity")?;
+    let p = match serde_json::from_slice::<Packet>(&v.bytes) {
+        Ok(p) if p.author == identity.primary => p,
+        _ => return Err("malformed".into()),
+    };
+    packet_ok(&p, id, &v.fp)?;
+    // `built_at` is floored to the hour (audit F7): a packet is never from a later hour.
+    if p.built_at > now + crate::packet::BUILT_AT_GRANULARITY {
+        return Err("future".into());
+    }
+    trusted.member_key(login, &v.fp, &v.at)?;
+    Ok(p)
+}
+
+/// The standing version of the packet file at `path`, and why its last state is not it.
+fn packet_at(
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    now: u64,
+) -> (Option<(Packet, Version)>, Option<String>) {
+    let Some(Kind::Packet { login, id }) = classify(path) else {
+        return (None, None);
+    };
+    standing(reader, path, |v| {
+        verify_packet(trusted, v, &login, &id, now)
+    })
+}
+
+/// The file that owns packet `id` ([`Reader::packet_owner`]); a contested id's owner is kept in
+/// `state.claims`. `mine`: a file whose standing version is known already.
+fn packet_owner(
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    id: &str,
+    now: u64,
+    mine: Option<(&str, &Version)>,
+) -> Option<String> {
+    let key = format!("id {id}");
+    let (owner, contested) = reader.packet_owner(id, state.claims.get(&key), |f| match mine {
+        Some((path, v)) if path == f => Some(reader.rank(v)),
+        _ => (packet_at(trusted, reader, f, now).0).map(|(_, v)| reader.rank(&v)),
+    });
+    if contested && let Some(owner) = &owner {
+        state.claims.insert(key, owner.clone());
+    }
+    owner
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_packet(
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    login: &str,
+    id: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    if state.withdrawn.contains(&format!("{login}/{id}")) {
+        return Ok(false);
+    }
+    let (found, why) = packet_at(trusted, reader, path, now);
+    let applied = match found {
+        Some((p, v)) => apply_packet_version(store, state, trusted, reader, path, &p, &v, now, out),
+        None => Ok(false),
+    };
+    // After the refusals above (the first reason per file is the one shown).
+    out.extend(why.map(|why| withheld(path, why)));
+    applied
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_packet_version(
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    p: &Packet,
+    v: &Version,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    let (id, login) = (&p.id, folder_login(path));
+    let refuse = |out: &mut Vec<Withheld>, why: String| {
+        out.push(withheld(path, why));
+        Ok(false)
+    };
+    // One id, one author (T48-001, T48-014): the first standing record owns the id.
+    if let Some(owner) = packet_owner(state, trusted, reader, id, now, Some((path, v)))
+        && owner != path
+    {
+        return refuse(
+            out,
+            format!("packet id claimed by {}", folder_login(&owner)),
+        );
+    }
+    // One session, one author (T48-007, T48-014): a session row belongs to the first standing
+    // record naming its `session.ref`; a later one of another author is withheld.
+    let ses = format!("ses:{}", p.session.reference);
+    let row = store.node(&ses).ok().flatten().filter(Node::live);
+    if let Some(row) = &row
+        && row.author.as_deref() != Some(p.author.as_str())
+    {
+        // Theirs: the file that owns the row's packet, and its standing record's rank.
+        let theirs = (row.packet.as_deref())
+            .and_then(|id| packet_owner(state, trusted, reader, id, now, None))
+            .and_then(|f| Some((reader.rank(&packet_at(trusted, reader, &f, now).0?.1), f)));
+        let key = format!("ses {}", p.session.reference);
+        let winner = match (&theirs, state.claims.get(&key)) {
+            (None, _) => None,
+            (Some((_, f)), Some(d)) if d == f || d == path => Some(d.clone()),
+            (Some(t), _) => Some(t.clone().min((reader.rank(v), path.to_owned())).1),
+        };
+        if let Some(w) = &winner {
+            state.claims.insert(key, w.clone());
+        }
+        match (winner, theirs) {
+            (Some(w), Some((_, theirs))) if w == path => {
+                // Applied first (id order) but a later record: it gives the row back.
+                let who = hae_protocol::text::visible(&p.author);
+                out.push(withheld(&theirs, format!("session claimed by {who}")));
+                if let Some(old) = &row.packet {
+                    store.expire_packet(old, now)?;
+                }
+            }
+            _ => {
+                let who = hae_protocol::text::visible(row.author.as_deref().unwrap_or("?"));
+                return refuse(out, format!("session claimed by {who}"));
+            }
+        }
+    }
+    // Re-applied (a new roster applies every file again): the rows are the same, the daily
+    // count is not raised twice.
+    if row.is_some_and(|n| n.packet.as_deref() == Some(id.as_str())) {
+        let detail = p.built_at + u64::from(state.detail_days()) * 86_400 >= now;
+        store.apply(packet_batch(store, p, detail), now)?;
+        return Ok(false);
+    }
+    let day = cap_day(state, &reader.history, &v.at, p.built_at, now);
+    let max = state.max_packets_per_day();
+    let count = state
+        .packets_per_day
+        .entry(format!("{login} {day}"))
+        .or_default();
+    if *count >= max {
+        return refuse(out, "over the daily cap".into());
+    }
+    *count += 1;
+    let detail = p.built_at + u64::from(state.detail_days()) * 86_400 >= now;
+    store.apply(packet_batch(store, p, detail), now)?;
+    count_works_on(store, p, now)?;
+    Ok(true)
+}
+
+/// `<login>` of `people/<login>/…`.
+fn folder_login(path: &str) -> &str {
+    path.split('/').nth(1).unwrap_or_default()
+}
+
+/// The rows of one packet (§5.5 retention: `File`/`Symbol` rows and `touches` edges only when
+/// `detail`). Rows only this packet makes carry its id (`expire_packet` withdraws them); shared
+/// rows (repository, branch, commit, file, topic, card) do not.
+fn packet_batch(store: &dyn Store, p: &Packet, detail: bool) -> Batch {
+    let mut b = Batch::default();
+    let at = p.built_at;
+    let ses = format!("ses:{}", p.session.reference);
+    let mine = |mut e: NewEdge| {
+        e.packet = Some(p.id.clone());
+        e.author = Some(p.author.clone());
+        e.evidence.session = Some(p.id.clone());
+        e
+    };
+    let mut s = node(&ses, NodeKind::Session, &p.session.title, at);
+    s.packet = Some(p.id.clone());
+    s.author = Some(p.author.clone());
+    s.evidence.session = Some(p.id.clone());
+    s.extra = json!({
+        "day": p.session.day,
+        "verdict": p.session.verdict,
+        "repository": p.repository.key,
+        "branch": p.repository.branch,
+        "author": p.author,
+        "level": p.level,
+    });
+    b.nodes.push(s);
+    let repo = &p.repository.key;
+    let repo_id = repo.strip_prefix("repo:").unwrap_or(repo);
+    placeholder(
+        store,
+        &mut b,
+        repo,
+        NodeKind::Repository,
+        &repo_label(repo),
+        at,
+    );
+    b.edges.push(mine(edge(&ses, repo, Relation::WorksOn, at)));
+    b.nodes.push(node(
+        &p.author,
+        NodeKind::Account,
+        login_of(&p.author).unwrap_or(&p.author),
+        at,
+    ));
+    if let Some(branch) = &p.repository.branch {
+        let key = format!("branch:{repo_id}@{branch}");
+        let mut n = node(&key, NodeKind::Branch, branch, at);
+        n.extra = json!({"base": p.repository.base});
+        b.nodes.push(n);
+        b.edges.push(edge(&key, repo, Relation::InRepository, at));
+        b.edges.push(mine(edge(&ses, &key, Relation::WorksOn, at)));
+    }
+    for sha in &p.commits {
+        let key = format!("commit:{sha}");
+        placeholder(
+            store,
+            &mut b,
+            &key,
+            NodeKind::Commit,
+            &sha[..sha.len().min(12)],
+            at,
+        );
+        b.edges.push(edge(&key, repo, Relation::InRepository, at));
+        b.edges
+            .push(mine(edge(&p.author, &key, Relation::Authored, at)));
+    }
+    for card in &p.cards {
+        placeholder(store, &mut b, &card.key, NodeKind::Card, &card.key, at);
+        let mut e = mine(edge(&ses, &card.key, Relation::Links, at));
+        e.trust = card.trust;
+        e.origin = match card.trust {
+            Trust::Confirmed => Origin::User,
+            _ => Origin::Det,
+        };
+        e.extra = json!({"by": card.by});
+        b.edges.push(e);
+    }
+    for slug in &p.concepts {
+        let key = format!("concept:{slug}");
+        if matches!(store.node(&key), Ok(Some(n)) if n.expired_at.is_none()) {
+            b.edges.push(mine(edge(&ses, &key, Relation::About, at)));
+        }
+    }
+    for (i, note) in p.notes.iter().enumerate() {
+        let text = note.text.clone().unwrap_or_default();
+        if note.kind == "topic" {
+            let Some(slug) = crate::vocabulary::slug_of(&note.label) else {
+                continue;
+            };
+            let key = format!("topic:{slug}");
+            let mut n = node(&key, NodeKind::Topic, &note.label, at);
+            n.trust = Trust::Proposed;
+            n.confidence = 0.5;
+            b.nodes.push(n);
+            let mut e = mine(edge(&ses, &key, Relation::About, at));
+            e.trust = Trust::Proposed;
+            b.edges.push(e);
+            continue;
+        }
+        let kind = match note.kind.as_str() {
+            "decision" => NodeKind::Decision,
+            "problem" => NodeKind::Problem,
+            "fact" => NodeKind::Fact,
+            _ => continue,
+        };
+        let key = format!("{}:{}/{i}", kind.as_str(), p.id);
+        let mut n = node(&key, kind, &note.label, at);
+        n.text = text;
+        n.trust = note.trust;
+        n.packet = Some(p.id.clone());
+        n.author = Some(p.author.clone());
+        n.extra = json!({"evidence": note.evidence});
+        b.nodes.push(n);
+        let mut e = mine(edge(&key, &ses, Relation::Supports, at));
+        e.trust = note.trust;
+        b.edges.push(e);
+    }
+    if detail {
+        for t in &p.touched {
+            let key = format!("file:{repo_id}:{}", t.path);
+            let mut n = node(
+                &key,
+                NodeKind::File,
+                t.path.rsplit('/').next().unwrap_or(&t.path),
+                at,
+            );
+            n.evidence.path = Some(t.path.clone());
+            n.extra = json!({"repository": repo});
+            b.nodes.push(n);
+            let mut e = mine(edge(&ses, &key, Relation::Touches, at));
+            e.extra = json!({"change": t.change});
+            b.edges.push(e);
+            for symbol in &t.symbols {
+                let sym = format!("sym:{repo_id}:{}::{symbol}", t.path);
+                b.nodes.push(node(&sym, NodeKind::Symbol, symbol, at));
+                b.edges.push(edge(&key, &sym, Relation::Defines, at));
+            }
+        }
+    }
+    b.sort();
+    b
+}
+
+/// `Person works_on Repository` with the packet count in `extra` (audit F12).
+fn count_works_on(store: &dyn Store, p: &Packet, now: u64) -> crate::Result<()> {
+    let person = person_key(&p.author);
+    let repo = &p.repository.key;
+    let (Some(src), Some(dst)) = (store.node(&person)?, store.node(repo)?) else {
+        return Ok(());
+    };
+    let packets = store
+        .edges_of(src.id)?
+        .into_iter()
+        .find(|e| e.src == src.id && e.dst == dst.id && e.relation == Relation::WorksOn)
+        .and_then(|e| e.extra.get("packets").and_then(Value::as_u64))
+        .unwrap_or(0);
+    let mut e = edge(&person, repo, Relation::WorksOn, p.built_at);
+    e.extra = json!({"packets": packets + 1, "last_day": p.session.day});
+    store.apply(
+        Batch {
+            edges: vec![e],
+            ..Batch::default()
+        },
+        now,
+    )?;
+    Ok(())
+}
+
+/// A person's signed withdrawals (§5.4, T48-001, T48-009, T48-013). Authority over a record is
+/// its author's (by verified key) or a lead's, and only a signed line uses it: a line of `login`
+/// withdraws the packet whose id it names when `login` owns that packet (the owner's standing
+/// record) or is a lead; a directive when `login` is a lead; a team card when `login` owns it or
+/// is a lead. The lines are the union of every signed version the file ever had (an unsigned
+/// overwrite, a truncation or a replay of older bytes loses none), each judged at the first
+/// version that held it; a withdrawn record never comes back.
+#[allow(clippy::too_many_arguments)]
+fn apply_withdrawn(
+    team: &TeamPaths,
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    login: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    let account = trusted.identities.get(login).map(|i| i.primary.clone());
+    let mut lines: Vec<(crate::Withdrawn, bool)> = Vec::new();
+    let any = signed_lines(trusted, reader, path, login, out, |line, lead| {
+        if let Ok(w) = serde_json::from_str(line) {
+            lines.push((w, lead));
+        }
+    });
+    for (w, lead) in lines {
+        let id = &w.packet;
+        if let Some(file) = packet_owner(state, trusted, reader, id, now, None) {
+            let owner = folder_login(&file).to_owned();
+            if (owner == login || lead)
+                && !state.withdrawn.contains(&format!("{owner}/{id}"))
+                && packet_at(trusted, reader, &file, now).0.is_some()
+            {
+                state.withdrawn.insert(format!("{owner}/{id}"));
+                store.expire_packet(id, now)?;
+            }
+        }
+        let directive = format!("{}/{id}.md", crate::directive::DIRECTIVES_DIR);
+        if lead
+            && reader.files.contains(&directive)
+            && state.withdrawn.insert(format!("directive:{id}"))
+        {
+            expire(store, format!("directive:{id}"), now)?;
+        }
+        let card = format!("cards/{id}.json");
+        if reader.files.contains(&card)
+            && !state.withdrawn.contains(&format!("card:{id}"))
+            && (lead
+                || team_card(state, trusted, reader, &card, id)
+                    .0
+                    .is_some_and(|c| Some(&c.author) == account.as_ref()))
+        {
+            state.withdrawn.insert(format!("card:{id}"));
+            expire(store, format!("card:{}/{id}", team.hash), now)?;
+        }
+    }
+    Ok(any)
+}
+
+/// The lines of an append-only file of `login` (T48-013): the union of every signed version it
+/// ever had whose key was live for `login` at that version's time, each distinct line once with
+/// whether `login` was a lead at the first version that held it. False when none verifies.
+fn signed_lines(
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    login: &str,
+    out: &mut Vec<Withheld>,
+    mut line: impl FnMut(&str, bool),
+) -> bool {
+    let versions = reader.versions(path);
+    let mut why = versions.current.map(str::to_owned);
+    let newest = versions.signed.len();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut any = false;
+    for (i, v) in versions.signed.iter().enumerate() {
+        if let Err(e) = trusted.member_key(login, &v.fp, &v.at) {
+            if i + 1 == newest {
+                why.get_or_insert(e);
+            }
+            continue;
+        }
+        any = true;
+        let lead = trusted.is_lead(login, &v.at);
+        for l in String::from_utf8_lossy(&v.bytes).lines() {
+            if seen.insert(l.to_owned()) {
+                line(l, lead);
+            }
+        }
+    }
+    out.extend(why.map(|why| withheld(path, why)));
+    any
+}
+
+/// Every `cards.<key8>.jsonl` of `login`, merged by time (two machines, one person; audit F11).
+/// A line about a session counts when the session is the person's own (its row's author) or
+/// the person is a lead; a line about a branch only from a lead (§8.1, §6.3; T48-006).
+fn apply_cards(
+    store: &dyn Store,
+    trusted: &Trusted,
+    reader: &Reader,
+    login: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    let Some(identity) = trusted.identities.get(login) else {
+        return Ok(false);
+    };
+    let own_session = |reference: &str| {
+        matches!(store.node(&format!("ses:{reference}")),
+            Ok(Some(n)) if n.live() && n.author.as_deref() == Some(identity.primary.as_str()))
+    };
+    let prefix = format!("people/{login}/cards.");
+    let mut lines: Vec<crate::CardLine> = Vec::new();
+    for path in reader
+        .files
+        .iter()
+        .filter(|f| f.starts_with(&prefix) && f.ends_with(".jsonl"))
+    {
+        signed_lines(trusted, reader, path, login, out, |line, lead| {
+            if let Ok(l) = serde_json::from_str::<crate::CardLine>(line)
+                && l.by == identity.primary
+                && match (&l.session, &l.branch) {
+                    (Some(reference), _) => lead || own_session(reference),
+                    (None, Some(_)) => lead,
+                    (None, None) => true,
+                }
+            {
+                lines.push(l);
+            }
+        });
+    }
+    lines.sort_by_key(|l| l.at);
+    // The last word per link and per pin.
+    let mut links: BTreeMap<(String, String), &crate::CardLine> = BTreeMap::new();
+    let mut pins: BTreeMap<String, &crate::CardLine> = BTreeMap::new();
+    for l in &lines {
+        let src = l
+            .session
+            .as_ref()
+            .map(|s| format!("ses:{s}"))
+            .or_else(|| l.branch.as_ref().map(|b| format!("branch:{b}")));
+        match (l.kind, src) {
+            (crate::CardLineKind::Pin, _) => {
+                pins.insert(l.card.clone(), l);
+            }
+            (crate::CardLineKind::Unpin, None) => {
+                pins.insert(l.card.clone(), l);
+            }
+            (crate::CardLineKind::Link | crate::CardLineKind::Unpin, Some(src))
+                if !l.card.is_empty() =>
+            {
+                links.insert((src, l.card.clone()), l);
+            }
+            _ => {}
+        }
+    }
+    let mut b = Batch::default();
+    let account = &identity.primary;
+    let confirmed = |mut e: NewEdge| {
+        e.origin = Origin::User;
+        e.trust = Trust::Confirmed;
+        e.author = Some(account.clone());
+        e
+    };
+    for ((src, card), l) in &links {
+        placeholder(store, &mut b, card, NodeKind::Card, card, l.at);
+        let mut e = confirmed(edge(src, card, Relation::Links, l.at));
+        e.extra =
+            json!({"by": "person", "at": l.at, "unlinked": l.kind == crate::CardLineKind::Unpin});
+        b.edges.push(e);
+    }
+    if !pins.is_empty() {
+        b.nodes.push(node(account, NodeKind::Account, login, now));
+    }
+    for (card, l) in &pins {
+        placeholder(store, &mut b, card, NodeKind::Card, card, l.at);
+        let mut e = confirmed(edge(account, card, Relation::Pinned, l.at));
+        let lane = (l.kind == crate::CardLineKind::Pin)
+            .then(|| l.lane.clone())
+            .flatten();
+        e.extra = json!({"lane": lane, "at": l.at});
+        b.edges.push(e);
+    }
+    store.apply(b, now)?;
+    Ok(true)
+}
+
+/// The team card at `path` (T48-015): its owner is its creator, the author of its first verified
+/// version (by [`Reader::rank`], signed by that author's key live at its time; once decided, kept
+/// in `state.claims`); a later version stands only when it names the same author and is signed by
+/// that author's key or a lead's. Also why the file's last state is not what stands.
+fn team_card(
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    id: &str,
+) -> (Option<crate::CardFile>, Option<String>) {
+    let mut versions = reader.versions(path);
+    versions.signed.sort_by_key(|v| reader.rank(v));
+    let key = format!("card {id}");
+    let (mut owner, mut found, mut last) = (state.claims.get(&key).cloned(), None, None);
+    for v in &versions.signed {
+        let step = (|| -> Result<crate::CardFile, String> {
+            let card = match serde_json::from_slice::<crate::CardFile>(&v.bytes) {
+                Ok(c) if c.id == id && c.title.chars().count() <= crate::cards::CARD_TITLE_MAX => c,
+                _ => return Err("malformed".into()),
+            };
+            let author =
+                trusted.member_key(login_of(&card.author).unwrap_or_default(), &v.fp, &v.at);
+            match &owner {
+                None => author.map(|()| card),
+                Some(o) if *o != card.author => Err(format!(
+                    "card claimed by {}",
+                    hae_protocol::text::visible(o)
+                )),
+                Some(_) => match author {
+                    Ok(()) => Ok(card),
+                    Err(why) => trusted
+                        .lead_key(&v.fp, &v.at)
+                        .map(|_| card)
+                        .map_err(|_| why),
+                },
+            }
+        })();
+        match step {
+            Ok(card) => {
+                owner.get_or_insert_with(|| card.author.clone());
+                found = Some(card);
+                last = None;
+            }
+            Err(why) => last = Some(why),
+        }
+    }
+    if let Some(owner) = owner {
+        state.claims.insert(key, owner);
+    }
+    (found, versions.current.map(str::to_owned).or(last))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_team_card(
+    team: &TeamPaths,
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    id: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    if state.withdrawn.contains(&format!("card:{id}")) {
+        return Ok(false);
+    }
+    let (card, why) = team_card(state, trusted, reader, path, id);
+    out.extend(why.map(|why| withheld(path, why)));
+    let Some(card) = card else {
+        return Ok(false);
+    };
+    let key = format!("card:{}/{id}", team.hash);
+    let mut n = node(&key, NodeKind::Card, &card.title, now_of(&card.created));
+    n.origin = Origin::User;
+    n.trust = Trust::Confirmed;
+    n.author = Some(card.author.clone());
+    n.text = card
+        .body
+        .chars()
+        .take(crate::cards::CARD_BODY_MAX)
+        .collect();
+    n.extra = json!({
+        "state": card.state,
+        "labels": card.labels,
+        "assignees": card.assignees,
+        "repository": card.repository,
+        "created": card.created,
+    });
+    store.apply(
+        Batch {
+            nodes: vec![n],
+            ..Batch::default()
+        },
+        now,
+    )?;
+    Ok(true)
+}

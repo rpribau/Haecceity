@@ -1,0 +1,13 @@
+[package]
+name = "geo-core"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[lib]
+name = "geo"
+
+[features]
+default = []
+# Great-circle distances; off by default because most users only need the point types.
+haversine = []

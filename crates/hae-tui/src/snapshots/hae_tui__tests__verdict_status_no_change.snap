@@ -1,0 +1,5 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: status_row(&mut s)
+---
+  manual · nemotron-3-ultra-550b-a55b · high                                                           no change   hae

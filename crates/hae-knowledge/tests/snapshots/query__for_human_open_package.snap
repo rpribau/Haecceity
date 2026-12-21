@@ -1,0 +1,14 @@
+---
+source: crates/hae-knowledge/tests/query.rs
+expression: "for_human(&ask(&s, json!({\"action\": \"open\", \"name\": \"hae-core\"})))"
+---
+package hae-core (pkg:crates/core)  #12
+  the agent engine and its store
+  -contains-> (1)
+  · module src (mod:crates/core/src)
+  <-about- (1)
+  · session fix the store (ses:s1)  session s1
+  <-groups- (1)
+  · topic storage (topic:storage) [model]
+  notes (model-made)
+  · topic storage (topic:storage) [model]  #21

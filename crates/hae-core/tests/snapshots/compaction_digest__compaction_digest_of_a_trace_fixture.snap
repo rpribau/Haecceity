@@ -1,0 +1,10 @@
+---
+source: crates/hae-core/tests/compaction_digest.rs
+expression: "trace_digest(&session, &verdict, 2)"
+---
+<trace-digest>
+changes: src/old.rs (turn 1 step 1), tests/test_x.py (step 3), out/a.json (step 4), out/b.json (step 4), src/lib.rs (step 6)
+runs: cargo test exit 101 (turn 1 step 2); cargo test -p child exit 0 (subagent step 2); python3 gen.py --all exit 0 (step 4); sh -c 'exit 137' exit 137 (step 7)
+check: verify.command exit 1 (turn 1)
+flags: protected_written tests/test_x.py
+</trace-digest>

@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "archive",
+    "title": "old manuals quartz",
+    "url": "https://archive.org/details/old-manuals-quartz",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "archive",
+    "title": "old manuals unwind",
+    "url": "https://archive.org/details/old-manuals-unwind",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "archive",
+    "title": "old manuals harbor",
+    "url": "https://archive.org/details/old-manuals-harbor",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": null
+  }
+]

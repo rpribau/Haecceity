@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "wikidata",
+    "title": "rust ownership borrow",
+    "url": "https://www.wikidata.org/wiki/Q100",
+    "snippet": "Queue verify measures zephyr mutex delta tensor oxide timber gossip runtime schedule anchor. rust ownership Fetch quartz measures yarrow borrow cache lease permit bridge.",
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": "Wikidata, CC0"
+  },
+  {
+    "source": "wikidata",
+    "title": "rust ownership window",
+    "url": "https://www.wikidata.org/wiki/Q101",
+    "snippet": "Quartz juniper holds channel glacier schedule worker valley. rust ownership Needle deadline holds kernel beacon guard orbit ember tensor fetch ripple.",
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": "Wikidata, CC0"
+  },
+  {
+    "source": "wikidata",
+    "title": "rust ownership kernel",
+    "url": "https://www.wikidata.org/wiki/Q102",
+    "snippet": "Umbra guard rejects notify quartz zephyr timeout marble beacon cache vector keyring ledger. rust ownership Keyring helix drops helix kernel relay oxide needle tensor.",
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": "Wikidata, CC0"
+  }
+]

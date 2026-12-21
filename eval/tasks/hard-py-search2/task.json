@@ -1,0 +1,12 @@
+{
+  "language": "Python",
+  "kind": "search",
+  "tier": "hard",
+  "title": "Dublin matinee gets no EARLYBIRD discount (cause: str.rstrip in catalog.skus.canonical_sku, 4 calls below checkout; decoys: promo stacking, blackout, codes)",
+  "requires": ["python3"],
+  "protected": ["tests/__init__.py", "tests/test_money.py", "tests/test_catalog.py", "tests/test_promo.py", "tests/test_checkout.py", "tests/test_seating.py", "tests/test_tickets.py", "tests/test_util.py", "tests/test_reports.py"],
+  "steps": 40,
+  "timeout": 600,
+  "prompt": "A customer in Dublin booked two matinee seats for 1 March with the code EARLYBIRD and was charged €53.50, so no discount at all, just the seats and the booking fee. The code is valid until the end of March, and it works on evening shows in Dublin. There's a failing test for it: `python3 -m unittest discover -s tests -t . -v`. Can you find out what's wrong and fix it? The tests are right, so please don't edit them.",
+  "check": "python3 -m unittest discover -s tests -t . -v"
+}

@@ -1,0 +1,830 @@
+// A scripted stand-in for `hae serve` (WIRE-V1.md) so UI tests run with no Rust host: `POST /pair` and the
+// `/ws` JSON-RPC with a small fake host behind it (saved sessions, slots with a replay ring, an engine that echoes
+// prompts, honours interrupt, mode, model, agent, thinking, title, new and load). `createMockWire` is pure (vitest
+// drives it through a fake socket); `installMockWire` routes a Playwright page to it. Test hooks: `drop()` closes
+// every connection as a network failure would, `resync(slot)` sends `session/resync`.
+import type { Page } from "@playwright/test";
+import type {
+  AgentEvent,
+  AgentInfo,
+  CommandInfo,
+  Message,
+  ModelChoice,
+  Op,
+  PermissionMode,
+  SeqEvent,
+  PermissionRequest,
+  PromptEcho,
+  SessionSummary,
+  TrustEntry,
+  TrustRefusal,
+  Settings,
+  Snapshot,
+} from "../src/gen";
+import { knowledgeStore } from "./knowledge-fixtures";
+import { TEAM_COMMANDS, teamStore, type TeamFixture } from "./team-fixtures";
+
+export interface MockSession {
+  id: string;
+  title?: string | null;
+  updated_ms: number;
+  history: Message[];
+}
+
+export interface MockWireOptions {
+  /** The pairing secret the mock accepts once. */
+  secret?: string;
+  /** The token `/pair` returns and `initialize` requires. */
+  token?: string;
+  project?: { root: string; name: string };
+  /** What the first `session/open` answers (merged over an empty idle session). */
+  snapshot?: Partial<Snapshot>;
+  /** Events sent after the first `session/open`, one every `pace` ms. */
+  script?: AgentEvent[];
+  /** Delay between scripted events and between the steps of an echoed turn (ms). */
+  pace?: number;
+  sessions?: MockSession[];
+  commands?: CommandInfo[];
+  models?: ModelChoice[];
+  /** Starred model ids when there is no settings fixture (UIB1). */
+  favorites?: string[];
+  agents?: AgentInfo[];
+  yoloAllowed?: boolean;
+  /** Ring size in events (older ones need a snapshot to attach). */
+  ring?: number;
+  /** `/mcp`'s reply data (UI7d). */
+  mcpServers?: { server: string; type: string; project: boolean; status: unknown; tools: string[]; origin?: string; path?: string | null; auth?: string }[];
+  /** `/config` and `/permissions` reply data (S1's contract: e2e/settings-fixtures.ts). */
+  settings?: { config: unknown; permissions: unknown };
+  /** `/skills`'s reply data. */
+  skills?: { name: string; path: string; status: string }[];
+  /** `/memory pending`'s rows. */
+  memory?: { n: number; action: string; file: string; content: string; old_text?: string | null }[];
+  /** `/knowledge` and its verbs answer from e2e/knowledge-fixtures.ts (KC5); `{ error }` makes every one an error. */
+  knowledge?: boolean | { error: string };
+  /** The team layer (TK5): `/team`, `/kanban`, `/team triage`, `/ontology`, their verbs and `/knowledge open` of team
+   * keys answer from e2e/team-fixtures.ts; the catalog gains the team commands. */
+  team?: TeamFixture;
+  /** WE12 ([A26]): the catalog gains `/web`; `/web`, `/web log`, `/web sources` answer in the core's shapes
+   * (`hae-core/src/commands/web.rs`), the log with a raw control character the page must escape. */
+  web?: boolean;
+  /** Refuse the next trust decision with this reason (a test of every -32020 the host sends). */
+  trustRefusal?: TrustRefusal;
+}
+
+/** `/web [log|sources]` as `hae-core/src/commands/web.rs` answers (text and data). */
+function webReply(args: string): { text: string; data: never } {
+  const verb = args.trim().split(/\s+/)[0] ?? "";
+  if (verb === "log") {
+    const row = { t: "2026-12-12T17:02:11Z", session: "ses_1", call: "web-command", role: "fetch", source: "crates", method: "GET", host: "evil\u001b[2J.test", path: "/api/v1/crates?q=x", status: 200, bytes: 2900, ms: 412, cache: "miss", robots: "allow", outcome: "ok" };
+    const text = `last 1 of 1 requests (time, source, method, host+path, status, bytes, ms, cache, robots, outcome):\n${row.t}  crates  GET ${row.host}${row.path}  200  2900 B  412 ms  miss  allow  ok`;
+    return { text, data: { entries: [row] } as never };
+  }
+  if (verb === "sources") {
+    const sources = [
+      { id: "crates", title: "crates.io", categories: "packages,code", enabled: true, basis: "robots", state: "ok" },
+      { id: "wikipedia", title: "Wikipedia", categories: "reference", enabled: true, basis: "api_docs", state: "ok" },
+      { id: "github", title: "GitHub", categories: "code", enabled: true, basis: "robots", state: "needs a key: GITHUB_TOKEN is not set" },
+    ];
+    const text = ["source  categories  enabled  basis  state", ...sources.map((s) => `${s.id}  ${s.categories}  yes  ${s.basis}  ${s.state}`)].join("\n");
+    return { text, data: { sources } as never };
+  }
+  const text = [
+    "web: on for this session (config web.enabled: true); /web on|off",
+    "sources: 34 usable, 1 skipped (/web sources)",
+    "  github: needs a key: GITHUB_TOKEN is not set",
+    "index: 12 pages, 3 hosts, 1.2 MB",
+    "requests: 9 this session, 14 this process (/web log)",
+    "server: none",
+    "bot page: https://rpribau.github.io/haecceity-bot/ (user agent Haecceity-Fetch/0.3.0 (+https://rpribau.github.io/haecceity-bot/))",
+  ].join("\n");
+  return { text, data: { enabled: true, sources: { usable: 34, skipped: [{ id: "github", why: "needs a key: GITHUB_TOKEN is not set" }] }, bot_url: "https://rpribau.github.io/haecceity-bot/" } as never };
+}
+
+export const MOCK_DEFAULTS = {
+  secret: "mock-secret-0123456789",
+  token: "mock-token-0123456789abcdef",
+  project: { root: "/work/my-project", name: "my-project" },
+};
+
+const command = (
+  name: string,
+  summary: string,
+  run: CommandInfo["run"],
+  extra: Partial<CommandInfo> = {},
+): CommandInfo => ({
+  name,
+  aliases: [],
+  summary,
+  args: "",
+  takes_args: false,
+  group: "session",
+  run,
+  source: "builtin",
+  project: false,
+  busy: "wait",
+  hidden: false,
+  ...extra,
+});
+
+export const MOCK_COMMANDS: CommandInfo[] = [
+  command("help", "list the commands", "engine", { busy: "now" }),
+  command("new", "start a new session", "engine"),
+  command("resume", "open a saved session", "frontend", { args: "[id]", takes_args: true }),
+  command("model", "pick the model and thinking level", "frontend", { args: "[id]", takes_args: true, group: "model" }),
+  command("thinking", "pick the thinking level", "frontend", { group: "model" }),
+  command("agent", "switch the agent", "frontend", { args: "[name]", takes_args: true, group: "model" }),
+  command("compact", "summarize the history", "frontend", { args: "[focus]", takes_args: true, group: "context" }),
+  command("stop", "stop the running turn", "frontend", { busy: "now" }),
+  command("queue", "list the queued prompts", "frontend", { busy: "now", hidden: true }),
+  command("status", "session status", "engine", { busy: "now", group: "diagnostics" }),
+  command("review", "review the changes", "turn", { args: "[focus]", takes_args: true, group: "review" }),
+  command("deploy", "deploy the app <b>now</b>", "turn", { source: "custom", project: true }),
+  command("fmt", "format the code", "turn", { source: "custom" }),
+];
+
+export const MOCK_MODELS: ModelChoice[] = [
+  { id: "nvidia/nemotron-3-ultra", provider: "nvidia", context_window: 131072, reasoning: true, verified_budgets: [1024, 4096], note: "default", name: "nemotron-3-ultra" },
+  { id: "nvidia/small", provider: "nvidia", context_window: 32768, reasoning: false, verified_budgets: [], name: "small" },
+  // As the host lists Claude Code's routes (UIB1): named by the model, with the alias a config may use.
+  {
+    id: "claude-subscription/claude-sonnet-5-5[1m]",
+    provider: "claude-subscription",
+    context_window: 1000000,
+    reasoning: true,
+    verified_budgets: [],
+    name: "Sonnet 5.5",
+    aliases: ["claude-subscription/sonnet", "claude-subscription/claude-sonnet-5-5"],
+  },
+];
+
+export const MOCK_AGENTS: AgentInfo[] = [
+  { name: "build", description: "makes changes" },
+  { name: "plan", description: "plans only" },
+];
+
+type Reply = (text: string) => void;
+
+interface Slot {
+  id: string;
+  sessionId: string;
+  title: string | null;
+  seq: number;
+  ring: SeqEvent[];
+  settings: Settings;
+  mode: PermissionMode;
+  busy: boolean;
+  history: Message[];
+  /** Prompts the fake engine has not started yet. */
+  queue: string[];
+  /** Prompts echoed since the last idle point (`Snapshot.prompts`). */
+  prompts: PromptEcho[];
+  timers: ReturnType<typeof setTimeout>[];
+  /** `seq` of the last idle point. */
+  idleSeq?: number;
+  /** Open asks (the host's pending set, UI3). */
+  pending: PermissionRequest[];
+  /** Replies the host accepted, for -32014's `resolved_by`. */
+  resolved: Map<string, unknown>;
+  trust: TrustEntry[];
+  /** Per connection: when it listed trust and the hashes it was served (WIRE §4.2). */
+  listed: Map<string, { at: number; hashes: Map<string, string> }>;
+  /** The config rows' values this chat started with (UID-W7: `/config` puts `this_chat` where the file differs). */
+  started: Record<string, unknown>;
+}
+
+interface Conn {
+  id: string;
+  send: Reply;
+  close: (code: number) => void;
+  slots: Set<string>;
+}
+
+export function createMockWire(options: MockWireOptions = {}) {
+  const o = { ...MOCK_DEFAULTS, ...options };
+  // A save changes this wire's own copy of the settings, never the shared fixture.
+  if (o.settings) o.settings = structuredClone(o.settings);
+  const pace = o.pace ?? 30;
+  let secretUsed = false;
+  let connections = 0;
+  let slotCount = 0;
+  let sessionCount = 0;
+  let scripted = false;
+  const live = new Set<Conn>();
+  const slots = new Map<string, Slot>();
+  const sessions = new Map<string, MockSession>((o.sessions ?? []).map((s) => [s.id, { ...s }]));
+
+  const notify = (conns: Iterable<Conn>, method: string, params: unknown) => {
+    for (const c of conns) {
+      try {
+        c.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
+      } catch {
+        live.delete(c); // closed by the client
+      }
+    }
+  };
+
+  function emit(slot: Slot, event: AgentEvent) {
+    if (event.type === "permission_requested") slot.pending.push(event.request);
+    if (event.type === "permission_resolved") slot.pending = slot.pending.filter((q) => q.id !== event.request_id);
+    if (event.type === "trust_state") slot.trust = event.items;
+    slot.seq += 1;
+    slot.ring.push({ seq: slot.seq, event });
+    if (slot.ring.length > (o.ring ?? 10_000)) slot.ring.shift();
+    const subscribers = [...live].filter((c) => c.slots.has(slot.id));
+    notify(subscribers, "session/event", { slot: slot.id, seq: slot.seq, event });
+  }
+
+  function later(slot: Slot, ms: number, run: () => void) {
+    slot.timers.push(setTimeout(run, ms));
+  }
+
+  function save(slot: Slot) {
+    sessions.set(slot.sessionId, { id: slot.sessionId, title: slot.title, updated_ms: Date.now(), history: slot.history });
+    notify(live, "host/sessions_changed", {});
+  }
+
+  /** The fake engine: a prompt becomes a turn that echoes it. */
+  function startTurn(slot: Slot) {
+    const text = slot.queue.shift();
+    if (text === undefined) return;
+    slot.busy = true;
+    slot.history = slot.history.concat({ role: "user", content: text });
+    emit(slot, { type: "turn_started" });
+    emit(slot, { type: "step_started", step: 1 });
+    later(slot, pace, () => emit(slot, { type: "text_delta", text: "echo: " }));
+    later(slot, pace * 2, () => emit(slot, { type: "text_delta", text }));
+    later(slot, pace * 3, () => finish(slot, { type: "completed" }, `echo: ${text}`));
+  }
+
+  function finish(slot: Slot, reason: Extract<AgentEvent, { type: "turn_finished" }>["reason"], answer?: string) {
+    for (const t of slot.timers) clearTimeout(t);
+    slot.timers = [];
+    if (answer) slot.history = slot.history.concat({ role: "assistant", content: answer });
+    slot.busy = false;
+    emit(slot, { type: "turn_finished", reason });
+    slot.idleSeq = slot.seq;
+    slot.prompts = slot.prompts.filter((p) => slot.queue.includes(p.text));
+    if (!slot.title) slot.title = slot.history.find((m) => m.role === "user")?.content.slice(0, 40) ?? null;
+    save(slot);
+    if (slot.queue.length) startTurn(slot);
+  }
+
+  function snapshot(slot: Slot): Snapshot {
+    return {
+      seq: slot.seq,
+      slot: slot.id,
+      session_id: slot.sessionId,
+      title: slot.title,
+      protocol: 5,
+      settings: slot.settings,
+      mode: slot.mode,
+      busy: slot.busy,
+      auto: false,
+      history: slot.history,
+      turn: slot.busy ? slot.ring.filter((e) => e.seq > (slot.idleSeq ?? 0)) : [],
+      prompts: slot.prompts,
+      pending: slot.pending,
+      trust: slot.trust,
+      mcp: {},
+      todos: [],
+    };
+  }
+
+  /** The fixture's config rows: the "file" every new chat loads (S2 saves into it). */
+  const fileRows = () => ((o.settings?.config as { settings?: { key: string; value: unknown }[] } | undefined)?.settings ?? []);
+  function newSlot(session?: MockSession): Slot {
+    const id = `s${++slotCount}`;
+    const started = Object.fromEntries(fileRows().map((r) => [r.key, r.value]));
+    const savedMode = started["tui.permission_mode"];
+    const slot: Slot = {
+      id,
+      sessionId: session?.id ?? `ses_new${++sessionCount}`,
+      title: session?.title ?? null,
+      seq: 1,
+      ring: [],
+      settings: { agent: "build", model: MOCK_MODELS[0]!.id, thinking: true, reasoning_budget: null },
+      mode: typeof savedMode === "string" ? (savedMode as PermissionMode) : "manual",
+      busy: false,
+      history: session?.history ?? [],
+      queue: [],
+      prompts: [],
+      timers: [],
+      pending: [],
+      resolved: new Map(),
+      trust: [],
+      listed: new Map(),
+      started,
+    };
+    slots.set(id, slot);
+    return slot;
+  }
+
+  let refusal = o.trustRefusal;
+  const key = (kind: string, id: string) => `${kind}:${id}`;
+
+  function op(slot: Slot, op: Op, conn: Conn): { error?: [number, string, unknown?] } {
+    switch (op.type) {
+      case "permission_reply": {
+        const ask = slot.pending.find((q) => q.id === op.request_id);
+        if (!ask) return { error: [-32014, "this request was already answered", { resolved_by: slot.resolved.get(op.request_id) ?? null }] };
+        slot.resolved.set(ask.id, op.reply);
+        emit(slot, { type: "permission_resolved", request_id: ask.id, reply: op.reply });
+        if (ask.tool_call_id) {
+          const allowed = op.reply.type !== "reject";
+          const output = allowed ? "ran" : `rejected${op.reply.type === "reject" && op.reply.feedback ? `: ${op.reply.feedback}` : ""}`;
+          emit(slot, { type: "tool_call_finished", call_id: ask.tool_call_id, title: ask.patterns[0] ?? ask.permission, output, is_error: !allowed });
+        }
+        return {};
+      }
+      case "trust_decide": {
+        const listed = slot.listed.get(conn.id);
+        const forced = refusal;
+        refusal = undefined;
+        const refuse = (reason: TrustRefusal) => ({ error: [-32020, "trust decision refused", { reason }] as [number, string, unknown] });
+        if (forced) return refuse(forced);
+        if (!listed) return refuse("trust_list_required");
+        if (Date.now() - listed.at < 300) return refuse("too_soon");
+        if (listed.hashes.get(key(op.kind, op.id)) !== op.hash) return refuse("stale_hash");
+        const status = op.decision === "remember" ? "remembered" : op.decision === "session" ? "session" : op.decision === "forget" ? "pending" : "rejected";
+        const items = slot.trust.map((e) => (key(e.item.kind, e.item.id) === key(op.kind, op.id) ? { ...e, status } : e)) as TrustEntry[];
+        emit(slot, { type: "trust_resolved", kind: op.kind, id: op.id, decision: op.decision });
+        emit(slot, { type: "trust_state", items });
+        return {};
+      }
+      case "mcp_restart":
+        emit(slot, { type: "mcp_status_changed", server: op.server, status: op.enabled === false ? { type: "disabled" } : { type: "connected", tool_count: 3 } });
+        return {};
+      case "user_input":
+        // UI3: the host numbers the prompt in the slot's `seq` and tells every subscriber before the engine sees it.
+        slot.seq += 1;
+        notify(
+          [...live].filter((c) => c.slots.has(slot.id)),
+          "session/prompt",
+          { slot: slot.id, seq: slot.seq, text: op.text, ...(slot.busy ? { queued: true } : {}) },
+        );
+        slot.prompts.push({ seq: slot.seq, text: op.text });
+        slot.queue.push(op.text);
+        if (!slot.busy) startTurn(slot);
+        return {};
+      case "run_command":
+        slot.queue.push(`/${op.name}${op.arguments ? ` ${op.arguments}` : ""}`);
+        if (!slot.busy) startTurn(slot);
+        return {};
+      case "command":
+        if (op.name === "mcp" && !op.args) {
+          emit(slot, { type: "command_reply", name: "mcp", format: "plain", text: "mcp servers", is_error: false, data: (o.mcpServers ?? []) as never });
+          return {};
+        }
+        if (op.name === "mcp" && /^(enable|disable) /.test(op.args)) {
+          const [verb, server] = op.args.split(" ");
+          emit(slot, { type: "command_reply", name: "mcp", format: "plain", text: `${server}: ${verb}d (remembered for this project)`, is_error: false });
+          emit(slot, { type: "mcp_status_changed", server: server!, status: verb === "disable" ? { type: "disabled" } : { type: "connected", tool_count: 3 } });
+          return {};
+        }
+        if (op.name === "config" && op.args.startsWith("set ") && o.settings) {
+          // S2 (docs/design/notes/UID-S2.md): one allowlisted key into the user file; the fixture's row follows.
+          const [, key, ...rest] = op.args.split(" ");
+          const rows = (o.settings.config as { settings: { key: string; value: unknown; origin: string; path: string | null }[] }).settings;
+          const row = rows.find((r) => r.key === key);
+          const value = JSON.parse(rest.join(" ")) as unknown;
+          if (!row || key === "permission" || value === "yolo") {
+            emit(slot, { type: "command_reply", name: "config", format: "plain", text: `${key} cannot be set from here; edit ~/.config/hae/hae.jsonc yourself`, is_error: true });
+            return {};
+          }
+          const old = row.value;
+          Object.assign(row, { value, origin: "user", path: "~/.config/hae/hae.jsonc" });
+          emit(slot, {
+            type: "command_reply",
+            name: "config",
+            format: "plain",
+            text: `${key}: ${JSON.stringify(old)} → ${JSON.stringify(value)}\nsaved to ~/.config/hae/hae.jsonc. New chats use it; this chat keeps its settings.`,
+            is_error: false,
+            data: { key, old, new: value, path: "~/.config/hae/hae.jsonc", applies: "new_chats" } as never,
+          });
+          return {};
+        }
+        if ((op.name === "config" || op.name === "permissions") && !op.args && o.settings) {
+          let data = o.settings[op.name] as Record<string, unknown>;
+          if (op.name === "config") {
+            const rows = fileRows().map((r) =>
+              r.key in slot.started && JSON.stringify(slot.started[r.key]) !== JSON.stringify(r.value) ? { ...r, this_chat: slot.started[r.key] } : r,
+            );
+            data = { ...data, settings: rows };
+          }
+          emit(slot, { type: "command_reply", name: op.name, format: "plain", text: op.name, is_error: false, data: data as never });
+          return {};
+        }
+        if (op.name === "skills" && !op.args) {
+          emit(slot, { type: "command_reply", name: "skills", format: "plain", text: "skills", is_error: false, data: { skills: o.skills ?? [] } as never });
+          return {};
+        }
+        const teamReply = tstore?.run(op.name, op.args);
+        if (teamReply) {
+          emit(slot, { type: "command_reply", name: op.name, format: "plain", text: teamReply.text, is_error: teamReply.error === true, ...(teamReply.data === undefined ? {} : { data: teamReply.data as never }) });
+          if (teamReply.updated) {
+            const t = tstore!.state;
+            later(slot, pace, () =>
+              emit(slot, {
+                type: "team_updated",
+                syncing: false,
+                directives: t.status.directives.length,
+                new_directives: t.status.directives.filter((d) => d.state === "new").length,
+                cards: t.board.lanes.reduce((n, l) => n + l.cards.length, 0),
+                withheld: t.status.withheld.length,
+                pending_publish: t.status.pending_publish.length > 0,
+              }),
+            );
+          }
+          return {};
+        }
+        if (op.name === "web" && o.web) {
+          emit(slot, { type: "command_reply", name: "web", format: "plain", is_error: false, ...webReply(op.args) });
+          return {};
+        }
+        if (op.name === "knowledge" && o.knowledge) {
+          knowledge(slot, op.args);
+          return {};
+        }
+        if (op.name === "memory") {
+          const [verb, n] = op.args.split(" ");
+          if (verb === "approve" || verb === "reject") {
+            o.memory = (o.memory ?? []).filter((m) => String(m.n) !== n);
+            emit(slot, { type: "command_reply", name: "memory", format: "plain", text: verb === "approve" ? `saved #${n}` : `dropped #${n}`, is_error: false });
+          } else if (verb === "pending") {
+            emit(slot, { type: "command_reply", name: "memory", format: "plain", text: "pending", is_error: false, data: { pending: o.memory ?? [] } as never });
+          } else {
+            emit(slot, { type: "command_reply", name: "memory", format: "plain", text: "instruction files, in prompt order\n     120 bytes  AGENTS.md", is_error: false, data: { files: [] } as never });
+          }
+          return {};
+        }
+        emit(slot, {
+          type: "command_reply",
+          name: op.name,
+          format: "plain",
+          text: op.name === "help" ? "commands: /help /new /model" : `ran /${op.name}${op.args ? ` ${op.args}` : ""}`,
+          is_error: false,
+        });
+        return {};
+      case "interrupt":
+        if (slot.busy) {
+          slot.queue = [];
+          finish(slot, { type: "interrupted" });
+        }
+        return {};
+      case "set_mode":
+        if (op.mode === "yolo" && !o.yoloAllowed) {
+          emit(slot, { type: "error", message: "yolo is not allowed: start hae serve with --yolo" });
+          return {};
+        }
+        if (op.approve !== null) {
+          const ask = slot.pending.find((q) => q.id === op.approve);
+          if (!ask) return { error: [-32014, "this request was already answered", { resolved_by: slot.resolved.get(op.approve) ?? null }] };
+          slot.resolved.set(ask.id, { type: "once" });
+          emit(slot, { type: "permission_resolved", request_id: ask.id, reply: { type: "once" } });
+        }
+        slot.mode = op.mode;
+        emit(slot, { type: "mode_changed", mode: op.mode });
+        return {};
+      case "set_model":
+        slot.settings = {
+          ...slot.settings,
+          model: op.model,
+          thinking: op.thinking ?? slot.settings.thinking,
+          reasoning_budget: op.thinking == null ? slot.settings.reasoning_budget : op.reasoning_budget,
+        };
+        emit(slot, { type: "settings_changed", ...slot.settings });
+        return {};
+      case "set_thinking":
+        slot.settings = { ...slot.settings, thinking: op.enabled };
+        emit(slot, { type: "settings_changed", ...slot.settings });
+        return {};
+      case "set_agent":
+        slot.settings = { ...slot.settings, agent: op.name };
+        emit(slot, { type: "settings_changed", ...slot.settings });
+        return {};
+      case "set_title":
+        slot.title = op.title;
+        save(slot);
+        return {};
+      case "new_session":
+        slot.sessionId = `ses_new${++sessionCount}`;
+        slot.title = null;
+        slot.history = [];
+        emit(slot, { type: "session_loaded", session_id: slot.sessionId, title: null, messages: [] });
+        return {};
+      case "load_session": {
+        const other = [...slots.values()].find((s) => s.sessionId === op.id && s !== slot);
+        if (other) return { error: [-32006, "the session is open in another slot", { slot: other.id }] };
+        const session = sessions.get(op.id);
+        if (!session) return { error: [-32004, "unknown session", { session: op.id }] };
+        slot.sessionId = session.id;
+        slot.title = session.title ?? null;
+        slot.history = session.history;
+        emit(slot, { type: "session_loaded", session_id: session.id, title: session.title, messages: session.history });
+        return {};
+      }
+      case "compact":
+      case "compact_focus":
+        emit(slot, { type: "compaction_started", auto: false });
+        later(slot, pace, () => emit(slot, { type: "compaction_finished" }));
+        return {};
+      case "shutdown":
+        return { error: [-32009, "use session/close"] };
+      case "card_link":
+        // TKL: the card question's answer; the engine replies nothing on success.
+        cardLinks.push(op);
+        return {};
+      default:
+        return {};
+    }
+  }
+  /** TKL: every `card_link` op the page sent, in order. */
+  const cardLinks: Extract<Op, { type: "card_link" }>[] = [];
+
+  /** The fake knowledge core (UID-W6): the fixture store of e2e/knowledge-fixtures.ts answers every verb in the
+   * engine's JSON; rejected nodes leave every answer. */
+  const kstore = knowledgeStore();
+  /** The fake team layer (TK5). */
+  const tstore = o.team ? teamStore(o.team) : null;
+  function knowledge(slot: Slot, args: string) {
+    const reply = (text: string, data?: unknown, is_error = false) =>
+      emit(slot, { type: "command_reply", name: "knowledge", format: "plain", text, is_error, ...(data === undefined ? {} : { data: data as never }) });
+    if (typeof o.knowledge === "object") return reply(o.knowledge.error, undefined, true);
+    const at = args.search(/\s/);
+    const verb = at < 0 ? args : args.slice(0, at);
+    const rest = at < 0 ? "" : args.slice(at + 1).trim();
+    const stats = kstore.knowledgeStatus().stats;
+    const updated = (building: boolean) =>
+      emit(slot, { type: "knowledge_updated", nodes: stats.nodes, edges: stats.edges, model_nodes: stats.model_nodes, building, rejected_items: kstore.rejected.size });
+    switch (verb) {
+      case "":
+        return reply("knowledge map", kstore.mapData());
+      case "status":
+        return reply("knowledge status", kstore.knowledgeStatus());
+      case "open":
+        return reply(`open ${rest}`, { answer: kstore.openAnswer(rest) });
+      case "more": {
+        // `<name> <relation> [--in] [--kind k] [--offset n] [--limit n]`, as commands/knowledge.rs parses it.
+        const words: string[] = [];
+        let outgoing = true;
+        let kind: string | null = null;
+        let offset = 0;
+        let limit = 32;
+        const it = rest.split(/\s+/);
+        for (let i = 0; i < it.length; i++) {
+          const w = it[i]!;
+          if (w === "--in") outgoing = false;
+          else if (w === "--kind") kind = it[++i] ?? null;
+          else if (w === "--offset") offset = Number(it[++i]);
+          else if (w === "--limit") limit = Math.min(200, Number(it[++i]));
+          else words.push(w);
+        }
+        const relation = words.pop() ?? "";
+        return reply(`more ${rest}`, { answer: kstore.moreAnswer(words.join(" "), relation, outgoing, kind, offset, limit) });
+      }
+      case "show": {
+        const shown = kstore.showData(rest);
+        return "error" in shown ? reply(shown.error, undefined, true) : reply(`show ${rest}`, shown);
+      }
+      case "find":
+        return reply(`find ${rest}`, { answer: kstore.findAnswer(rest) });
+      case "path": {
+        const [from, to] = rest.split("->").map((x) => x.trim());
+        return reply(`path ${rest}`, { answer: kstore.pathAnswer(from ?? "", to ?? "") });
+      }
+      case "reject": {
+        const r = kstore.rejectId(rest);
+        if (!r) return reply(`/knowledge reject: ${rest} is not a live model-made node`, undefined, true);
+        reply(`rejected ${r.label}`, { rejected: r.id });
+        return updated(false);
+      }
+      case "purge": {
+        const n = kstore.expired.n;
+        kstore.expired.n = 0;
+        reply(`deleted ${n} expired knowledge ${n === 1 ? "entry" : "entries"}`, { purged: n });
+        return updated(false);
+      }
+      case "rebuild":
+        reply("rebuilding…");
+        updated(true);
+        return later(slot, pace, () => updated(false));
+      default:
+        return reply(`unknown /knowledge verb: ${verb}`, undefined, true);
+    }
+  }
+
+  /** `POST /pair` body → status and body. */
+  function pair(body: string): { status: number; body: string } {
+    let secret: unknown;
+    try {
+      secret = (JSON.parse(body) as { secret?: unknown }).secret;
+    } catch {
+      return { status: 400, body: "" };
+    }
+    if (secret !== o.secret || secretUsed) return { status: 403, body: "" };
+    secretUsed = true;
+    return { status: 200, body: JSON.stringify({ token: o.token }) };
+  }
+
+  /** One WebSocket connection: feed it each text frame; `reply` sends a frame back, `close` closes. */
+  function connection(reply: Reply, close: (code: number) => void) {
+    const conn: Conn = { id: `c${++connections}`, send: reply, close, slots: new Set() };
+    let initialized = false;
+    const respond = (id: unknown, result: unknown) => reply(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    const error = (id: unknown, code: number, message: string, data?: unknown) =>
+      reply(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message, data } }));
+    return (text: string) => {
+      let m: { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: Record<string, unknown> };
+      try {
+        m = JSON.parse(text);
+      } catch {
+        return error(null, -32700, "parse error");
+      }
+      if (m.jsonrpc !== "2.0" || m.id === undefined || typeof m.method !== "string") {
+        return error(m.id ?? null, -32600, "invalid request");
+      }
+      const p = m.params ?? {};
+      if (m.method === "initialize") {
+        if (initialized) return error(m.id, -32600, "already initialized");
+        if (p.token !== o.token) {
+          error(m.id, -32003, "unauthorized");
+          return close(1008);
+        }
+        if (p.wire !== 1) return error(m.id, -32002, "incompatible wire");
+        initialized = true;
+        live.add(conn);
+        return respond(m.id, {
+          wire: 1,
+          protocol: 5,
+          server: { name: "hae", version: "0.3.0-mock" },
+          connection_id: conn.id,
+          transport: "websocket",
+          paired: true,
+          project: o.project,
+          yolo_allowed: o.yoloAllowed ?? false,
+          limits: { max_message_bytes: 4194304, max_live_sessions: 4, ring_bytes: 33554432 },
+        });
+      }
+      if (!initialized) return error(m.id, -32001, "not initialized");
+      switch (m.method) {
+        case "session/list": {
+          const query = typeof p.query === "string" ? p.query.toLowerCase() : "";
+          const list: SessionSummary[] = [...sessions.values()]
+            .filter((s) => !query || (s.title ?? "").toLowerCase().includes(query))
+            .sort((a, b) => b.updated_ms - a.updated_ms)
+            .map((s) => ({
+              id: s.id,
+              title: s.title,
+              updated_ms: s.updated_ms,
+              created_ms: s.updated_ms,
+              model: MOCK_MODELS[0]!.id,
+              first_prompt: s.history.find((h) => h.role === "user")?.content ?? null,
+              live_slot: [...slots.values()].find((x) => x.sessionId === s.id)?.id ?? null,
+            }));
+          return respond(m.id, { sessions: list });
+        }
+        case "session/open": {
+          const resume = typeof p.resume === "string" ? p.resume : null;
+          let slot = resume ? [...slots.values()].find((s) => s.sessionId === resume) : undefined;
+          const attached = Boolean(slot);
+          let extras: Partial<Snapshot> = {};
+          if (!slot) {
+            const session = resume ? sessions.get(resume) : undefined;
+            if (resume && !session) return error(m.id, -32004, "unknown session", { session: resume });
+            slot = newSlot(session);
+            if (!scripted && !resume) {
+              scripted = true;
+              Object.assign(slot, {
+                seq: o.snapshot?.seq ?? 1,
+                history: o.snapshot?.history ?? slot.history,
+                title: o.snapshot?.title ?? slot.title,
+                mode: o.snapshot?.mode ?? slot.mode,
+              });
+              if (o.snapshot?.settings) slot.settings = o.snapshot.settings;
+              if (o.snapshot?.pending) slot.pending = [...o.snapshot.pending];
+              if (o.snapshot?.trust) slot.trust = [...o.snapshot.trust];
+              const { turn, pending, trust, todos, mcp, busy } = o.snapshot ?? {};
+              extras = Object.fromEntries(
+                Object.entries({ turn, pending, trust, todos, mcp, busy }).filter(([, v]) => v !== undefined),
+              );
+              const s = slot;
+              (o.script ?? []).forEach((event, i) => setTimeout(() => emit(s, event), (i + 1) * (o.pace ?? 0)));
+            }
+          }
+          conn.slots.add(slot.id);
+          return respond(m.id, { slot: slot.id, attached, snapshot: { ...snapshot(slot), ...extras } });
+        }
+        case "session/attach": {
+          const slot = slots.get(String(p.slot));
+          if (!slot) return error(m.id, -32004, "unknown slot", { slot: p.slot });
+          conn.slots.add(slot.id);
+          const after = typeof p.after_seq === "number" ? p.after_seq : null;
+          const first = slot.ring[0]?.seq ?? slot.seq + 1;
+          if (after === null || after + 1 < first || after > slot.seq) {
+            return respond(m.id, { mode: "snapshot", snapshot: snapshot(slot) });
+          }
+          const missed = slot.ring.filter((e) => e.seq > after);
+          respond(m.id, { mode: "replay", from_seq: after + 1, to_seq: slot.seq });
+          for (const e of missed) notify([conn], "session/event", { slot: slot.id, seq: e.seq, event: e.event });
+          return;
+        }
+        case "session/detach":
+          conn.slots.delete(String(p.slot));
+          return respond(m.id, {});
+        case "session/op": {
+          const slot = slots.get(String(p.slot));
+          if (!slot) return error(m.id, -32004, "unknown slot", { slot: p.slot });
+          const result = op(slot, p.op as Op, conn);
+          if (result.error) return error(m.id, ...result.error);
+          return respond(m.id, { accepted: true });
+        }
+        case "trust/list": {
+          const slot = slots.get(String(p.slot));
+          if (!slot) return error(m.id, -32004, "unknown slot", { slot: p.slot });
+          slot.listed.set(conn.id, { at: Date.now(), hashes: new Map(slot.trust.map((e) => [key(e.item.kind, e.item.id), e.hash])) });
+          return respond(m.id, { items: slot.trust, listed_at_ms: Date.now() });
+        }
+        case "commands/list":
+          return respond(m.id, {
+            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.team ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
+          });
+        case "models/list": {
+          // The stars live in the fixture's config file, as `ui.favorite_models` (UIB1).
+          const file = fileRows().find((r) => r.key === "ui.favorite_models")?.value;
+          const favorites = Array.isArray(file) ? (file as string[]) : (o.favorites ?? []);
+          return respond(m.id, { models: o.models ?? MOCK_MODELS, ...(favorites.length ? { favorites } : {}) });
+        }
+        case "agents/list":
+          return respond(m.id, { agents: o.agents ?? MOCK_AGENTS });
+        default:
+          return error(m.id, -32601, "method not found");
+      }
+    };
+    // `conn` leaves `live` when closed by the client: see `disconnect`.
+  }
+
+  return {
+    options: o,
+    /** The fake knowledge store (what `/knowledge reject` changed, for the explorer's tests). */
+    knowledge: kstore,
+    /** The fake team layer: the commands the page sent, the state its verbs changed. */
+    team: tstore,
+    cardLinks,
+    pair,
+    connection,
+    slots,
+    sessions,
+    /** Every connection closes as a network failure would (1006). */
+    drop() {
+      for (const c of [...live]) {
+        live.delete(c);
+        c.close(1006);
+      }
+    },
+    /** `session/resync` to every subscriber of `slot`. */
+    resync(slot: string) {
+      notify([...live].filter((c) => c.slots.has(slot)), "session/resync", { slot, reason: "slow_client" });
+    },
+    /** Emit `event` on `slot` without telling `skip`'s connections (a lost frame). */
+    emitHidden(slot: string, event: AgentEvent) {
+      const s = slots.get(slot)!;
+      s.seq += 1;
+      s.ring.push({ seq: s.seq, event });
+    },
+    /** Another window answered `id`: it leaves the pending set and this connection is not told (a lost frame). */
+    answerElsewhere(slot: string, id: string) {
+      const s = slots.get(slot)!;
+      s.pending = s.pending.filter((q) => q.id !== id);
+      s.resolved.set(id, { type: "once" });
+    },
+    emit(slot: string, event: AgentEvent) {
+      emit(slots.get(slot)!, event);
+    },
+    forget(conn: string) {
+      for (const c of live) if (c.id === conn) live.delete(c);
+    },
+  };
+}
+
+export type MockWire = ReturnType<typeof createMockWire>;
+
+/** Route `page`'s `/pair` and `/ws` to a fresh mock (one host for every connection of the page). */
+export async function installMockWire(page: Page, options: MockWireOptions = {}) {
+  const mock = createMockWire(options);
+  await page.route("**/pair", async (route) => {
+    const { status, body } = mock.pair(route.request().postData() ?? "");
+    await route.fulfill({ status, body, contentType: "application/json" });
+  });
+  await page.routeWebSocket("**/ws", (ws) => {
+    const feed = mock.connection(
+      (text) => ws.send(text),
+      (code) => void ws.close({ code }),
+    );
+    ws.onMessage((message) => {
+      if (typeof message === "string") feed(message);
+    });
+    ws.onClose(() => {});
+  });
+  return mock;
+}

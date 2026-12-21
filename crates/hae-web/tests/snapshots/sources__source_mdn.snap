@@ -1,0 +1,36 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "mdn",
+    "title": "Fetch API",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": "Mozilla contributors, CC BY-SA 2.5"
+  },
+  {
+    "source": "mdn",
+    "title": "Using the Fetch API",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": "Mozilla contributors, CC BY-SA 2.5"
+  },
+  {
+    "source": "mdn",
+    "title": "fetch() global function",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch",
+    "snippet": null,
+    "date": null,
+    "also": [],
+    "body": null,
+    "licence": "Mozilla contributors, CC BY-SA 2.5"
+  }
+]

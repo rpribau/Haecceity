@@ -1,0 +1,45 @@
+---
+source: crates/hae-web/tests/sources.rs
+expression: hits
+---
+[
+  {
+    "source": "npm",
+    "title": "http-client-quiver",
+    "url": "https://www.npmjs.com/package/http-client-quiver",
+    "snippet": "Orbit token carries meadow marble schedule summit lattice. http client Quiver yarrow splits timber token socket runtime yarrow.",
+    "date": "2026-01-01T00:00:00Z",
+    "also": [
+      "https://docs.fixture.test/http-client-quiver",
+      "https://github.com/fixture/http-client-quiver"
+    ],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "npm",
+    "title": "http-client-willow",
+    "url": "https://www.npmjs.com/package/http-client-willow",
+    "snippet": "Pivot window guards kestrel deadline lantern queue guard cursor. http client Ledger deadline guards limit worker async timber channel juniper signal limit lattice.",
+    "date": "2026-01-31T00:00:00Z",
+    "also": [
+      "https://docs.fixture.test/http-client-willow",
+      "https://github.com/fixture/http-client-willow"
+    ],
+    "body": null,
+    "licence": null
+  },
+  {
+    "source": "npm",
+    "title": "http-client-cache",
+    "url": "https://www.npmjs.com/package/http-client-cache",
+    "snippet": "Timeout glacier waits for needle pivot lantern gossip socket limit notify fetch. http client Window token joins helix summit signal window pivot runtime gossip tensor.",
+    "date": "2026-03-02T00:00:00Z",
+    "also": [
+      "https://docs.fixture.test/http-client-cache",
+      "https://github.com/fixture/http-client-cache"
+    ],
+    "body": null,
+    "licence": null
+  }
+]

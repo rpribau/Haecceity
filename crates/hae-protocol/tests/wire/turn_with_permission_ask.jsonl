@@ -1,0 +1,23 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"token":"Xq3…","client":{"name":"hae-web","version":"0.3.0"},"capabilities":{"interactive":true,"trust_screen":true}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.0"},"connection_id":"c1","transport":"websocket","paired":true,"project":{"root":"/Users/me/my-project","name":"my-project"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":4,"ring_bytes":33554432}}}
+{"jsonrpc":"2.0","id":2,"method":"session/open","params":{}}
+{"jsonrpc":"2.0","id":2,"result":{"slot":"s1","attached":false,"snapshot":{"seq":1,"slot":"s1","session_id":"ses_01","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"manual","busy":false,"auto":false,"history":[],"turn":[],"pending":[],"trust":[],"mcp":{},"todos":[]}}}
+{"jsonrpc":"2.0","id":3,"method":"session/op","params":{"slot":"s1","op":{"type":"user_input","text":"run the parser tests"}}}
+{"jsonrpc":"2.0","id":3,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":2,"text":"run the parser tests"}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":3,"event":{"type":"turn_started"}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"step_started","step":1}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"text_delta","text":"I'll run them."}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"tool_call_started","call":{"id":"call-1","name":"bash","arguments":"{\"command\":\"cargo test -p parser\"}"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"permission_requested","request":{"id":"perm-1","session_id":"ses_01","tool_call_id":"call-1","permission":"bash","patterns":["cargo test -p parser"],"always":["cargo test *"],"metadata":{"command":"cargo test -p parser"}}}}}
+{"jsonrpc":"2.0","id":4,"method":"session/op","params":{"slot":"s1","op":{"type":"permission_reply","request_id":"perm-1","reply":{"type":"once"}}}}
+{"jsonrpc":"2.0","id":4,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"permission_resolved","request_id":"perm-1","reply":{"type":"once"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":9,"event":{"type":"tool_call_finished","call_id":"call-1","title":"cargo test -p parser","output":"test result: ok. 12 passed; 0 failed","is_error":false}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":10,"event":{"type":"usage_updated","usage":{"prompt_tokens":5210,"completion_tokens":61,"reasoning_tokens":20,"total_tokens":5271},"context_window":131072}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":11,"event":{"type":"step_started","step":2}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":12,"event":{"type":"text_delta","text":"All 12 parser tests pass."}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":13,"event":{"type":"usage_updated","usage":{"prompt_tokens":5320,"completion_tokens":9,"reasoning_tokens":0,"total_tokens":5329},"context_window":131072}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":14,"event":{"type":"turn_verdict","verdict":{"evidence":"no_change","flags":[],"gaps":[],"last_change":null,"last_run":{"seq":1,"step":1,"path":null,"program":"cargo","exit":{"code":0}},"check":null,"changed_files":0,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":4210,"summary":"answered, nothing changed; ran cargo (exit 0)"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":15,"event":{"type":"turn_finished","reason":{"type":"completed"}}}}
+{"jsonrpc":"2.0","method":"host/sessions_changed","params":{}}

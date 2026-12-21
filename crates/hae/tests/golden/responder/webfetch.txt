@@ -1,0 +1,94 @@
+=== default: hae run go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] webfetch
+[tool error] webfetch: refused: 127.0.0.1 is a private or local address
+[verdict] no_change: answered, nothing changed
+
+=== auto: hae run --auto go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] webfetch
+[tool error] webfetch: refused: 127.0.0.1 is a private or local address
+[verdict] no_change: answered, nothing changed
+
+=== manual: hae run --permission-mode manual go
+exit: Some(0)
+--- stdout
+
+
+--- stderr
+[tool] webfetch
+[permission] rejected webfetch http://127.0.0.1:9/nothing (use --auto to allow)
+[tool error] webfetch: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== manual_auto: hae run --permission-mode manual --auto go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] webfetch
+[tool error] webfetch: refused: 127.0.0.1 is a private or local address
+[verdict] no_change: answered, nothing changed
+
+=== accept_edits: hae run --permission-mode accept-edits go
+exit: Some(0)
+--- stdout
+
+
+--- stderr
+[tool] webfetch
+[permission] rejected webfetch http://127.0.0.1:9/nothing (use --auto to allow)
+[tool error] webfetch: The user rejected this tool call.
+[turn ended] PermissionRejected
+
+=== plan: hae run --permission-mode plan go
+exit: Some(0)
+--- stdout
+done
+
+--- stderr
+[tool] webfetch
+[permission] rejected webfetch http://127.0.0.1:9/nothing (headless plan run)
+[tool error] webfetch: not available in a headless plan run; use read, grep, glob, list
+[verdict] no_change: answered, nothing changed
+
+=== plan_auto: hae run --permission-mode plan --auto go
+exit: Some(2)
+--- stdout
+
+--- stderr
+error: --permission-mode plan (or agent plan) cannot be used with --auto
+
+Usage: hae [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+=== questions: hae run --questions go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] webfetch
+[tool error] webfetch: refused: 127.0.0.1 is a private or local address
+[verdict] no_change: answered, nothing changed
+
+=== questions_auto: hae run --questions --auto go
+exit: Some(0)
+--- stdout
+donedone
+
+--- stderr
+[tool] webfetch
+[tool error] webfetch: refused: 127.0.0.1 is a private or local address
+[verdict] no_change: answered, nothing changed
+

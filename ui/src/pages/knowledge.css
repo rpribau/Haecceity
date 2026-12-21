@@ -1,0 +1,1051 @@
+/* The knowledge explorer (UI-DESIGN-2 §9; the mock's kg.css, ui-mock-2). Tokens from theme.css only. Shapes and lines
+   are SVG with a non-scaling stroke; labels are drawn in screen space (no `style`: the CSP). */
+
+/* Inside the shell's place (W1) the explorer is full bleed: the place's band is its title, the canvas takes the rest. */
+.place-body:has(> .place-inner > .kg) {
+  display: flex;
+  overflow: hidden;
+}
+.place-inner:has(> .kg) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+}
+
+.kg {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--t-ui);
+}
+
+.kg-empty {
+  margin: var(--space-8) var(--space-6);
+  color: var(--ink-2);
+}
+
+.kg-error {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--fail-bg);
+  color: var(--fail);
+}
+
+/* KRET: the expired entries' quiet line, with Delete behind a confirm. */
+.kg-expired {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* The bar: Back/Forward, the breadcrumb, Path…, find, the outline switch. */
+.kg-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.kg-nav {
+  display: flex;
+}
+.kg-nav button,
+.kg-switch {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+}
+.kg-nav button:hover:not([disabled]),
+.kg-switch:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kg-nav button[disabled] {
+  opacity: 0.35;
+  cursor: default;
+}
+.glyph {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kg-crumbs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.crumb-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.crumb {
+  max-width: 220px;
+  padding: 3px 6px;
+  overflow: hidden;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+}
+button.crumb:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.crumb.cur {
+  color: var(--ink);
+  font-weight: 600;
+}
+.kg-crumbs .sep {
+  color: var(--ink-3);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.toggle[aria-pressed="true"] {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+}
+.toggle:hover {
+  color: var(--ink);
+}
+.kg-filter-btn {
+  display: none;
+}
+
+.kg-find {
+  position: relative;
+  width: 300px;
+}
+.kg-find input {
+  width: 100%;
+  height: 32px;
+  padding: 0 30px 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-m);
+  background: var(--raised);
+  color: var(--ink);
+}
+.kg-find input::placeholder {
+  color: var(--ink-3);
+}
+.kg-find input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+.kg-find kbd {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+.kg-results {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  z-index: var(--z-popover);
+  width: 460px;
+  max-width: 92vw;
+  max-height: 60vh;
+  padding: 6px;
+  overflow: auto;
+  border-radius: var(--r-l);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow);
+}
+.hit-row {
+  display: grid;
+  grid-template-columns: 12px 1fr auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-s);
+  cursor: pointer;
+}
+.hit-row[aria-selected="true"],
+.hit-row:hover {
+  background: var(--press);
+}
+.hit-row .hl {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hit-row .hk,
+.hit-row .hp {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.hit-row .hp {
+  grid-column: 2 / 4;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-results .none {
+  padding: 10px;
+  color: var(--ink-2);
+}
+
+.kg-fsheet {
+  padding: 8px 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.kg-fsheet .legend {
+  box-shadow: none;
+  padding: 0;
+}
+
+/* The body: outline · canvas · inspector. */
+.kg-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 248px minmax(0, 1fr) 340px;
+  min-height: 0;
+}
+.no-outline .kg-body {
+  grid-template-columns: 0 minmax(0, 1fr) 340px;
+}
+.no-outline .kg-outline {
+  visibility: hidden;
+}
+
+.kg-outline {
+  min-height: 0;
+  margin: 0;
+  padding: 8px 6px 24px;
+  overflow: auto;
+  background: var(--sunk);
+  list-style: none;
+}
+.kg-outline ul {
+  margin: 0;
+  padding: 0 0 0 12px;
+  list-style: none;
+}
+.kg-outline [role="treeitem"]:focus-visible {
+  outline: none;
+}
+.kg-outline [role="treeitem"]:focus-visible > .orow {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.orow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 6px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  cursor: default;
+}
+.orow:hover {
+  background: var(--hover);
+}
+.orow.sel {
+  background: var(--press);
+  color: var(--ink);
+}
+.orow.concept {
+  margin-top: 6px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.orow .tw {
+  flex: none;
+  width: 12px;
+  color: var(--ink-3);
+  font-size: 10px;
+  text-align: center;
+}
+.orow .ol {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.orow .oc {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+.orow.sel .oc {
+  color: var(--ink-2);
+}
+.ofine {
+  padding: 3px 6px 3px 24px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* Provenance dots: ink for the files, a diamond for git, blue for a conversation, violet dashed for the model. */
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--node-ring);
+}
+.dot.p-conv {
+  background: var(--conv-bg);
+  box-shadow: inset 0 0 0 1.5px var(--conv);
+}
+.dot.p-model {
+  border-radius: 2px;
+  background: var(--model-bg);
+  box-shadow: inset 0 0 0 1.5px var(--model);
+}
+.dot.p-git {
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+  transform: rotate(45deg) scale(0.85);
+}
+
+/* The canvas. */
+.kg-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+}
+.kg-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.kg-svg.dragging {
+  cursor: grabbing;
+}
+.kg-svg:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.e-map,
+.e-tree,
+.e-hot,
+.e-path,
+.e-concepts {
+  fill: none;
+}
+.e-map,
+.e-tree {
+  stroke: var(--edge);
+  stroke-width: 1px;
+}
+.e-map {
+  opacity: 0.55;
+}
+.e-hot {
+  stroke: var(--ink-2);
+  stroke-width: 1.4px;
+}
+.e-path {
+  stroke: var(--ink);
+  stroke-width: 2px;
+}
+.e-concepts {
+  stroke: var(--edge-strong);
+  stroke-width: 2px;
+  opacity: 0.5;
+}
+
+.n circle:not(.hit),
+.n rect {
+  fill: var(--node);
+  stroke: var(--node-ring);
+  stroke-width: 1.25px;
+  transition: opacity var(--fast);
+}
+.n .hit {
+  fill: transparent;
+  stroke: none;
+  cursor: pointer;
+}
+.n.k-package > circle:not(.hit) {
+  stroke: var(--ink-2);
+  stroke-width: 1.5px;
+}
+.n.k-doc_area > rect,
+.n.k-document > rect {
+  stroke: var(--ink-3);
+}
+.n.p-conv > circle:not(.hit),
+.n.p-conv > rect {
+  fill: var(--conv-bg);
+  stroke: var(--conv);
+}
+.n.p-model > circle:not(.hit),
+.n.p-model > rect {
+  fill: var(--model-bg);
+  stroke: var(--model);
+  stroke-dasharray: 3 2;
+}
+.n.p-git > rect {
+  stroke: var(--ink-3);
+}
+.n.s-ring > circle:not(.hit) {
+  fill: transparent;
+  stroke-dasharray: 1 2;
+}
+.n.s-more > circle:not(.hit) {
+  fill: var(--sunk);
+  stroke: var(--ink-3);
+  stroke-dasharray: 2 2;
+}
+.n .plus {
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 1.25px;
+}
+.n.k-concept > circle:not(.hit) {
+  fill: var(--raised);
+  stroke: var(--ink-2);
+  stroke-width: 1.5px;
+}
+.n.open-concept > circle:not(.hit) {
+  opacity: 0;
+}
+.n.open > circle:not(.hit) {
+  fill: var(--sunk);
+}
+.n.sel > circle:not(.hit),
+.n.sel > rect {
+  stroke: var(--ink);
+  stroke-width: 2.5px;
+}
+.n.near > circle:not(.hit),
+.n.near > rect {
+  stroke: var(--ink-2);
+}
+.n.hover > circle:not(.hit),
+.n.hover > rect {
+  stroke: var(--ink);
+}
+.n.dim {
+  opacity: 0.3;
+}
+.n.far {
+  opacity: 0.12;
+}
+.n.sib {
+  opacity: 0.55;
+}
+.n.faint {
+  opacity: 0.35;
+}
+/* Context, not noise: another package shrinks to a dot (SVG's r as a CSS property, as the mock does). */
+.n.faint > circle:not(.hit) {
+  r: 3.5px;
+}
+.n.neighbour > circle:not(.hit) {
+  r: 6px;
+}
+.n.neighbour {
+  opacity: 0.75;
+}
+.n.neighbour > circle:not(.hit) {
+  stroke: var(--ink-2);
+}
+.n.off,
+.n.old {
+  opacity: 0.1;
+}
+
+/* Labels (screen space). */
+.kg-labels {
+  pointer-events: none;
+}
+.lb,
+.lb-sub,
+.lb-link {
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.lb {
+  fill: var(--ink-2);
+  font-size: 11.5px;
+  opacity: 0;
+}
+.lb.on {
+  opacity: 1;
+}
+.lb.k-package,
+.lb.k-doc_area,
+.lb.k-topic,
+.lb.k-history,
+.lb.k-examples {
+  fill: var(--ink);
+  font-weight: 500;
+}
+.lb.new {
+  fill: var(--ink);
+}
+.lb.sel {
+  fill: var(--ink);
+  font-weight: 600;
+}
+.lb-concept {
+  fill: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  opacity: 1;
+}
+.lb-sub {
+  fill: var(--ink-3);
+  font-size: 11.5px;
+  text-anchor: middle;
+}
+.lb-link {
+  fill: var(--ink-3);
+  font-size: 11px;
+}
+.lb.dim,
+.lb.faint {
+  opacity: 0;
+}
+.lb.dim.k-package,
+.lb.dim.k-doc_area,
+.lb.dim.lb-concept {
+  opacity: 0.9;
+}
+.lb.far,
+.lb.off,
+.lb.old,
+.lb-sub.dim,
+.lb-sub.far {
+  opacity: 0;
+}
+.lb.far.lb-concept {
+  opacity: 0.4;
+}
+
+.kg-status {
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  pointer-events: none;
+}
+.kg-keys {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  max-width: 60%;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  pointer-events: none;
+}
+
+.kg-overlay {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+.kg-overlay > * {
+  pointer-events: auto;
+}
+.kg-overlay .legend {
+  margin-right: auto;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.legend .cap {
+  padding: 0 6px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.legend .toggle {
+  justify-content: flex-start;
+  border-radius: var(--r-s);
+  box-shadow: none;
+}
+.legend .toggle[aria-pressed="false"] {
+  color: var(--ink-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-2);
+}
+.legend .toggle[aria-pressed="false"] .dot {
+  opacity: 0.35;
+}
+.kg-mini {
+  position: absolute;
+  right: 54px;
+  bottom: 12px;
+  width: 148px;
+  height: 96px;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  cursor: pointer;
+}
+.mini-dots {
+  stroke: var(--ink-3);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+.mini-view {
+  fill: var(--hover);
+  stroke: var(--ink-2);
+  stroke-width: 1;
+}
+.kg-overlay .legend {
+  max-width: calc(100% - 210px);
+}
+/* A small canvas: the filters behind the Filter button, no overview, no key hints. */
+.kg.compact .kg-filter-btn {
+  display: inline-flex;
+}
+.kg.compact .kg-mini,
+.kg.compact .kg-keys {
+  display: none;
+}
+.kg-zoom {
+  display: flex;
+  flex-direction: column;
+  margin-left: auto;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.kg-zoom button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--ink-2);
+}
+.kg-zoom button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* The inspector. */
+.kg-inspect {
+  min-height: 0;
+  padding: 20px 20px 32px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+}
+.kg-inspect header .kind {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.kg-inspect h2 {
+  margin: 2px 0;
+  font-size: var(--t-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.kg-inspect .path {
+  color: var(--ink-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.kg-inspect .txt {
+  margin: 10px 0 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.kg-inspect .sig {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kg-inspect .fine {
+  margin: 6px 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.prov {
+  margin: 16px 0 0;
+  padding: 10px 12px 12px;
+  border-left: 3px solid var(--node-ring);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+}
+.prov.p-conv {
+  border-left-color: var(--conv);
+}
+.prov.p-model {
+  border-left-color: var(--model);
+  border-left-style: dashed;
+}
+.prov.p-git {
+  border-left-color: var(--ink-3);
+}
+.pv-head {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.prov.p-conv .pv-head {
+  color: var(--conv);
+}
+.prov.p-model .pv-head {
+  color: var(--model);
+}
+.ev {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  color: var(--ink);
+  text-align: left;
+}
+.ev .mono {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ev .go {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+button.ev:hover .go {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.pv-acts {
+  margin-top: 10px;
+}
+.sec {
+  margin-top: 20px;
+}
+.sec h3 {
+  margin: 0 0 4px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+.ref {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 5px 6px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+  text-align: left;
+}
+.ref:hover {
+  background: var(--hover);
+}
+.ref .rl {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ref .rk {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.conn summary {
+  display: flex;
+  gap: 8px;
+  padding: 5px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.conn summary::-webkit-details-marker {
+  display: none;
+}
+.conn summary::before {
+  content: "▸";
+  width: 10px;
+  color: var(--ink-3);
+  font-size: 10px;
+}
+.conn[open] summary::before {
+  content: "▾";
+}
+.conn summary .n {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.conn .ref {
+  width: calc(100% - 6px);
+  margin-left: 12px;
+}
+.conn-more {
+  padding-left: 18px;
+}
+.link-btn {
+  color: var(--ink-2);
+  text-decoration: underline;
+}
+.link-btn:hover {
+  color: var(--ink);
+}
+.ins-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 24px;
+}
+.hops {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.hops .via {
+  padding: 2px 0 2px 16px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.hops .via::before {
+  content: "↓ ";
+}
+
+/* Open lines: over the canvas, read-only. */
+.srcview {
+  position: absolute;
+  inset: 16px;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--r-l);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow);
+}
+.srcview .bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.srcview .t {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.srcview .muted {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+.srcview .bar button {
+  margin-left: auto;
+}
+.srcview pre {
+  flex: 1;
+  margin: 0;
+  padding: 10px 0;
+  overflow: auto;
+  font: 12.5px/1.6 var(--font-mono);
+}
+.srcview .l {
+  display: block;
+  padding-right: 16px;
+  white-space: pre;
+}
+.srcview .l i {
+  display: inline-block;
+  width: 52px;
+  padding-right: 14px;
+  color: var(--ink-3);
+  font-style: normal;
+  text-align: right;
+  user-select: none;
+}
+.srcview .l:first-child {
+  background: var(--hover);
+}
+.srcview .cut {
+  padding-left: 66px;
+  color: var(--ink-3);
+}
+.src-note {
+  margin: 0;
+  padding: 14px;
+  color: var(--ink-2);
+}
+
+/* Reject's Undo window. */
+.kg-undo {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  z-index: var(--z-toast);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(560px, calc(100% - 32px));
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--r-l);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow);
+  transform: translateX(-50%);
+}
+
+@media (max-width: 1180px) {
+  .kg-body {
+    grid-template-columns: 220px minmax(0, 1fr) 300px;
+  }
+  .kg-find {
+    width: 220px;
+  }
+}
+
+/* Narrow (Design §7): list first. The outline and the inspector; the map one tap away; the filters a strip. */
+@media (max-width: 860px) {
+  .kg-bar {
+    padding: 6px 8px;
+  }
+  .kg-body,
+  .no-outline .kg-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .kg-outline {
+    padding: 8px 8px 16px;
+    visibility: visible;
+  }
+  .kg-stage {
+    display: none;
+  }
+  .show-map .kg-outline {
+    display: none;
+  }
+  .show-map .kg-stage {
+    display: block;
+  }
+  .kg-inspect {
+    max-height: 42vh;
+    padding: 14px 16px 20px;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+  .kg-find {
+    order: 5;
+    width: 100%;
+  }
+  .kg-filter-btn {
+    display: inline-flex;
+  }
+  .kg-overlay .legend,
+  .kg-keys,
+  .kg-mini {
+    display: none;
+  }
+  /* Narrow: the breadcrumb is the current place; Back and ↑ walk out. */
+  .kg-crumbs > :not(:last-child) {
+    display: none;
+  }
+  .kg-crumbs > .crumb-step:last-child .sep {
+    display: none;
+  }
+  .kg-crumbs .crumb {
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n circle:not(.hit),
+  .n rect {
+    transition: none;
+  }
+}
+
+/* Keys, as the mock draws them; inside a button at full contrast (base.css fades them to 60 %, under 4.5:1). */
+.kg kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+.kg .btn kbd {
+  border-color: currentColor;
+  color: inherit;
+  opacity: 1;
+}
+.hit-row[aria-selected="true"] .hk,
+.hit-row[aria-selected="true"] .hp,
+.hit-row:hover .hk,
+.hit-row:hover .hp {
+  color: var(--ink-2);
+}

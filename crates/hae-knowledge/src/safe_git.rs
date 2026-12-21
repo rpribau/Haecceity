@@ -1,0 +1,1074 @@
+//! The one builder of every `git` command Haecceity runs on a repository it does not own (T49-001):
+//! the knowledge build and identity reads, `/diff`, `/review`, `/security-review` and the team
+//! clone, and the environment of every plan-mode `bash` child ([`Scope::Person`]: the person's
+//! git, run read-only). One decision ([`prepare`]) for all of them: the check reads the
+//! repository git is then pinned to, never a guess at git's discovery (T49-009).
+//!
+//! No repository or system config that names a program takes effect, as a class:
+//!
+//! - the repository's own config (`config`, `config.worktree`, a linked worktree's common
+//!   directory) is read before git runs; any key off [`SAFE_CONFIG`] (data only) and off the keys
+//!   this builder overrides ([`NEUTRALISED`]) refuses the command: filters, diff and merge
+//!   drivers, textconv, `diff.external`, aliases, `include`/`includeIf`, credential helpers,
+//!   `core.sshCommand`, `core.gitProxy`, `core.askPass`, `core.attributesFile`,
+//!   `remote.*.uploadpack`/`receivepack`/`vcs`, `uploadpack.*`, `core.alternateRefsCommand`,
+//!   `interactive.diffFilter`, `difftool`/`mergetool`, `protocol.*`, `safe.*`, and every key git
+//!   adds later; each submodule's own config is read the same way (T49-013);
+//! - the system config is never read (`GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`); with
+//!   [`Scope::Isolated`] neither is the global one (`GIT_CONFIG_GLOBAL=/dev/null`) and the
+//!   environment is cleared to `PATH`; [`Scope::Team`] keeps the person's global config and
+//!   environment (their credentials) without the inherited `GIT_*` variables that move git to
+//!   another repository or inject config;
+//! - every program key with a fixed name is overridden at command scope ([`OVERRIDES`], as `-c`
+//!   arguments and through `GIT_CONFIG_COUNT`, both of which outrank every file; git ≥
+//!   [`MIN_GIT`], checked once): pager, fsmonitor, hooks, editors, signature verification and
+//!   signing, auto-gc; `--no-pager`;
+//! - the repository is decided here ([`locate`]) and pinned (`--git-dir`, `--work-tree`,
+//!   `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES`): a folder laid out as a repository,
+//!   a `.git` git would skip, or a nested repository is never used behind the check.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+/// Whose configuration besides the command line git reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Nothing: no system or global config, an environment of `PATH` only. Every read of a
+    /// project's repository.
+    Isolated,
+    /// The person's global config and environment (credentials, ssh), no system config: the
+    /// team clone, a repository Haecceity made under its data folder. Only the folder itself is
+    /// a repository (no climbing: `clone` runs in the clone's parent).
+    Team,
+    /// The person's own `git` in plan mode (`bash`): their global config and environment, no
+    /// system config, the repository pinned and the overrides set through the environment
+    /// ([`prepare`]'s `env`; a shell takes no `-c`).
+    Person,
+}
+
+/// Repository config keys that hold data only (T40-004, T49-013): they name no program, read no
+/// file outside the repository and lead to no other repository. `*` is any key of the section;
+/// `section.sub` names one subsection. The ordinary layouts git writes itself are here: a
+/// submodule (`submodule.*`), a sparse checkout, a partial clone (`remote.*.promisor`,
+/// `partialclonefilter`, `extensions.partialclone`), reftable (`extensions.refstorage`),
+/// worktrees, and the common settings (`rerere`, `fetch`, `merge.conflictstyle`,
+/// `maintenance`, `gc`, …). Anything not listed, here or in [`NEUTRALISED`], refuses with its
+/// name (a key git adds later included).
+pub const SAFE_CONFIG: &[(&str, &str)] = &[
+    ("core", "repositoryformatversion"),
+    ("core", "filemode"),
+    ("core", "bare"),
+    ("core", "logallrefupdates"),
+    ("core", "ignorecase"),
+    ("core", "precomposeunicode"),
+    ("core", "symlinks"),
+    ("core", "autocrlf"),
+    ("core", "eol"),
+    ("core", "safecrlf"),
+    ("core", "quotepath"),
+    ("core", "checkstat"),
+    ("core", "trustctime"),
+    ("core", "abbrev"),
+    ("core", "sparsecheckout"),
+    ("core", "sparsecheckoutcone"),
+    ("core", "untrackedcache"),
+    ("core", "splitindex"),
+    ("core", "commitgraph"),
+    ("core", "multipackindex"),
+    ("core", "preloadindex"),
+    ("core", "fscache"),
+    ("core", "longpaths"),
+    ("core", "compression"),
+    ("core", "loosecompression"),
+    ("core", "bigfilethreshold"),
+    ("core", "whitespace"),
+    ("core", "warnambiguousrefs"),
+    ("core", "sharedrepository"),
+    ("core", "commentchar"),
+    ("core", "filesreflocktimeout"),
+    ("core", "packedrefstimeout"),
+    ("remote", "url"),
+    ("remote", "pushurl"),
+    ("remote", "fetch"),
+    ("remote", "push"),
+    ("remote", "tagopt"),
+    ("remote", "prune"),
+    ("remote", "prunetags"),
+    ("remote", "mirror"),
+    ("remote", "gh-resolved"),
+    ("remote", "promisor"),
+    ("remote", "partialclonefilter"),
+    ("remote", "skipdefaultupdate"),
+    ("remote", "skipfetchall"),
+    ("remote", "followremotehead"),
+    ("branch", "*"),
+    ("user", "*"),
+    ("pull", "*"),
+    ("push", "*"),
+    ("lfs", "*"),
+    ("init", "defaultbranch"),
+    ("extensions", "worktreeconfig"),
+    ("extensions", "objectformat"),
+    ("extensions", "refstorage"),
+    ("extensions", "partialclone"),
+    ("extensions", "preciousobjects"),
+    ("extensions", "noop"),
+    ("submodule", "url"),
+    ("submodule", "active"),
+    ("submodule", "path"),
+    ("submodule", "branch"),
+    ("submodule", "ignore"),
+    ("submodule", "shallow"),
+    ("submodule", "fetchrecursesubmodules"),
+    ("rerere", "*"),
+    ("fetch", "*"),
+    ("merge", "conflictstyle"),
+    ("merge", "ff"),
+    ("merge", "log"),
+    ("merge", "renames"),
+    ("merge", "renamelimit"),
+    ("merge", "directoryrenames"),
+    ("merge", "autostash"),
+    ("maintenance", "*"),
+    ("gc", "*"),
+    ("index", "*"),
+    ("feature", "*"),
+    ("pack", "*"),
+    ("repack", "*"),
+    ("status", "*"),
+    ("color", "*"),
+    ("column", "*"),
+    ("advice", "*"),
+    ("rebase", "autosquash"),
+    ("rebase", "autostash"),
+    ("rebase", "updaterefs"),
+    ("checkout", "defaultremote"),
+    ("worktree", "guessremote"),
+    ("tag", "sort"),
+    ("transfer", "fsckobjects"),
+    ("commit", "cleanup"),
+    ("commit", "verbose"),
+    ("commit", "status"),
+    ("diff", "algorithm"),
+    ("diff", "renames"),
+    ("diff", "renamelimit"),
+    ("diff", "colormoved"),
+    ("diff", "mnemonicprefix"),
+    ("diff", "noprefix"),
+    ("diff", "submodule"),
+    ("diff", "ignoresubmodules"),
+    // A named diff driver's data; its `textconv` is [`NAMED_PROGRAMS`], its `command` refused.
+    ("diff", "xfuncname"),
+    ("diff", "funcname"),
+    ("diff", "wordregex"),
+    ("diff", "binary"),
+    ("merge", "name"),
+    ("merge", "recursive"),
+    ("diff", "indentheuristic"),
+    ("diff", "context"),
+];
+
+/// Repository keys that may run a program but that every command of this builder switches off
+/// ([`OVERRIDES`], `--no-pager`), so a repository that sets them still gets its git commands:
+/// they are neutralised, not refused.
+pub const NEUTRALISED: &[(&str, &str)] = &[
+    ("core", "pager"),
+    ("core", "fsmonitor"),
+    ("core", "hookspath"),
+    ("pager", "*"),
+    ("log", "*"),
+    ("gpg", "*"),
+    ("commit", "gpgsign"),
+    ("tag", "gpgsign"),
+    ("merge", "verifysignatures"),
+];
+
+/// Command-scope settings on every command: each program key git reads under a fixed name, and
+/// submodules left alone (`git status`/`diff` would otherwise run git in each of them).
+pub const OVERRIDES: &[(&str, &str)] = &[
+    ("core.fsmonitor", "false"),
+    ("core.hooksPath", "/dev/null"),
+    ("core.pager", "cat"),
+    ("core.editor", "false"),
+    ("sequence.editor", "false"),
+    ("log.showSignature", "false"),
+    ("gpg.program", "false"),
+    ("gpg.openpgp.program", "false"),
+    ("gpg.x509.program", "false"),
+    ("gpg.ssh.program", "false"),
+    ("gpg.ssh.defaultKeyCommand", "false"),
+    ("commit.gpgSign", "false"),
+    ("tag.gpgSign", "false"),
+    ("merge.verifySignatures", "false"),
+    ("submodule.recurse", "false"),
+    ("diff.ignoreSubmodules", "all"),
+    ("status.submoduleSummary", "false"),
+    ("safe.bareRepository", "explicit"),
+    ("gc.auto", "0"),
+    ("maintenance.auto", "false"),
+    ("core.quotePath", "false"),
+    // git-lfs's filter runs nothing: an empty command is no filter, and `required` off so git
+    // does not stop on it (a changed LFS file may show as modified).
+    ("filter.lfs.clean", ""),
+    ("filter.lfs.smudge", ""),
+    ("filter.lfs.process", ""),
+    ("filter.lfs.required", "false"),
+];
+
+/// [`Scope::Isolated`] only: the person's helpers are not wanted for a read of a project.
+const ISOLATED_OVERRIDES: &[(&str, &str)] = &[
+    ("credential.helper", ""),
+    ("core.askPass", ""),
+    ("protocol.allow", "never"),
+];
+
+/// [`Scope::Team`] only (T48-020): the team clone's credentials are Haecceity's askpass alone; the
+/// empty value resets the list, so the person's helpers neither answer nor store the forge token.
+const TEAM_OVERRIDES: &[(&str, &str)] = &[("credential.helper", "")];
+
+/// The oldest git Haecceity runs (T49-010): 2.31 is the first that reads `GIT_CONFIG_COUNT`, the
+/// only form the overrides can take for a `git` a shell starts ([`Scope::Person`]). Commands
+/// built here pass them as `-c` as well, which every git reads. Checked once per process
+/// ([`git_version`]); below it every builder refuses, with the version named.
+pub const MIN_GIT: (u32, u32) = (2, 31);
+
+/// `Ok` when the `git` on `PATH` is [`MIN_GIT`] or newer; asked once per process.
+pub fn git_version() -> Result<(), String> {
+    static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
+    CHECKED
+        .get_or_init(|| {
+            let out = Command::new("git")
+                .arg("--version")
+                .current_dir(std::env::temp_dir())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map_err(|e| format!("git cannot run here ({e})"))?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let found = parse_version(&text)
+                .ok_or_else(|| format!("`git --version` said {:?}", text.trim()))?;
+            if found < MIN_GIT {
+                return Err(format!(
+                    "git {}.{} is older than {}.{}, the oldest git hae runs on a \
+                     repository it does not own; update git",
+                    found.0, found.1, MIN_GIT.0, MIN_GIT.1
+                ));
+            }
+            Ok(())
+        })
+        .clone()
+}
+
+/// `(major, minor)` of `git version 2.39.3 (Apple Git-146)` and the like.
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text
+        .trim()
+        .strip_prefix("git version ")?
+        .split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// The repository every command for a folder uses, decided here and pinned with `--git-dir`,
+/// `--work-tree` and `GIT_DIR`/`GIT_WORK_TREE` (T49-009): git's own discovery never runs, so a
+/// `.git` git would skip, a folder laid out as a repository or a nested repository is never
+/// taken behind the check's back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    /// The folder holding `.git`: the work tree.
+    pub top: PathBuf,
+    /// The repository folder: `.git` itself, or where a `.git` file points.
+    pub git_dir: PathBuf,
+}
+
+/// The repository for `dir`: the nearest folder at or above it holding a `.git` (a folder, a
+/// file `gitdir: <path>`, anything else that exists is refused), `climb: false` only `dir`
+/// itself. `Ok(None)`: no `.git`, so no repository (git is then pinned to the missing
+/// `<dir>/.git` and fails, whatever the folders around hold).
+pub fn locate(dir: &Path, climb: bool) -> Result<Option<Repository>, String> {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut folders = dir.ancestors();
+    let found = if climb {
+        folders.find(|d| d.join(".git").symlink_metadata().is_ok())
+    } else {
+        folders
+            .next()
+            .filter(|d| d.join(".git").symlink_metadata().is_ok())
+    };
+    let Some(top) = found else {
+        return Ok(None);
+    };
+    let dot = top.join(".git");
+    let meta = dot
+        .symlink_metadata()
+        .map_err(|e| format!("{} cannot be read ({e})", dot.display()))?;
+    let named = if meta.is_file() {
+        let Some(path) = std::fs::read_to_string(&dot)
+            .ok()
+            .and_then(|t| Some(t.strip_prefix("gitdir:")?.trim().to_owned()))
+        else {
+            return Err(format!("{} cannot be read", dot.display()));
+        };
+        top.join(path)
+    } else {
+        dot.clone()
+    };
+    let git_dir = named
+        .canonicalize()
+        .map_err(|_| format!("{} names a repository that is not there", dot.display()))?;
+    let top = top.to_path_buf();
+    // T49-011: the object store read must be the project's, or one git itself linked here.
+    if !git_dir.starts_with(&top) && !linked_by_git(&dot, &git_dir, &top) {
+        return Err(format!(
+            "`.git` names a repository outside the project ({}); hae reads only a \
+             repository inside it, or a worktree or submodule git linked to it",
+            git_dir.display()
+        ));
+    }
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Err(_) => None,
+        Ok(text) => {
+            let common = git_dir.join(text.trim()).canonicalize().ok();
+            // Only a worktree git made: `<common>/worktrees/<name>` is this git directory.
+            match common {
+                Some(common) if git_dir.parent() == Some(common.join("worktrees").as_path()) => {
+                    Some(common)
+                }
+                _ => {
+                    return Err(format!(
+                        "{}/commondir names another repository, and this is not a worktree of it",
+                        git_dir.display()
+                    ));
+                }
+            }
+        }
+    };
+    let roots: Vec<&Path> = [
+        Some(top.as_path()),
+        Some(git_dir.as_path()),
+        common.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let within = |p: &Path| roots.iter().any(|r| p.starts_with(r));
+    if let Some(worktree) = config_value(&git_dir.join("config"), "core", "worktree")
+        .or_else(|| config_value(&git_dir.join("config.worktree"), "core", "worktree"))
+        && git_dir.join(&worktree).canonicalize().ok().as_deref() != Some(top.as_path())
+    {
+        return Err(format!(
+            "the repository's core.worktree ({worktree}) is not the project's folder"
+        ));
+    }
+    for dir in [Some(&git_dir), common.as_ref()].into_iter().flatten() {
+        // T49-020: git follows an alternate's own alternates; so does this walk, to the end
+        // (git stops at five levels; a deeper chain is refused here, not cut).
+        let mut stores = vec![(dir.join("objects"), 0)];
+        while let Some((objects, depth)) = stores.pop() {
+            let Ok(text) = std::fs::read_to_string(objects.join("info/alternates")) else {
+                continue;
+            };
+            for line in text.lines().map(str::trim) {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let real = objects.join(line).canonicalize();
+                let Some(real) = real.ok().filter(|r| within(r)) else {
+                    return Err(format!(
+                        "the repository borrows objects from outside the project ({line})"
+                    ));
+                };
+                if depth >= 5 {
+                    return Err(format!(
+                        "the repository's alternates go deeper than git reads ({line})"
+                    ));
+                }
+                if let Some(link) = link_out(&real, &within) {
+                    return Err(format!(
+                        "{} is a link out of the project's repository",
+                        link.display()
+                    ));
+                }
+                stores.push((real, depth + 1));
+            }
+        }
+        if let Some(link) = link_out(dir, &within) {
+            return Err(format!(
+                "{} is a link out of the project's repository",
+                link.display()
+            ));
+        }
+    }
+    Ok(Some(Repository { top, git_dir }))
+}
+
+/// Whether a `.git` file's repository outside the project is one git linked to it (T49-011): a
+/// worktree (`<git dir>/gitdir` names this `.git` and a `commondir` leads to the main repository)
+/// or a submodule (the module's `core.worktree` is this folder). The other repository says so,
+/// and a folder that only names it cannot write there.
+fn linked_by_git(dot: &Path, git_dir: &Path, top: &Path) -> bool {
+    let dot = dot.canonicalize().ok();
+    let back = std::fs::read_to_string(git_dir.join("gitdir"))
+        .ok()
+        .and_then(|t| git_dir.join(t.trim()).canonicalize().ok());
+    let worktree = dot.is_some() && back == dot && git_dir.join("commondir").is_file();
+    let submodule = config_value(&git_dir.join("config"), "core", "worktree")
+        .and_then(|w| git_dir.join(w).canonicalize().ok())
+        .is_some_and(|w| w == top);
+    worktree || submodule
+}
+
+/// The first symbolic link under `dir` whose target is not `within` (a planted
+/// `objects/pack/…` or `refs/heads/…` that reads another repository on the disk). Links that
+/// point nowhere read nothing and pass.
+fn link_out(dir: &Path, within: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        let Ok(read) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_symlink() {
+                if let Ok(real) = path.canonicalize()
+                    && !within(&real)
+                {
+                    return Some(path);
+                }
+            } else if kind.is_dir() {
+                todo.push(path);
+            }
+        }
+    }
+    None
+}
+
+/// What a git command for a folder carries, from [`prepare`]: the arguments before the
+/// subcommand and the environment (`None`: removed).
+#[derive(Debug, Clone, Default)]
+pub struct Prepared {
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, Option<OsString>)>,
+}
+
+/// The one decision behind every git Haecceity starts in a folder it does not own (T49-001,
+/// T49-009, T49-010): the git version, the repository ([`locate`], pinned), its config checked
+/// ([`repository_runs_program`]'s rule), and the overrides as `-c` arguments and as
+/// `GIT_CONFIG_COUNT`. `Err` says why git does not run.
+pub fn prepare(dir: &Path, scope: Scope, also: &[(&str, &str)]) -> Result<Prepared, String> {
+    git_version()?;
+    let allowed: Vec<(&str, &str)> = NEUTRALISED.iter().chain(also).copied().collect();
+    let repository = locate(dir, scope != Scope::Team)?;
+    let named = match &repository {
+        Some(found) => config_check(found, &allowed).map_err(|key| {
+            format!(
+                "the repository's git config sets `{key}`, which can run a program; \
+                 hae does not run git here"
+            )
+        })?,
+        None => Vec::new(),
+    };
+    let mut out = Prepared::default();
+    if scope != Scope::Isolated {
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            if text.starts_with("GIT_") && !TEAM_INHERITED.contains(&text.as_ref()) {
+                out.env.push((name, None));
+            }
+        }
+    } else {
+        out.env
+            .push(("GIT_CONFIG_GLOBAL".into(), Some("/dev/null".into())));
+    }
+    let fixed = match scope {
+        Scope::Isolated => [OVERRIDES, ISOLATED_OVERRIDES].concat(),
+        Scope::Team => [OVERRIDES, TEAM_OVERRIDES].concat(),
+        Scope::Person => OVERRIDES.to_vec(),
+    };
+    // T49-016: every named filter, textconv and merge driver the repository defines, by the
+    // exact name git listed.
+    let settings: Vec<(&str, &str)> = fixed
+        .into_iter()
+        .chain(named.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .collect();
+    // T49-012: what a commit id names is the object itself, never a replacement.
+    for (k, v) in [
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_ATTR_NOSYSTEM", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+    ] {
+        out.env.push((k.into(), Some(v.into())));
+    }
+    out.env.push((
+        "GIT_CONFIG_COUNT".into(),
+        Some(settings.len().to_string().into()),
+    ));
+    out.args.push("--no-pager".into());
+    out.args.push("--no-replace-objects".into());
+    for (i, (key, value)) in settings.iter().enumerate() {
+        out.env
+            .push((format!("GIT_CONFIG_KEY_{i}").into(), Some((*key).into())));
+        out.env.push((
+            format!("GIT_CONFIG_VALUE_{i}").into(),
+            Some((*value).into()),
+        ));
+        out.args.push("-c".into());
+        out.args.push(format!("{key}={value}").into());
+    }
+    let pinned = match (&repository, scope) {
+        (Some(found), _) => Some((found.git_dir.clone(), Some(found.top.clone()))),
+        // The team clone's parent folder (`clone` makes the repository): no pin, no climbing.
+        (None, Scope::Team) => None,
+        (None, _) => Some((dir.join(".git"), None)),
+    };
+    if let Some((git_dir, top)) = pinned {
+        let mut flag = OsString::from("--git-dir=");
+        flag.push(&git_dir);
+        out.args.push(flag);
+        out.env.push(("GIT_DIR".into(), Some(git_dir.into())));
+        if let Some(top) = top {
+            let mut flag = OsString::from("--work-tree=");
+            flag.push(&top);
+            out.args.push(flag);
+            out.env.push(("GIT_WORK_TREE".into(), Some(top.into())));
+        }
+    }
+    let base = repository.as_ref().map_or(dir, |r| r.top.as_path());
+    if let Some(parent) = base.parent() {
+        out.env
+            .push(("GIT_CEILING_DIRECTORIES".into(), Some(parent.into())));
+    }
+    Ok(out)
+}
+
+/// `git` in `dir` as Haecceity runs it on a repository it does not own: [`prepare`]'s arguments
+/// and environment (with [`Scope::Isolated`], on a cleared environment). `Err` says why git
+/// does not run. `also` adds keys the caller switches off itself (`/diff`: `diff.*`, with
+/// `--no-ext-diff --no-textconv`). The caller adds the subcommand and its arguments; stdin is
+/// null, stdout and stderr piped.
+pub fn command(dir: &Path, scope: Scope, also: &[(&str, &str)]) -> Result<Command, String> {
+    command_with("git", dir, scope, also)
+}
+
+/// [`command`] with another program in place of `git` (tests: a fake git).
+pub fn command_with(
+    program: &str,
+    dir: &Path,
+    scope: Scope,
+    also: &[(&str, &str)],
+) -> Result<Command, String> {
+    let prepared = prepare(dir, scope, also)?;
+    let mut command = Command::new(program);
+    command.current_dir(dir);
+    if scope == Scope::Isolated {
+        command.env_clear();
+        for keep in ["PATH", "SYSTEMROOT", "SystemRoot"] {
+            if let Some(v) = std::env::var_os(keep) {
+                command.env(keep, v);
+            }
+        }
+    }
+    for (name, value) in prepared.env {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+        .args(prepared.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    Ok(command)
+}
+
+/// `GIT_*` variables the team clone keeps: the person's credentials (§5.2: "they run with the
+/// user's git configuration and environment"). Everything else `GIT_*` is removed (another
+/// repository, index or object store, a pager, an external diff, injected config).
+const TEAM_INHERITED: &[&str] = &[
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_ASKPASS",
+];
+
+/// The first reason `git` run from `dir` could run a program its repository names (T40-004),
+/// for the repository [`locate`] decides (the one every builder pins): a config key off
+/// [`SAFE_CONFIG`] and `allowed` in the repository's `config` or `config.worktree` (a linked
+/// worktree's and its common directory's), submodules (each has its own config), or a config or
+/// `.git` file it cannot read. `None` outside a repository. The person's global and system
+/// configs are not read here.
+pub fn repository_runs_program(dir: &Path, allowed: &[(&str, &str)]) -> Option<String> {
+    match locate(dir, true) {
+        Err(why) => Some(why),
+        Ok(None) => None,
+        Ok(Some(found)) => config_runs_program(&found, allowed),
+    }
+}
+
+fn config_runs_program(found: &Repository, allowed: &[(&str, &str)]) -> Option<String> {
+    config_check(found, allowed).err()
+}
+
+/// [`classify`] over every config file of the repository [`locate`] found: the overrides its
+/// named program keys need, or why git does not run.
+fn config_check(
+    found: &Repository,
+    allowed: &[(&str, &str)],
+) -> Result<Vec<(String, String)>, String> {
+    // [`locate`] has checked `core.worktree` (this folder, or refused); `--work-tree` outranks it.
+    let allowed: Vec<(&str, &str)> = allowed
+        .iter()
+        .copied()
+        .chain([("core", "worktree")])
+        .collect();
+    let git_dir = &found.git_dir;
+    let common = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|c| git_dir.join(c.trim()));
+    let mut configs = Vec::new();
+    for dir in std::iter::once(git_dir).chain(common.as_ref()) {
+        configs.extend(["config", "config.worktree"].map(|name| dir.join(name)));
+        // T49-013: a submodule is read through its own config, checked like this one; its
+        // `core.worktree` must be a folder of the project.
+        configs.extend(module_configs(&dir.join("modules")));
+    }
+    let mut overrides = Vec::new();
+    for path in configs {
+        if !path.exists() {
+            continue;
+        }
+        let entries = listed(&path, None)?;
+        for pair in classify(&entries, &allowed)? {
+            if !overrides.contains(&pair) {
+                overrides.push(pair);
+            }
+        }
+        let module = path
+            .parent()
+            .filter(|d| d != git_dir && Some(*d) != common.as_deref());
+        if let Some(module) = module
+            && let Some(tree) = entries
+                .iter()
+                .rfind(|e| e.section == "core" && e.sub.is_none() && e.key == "worktree")
+                .map(|e| e.value.clone())
+            && !(module.join(&tree).canonicalize()).is_ok_and(|t| t.starts_with(&found.top))
+        {
+            return Err(format!("a submodule's core.worktree ({tree})"));
+        }
+    }
+    Ok(overrides)
+}
+
+/// Every submodule's `config` and `config.worktree` under a `modules` folder, nested ones too.
+fn module_configs(modules: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![modules.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            if path.join("HEAD").is_file() {
+                out.extend(["config", "config.worktree"].map(|n| path.join(n)));
+                todo.push(path.join("modules"));
+            } else {
+                // A module name with a `/` is a folder of folders.
+                todo.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// The first key of git config `text` off [`SAFE_CONFIG`], [`NAMED_PROGRAMS`] and `allowed`, as
+/// git names it (`section.key`, `section.<subsection>.key`), or git's own reason it does not read
+/// the text.
+pub fn unsafe_key(text: &str, allowed: &[(&str, &str)]) -> Option<String> {
+    match listed(Path::new("-"), Some(text)) {
+        Err(why) => Some(why),
+        Ok(entries) => classify(&entries, allowed).err(),
+    }
+}
+
+/// One key of a git config file as git itself lists it (T49-016): the section and key in git's
+/// lower case, the subsection exactly as git reads it (any character but a newline).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    section: String,
+    sub: Option<String>,
+    key: String,
+    value: String,
+}
+
+impl Entry {
+    fn name(&self) -> String {
+        match &self.sub {
+            Some(sub) => format!("{}.{sub}.{}", self.section, self.key),
+            None => format!("{}.{}", self.section, self.key),
+        }
+    }
+}
+
+/// The keys of the git config file at `path` (`-`: `input`), listed by git itself (T49-016):
+/// `config --list -z --no-includes --file`, NUL-separated so a name with any character is exact,
+/// on a cleared environment with no system or global config. `git config` runs no program. `Err`
+/// says why git does not read the file (and so why nothing is run with it).
+fn listed(path: &Path, input: Option<&str>) -> Result<Vec<Entry>, String> {
+    use std::io::Write;
+    let mut command = Command::new("git");
+    command
+        .args(["--no-pager", "config", "--list", "-z", "--show-origin"])
+        .args(["--show-scope", "--no-includes", "--file"])
+        .arg(path)
+        .current_dir(std::env::temp_dir())
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(v) = std::env::var_os("PATH") {
+        command.env("PATH", v);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("git cannot list {} ({e})", path.display()))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("git cannot list {} ({e})", path.display()))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "git does not read {}: {}",
+            path.display(),
+            why.trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut fields = text.split('\0');
+    let mut entries = Vec::new();
+    // Each entry: scope, origin, `name` or `name\nvalue`.
+    while let (Some(_scope), Some(_origin), Some(item)) =
+        (fields.next(), fields.next(), fields.next())
+    {
+        let (name, value) = item.split_once('\n').unwrap_or((item, ""));
+        let (section, rest) = name.split_once('.').unwrap_or(("", name));
+        let (sub, key) = match rest.rsplit_once('.') {
+            Some((sub, key)) => (Some(sub.to_owned()), key),
+            None => (None, rest),
+        };
+        entries.push(Entry {
+            section: section.to_owned(),
+            sub,
+            key: key.to_owned(),
+            value: value.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// Program keys of a named section, switched off for every name a repository defines (T49-016):
+/// `(section, key, value)`, the value given at command scope as `section.<name>.key`. A filter
+/// with no command is no filter; a textconv of `cat` shows the file as it is; a merge driver
+/// that fails leaves a conflict. Other program keys of named sections (`diff.<name>.command`,
+/// `credential.<url>.helper`, `remote.<name>.uploadpack`, …) are off every list: refused.
+pub const NAMED_PROGRAMS: &[(&str, &str, &str)] = &[
+    ("filter", "clean", ""),
+    ("filter", "smudge", ""),
+    ("filter", "process", ""),
+    ("filter", "required", "false"),
+    ("diff", "textconv", "cat"),
+    ("diff", "cachetextconv", "false"),
+    ("merge", "driver", "false"),
+];
+
+/// The overrides `entries` need (one per [`NAMED_PROGRAMS`] key, by the exact name git listed),
+/// or the first key off [`SAFE_CONFIG`] and `allowed`, named as git names it.
+fn classify(entries: &[Entry], allowed: &[(&str, &str)]) -> Result<Vec<(String, String)>, String> {
+    let mut overrides = Vec::new();
+    for e in entries {
+        if e.section.is_empty() {
+            return Err(e.key.clone());
+        }
+        if let Some(sub) = &e.sub
+            && let Some((_, _, value)) = NAMED_PROGRAMS
+                .iter()
+                .find(|(s, k, _)| *s == e.section && *k == e.key)
+        {
+            // `-c` splits at the first `=`: a name holding one cannot be passed back exactly.
+            if sub.contains('=') {
+                return Err(e.name());
+            }
+            let pair = (e.name(), (*value).to_owned());
+            if !overrides.contains(&pair) {
+                overrides.push(pair);
+            }
+            continue;
+        }
+        let known = SAFE_CONFIG.iter().chain(allowed).any(|&(s, k)| {
+            (s == e.section
+                || e.sub
+                    .as_ref()
+                    .is_some_and(|sub| s == format!("{}.{sub}", e.section)))
+                && (k == "*" || k == e.key)
+        });
+        if !known {
+            return Err(e.name());
+        }
+    }
+    Ok(overrides)
+}
+
+/// The value of `section.key` (no subsection) in the git config at `path`, as git reads it.
+fn config_value(path: &Path, section: &str, key: &str) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    listed(path, None)
+        .ok()?
+        .into_iter()
+        .rfind(|e| e.section == section && e.sub.is_none() && e.key == key)
+        .map(|e| e.value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_off_the_lists_are_named() {
+        assert_eq!(unsafe_key("[core]\n\tbare = false\n", &[]), None);
+        assert_eq!(
+            unsafe_key("[core]\n\tpager = less\n", &[]).as_deref(),
+            Some("core.pager")
+        );
+        assert_eq!(unsafe_key("[core]\n\tpager = less\n", NEUTRALISED), None);
+        // T49-016: a named filter is neutralised by rule, under the exact name git reads.
+        assert_eq!(unsafe_key("[filter \"x\"]\n\tclean = evil\n", &[]), None);
+        assert_eq!(
+            unsafe_key("[diff \"x\"]\n\tcommand = evil\n", &[]).as_deref(),
+            Some("diff.x.command")
+        );
+        assert_eq!(
+            unsafe_key("[includeIf \"gitdir:/\"]\npath = x\n", NEUTRALISED).as_deref(),
+            Some("includeif.gitdir:/.path")
+        );
+        assert_eq!(
+            unsafe_key("[filter \"a=b\"]\n\tclean = evil\n", &[]).as_deref(),
+            Some("filter.a=b.clean")
+        );
+        // git's reading, not a guess at it: a quoted `]` is part of the name.
+        let text = "[filter \"lfs]evil\"]\n\tclean = evil\n[x \"q\\\"]\"]\n\tk = v\n";
+        let entries = listed(Path::new("-"), Some(text)).unwrap();
+        let names: Vec<String> = entries.iter().map(Entry::name).collect();
+        assert_eq!(names, ["filter.lfs]evil.clean", "x.q\"].k"]);
+        assert_eq!(
+            classify(&entries[..1], &[]),
+            Ok(vec![("filter.lfs]evil.clean".to_owned(), String::new())])
+        );
+        assert!(
+            unsafe_key("[core\n", &[])
+                .unwrap()
+                .contains("git does not read")
+        );
+    }
+
+    #[test]
+    fn an_isolated_command_reads_no_config_but_its_own() {
+        let tmp = std::env::temp_dir();
+        let cmd = command(&tmp, Scope::Isolated, &[]).unwrap();
+        let envs: std::collections::HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                let s = |o: &std::ffi::OsStr| o.to_string_lossy().into_owned();
+                (s(k), v.map(s))
+            })
+            .collect();
+        let get = |k: &str| envs.get(k).cloned().flatten();
+        assert_eq!(get("GIT_CONFIG_NOSYSTEM").as_deref(), Some("1"));
+        assert_eq!(get("GIT_CONFIG_GLOBAL").as_deref(), Some("/dev/null"));
+        let count: usize = get("GIT_CONFIG_COUNT").unwrap().parse().unwrap();
+        assert_eq!(count, OVERRIDES.len() + ISOLATED_OVERRIDES.len());
+        assert_eq!(get("GIT_CONFIG_KEY_0").as_deref(), Some("core.fsmonitor"));
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into()).collect();
+        assert_eq!(args[0], "--no-pager");
+        // Every override as `-c` too (T49-010), and the repository pinned (T49-009).
+        assert_eq!(args.iter().filter(|a| *a == "-c").count(), count);
+        assert!(args.contains(&"-c".to_owned()) && args.contains(&"core.fsmonitor=false".into()));
+        assert!(args.iter().any(|a| a.starts_with("--git-dir=")));
+        assert!(get("GIT_DIR").is_some() && get("GIT_CEILING_DIRECTORIES").is_some());
+    }
+
+    /// T48-020: the team clone's git never reaches the person's credential helpers: a helper
+    /// named in their global config that records each call is called zero times by `fill` and
+    /// `approve` from the team scope (and is called from the person's own scope: the control).
+    #[cfg(unix)]
+    #[test]
+    fn the_team_clone_calls_no_credential_helper() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let log = home.path().join("calls");
+        let helper = home.path().join("helper");
+        std::fs::write(
+            &helper,
+            format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            format!("[credential]\n\thelper = {}\n", helper.display()),
+        )
+        .unwrap();
+        let calls = |scope: Scope| {
+            let _ = std::fs::remove_file(&log);
+            for action in ["fill", "approve"] {
+                let mut cmd = command(home.path(), scope, &[]).unwrap();
+                cmd.args(["credential", action])
+                    .env("HOME", home.path())
+                    .env("XDG_CONFIG_HOME", home.path().join("xdg"))
+                    .stdin(Stdio::piped());
+                let mut child = cmd.spawn().unwrap();
+                let input = "protocol=https\nhost=example.com\nusername=u\npassword=p\n\n";
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+                child.wait().unwrap();
+            }
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        assert_eq!(
+            calls(Scope::Team),
+            0,
+            "the team clone called the person's helper"
+        );
+        assert!(
+            calls(Scope::Person) > 0,
+            "the fake helper is called outside the team scope"
+        );
+    }
+
+    #[test]
+    fn versions_parse() {
+        assert_eq!(parse_version("git version 2.56.1\n"), Some((2, 56)));
+        assert_eq!(
+            parse_version("git version 2.39.3 (Apple Git-146)"),
+            Some((2, 39))
+        );
+        assert_eq!(parse_version("git version 2.45.1.windows.1"), Some((2, 45)));
+        assert_eq!(parse_version("hub version 2.14"), None);
+        assert!((2, 30) < MIN_GIT && (2, 31) >= MIN_GIT && (3, 0) > MIN_GIT);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "a")
+            .env("GIT_AUTHOR_EMAIL", "a@a")
+            .env("GIT_COMMITTER_NAME", "a")
+            .env("GIT_COMMITTER_EMAIL", "a@a")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// T49-011: the repository a project's git reads is inside it, or one git linked to it.
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_outside_the_project_is_refused_unless_git_linked_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let other = base.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        if !git(&other, &["init", "-q"]) {
+            eprintln!("git is not available here");
+            return;
+        }
+        assert!(git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]));
+        let refused = |dir: &Path| locate(dir, true).err();
+
+        // A worktree git made: accepted, though its repository is elsewhere.
+        let tree = base.join("tree");
+        assert!(git(
+            &other,
+            &["worktree", "add", "-q", tree.to_str().unwrap()]
+        ));
+        assert_eq!(refused(&tree), None);
+        // A `.git` file naming that worktree's directory from another folder: refused.
+        let copy = base.join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::copy(tree.join(".git"), copy.join(".git")).unwrap();
+        assert!(refused(&copy).is_some());
+
+        let make = |name: &str| {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(git(&dir, &["init", "-q"]));
+            dir
+        };
+        // A `.git` folder whose commondir leads to another repository.
+        let common = make("common");
+        std::fs::write(
+            common.join(".git/commondir"),
+            format!("{}\n", other.join(".git").display()),
+        )
+        .unwrap();
+        assert!(
+            refused(&common).unwrap().contains("commondir"),
+            "{:?}",
+            refused(&common)
+        );
+        // Alternates outside the project.
+        let alt = make("alternates");
+        std::fs::write(
+            alt.join(".git/objects/info/alternates"),
+            format!("{}\n", other.join(".git/objects").display()),
+        )
+        .unwrap();
+        assert!(refused(&alt).unwrap().contains("borrows"));
+        // A link to another repository's refs inside `.git`.
+        let link = make("link");
+        std::os::unix::fs::symlink(other.join(".git/refs/heads"), link.join(".git/refs/stolen"))
+            .unwrap();
+        assert!(refused(&link).unwrap().contains("link"));
+        // `core.worktree` elsewhere.
+        let elsewhere = make("worktree-key");
+        assert!(git(
+            &elsewhere,
+            &["config", "core.worktree", other.to_str().unwrap()]
+        ));
+        assert!(refused(&elsewhere).unwrap().contains("core.worktree"));
+        // An ordinary repository passes.
+        assert_eq!(refused(&make("plain")), None);
+    }
+}

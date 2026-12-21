@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haecceity-Fetch and HaecceityBot</title>
+<meta name="description" content="Who sends the Haecceity-Fetch and HaecceityBot user agents, what they honour and how to block them.">
+<style>
+:root{--bg:#fff;--fg:#1c1c1e;--mut:#5b5b62;--line:#d8d8de;--code:#f2f2f5;--link:#0b57d0}
+@media (prefers-color-scheme:dark){:root{--bg:#141417;--fg:#e8e8ec;--mut:#a0a0aa;--line:#34343c;--code:#202026;--link:#8ab4f8}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:1.5rem 16px 3rem}
+h1{font-size:1.7rem;line-height:1.2}h2{font-size:1.25rem;margin-top:2rem;border-bottom:1px solid var(--line);padding-bottom:.25rem}
+a{color:var(--link)}
+code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;background:var(--code);border-radius:4px}
+code{padding:.1em .3em;overflow-wrap:anywhere}
+pre{padding:.8rem;overflow-x:auto}pre code{padding:0;background:none;overflow-wrap:normal}
+.scroll{overflow-x:auto;margin:1rem 0}
+table{border-collapse:collapse;min-width:34rem;width:100%}
+th,td{border:1px solid var(--line);padding:.45rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+</style>
+</head>
+<body>
+<main>
+<h1>Haecceity-Fetch and HaecceityBot</h1>
+
+<p>This is the text of Haecceity's bot page: the address in every request's user agent
+(<code>+https://rpribau.github.io/haecceity-bot/</code>) must show it before a release. It tells a site's operator who
+is fetching, from where, what we honour and how to block us.</p>
+
+<h2>Who we are</h2>
+
+<p>Haecceity is an open-source agent harness: a program a person runs on their own computer to work with an AI model of
+their choice. It has its own web engine. It sends two user agents:</p>
+
+<div class="scroll"><table>
+<thead><tr><th>User agent</th><th>Sent when</th></tr></thead>
+<tbody>
+<tr><td><code>Haecceity-Fetch/&lt;version&gt; (+https://rpribau.github.io/haecceity-bot/)</code></td><td>A person's session asked for it: their agent searched or read a page for a question they asked, or they ran <code>/web</code> or <code>hae web</code> themselves</td></tr>
+<tr><td><code>HaecceityBot/&lt;version&gt; (+https://rpribau.github.io/haecceity-bot/)</code></td><td>The opt-in crawler, which a person starts on their own machine (off by default), and <code>hae-search</code>, a self-hosted index server run by its operator. A server's operator publishes their own contact (it is in the server's <code>/v1/stats</code>); the user agent stays <code>HaecceityBot/&lt;version&gt; (+https://rpribau.github.io/haecceity-bot/)</code></td></tr>
+</tbody></table></div>
+
+<p>No other header identifies us, no request is ever retried under another user agent, and neither token pretends to be
+a browser.</p>
+
+<h2>Where requests come from</h2>
+
+<ul>
+<li><strong><code>Haecceity-Fetch</code> comes from each user's own machine and IP address</strong>: a laptop at home, an office, a café, a phone's network. There is no Haecceity service in between and no list of addresses to publish, so there is <strong>no IP list and no reverse-DNS verification</strong> for <code>Haecceity-Fetch</code>. The user agent is the declaration.</li>
+<li><strong><code>HaecceityBot</code> crawls</strong> either from a person's own machine (the opt-in crawler, which only follows pages that person's sessions read, their links two levels deep and their hosts' sitemaps) or from the server of whoever runs a <code>hae-search</code> instance (that operator, not the Haecceity project, runs it).</li>
+<li>Nobody receives the pages but the person who asked (and, for a <code>hae-search</code> server, its operator). Haecceity's authors receive nothing: no telemetry, no shared index.</li>
+</ul>
+
+<h2>What we honour</h2>
+
+<div class="scroll"><table>
+<thead><tr><th>Rule</th><th>How</th></tr></thead>
+<tbody>
+<tr><td><code>robots.txt</code></td><td><a href="https://www.rfc-editor.org/rfc/rfc9309">RFC 9309</a>: groups by <code>User-agent</code>, our token matched case-insensitively <strong>as a whole token</strong> (a group for <code>Fetch</code> does not match <code>Haecceity-Fetch</code>: write our token), longest match wins, a tie allows. A 4xx <code>robots.txt</code> allows all; a 5xx or no answer disallows all until it can be read (a copy up to 30 days old is used meanwhile); cached at most 24 h. Every page, sitemap, feed, discovery and crawl request obeys it, through redirects too. A disallowed page is never fetched another way (not from an archive or a cache either)</td></tr>
+<tr><td>Registry APIs</td><td>Six sources whose operators document their APIs for programs (Wikipedia, Wiktionary, Wikinews, Wikidata, arXiv, PyPI) are called as API clients under those operators' terms (Wikimedia's API etiquette: requests in series, one connection, a descriptive user agent with a contact, <code>Retry-After</code> obeyed; arXiv: one request per 3 s, one connection, e-prints never stored or served; PyPI's JSON API). <strong>A <code>robots.txt</code> group naming <code>Haecceity-Fetch</code> or <code>HaecceityBot</code> is obeyed for those APIs too.</strong> Only a person's own query calls them; the crawler and <code>hae-search</code> never do</td></tr>
+<tr><td><code>Crawl-delay</code></td><td>Honoured in full by both tokens, whatever its value. The crawler skips a host that asks more than 60 s</td></tr>
+<tr><td>Content Signals</td><td><code>ai-input=no</code>: the page is never shown to a model. <code>search=no</code>: never kept in an index, never crawled. (<code>ai-train</code> does not apply: Haecceity never trains a model)</td></tr>
+<tr><td>Page signals</td><td><code>X-Robots-Tag</code> and <code>&lt;meta name="robots"&gt;</code>, <code>&lt;meta name="haecceity-fetch"&gt;</code>, <code>&lt;meta name="haecceitybot"&gt;</code>: <code>noindex</code> (not kept), <code>nosnippet</code> (title and URL only), <code>noai</code> (treated as <code>ai-input=no</code>)</td></tr>
+<tr><td>Bot protection</td><td>A challenge page, a CAPTCHA, a 403 or a 418 is never solved and never retried: the host is left alone for an hour for that token and the person is told to open the page in a browser</td></tr>
+</tbody></table></div>
+
+<h2>Rates</h2>
+
+<div class="scroll"><table>
+<thead><tr><th>Who</th><th>Per host</th></tr></thead>
+<tbody>
+<tr><td><code>Haecceity-Fetch</code></td><td>At most 1 request per second sustained, a burst of 2, 2 at once; a search reads at most 8 pages and makes at most 40 requests in all</td></tr>
+<tr><td><code>HaecceityBot</code></td><td>1 request per 2 s, one at a time; at most 200 requests per host and 2,000 in all per day from one crawler</td></tr>
+<tr><td>Both</td><td>One interval per host shared by every session and the crawler on a machine. <code>429</code>: at most one retry, after <code>Retry-After</code> (capped at 300 s) when it fits; without <code>Retry-After</code>, none, and a 60 s pause. Three failures in a row: the host is left alone for 15 minutes</td></tr>
+</tbody></table></div>
+
+<p>Responses are cached for 15 minutes and then revalidated with <code>If-None-Match</code>/<code>If-Modified-Since</code>;
+<code>no-store</code> is never kept. We send no cookies, no <code>Referer</code>, no <code>Authorization</code> (except a
+user's own API key to that API's own host), and only <code>GET</code> for pages.</p>
+
+<h2>How to block us</h2>
+
+<pre><code># Everything Haecceity does for a person:
+User-agent: Haecceity-Fetch
+Disallow: /
+
+# The crawlers only (people's own questions still read pages):
+User-agent: HaecceityBot
+Disallow: /</code></pre>
+
+<p>Or allow us and keep pages out of AI input with a Content Signal in the group
+(<code>Content-Signal: ai-input=no</code>), or out of indexes (<code>search=no</code>). Changes apply within 24 hours
+(our longest <code>robots.txt</code> cache).</p>
+
+<h2>Contact</h2>
+
+<p>Site operators reach the project by opening an issue at
+<a href="https://github.com/rpribau/haecceity-bot/issues">https://github.com/rpribau/haecceity-bot/issues</a> . The operator
+of a <code>hae-search</code> server is responsible for that server's crawling and answers for it; they publish
+their own contact.</p>
+</main>
+</body>
+</html>

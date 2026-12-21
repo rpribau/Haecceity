@@ -1,0 +1,403 @@
+/* Base, buttons, chips, keycaps, popovers, skeletons and motion (UI-VISUAL §2, §7.2, §8.1, §8.2, §8.13, §8.22),
+   from docs/design/ui-mock/app.css. Tokens only: no colour literal outside theme.css. */
+/* ── Base ─────────────────────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--sunk);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--size-ui);
+  line-height: var(--leading-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+code,
+kbd,
+pre,
+.mono {
+  font-family: var(--font-mono);
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+[aria-disabled="true"],
+:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+::selection {
+  background: var(--press);
+}
+
+.icon {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-sm {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.icon-lg {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+  stroke-width: 1.75;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Thin scrollbars that do not shout */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+/* ── Buttons (one component, four variants, two sizes) ───────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  height: var(--control-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  font-size: var(--size-ui);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-hover) var(--ease-out),
+    color var(--motion-hover) var(--ease-out),
+    box-shadow var(--motion-hover) var(--ease-out);
+}
+
+.btn:hover {
+  transition: none; /* hover paints at once, eases back */
+}
+
+.btn-sm {
+  height: var(--control-sm);
+  padding: 0 var(--space-2-5);
+  font-size: var(--size-small);
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.btn-primary:hover {
+  background: var(--ink-2);
+}
+
+.btn-secondary {
+  background: var(--hover);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.btn-secondary:hover {
+  background: var(--press);
+}
+
+.btn-ghost {
+  color: var(--ink-2);
+}
+
+.btn-ghost:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.btn-danger {
+  color: var(--fail);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.btn-danger:hover {
+  background: var(--fail-bg);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.btn kbd {
+  font-family: var(--font-sans);
+  font-size: var(--size-meta);
+  opacity: 0.6;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  border-radius: var(--radius-control);
+  color: var(--ink-2);
+  transition: background-color var(--motion-hover) var(--ease-out), color var(--motion-hover) var(--ease-out);
+}
+
+.icon-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+  transition: none;
+}
+
+.icon-btn-sm {
+  width: var(--control-sm);
+  height: var(--control-sm);
+}
+
+kbd.key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  background: var(--hover);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+}
+
+/* ── Chips and status pills ───────────────────────────────────────────── */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-chip);
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: var(--size-meta);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.chip .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.chip-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.chip-warn {
+  background: var(--attn-bg);
+  color: var(--attn);
+}
+
+.chip-danger {
+  background: var(--fail-bg);
+  color: var(--fail);
+}
+
+/* Popovers: slash popup, pickers, menus */
+.popover {
+  position: absolute;
+  z-index: var(--z-popover);
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    var(--shadow);
+  animation: pop var(--motion-menu) var(--ease-out);
+  overflow: hidden;
+}
+
+.popover-scroll {
+  overflow-y: auto;
+  padding: var(--space-1-5);
+}
+
+.menu-label {
+  padding: var(--space-2) var(--space-2-5) var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--size-meta);
+  font-weight: var(--weight-medium);
+}
+
+.popover-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--size-meta);
+}
+
+.popover-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* Fields (inputs that sit on a surface) */
+.field {
+  height: var(--control-md);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font-size: var(--size-ui);
+}
+
+.field::placeholder {
+  color: var(--ink-3);
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* Small helpers */
+.grow {
+  flex: 1;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+/* Sentence case for engine words ("manual", "checked") without changing the text. */
+.cap {
+  display: inline-block;
+}
+
+.cap::first-letter {
+  text-transform: uppercase;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  color: var(--ink);
+}
+
+.mark svg {
+  width: 28px;
+  height: 28px;
+  fill: var(--paper); /* the ring and dot inherit; the tile is currentColor */
+  stroke: var(--paper);
+}
+
+/* ── Motion ─────────────────────────────────────────────────────────── */
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

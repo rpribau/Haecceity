@@ -1,0 +1,94 @@
+# OpenShell sandbox policy for Haecceity (schema of OpenShell 0.0.116).
+# Run-time egress is a HOSTNAME ALLOWLIST enforced by the OpenShell proxy: everything not listed here is refused
+# (HTTP 403 from the proxy; a direct connection has no DNS and no route). Only the hae binary may use these rules,
+# so hae's webfetch tool and its MCP client are limited to them while curl/python/git in the sandbox reach nothing.
+# Purpose: the agent may read official documentation but cannot fetch benchmark answers (no code hosting, no search,
+# no pastebins, no package-source mirrors). Package registries stay closed at run time; bake dependencies instead.
+# Adding a host = adding one block below with a comment saying why. Docs hosts are GET/HEAD only (access: read-only).
+version: 1
+
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib, /etc, /proc, /dev/urandom, /var/lib/dpkg]
+  read_write: [/sandbox, /tmp, /dev/null, /dev/zero, /dev/pts, /dev/tty]
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+
+network_policies:
+  # The model API: chat completions and the model list (`hae models`). Nothing else on this host.
+  nvidia:
+    name: nvidia
+    endpoints:
+      - host: integrate.api.nvidia.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: POST, path: "/v1/chat/completions" }
+          - allow: { method: GET, path: "/v1/models" }
+    binaries:
+      - { path: /usr/local/bin/hae }
+
+  # Context7 documentation MCP server (remote, streamable HTTP). No API key is used (optional, only raises rate limits).
+  # Note: Context7 serves documentation and code snippets indexed from public repositories, see docs/sandbox/README.md.
+  context7:
+    name: context7
+    endpoints:
+      - host: mcp.context7.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: POST, path: "/mcp" }
+          - allow: { method: GET, path: "/mcp" }
+          - allow: { method: DELETE, path: "/mcp" }
+    binaries:
+      - { path: /usr/local/bin/hae }
+
+  # Official language documentation, read-only. Each host is one doc set (C, C++, Python, Rust, Go, C#).
+  docs:
+    name: docs
+    endpoints:
+      # Python standard library and language reference.
+      - { host: docs.python.org, port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # Rust std, the Book, the Reference.
+      - { host: doc.rust-lang.org, port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # Rust crate API docs. Denied: the source views and crate downloads, which serve package source code
+      # (a later release of a library under repair could contain the fix).
+      - host: docs.rs
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+        deny_rules:
+          - { method: GET, path: "/crate/**/source/**" }
+          - { method: GET, path: "/**/src/**" }
+          - { method: GET, path: "/crate/**/download" }
+      # Go package docs (module API, no source).
+      - { host: pkg.go.dev, port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # Go language docs and spec. Denied: the playground (shared snippets act as a pastebin) and its API.
+      - host: go.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+        deny_rules:
+          - { method: GET, path: "/play/**" }
+          - { method: GET, path: "/_/**" }
+      # C# / .NET / Microsoft docs. Denied: Microsoft Q&A (user-written answers, a Stack Overflow equivalent).
+      - host: learn.microsoft.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+        deny_rules:
+          - { method: GET, path: "/**/answers/**" }
+      # C and C++ reference. (Policy allows it; the site itself answered 403 to hae's webfetch in testing.)
+      - { host: en.cppreference.com, port: 443, protocol: rest, enforcement: enforce, access: read-only }
+    binaries:
+      - { path: /usr/local/bin/hae }

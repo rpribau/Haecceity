@@ -1,0 +1,878 @@
+/* The transcript as turns (UI-DESIGN-2 §6.2, mock app.css): the request as the heading, the work log behind a
+   hairline, prose at full measure, the outcome at the end; code and diffs share one frame. Tokens only. */
+.block {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
+.plain {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+/* ── A turn: 32 px and a hairline between turns, 16 between the request and its work ── */
+.turn {
+  padding: var(--space-2) 0 var(--space-8);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+
+.turn + .turn {
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--line);
+}
+
+.turn > * + * {
+  margin-top: var(--space-3);
+}
+
+.turn > .request-wrap + * {
+  margin-top: var(--space-4);
+}
+
+.request-wrap,
+.msg-assistant {
+  position: relative;
+}
+
+.request {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-body);
+  font-weight: var(--weight-medium);
+  line-height: 1.55;
+}
+
+/* Copy: in the right gutter, on hover or focus (always where there is no hover); it takes no room in the turn */
+.msg-actions {
+  position: absolute;
+  top: 0;
+  left: calc(100% + var(--space-2));
+  display: flex;
+  align-items: center;
+  color: var(--ink-3);
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.request-wrap:hover .msg-actions,
+.request-wrap:focus-within .msg-actions,
+.msg:hover .msg-actions,
+.msg:focus-within .msg-actions {
+  opacity: 1;
+  transition: none;
+}
+
+@media (hover: none) {
+  .msg-actions {
+    opacity: 1;
+  }
+}
+
+.msg-actions .icon-btn {
+  color: var(--ink-3);
+}
+
+.msg-actions .icon-btn:hover {
+  color: var(--ink);
+}
+
+/* ── Assistant prose ── */
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown blockquote,
+.markdown .code-block,
+.markdown .table-wrap {
+  margin: 0 0 var(--space-4);
+}
+
+/* the last element of an answer keeps no margin, whatever it is (a table or code block included) */
+.markdown > :last-child:last-child {
+  margin-bottom: 0;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: var(--space-6);
+}
+
+.markdown li + li {
+  margin-top: var(--space-1);
+}
+
+.markdown strong {
+  font-weight: var(--weight-semibold);
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3 {
+  margin: var(--space-6) 0 var(--space-2);
+  font-size: var(--size-title);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-title);
+  line-height: var(--leading-tight);
+}
+
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: var(--space-4) 0 var(--space-1);
+  font-size: var(--size-transcript);
+  font-weight: var(--weight-semibold);
+}
+
+.markdown blockquote {
+  padding-left: var(--space-4);
+  border-left: 2px solid var(--line-2);
+  color: var(--ink-2);
+}
+
+.markdown hr {
+  height: 1px;
+  margin: var(--space-6) 0;
+  border: 0;
+  background: var(--line);
+}
+
+.markdown a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--ink) 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+.markdown a:hover {
+  text-decoration-color: currentColor;
+}
+
+:not(pre) > code {
+  padding: 0.12em 0.36em;
+  border-radius: var(--radius-xs);
+  background: var(--press);
+  font-size: 0.875em;
+}
+
+.link-dest,
+.image-placeholder,
+.quiet {
+  color: var(--ink-3);
+  font-size: var(--size-small);
+  overflow-wrap: anywhere;
+}
+
+/* Streaming: a soft dot after the last word; removed when the turn ends */
+.streaming > .markdown > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-left: 3px;
+  border-radius: var(--radius-full);
+  background: var(--ink);
+  vertical-align: 0.05em;
+  animation: pulse 1s var(--ease-standard) infinite;
+}
+
+/* ── The work log: verb · object (mono) · result (meta, right), 3 px apart, behind a hairline ── */
+.work {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--line-2);
+}
+
+.work:empty {
+  display: none;
+}
+
+.act {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 3px 0;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+summary.act {
+  border-radius: var(--r-s);
+  cursor: pointer;
+  list-style: none;
+}
+
+summary.act::-webkit-details-marker {
+  display: none;
+}
+
+.act > .verb {
+  flex: none;
+  color: var(--ink-2);
+}
+
+summary.act:hover > .verb {
+  color: var(--ink);
+}
+
+.act > .obj {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.act > .res {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  padding-left: var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.act .chev {
+  flex: none;
+  align-self: center;
+  color: var(--ink-3);
+  transition: transform var(--fast) var(--ease);
+}
+
+details[open] > summary > .chev {
+  transform: rotate(90deg);
+}
+
+.tool-counts .add {
+  color: var(--add-ink);
+}
+
+.tool-counts .del {
+  color: var(--del-ink);
+}
+
+/* Failed or refused: the result in red, with its word */
+.tool-failed > details > summary .tool-state {
+  color: var(--fail);
+}
+
+.tool-waiting > details > summary .tool-state {
+  color: var(--attn);
+  font-weight: var(--weight-medium);
+}
+
+/* A group's calls, a subagent's log and the steps open under the verb */
+.sub {
+  margin: 0;
+  padding: 2px 0 6px 22px;
+}
+
+.sub .act {
+  padding: 1px 0;
+}
+
+.tool-body {
+  padding: var(--space-1-5) 0 var(--space-2-5);
+}
+
+.tool-body > * + * {
+  margin-top: var(--space-2);
+}
+
+.tool-body > .quiet {
+  margin: 0;
+}
+
+.tool-output {
+  max-height: 320px;
+  overflow: auto;
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  line-height: var(--lh-mono);
+}
+
+.show-all {
+  margin-top: var(--space-2);
+}
+
+/* ── Thinking: a quiet line of the log ── */
+.reasoning-body {
+  margin: var(--space-1) 0 var(--space-2) 22px;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-body);
+}
+
+/* While the model thinks: a slow shimmer over the words */
+.shimmer-host .verb {
+  background: linear-gradient(90deg, var(--ink-3) 0%, var(--ink) 45%, var(--ink-3) 90%);
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: shimmer 2.2s linear infinite;
+}
+
+/* ── Steps: the todo list as a line ── */
+.turn-steps .obj {
+  font-family: inherit;
+  font-size: var(--t-ui);
+  color: var(--ink-2);
+}
+
+.turn-steps .sub {
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px 0;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.step-in_progress {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.step-completed,
+.step-cancelled {
+  color: var(--ink-3);
+}
+
+.step-completed > span,
+.step-cancelled > span {
+  text-decoration: line-through;
+  text-decoration-color: var(--line-2);
+}
+
+/* ── Code block and diff share one frame ── */
+.code-block,
+.diff {
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 36px;
+  padding: 0 var(--space-1-5) 0 var(--space-4);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: var(--size-meta);
+  line-height: 1;
+}
+
+.code-head .lang {
+  font-weight: var(--weight-medium);
+}
+
+.code-head .path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-family: var(--font-mono);
+}
+
+.code-head .spacer {
+  flex: 1;
+}
+
+.copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 26px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-chip);
+  color: var(--ink-2);
+  font-size: var(--size-meta);
+  font-weight: var(--weight-medium);
+  transition:
+    background-color var(--motion-hover) var(--ease-out),
+    color var(--motion-hover) var(--ease-out);
+}
+
+.copy-button:hover {
+  background: var(--hover);
+  color: var(--ink);
+  transition: none;
+}
+
+.code-head .copy-button .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.msg-actions .copy-button {
+  width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 0;
+  justify-content: center;
+}
+
+.code-block pre {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.65;
+  tab-size: 4;
+}
+
+.code-block pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
+/* Syntax: highlight.js classes onto the syntax tokens */
+.hljs-keyword,
+.hljs-built_in,
+.hljs-selector-tag {
+  color: var(--syn-keyword);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: var(--syn-string);
+}
+
+.hljs-number,
+.hljs-literal {
+  color: var(--syn-number);
+}
+
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.hljs-title,
+.hljs-function {
+  color: var(--syn-function);
+}
+
+.hljs-type,
+.hljs-attr,
+.hljs-variable {
+  color: var(--syn-type);
+}
+
+.hljs-deletion {
+  color: var(--del-ink);
+}
+
+.diff-body {
+  padding: var(--space-1) 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+/* A glyph column (+, −, space) and the text; the glyphs carry the meaning, the colour repeats it */
+.diff-line {
+  display: grid;
+  grid-template-columns: 40px 18px minmax(max-content, 1fr);
+  padding-right: var(--space-4);
+  white-space: pre;
+}
+
+.diff-line .ln {
+  padding-right: var(--space-2);
+  text-align: right;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.diff-add .ln {
+  color: var(--add-ink);
+}
+
+.diff-del .ln {
+  color: var(--del-ink);
+}
+
+.diff-glyph {
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.diff-add {
+  background: var(--add-bg);
+}
+
+.diff-add .diff-glyph {
+  color: var(--add-ink);
+}
+
+.diff-del {
+  background: var(--del-bg);
+}
+
+.diff-del .diff-glyph {
+  color: var(--del-ink);
+}
+
+.diff-hunk,
+.diff-file {
+  color: var(--ink-3);
+}
+
+.diff-hunk {
+  background: var(--press);
+}
+
+/* The header names the file: the ---/+++ lines repeat it */
+.diff:has(> .code-head) .diff-file {
+  display: none;
+}
+
+.diff > .show-all {
+  margin: 0 0 var(--space-2) var(--space-2);
+}
+
+/* ── Tables ── */
+.table-wrap {
+  overflow-x: auto;
+  border-radius: var(--radius-card);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--size-ui);
+  line-height: var(--leading-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown th {
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: var(--size-meta);
+  font-weight: var(--weight-medium);
+  text-align: left;
+}
+
+.markdown th,
+.markdown td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.markdown tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ── The outcome: the verdict word on its tint, the summary, the evidence in place ── */
+.outcome-wrap {
+  margin-top: var(--space-4);
+}
+
+.outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 8px;
+  border-radius: var(--radius-full);
+  font-weight: var(--weight-semibold);
+}
+
+.verdict-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.verdict-warn {
+  background: var(--attn-bg);
+  color: var(--attn);
+}
+
+.verdict-danger {
+  background: var(--fail-bg);
+  color: var(--fail);
+}
+
+.verdict-quiet {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.outcome .why {
+  color: var(--ink-2);
+}
+
+.outcome-evidence {
+  margin-top: 6px;
+}
+
+.outcome-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 20px;
+  margin: var(--space-2) 0 0 22px;
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.outcome-fact {
+  display: contents;
+}
+
+.outcome-facts dt {
+  color: var(--ink-3);
+}
+
+.outcome-facts dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.chip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.chip-link:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* Where a node came from: the shape repeats the colour (dashed = the model) */
+.chip-link .dot {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--node-ring);
+  border-radius: var(--radius-full);
+}
+
+.chip-link .from-conversation {
+  border-color: var(--conv);
+}
+
+.chip-link .from-model {
+  border-color: var(--model);
+  border-style: dashed;
+}
+
+.learned-note {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* ── Quiet lines, errors, dividers, command replies ── */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-small);
+  line-height: var(--leading-ui);
+}
+
+.notice .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.notice-warn {
+  color: var(--ink-2);
+}
+
+.notice-warn .icon {
+  color: var(--attn);
+}
+
+/* Startup lines (a config warning, the web engine's first-use notice): before the first turn, in their own words;
+   a sentence that wraps keeps its icon on the first line. */
+.notice-startup {
+  align-items: flex-start;
+  color: var(--ink-2);
+}
+
+.notice-startup .icon {
+  margin-top: 3px;
+}
+
+.notice-info .icon {
+  color: var(--ink-3);
+}
+
+.notice-error {
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--fail-bg);
+  color: var(--ink);
+  font-size: var(--size-ui);
+}
+
+.notice-error .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--fail);
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--size-meta);
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.command-reply {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line);
+  font-size: var(--size-ui);
+  line-height: var(--leading-ui);
+}
+
+.command-reply > .plain {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.command-name {
+  margin-bottom: var(--space-1-5);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-meta);
+}
+
+.command-error {
+  background: var(--fail-bg);
+  box-shadow: none;
+}
+
+.command-error .command-name {
+  color: var(--fail);
+}
+
+/* ── Long sessions, jump to latest ── */
+.show-earlier {
+  display: flex;
+  margin: 0 auto var(--space-4);
+}
+
+.jump-latest {
+  position: sticky;
+  bottom: var(--space-3);
+  display: grid;
+  place-items: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  margin: 0 auto;
+  border-radius: var(--radius-full);
+  background: var(--raised);
+  color: var(--ink-2);
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    var(--shadow);
+}
+
+.jump-latest:hover {
+  color: var(--ink);
+}
+
+
+/* Who decided, beside the diff's file name */
+.diff-note {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Narrow (UI-DESIGN-2 §7): work lines wrap, the result goes under the object; Copy sits under the text */
+@media (max-width: 860px) {
+  .msg-actions {
+    position: static;
+    justify-content: flex-end;
+    opacity: 1;
+  }
+
+  .act {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .act > .obj {
+    white-space: normal;
+    word-break: break-all;
+  }
+
+  .act > .res {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-left: 22px;
+  }
+}

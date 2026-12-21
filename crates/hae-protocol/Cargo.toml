@@ -1,0 +1,31 @@
+[package]
+name = "hae-protocol"
+description = "Shared, logic-free types: messages, tool calls, permissions, agent events and ops."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+# display rule for untrusted text (`text::visible`); already in the tree through jsonschema
+unicode-general-category = "1.1"
+# `suspicious` compares compatibility forms (fullwidth `＜/memory`, T48-008); `narrow` (S2 by shape, shared by the
+# web engine and the knowledge map); already locked through hae-web
+unicode-normalization = "0.1"
+# TypeScript declarations of the wire types (UI2, WIRE-V1 §10); only with the `ts` feature
+ts-rs = { version = "=12.0.1", features = ["serde-json-impl", "no-serde-warnings"], optional = true }
+
+[features]
+ts = ["dep:ts-rs"]
+
+[dev-dependencies]
+# the contract test generates the TypeScript: the crate's own `ts` feature in tests
+hae-protocol = { path = ".", features = ["ts"] }
+jsonschema.workspace = true
+
+[lints]
+workspace = true

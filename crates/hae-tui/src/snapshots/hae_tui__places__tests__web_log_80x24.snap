@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/places.rs
+expression: frame
+---
+"  Web log                                               what left this machine  "
+"                                                                                "
+"  4 requests · 1 from cache · 1 refused                                         "
+"                                                                                "
+"  time   role    host and path                            result                "
+"  14:02  search  html.duckduckgo.com/html?q=retry         200 41k               "
+"  14:02  fetch   www.rfc-editor.org/rfc/rfc9110#section…  200 86k               "
+"  14:09  fetch   www.rfc-editor.org/rfc/rfc9110#section…  fresh, from cache     "
+"▌ 14:10  fetch   status.example.com/private/queue?token…  refused: robots.txt   "
+"                                                                                "
+"  A key or a secret in a URL is shown as <key>.                                 "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"  ↑↓ a request · enter shows it whole · esc chat                                "
+"  manual · nemotron-3-ultra-550b-a55b · high                               hae  "

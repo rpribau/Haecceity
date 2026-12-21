@@ -1,0 +1,30 @@
+[package]
+name = "hae-skills"
+description = "Skills store: install, list, check, update, uninstall, inspect and search skills from local paths, GitHub, URLs, official/ and skills-sh/ into a quarantined, locked store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-config.workspace = true
+hae-protocol.workspace = true
+hae-provider.workspace = true
+# the shared SSRF rule and the declared user agent (WEB-ENGINE.md §2.4, WE1)
+hae-net.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,255 @@
+//! Forge adapters (docs/design/KNOWLEDGE-CORE-2.md §9): one trait over GitHub, Gitea/Forgejo,
+//! GitLab and Azure DevOps. TK0 landed the trait, the types and `ForgeError` exactly as §9.1
+//! writes them (FROZEN); TK3 fills `github.rs` and `auth.rs` (GitHub ships first, 0.3.0); the
+//! others are 0.3.1 and 0.3.2.
+//!
+//! Every adapter: conditional requests (`ETag`/`If-None-Match`) with a response cache at
+//! `<data_dir>/forge-cache/<host>/<sha256 of URL>.json` (0600), `role` and `public_keys` cached
+//! 24 h with one forced refresh when a signature fails against the cached list, `whoami` 1 h;
+//! backoff on 403/429 honouring `Retry-After` and the reset header; one request in flight per
+//! host; a `Failed` text passes `text::safe_url` before it is shown; `ssrf::check_url` on every
+//! URL; no redirects.
+
+pub mod auth;
+pub mod github;
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeKind {
+    GitHub,
+    GitLab,
+    Gitea,
+    AzureDevOps,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSlug {
+    pub host: String,
+    pub owner: String,
+    pub name: String,
+} // Azure: owner = org/project
+
+impl RepoSlug {
+    /// The slug of a `repo:<host>/<owner>/<name>` key or a `<host>/<owner>/<name>` id (the
+    /// owner is every part between the host and the last one, for Azure's `org/project`).
+    pub fn parse(key: &str) -> Option<RepoSlug> {
+        let id = key.strip_prefix("repo:").unwrap_or(key);
+        let (host, rest) = id.split_once('/')?;
+        let (owner, name) = rest.rsplit_once('/')?;
+        (!host.is_empty() && !owner.is_empty() && !name.is_empty()).then(|| RepoSlug {
+            host: host.to_owned(),
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// `repo:<host>/<owner>/<name>`.
+    pub fn key(&self) -> String {
+        format!("repo:{}/{}/{}", self.host, self.owner, self.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgeRole {
+    Lead,
+    Member,
+    Reader,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub login: String,
+    pub id: Option<String>,
+    pub display: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoInfo {
+    pub slug: RepoSlug,
+    pub id: Option<String>,
+    pub default_branch: String,
+    pub organization: Option<String>,
+    pub has_issues: bool,
+    /// The repository's size in KiB as the forge reports it (GitHub's `size`); the team clone's
+    /// size check (audit F13). TK6, additive.
+    pub size_kib: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkItem {
+    pub number: u64,
+    pub title: String,
+    pub body_head: String, /* ≤ 300 */
+    pub state: ItemState,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub milestone: Option<String>,
+    pub updated_at: u64,
+    pub url: String,
+    pub is_pull: bool,
+    pub linked_issues: Vec<u64>,
+    pub head_branch: Option<String>,
+    pub merged: bool,
+}
+
+/// `WorkItem::body_head` is cut to this many characters.
+pub const BODY_HEAD_MAX: usize = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemState {
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RateLimit {
+    pub remaining: Option<u32>,
+    pub reset_at: Option<u64>,
+}
+
+#[async_trait::async_trait] // the workspace already uses async traits through `Provider`
+pub trait Forge: Send + Sync {
+    fn kind(&self) -> ForgeKind;
+    fn host(&self) -> &str;
+    async fn whoami(&self) -> Result<Account, ForgeError>;
+    async fn repository(&self, slug: &RepoSlug) -> Result<RepoInfo, ForgeError>;
+    async fn role(&self, slug: &RepoSlug, login: &str) -> Result<ForgeRole, ForgeError>;
+    async fn public_keys(&self, login: &str) -> Result<Vec<String>, ForgeError>; // Err(Unsupported) where the forge has none
+    async fn items(
+        &self,
+        slug: &RepoSlug,
+        since: Option<u64>,
+        cursor: Option<String>,
+    ) -> Result<Page<WorkItem>, ForgeError>;
+    async fn close_item(
+        &self,
+        slug: &RepoSlug,
+        number: u64,
+        comment: Option<&str>,
+    ) -> Result<(), ForgeError>;
+    async fn comment(&self, slug: &RepoSlug, number: u64, text: &str) -> Result<(), ForgeError>;
+    fn limits(&self) -> RateLimit;
+    /// Drop the cached signing keys of `login`, so the next `public_keys` asks the forge: the
+    /// one forced refresh after a failed signature (audit F4). TK6, additive: a forge without a
+    /// cache has nothing to drop.
+    fn forget_keys(&self, _login: &str) {}
+    /// The repositories `owner` (an organization, else a user) holds on this host, archived ones
+    /// left out, a page at a time (`cursor`: the forge's next page). TKL, additive: the mirror
+    /// lists an organization of the roster's scope with it; a forge without a listing answers
+    /// `Unsupported`.
+    async fn repositories(
+        &self,
+        _owner: &str,
+        _cursor: Option<String>,
+    ) -> Result<Page<RepoSlug>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ForgeError {
+    #[error("needs sign-in (run hae forge login <host> again)")]
+    NeedsLogin,
+    #[error("forbidden")]
+    Forbidden,
+    #[error("not found")]
+    NotFound,
+    #[error("rate limited until {0}")]
+    RateLimited(u64),
+    #[error("offline")]
+    Offline,
+    #[error("unsupported on this forge")]
+    Unsupported,
+    #[error("{0}")]
+    Failed(String), // never carries a token or a URL with credentials
+}
+
+/// `<data_dir>/forge-cache`: conditional-request cache files.
+pub const CACHE_DIR: &str = "forge-cache";
+/// `role` and `public_keys` answers are reused this long (seconds).
+pub const ROLE_TTL: u64 = 24 * 3_600;
+/// `whoami` answers are reused this long (seconds).
+pub const WHOAMI_TTL: u64 = 3_600;
+/// The board's poll interval (seconds; §14 Q15).
+pub const POLL_SECS: u64 = 300;
+
+/// Tests only: `HAE_FORGE_TEST_URL=http://127.0.0.1:<port>` points every host's API and
+/// OAuth endpoints at the fake forge (the config has no API-root key). Ignored unless it is
+/// plain HTTP to this machine, so it can never send a token elsewhere.
+pub const TEST_URL_ENV: &str = "HAE_FORGE_TEST_URL";
+
+/// The loopback URL of [`TEST_URL_ENV`], when set and loopback.
+pub fn test_url() -> Option<String> {
+    let url = std::env::var(TEST_URL_ENV).ok()?;
+    (url.starts_with("http://") && github::check_url(&url).is_ok())
+        .then(|| url.trim_end_matches('/').to_owned())
+}
+
+/// Drops the cached signing keys of `login` on `host` under `data_dir`, so the next
+/// `public_keys` asks the forge: the one forced refresh after a signature failed against the
+/// cached list (audit F4). A no-op for a forge without a cache entry.
+pub fn forget_keys(host: &str, data_dir: &std::path::Path, login: &str) {
+    github::GitHub::new(host, test_url())
+        .with_store(Some(data_dir), None, None)
+        .forget_keys(login);
+}
+
+/// The adapter for `host` as the config describes it (`forge.<host>`; GitHub for `github.com`
+/// without one). `Err(Unsupported)` for a kind not built yet. The token is the PAT of
+/// `forge.<host>.token_env` when set, else the stored sign-in under `data_dir` (refreshed with
+/// `forge.<host>.client_id`, or Haecceity's own app for `github.com`); answers are cached under `data_dir`.
+pub fn adapter(
+    host: &str,
+    config: Option<&hae_config::ForgeConfig>,
+    data_dir: Option<&std::path::Path>,
+) -> Result<std::sync::Arc<dyn Forge>, ForgeError> {
+    if !auth::safe_name(host) {
+        return Err(ForgeError::Failed(format!(
+            "{} is not a forge host name",
+            auth::shown(host)
+        )));
+    }
+    let kind = config.and_then(|c| c.kind.as_deref());
+    let github = match kind {
+        Some(k) => k.eq_ignore_ascii_case("github"),
+        None => host.eq_ignore_ascii_case("github.com"),
+    };
+    if !github {
+        return Err(ForgeError::Unsupported);
+    }
+    let test = test_url();
+    let forge = github::GitHub::new(host, test.clone())
+        .with_store(data_dir, test, github::client_id(host, config))
+        .with_token(auth::pat(config));
+    Ok(std::sync::Arc::new(forge))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_from_keys() {
+        let s = RepoSlug::parse("repo:github.com/acme/billing").unwrap();
+        assert_eq!(
+            (s.host.as_str(), s.owner.as_str(), s.name.as_str()),
+            ("github.com", "acme", "billing")
+        );
+        assert_eq!(s.key(), "repo:github.com/acme/billing");
+        let azure = RepoSlug::parse("dev.azure.com/org/project/repo").unwrap();
+        assert_eq!(azure.owner, "org/project");
+        assert_eq!(RepoSlug::parse("repo:github.com/acme"), None);
+        assert_eq!(RepoSlug::parse("repo:local"), None);
+    }
+}

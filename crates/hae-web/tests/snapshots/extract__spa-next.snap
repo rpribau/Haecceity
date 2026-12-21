@@ -1,0 +1,22 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Next app
+canonical: https://golden.fixture.test/spa-next.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Body)
+shell: ["empty-root"] recovered Some("embedded-data") twins [] md Some("https://golden.fixture.test/spa-next.html.md")
+hidden: {} (0 chars)
+dropped: {"script": 1}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn. The harbor keeps a ledger of every lantern that crosses the channel at night, and the keeper checks it twice before dawn.
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+--- passages
+490 chars · "" · #

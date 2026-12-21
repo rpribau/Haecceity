@@ -1,0 +1,39 @@
+---
+source: crates/hae-core/tests/plan_mode.rs
+expression: pinned
+---
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi\n\n<system-reminder>\nPlan mode is on. You are planning, not doing. Nothing you do now may change the project.\nAllowed: read, grep, glob, list; bash only for read-only commands (ls, cat, git status, git diff, rg); ask_user; exit_plan.\nDenied: creating, writing, deleting or opening files, and any command that changes something. Do not try it; put the step in the plan.\nDo this, in order:\n1. If the request does not say what to build, where it goes, or what it must contain, call ask_user first. One question, 2 to 4 options.\n2. Read only what the plan needs.\n3. Call exit_plan with the plan: numbered steps still to do, the files, how to check the result. Do no step before the user approves.\n</system-reminder>"
+    }
+  ],
+  "tools": [
+    "ask_user",
+    "bash",
+    "exit_plan",
+    "glob",
+    "grep",
+    "list",
+    "read",
+    "web_search",
+    "webfetch"
+  ],
+  "exit_plan": {
+    "name": "exit_plan",
+    "description": "Present your plan to the user and wait for approval. Call it once, after reading and before doing anything. The plan lists steps not yet done: the files to create or change, numbered steps, how to check the result. Never describe work already done.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "string",
+          "description": "your plan as markdown: numbered steps still to do, the files, how to check"
+        }
+      },
+      "required": [
+        "plan"
+      ]
+    }
+  }
+}

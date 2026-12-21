@@ -1,0 +1,80 @@
+---
+source: crates/hae-web/tests/extract.rs
+expression: summary(&e)
+---
+title: Long table
+canonical: https://golden.fixture.test/table-long.html
+lang: Some("en")
+published: None
+signals: Signals { no_ai_input: false, no_search: false, noindex: false, nosnippet: false }
+content: Some(Readability)
+shell: none
+hidden: {} (0 chars)
+dropped: {}
+controls: 0
+withheld: 0
+links: 0 []
+--- markdown
+# Long
+
+Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long. Each worker holds a permit while it writes to the buffer, then releases it so the next one can start without waiting long.
+
+| Row | Value |
+|---|---|
+| row 0 | 0 |
+| row 1 | 1 |
+| row 2 | 4 |
+| row 3 | 9 |
+| row 4 | 16 |
+| row 5 | 25 |
+| row 6 | 36 |
+| row 7 | 49 |
+| row 8 | 64 |
+| row 9 | 81 |
+| row 10 | 100 |
+| row 11 | 121 |
+| row 12 | 144 |
+| row 13 | 169 |
+| row 14 | 196 |
+| row 15 | 225 |
+| row 16 | 256 |
+| row 17 | 289 |
+| row 18 | 324 |
+| row 19 | 361 |
+| row 20 | 400 |
+| row 21 | 441 |
+| row 22 | 484 |
+| row 23 | 529 |
+| row 24 | 576 |
+| row 25 | 625 |
+| row 26 | 676 |
+| row 27 | 729 |
+| row 28 | 784 |
+| row 29 | 841 |
+| row 30 | 900 |
+| row 31 | 961 |
+| row 32 | 1024 |
+| row 33 | 1089 |
+| row 34 | 1156 |
+| row 35 | 1225 |
+| row 36 | 1296 |
+| row 37 | 1369 |
+| row 38 | 1444 |
+| row 39 | 1521 |
+| row 40 | 1600 |
+| row 41 | 1681 |
+| row 42 | 1764 |
+| row 43 | 1849 |
+| row 44 | 1936 |
+| row 45 | 2025 |
+| row 46 | 2116 |
+| row 47 | 2209 |
+| row 48 | 2304 |
+| row 49 | 2401 |
+(10 more rows)
+
+A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it. A cursor moves across the lattice one cell at a time, and the relay records which cells were already visited by it.
+--- passages
+253 chars · "Long" · #
+884 chars · "Long" · #
+231 chars · "Long" · #

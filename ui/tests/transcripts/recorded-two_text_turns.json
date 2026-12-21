@@ -1,0 +1,18 @@
+{
+  "s1": {
+    "seq": 18,
+    "busy": false,
+    "blocks": [
+      "user: hi",
+      "assistant: Hello, world.",
+      "verdict no_change: no_change: answered, nothing changed",
+      "user: again",
+      "assistant: Second answer.",
+      "verdict no_change: no_change: answered, nothing changed"
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

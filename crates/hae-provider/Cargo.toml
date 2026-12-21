@@ -1,0 +1,42 @@
+[package]
+name = "hae-provider"
+description = "OpenAI-compatible chat client (NVIDIA Cloud by default, any model id): streaming SSE, tool calls, reasoning."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-protocol.workspace = true
+hae-config.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+rustls-native-certs.workspace = true
+webpki-root-certs.workspace = true
+eventsource-stream.workspace = true
+# Retry-After HTTP dates (already in the lock file through hyper)
+httpdate = "1"
+tokio = { workspace = true, features = ["time", "sync", "rt", "process", "io-util", "net", "macros"] }
+tracing.workspace = true
+# claude-subscription (CS1): the loopback admission relay, the `claude` child, hashes, times
+axum.workspace = true
+process-wrap.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+tempfile.workspace = true
+# the relay's random route (as hae-serve and hae-mcp)
+getrandom = "0.3"
+# the relay's request gzip, as the original (admission.py:47); already in the lock through hae-net
+flate2.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "test-util"] }
+wiremock.workspace = true
+insta.workspace = true
+
+[lints]
+workspace = true

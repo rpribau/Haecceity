@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/team/tests.rs
+expression: frame
+---
+  Acme core                               you are a member  
+                                                            
+  acme/team-knowledge - synced 4 min ago - 3 people         
+                                                            
+  people                                                    
+> alice       lead                                          
+  bob                                                       
+  carol             left the team                           
+  you                                                       
+                                                            
+  directives                                                
+    @ Prefer small commits                alice, 2026-1...  
+    @ No new dependency without a note    alice, 2026-1...  
+                                                            
+  waits for you                                             
+    ? a work record of this session: files, symbols and     
+      the card, never your words. /team publish --view      
+      shows it whole.                                       
+                                                            
+                                                            
+                                                            
+  up/down a person - enter their work - p publish           
+  esc chat                                                  
+  manual - high                                        hae
