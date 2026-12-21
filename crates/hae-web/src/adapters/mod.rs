@@ -770,7 +770,7 @@ pub(crate) mod template {
         while let Some(i) = rest.find('&') {
             out.push_str(&rest[..i]);
             rest = &rest[i..];
-            let end = rest[..rest.len().min(12)].find(';');
+            let end = rest.bytes().take(12).position(|b| b == b';');
             let decoded = end.and_then(|e| {
                 let name = &rest[1..e];
                 let c = match name {
@@ -807,6 +807,14 @@ pub(crate) mod template {
     mod tests {
         use super::*;
         use serde_json::json;
+
+        /// T52-001: a multi-byte char within 12 bytes of an `&` must not split a char.
+        #[test]
+        fn decode_entities_takes_multibyte_text_after_an_ampersand() {
+            assert_eq!(decode_entities("a &中中中中中中 b"), "a &中中中中中中 b");
+            assert_eq!(decode_entities("&amp;：&lt;😀&"), "&：<😀&");
+            assert_eq!(decode_entities("x&é"), "x&é");
+        }
 
         #[test]
         fn render_and_alternatives() {

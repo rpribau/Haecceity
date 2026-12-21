@@ -474,3 +474,44 @@ async fn max_nodes_cut_is_reported() {
         "{run:?}"
     );
 }
+
+/// T52-001: file names and text with multi-byte chars next to `://` (a full-width colon, an emoji,
+/// an accent, CJK) must not panic `build`, `find`, `show`, `map`, or a headless turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn multibyte_names_and_text_next_to_a_scheme_do_not_panic() {
+    let p = Project::new();
+    let leads = ["：", "😀", "é", "中", "e\u{301}"];
+    let mut md = String::from("# Notas：https://user:secret@host.example/ruta?k=v\n\n");
+    for (i, lead) in leads.iter().enumerate() {
+        std::fs::write(
+            p.path(&format!("nota{lead}https:∕∕ejemplo{i}.md")),
+            format!("# Título{lead}\n\nVer{lead}https://user:pw@h.example/p?q=1 y {lead}://x\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            p.path(&format!("código{lead}{i}.rs")),
+            format!("/// doc{lead}https://a.example/b\npub fn función{i}() {{}} // {lead}://\n"),
+        )
+        .unwrap();
+        md.push_str(&format!("Línea{lead}http://h.example/{i} fin{lead}://\n"));
+    }
+    md.push_str("Termina：https://u:p@h/x?y#z：");
+    std::fs::write(p.path("README.md"), md).unwrap();
+
+    let ok = |run: Run| {
+        assert!(run.success, "{run:?}");
+        assert!(!run.stderr.contains("panicked"), "{run:?}");
+        run
+    };
+    let none = json!({});
+    ok(hae(&p, &none, &["knowledge", "build"]).await);
+    ok(hae(&p, &none, &["knowledge", "find", "https", "Notas"]).await);
+    ok(hae(&p, &none, &["knowledge", "find", "función0"]).await);
+    ok(hae(&p, &none, &["knowledge", "show", "file:README.md"]).await);
+    ok(hae(&p, &none, &["knowledge", "show", "file:código：0.rs"]).await);
+    ok(hae(&p, &none, &["knowledge", "map"]).await);
+
+    let server = MockNvidia::start(vec![answer("ok")]).await;
+    let run = hae(&p, &config(&server, json!({})), &["run", "--auto", "hola"]).await;
+    ok(run);
+}

@@ -1541,8 +1541,8 @@ fn denoise(tok: &str) -> Option<String> {
         return Some(last.to_owned());
     }
     let hex = t.len() > 2
-        && t[..2].eq_ignore_ascii_case("0x")
-        && t[2..].bytes().all(|b| b.is_ascii_hexdigit());
+        && t.as_bytes()[..2].eq_ignore_ascii_case(b"0x")
+        && t.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit);
     let number = t
         .trim_start_matches(':')
         .split(':')
@@ -1580,7 +1580,15 @@ fn strip_repo(q: &str, repo: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::unneeded_invisible;
+    use super::{denoise, unneeded_invisible};
+
+    /// T52-001: a multi-byte char at byte 1 or 2 of a token must not split on `0x`.
+    #[test]
+    fn denoise_takes_multibyte_tokens() {
+        for t in ["a€xyz", "é1", "中中中", "0x1F", "😀0xab"] {
+            let _ = denoise(t);
+        }
+    }
 
     /// T45-025: honest text in any script passes; the carriers of hidden text do not.
     #[test]

@@ -162,10 +162,11 @@ fn key_run(s: &str) -> usize {
 fn aws_key(word: &str) -> bool {
     ["AKIA", "ASIA"].iter().any(|p| {
         word.match_indices(p).any(|(i, _)| {
-            let rest = &word[i + 4..];
+            let rest = &word.as_bytes()[i + 4..];
             rest.len() >= 16
                 && rest[..16]
-                    .bytes()
+                    .iter()
+                    .copied()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         })
     })
@@ -252,6 +253,14 @@ fn home_path(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T52-001: a multi-byte char inside the 16 bytes after `AKIA` is no key, and no panic.
+    #[test]
+    fn a_multibyte_char_after_an_aws_prefix_does_not_panic() {
+        assert!(!aws_key("AKIA中中中中中中中中"));
+        assert!(!aws_key("AKIAABCDEFGHIJKLMNO：x"));
+        assert!(aws_key("AKIAABCDEFGHIJKLMNOP"));
+    }
 
     fn s(t: &str) -> Option<Secret> {
         scan(t, &[])

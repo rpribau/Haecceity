@@ -5,18 +5,6 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- CI: the Linux runner frees its unused preinstalled toolchains and builds the tests without debug info and without
-  incremental caches (workflow only; local profiles unchanged), and prints the disk before and after the build.
-- Four timing-sensitive tests no longer depend on the runner's speed: the trust tests of T31 and T32 wait for the
-  ask on the screen (and for hae's 750 ms approve wait) and end when the turn is over; the LSP fake publishes its
-  two diagnostics in one burst and the crash test waits for the status. No product change.
-- `hae run`: when the engine fails to start (an unknown agent, say) and stops before the first op is sent, the error
-  it queued is now printed (exit 1) instead of `engine stopped: channel closed`.
-- CI on Linux: the responder golden files and the 60-column keys snapshot no longer depend on the platform (a path
-  that macOS resolves through /private, the first-key labels), and the runner installs zsh for the shell-rule tests.
-
 ## [0.3.0] - 2026-12-21
 
 Haecceity 0.3.0 is the first public release, and it is alpha. Haecceity (the command `hae`) is an agent harness for
@@ -969,6 +957,19 @@ a permission system you can read and change. It was called Sentinel during 0.3 d
 
 ### Fixed
 
+- T52-001 (critical): `hae` and `hae knowledge build` no longer panic at start when a file name or text holds a
+  multi-byte char (a full-width colon, an emoji, an accented or CJK letter) right before `scheme://`
+  (`scrub_urls` stepped one byte over it). Three more fixed-byte slices of web text (AWS-key check, query
+  denoising, entity decoding) take such text too. See `docs/bugs/T52-001.md`.
+- CI: the Linux runner frees its unused preinstalled toolchains and builds the tests without debug info and without
+  incremental caches (workflow only; local profiles unchanged), and prints the disk before and after the build.
+- Four timing-sensitive tests no longer depend on the runner's speed: the trust tests of T31 and T32 wait for the
+  ask on the screen (and for hae's 750 ms approve wait) and end when the turn is over; the LSP fake publishes its
+  two diagnostics in one burst and the crash test waits for the status. No product change.
+- `hae run`: when the engine fails to start (an unknown agent, say) and stops before the first op is sent, the error
+  it queued is now printed (exit 1) instead of `engine stopped: channel closed`.
+- CI on Linux: the responder golden files and the 60-column keys snapshot no longer depend on the platform (a path
+  that macOS resolves through /private, the first-key labels), and the runner installs zsh for the shell-rule tests.
 - `hae serve --stdio` answers every request before it exits at end of input (it dropped `session/open`).
 - A mistyped setting in a project's config is ignored with a warning naming file and key, also with no user config.
 - `hae knowledge build` registers the project (`find --all`, `me`); `show` keeps indentation; the

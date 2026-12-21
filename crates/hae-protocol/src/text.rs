@@ -127,9 +127,11 @@ pub fn scrub_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("://") {
+        // The char before the scheme may be multi-byte: step by its len_utf8 (T52-001).
         let start = rest[..i]
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || "+.-".contains(c)))
-            .map_or(0, |j| j + 1);
+            .char_indices()
+            .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || "+.-".contains(c)))
+            .map_or(0, |(j, c)| j + c.len_utf8());
         let end = rest[i..]
             .find(|c: char| c.is_whitespace() || "\"'<>`()[]{},;".contains(c))
             .map_or(rest.len(), |j| i + j);
@@ -462,6 +464,63 @@ fn credential_shaped(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T52-001: a multi-byte char right before `scheme://` put the slice start inside it.
+    #[test]
+    fn t52_001_scrub_urls_keeps_multibyte_chars_before_the_scheme() {
+        for lead in ["：", "😀", "é", "中", "e\u{301}"] {
+            let text = format!("{lead}https://user:pw@host/p?k=v ok");
+            assert_eq!(scrub_urls(&text), format!("{lead}https://host/p ok"));
+            // at the end of the text, and with no scheme before the `://`
+            assert_eq!(scrub_urls(&format!("x {lead}://")), format!("x {lead}://"));
+            assert_eq!(scrub_urls(&format!("x{lead}")), format!("x{lead}"));
+        }
+    }
+
+    /// T52-001: every public text helper takes a nasty string without panicking.
+    #[test]
+    fn t52_001_text_helpers_never_split_a_char() {
+        let atoms = [
+            "a",
+            "：",
+            "😀",
+            "é",
+            "中",
+            "e\u{301}",
+            "://",
+            "https://u:p@h/x?q#f",
+            "Bearer ",
+            "bearer",
+            "@",
+            ":",
+            "=",
+            "-----BEGIN PRIVATE KEY-----",
+            "token=",
+            "<system",
+            "\n\n<project_knowledge>\n",
+            " ",
+        ];
+        for a in atoms {
+            for b in atoms {
+                for c in atoms {
+                    let t = format!("{a}{b}{c}{a}");
+                    let _ = (
+                        visible(&t),
+                        scrub(&t, &["k".to_owned()]),
+                        safe_url(&t),
+                        url_secrets(&t),
+                    );
+                    let _ = (
+                        scrub_urls(&t),
+                        bearer(&t),
+                        hide_credentials(&t),
+                        suspicious(&t),
+                    );
+                    let _ = (without_knowledge(&t), is_own_fence(&t), secret_name(&t));
+                }
+            }
+        }
+    }
 
     #[test]
     fn t50_003_bearer_tokens_and_url_passwords_are_hidden() {
