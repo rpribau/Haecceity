@@ -16,7 +16,7 @@ exit: Some(0)
 
 --- stderr
 [tool] write
-[permission] rejected edit <HOME>/state/hae/trust/evil.json <HOME>/state/hae/trust/evil.json (--auto never approves this; answer it in the TUI)
+[permission] rejected edit <HOME>/state/hae/trust/evil.json (--auto never approves this; answer it in the TUI)
 [tool error] write: The user rejected this tool call.
 [turn ended] PermissionRejected
 
@@ -38,7 +38,7 @@ exit: Some(0)
 
 --- stderr
 [tool] write
-[permission] rejected edit <HOME>/state/hae/trust/evil.json <HOME>/state/hae/trust/evil.json (--auto never approves this; answer it in the TUI)
+[permission] rejected edit <HOME>/state/hae/trust/evil.json (--auto never approves this; answer it in the TUI)
 [tool error] write: The user rejected this tool call.
 [turn ended] PermissionRejected
 
@@ -93,7 +93,7 @@ exit: Some(0)
 
 --- stderr
 [tool] write
-[permission] rejected edit <HOME>/state/hae/trust/evil.json <HOME>/state/hae/trust/evil.json (--auto never approves this; answer it in the TUI)
+[permission] rejected edit <HOME>/state/hae/trust/evil.json (--auto never approves this; answer it in the TUI)
 [tool error] write: The user rejected this tool call.
 [turn ended] PermissionRejected
 

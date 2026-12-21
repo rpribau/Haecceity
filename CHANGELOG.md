@@ -12,6 +12,10 @@ All notable changes to Haecceity are recorded here. The format follows
 - Four timing-sensitive tests no longer depend on the runner's speed: the trust tests of T31 and T32 wait for the
   ask on the screen (and for hae's 750 ms approve wait) and end when the turn is over; the LSP fake publishes its
   two diagnostics in one burst and the crash test waits for the status. No product change.
+- `hae run`: when the engine fails to start (an unknown agent, say) and stops before the first op is sent, the error
+  it queued is now printed (exit 1) instead of `engine stopped: channel closed`.
+- CI on Linux: the responder golden files and the 60-column keys snapshot no longer depend on the platform (a path
+  that macOS resolves through /private, the first-key labels), and the runner installs zsh for the shell-rule tests.
 
 ## [0.3.0] - 2026-12-21
 

@@ -45,6 +45,21 @@ fn normalise(text: &str, p: &Project) -> String {
     }
     // macOS resolves /etc to /private/etc; the golden files are the same on Linux.
     let out = out.replace("/private/etc/", "/etc/");
+    // A message that names a path and, after it, the path it resolves to (macOS: /var -> /private/var)
+    // names it once on Linux, where the two are the same: one spelling on both.
+    let out = out
+        .split('\n')
+        .map(|line| {
+            let mut words: Vec<&str> = Vec::new();
+            for w in line.split(' ') {
+                if !(w.starts_with("<HOME>") && words.last() == Some(&w)) {
+                    words.push(w);
+                }
+            }
+            words.join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut result = String::new();
     let mut rest = out.as_str();
     while let Some(i) = rest.find("ses_") {

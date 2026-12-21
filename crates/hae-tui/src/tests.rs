@@ -5122,7 +5122,15 @@ fn plain(s: &mut AppState, w: u16, h: u16) -> String {
 /// the ask stands where its row was and the seconds move in steps of 5.
 #[test]
 fn td7_the_chat_and_its_places_read_in_plain_ascii_at_60_columns() {
-    let mut s = state();
+    // The snapshots show macOS's first keys on every system (the default differs per OS: keymap.rs).
+    let mut config = TuiConfig::default();
+    for (action, keys) in [
+        ("messages_first", "alt+pageup,ctrl+home"),
+        ("messages_last", "alt+pagedown,ctrl+end"),
+    ] {
+        config.keybinds.insert(action.into(), keys.into());
+    }
+    let mut s = AppState::new(config);
     let clock = Clock::install(&mut s);
     session(&mut s);
     s.set_project(tamarind());

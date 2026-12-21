@@ -1344,7 +1344,9 @@ async fn headless(
         mut events,
         task,
     } = handle;
-    ops.send(first).await.context("engine stopped")?;
+    // An engine that failed to start has already queued its error and dropped its ops receiver: the
+    // send fails, and the events below still carry the reason (a fast machine reaches here after it).
+    let _ = ops.send(first).await;
     let mut code = ExitCode::FAILURE;
     // UI5: the answers to asks, shared with a server slot opened with `auto_respond`.
     let mut responder = hae_core::Responder::new(auto, plan, questions);
