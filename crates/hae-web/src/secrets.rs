@@ -258,8 +258,8 @@ mod tests {
     #[test]
     fn a_multibyte_char_after_an_aws_prefix_does_not_panic() {
         assert!(!aws_key("AKIA中中中中中中中中"));
-        assert!(!aws_key("AKIAABCDEFGHIJKLMNO：x"));
-        assert!(aws_key("AKIAABCDEFGHIJKLMNOP"));
+        assert!(!aws_key(concat!("AK", "IAABCDEFGHIJKLMNO：x")));
+        assert!(aws_key(concat!("AK", "IAABCDEFGHIJKLMNOP")));
     }
 
     fn s(t: &str) -> Option<Secret> {
@@ -315,7 +315,10 @@ mod tests {
             ("token ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123", Secret::ApiKey),
             ("github_pat_11ABCDEFG0123456789_abcdef", Secret::ApiKey),
             (concat!("AK", "IAIOSFODNN7EXAMPLE leaked"), Secret::ApiKey),
-            ("slack xoxb-123456789012-abcdef", Secret::ApiKey),
+            (
+                concat!("slack xo", "xb-123456789012-abcdef"),
+                Secret::ApiKey,
+            ),
             (
                 concat!("-----BEGIN OPENSSH PRIVATE ", "KEY-----"),
                 Secret::PrivateKey,

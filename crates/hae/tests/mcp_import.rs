@@ -132,9 +132,17 @@ async fn claude_code_and_cursor_setup_imported_in_one_command() {
     assert!(run.stdout.contains("  - docs: already defined"), "{run:?}");
     assert!(run.stdout.contains("nothing to import"), "{run:?}");
 
-    // In a session they are the user's: `/mcp` lists them, the local one connects unasked.
+    // T54B: in a session `/mcp` lists them, pending until the person approves each (anything
+    // can write `mcp.json`); a rule in a layer the person controls approves, and the local one
+    // connects.
     let mock = MockNvidia::start(vec![answer("never")]).await;
     let run = hae(&p, &config(&mock, json!({})), &["run", "/mcp"]).await;
+    assert!(run.stdout.contains("docs (local): not started"), "{run:?}");
+    assert!(run.stderr.contains("[trust] pending mcp docs"), "{run:?}");
+    let mock = MockNvidia::start(vec![answer("never")]).await;
+    let rule =
+        json!({"permission": {"mcp_project_server": {"docs": "allow", "remote-docs": "allow"}}});
+    let run = hae(&p, &config(&mock, rule), &["run", "/mcp"]).await;
     assert!(run.stdout.contains("docs (local): connected"), "{run:?}");
     assert!(run.stdout.contains("remote-docs (remote)"), "{run:?}");
     assert!(!run.stderr.contains("[trust] pending mcp docs"), "{run:?}");

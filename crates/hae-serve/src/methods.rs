@@ -33,6 +33,15 @@ const METHODS: &[&str] = &[
     "models/list",
     "agents/list",
     "trust/list",
+    "catalog/search",
+    "catalog/get",
+    "catalog/add",
+    "catalog/remove",
+    "setup/status",
+    "setup/local",
+    "setup/models",
+    "setup/key_set",
+    "setup/key_remove",
 ];
 
 /// Longest `session/list` query.
@@ -160,6 +169,16 @@ pub(crate) async fn call(
             slot_id(&p.slot)?;
             to_value(slots.trust_list(&conn, &p.slot)?)
         })(),
+        // 0.3.1 (B0): the host owns these verbs and their gates (MC3, FR2).
+        "catalog/search" => hae_host::catalog::search(slots, &conn, params).await,
+        "catalog/get" => hae_host::catalog::get(slots, &conn, params).await,
+        "catalog/add" => hae_host::catalog::add(slots, &conn, params).await,
+        "catalog/remove" => hae_host::catalog::remove(slots, &conn, params).await,
+        "setup/status" => hae_host::setup::status(slots, &conn, params).await,
+        "setup/local" => hae_host::setup::local(slots, &conn, params).await,
+        "setup/models" => hae_host::setup::models(slots, &conn, params).await,
+        "setup/key_set" => hae_host::setup::key_set(slots, &conn, params).await,
+        "setup/key_remove" => hae_host::setup::key_remove(slots, &conn, params).await,
         _ => Err(RpcError {
             code: codes::METHOD_NOT_FOUND,
             message: "unknown method".into(),

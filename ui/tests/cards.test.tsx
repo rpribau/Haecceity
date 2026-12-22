@@ -85,6 +85,27 @@ describe("the ask in place (Design §6.3): every trust rule in the new position"
     expect(host.querySelector("input")).toBeNull(); // not even the reason field opened
   });
 
+  it("a command that runs a file this session wrote unasked says so, escaped (T54-016)", async () => {
+    const written = "this session wrote run-tests.sh without asking you (just now); this command runs it:\n  | echo \u001b[2J <b>x</b>";
+    await boot({ script: waitingOn({ ...bashAsk, metadata: { cwd: "/work/my-project", written } }) });
+    const host = ask()!;
+    const note = host.querySelector(".ask-written")!;
+    expect(note.textContent).toContain("this session wrote run-tests.sh without asking you (just now)");
+    expect(note.textContent).toContain("<b>x</b>");
+    expect(note.querySelector("b")).toBeNull();
+    expect(note.textContent).not.toContain("\u001b");
+  });
+
+  it("an ask says why it is asked, escaped (T54-022)", async () => {
+    const because = "lib.sh:2 names a person-only command: <b>key</b> remove \u001b[2J";
+    await boot({ script: waitingOn({ ...bashAsk, metadata: { cwd: "/work/my-project", because } }) });
+    const note = ask()!.querySelector(".ask-because")!;
+    expect(note.textContent).toContain("lib.sh:2 names a person-only command");
+    expect(note.textContent).toContain("<b>key</b>");
+    expect(note.querySelector("b")).toBeNull();
+    expect(note.textContent).not.toContain("\u001b");
+  });
+
   it("a web search names the hosts it contacts, escaped (WE12)", async () => {
     await boot({ script: waitingOn(webSearchAsk, "web_search") });
     const host = ask()!;

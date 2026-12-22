@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   added_session TEXT,
   trust         TEXT NOT NULL DEFAULT 'structural',
   author        TEXT,
-  packet        TEXT
+  packet        TEXT,
+  parts         TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS nodes_kind ON nodes(kind, valid_to);
 CREATE INDEX IF NOT EXISTS nodes_label ON nodes(label);
@@ -97,16 +98,16 @@ CREATE TABLE IF NOT EXISTS sessions_seen (
 );
 CREATE TABLE IF NOT EXISTS model_budget (session TEXT PRIMARY KEY, tokens INTEGER NOT NULL, calls INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
-  label, text, key UNINDEXED, content='nodes', content_rowid='id',
+  label, text, key UNINDEXED, parts, content='nodes', content_rowid='id',
   tokenize = "unicode61 remove_diacritics 2 tokenchars '_'"
 );
 CREATE TRIGGER IF NOT EXISTS nodes_ai AFTER INSERT ON nodes BEGIN
-  INSERT INTO nodes_fts(rowid, label, text, key) VALUES (new.id, new.label, new.text, new.key); END;
+  INSERT INTO nodes_fts(rowid, label, text, key, parts) VALUES (new.id, new.label, new.text, new.key, new.parts); END;
 CREATE TRIGGER IF NOT EXISTS nodes_ad AFTER DELETE ON nodes BEGIN
-  INSERT INTO nodes_fts(nodes_fts, rowid, label, text, key) VALUES ('delete', old.id, old.label, old.text, old.key); END;
-CREATE TRIGGER IF NOT EXISTS nodes_au AFTER UPDATE OF label, text, key ON nodes BEGIN
-  INSERT INTO nodes_fts(nodes_fts, rowid, label, text, key) VALUES ('delete', old.id, old.label, old.text, old.key);
-  INSERT INTO nodes_fts(rowid, label, text, key) VALUES (new.id, new.label, new.text, new.key); END;
+  INSERT INTO nodes_fts(nodes_fts, rowid, label, text, key, parts) VALUES ('delete', old.id, old.label, old.text, old.key, old.parts); END;
+CREATE TRIGGER IF NOT EXISTS nodes_au AFTER UPDATE OF label, text, key, parts ON nodes BEGIN
+  INSERT INTO nodes_fts(nodes_fts, rowid, label, text, key, parts) VALUES ('delete', old.id, old.label, old.text, old.key, old.parts);
+  INSERT INTO nodes_fts(rowid, label, text, key, parts) VALUES (new.id, new.label, new.text, new.key, new.parts); END;
 "#;
 
 /// The node columns in the order [`node_row`] reads them.
@@ -237,6 +238,26 @@ impl SqliteStore {
             conn: Mutex::new(conn),
             path,
         }))
+    }
+
+    /// The line saying why this store was updated to the current format, once: the first caller
+    /// that shows it (a build, a session's start) takes it. `None` when there is none or the
+    /// store is read-only.
+    pub fn take_upgrade_note(&self) -> Option<String> {
+        let c = self.lock();
+        let note: Option<String> = c
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [UPGRADE_NOTE],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        note.filter(|_| {
+            c.execute("DELETE FROM meta WHERE key = ?1", [UPGRADE_NOTE])
+                .is_ok()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -377,9 +398,21 @@ fn init(conn: &mut Connection, root: &Path, now: u64) -> Sql<Option<u64>> {
         if found.is_some_and(|v| v < 3) {
             migrate_2_to_3(&tx)?;
         }
+        if let Some(v) = found.filter(|v| *v < 4) {
+            migrate_to_4(&tx, v)?;
+        }
         repair_rejections(&tx)?;
     }
+    let fresh_fts: bool = tx.query_row(
+        "SELECT count(*) = 0 FROM sqlite_master WHERE name = 'nodes_fts'",
+        [],
+        |r| r.get(0),
+    )?;
     tx.execute_batch(SCHEMA)?;
+    if fresh_fts {
+        // A new table over existing rows (the 3 → 4 migration): index them all.
+        tx.execute("INSERT INTO nodes_fts(nodes_fts) VALUES ('rebuild')", [])?;
+    }
     let mut put = tx.prepare("INSERT OR IGNORE INTO meta(key, value) VALUES (?1, ?2)")?;
     put.execute(params!["format_version", KC_FORMAT_VERSION.to_string()])?;
     put.execute(params!["project_root", root.display().to_string()])?;
@@ -443,6 +476,62 @@ fn migrate_2_to_3(tx: &Connection) -> Sql<()> {
         [],
     )?;
     tracing::info!("knowledge store migrated from format 2 to 3");
+    Ok(())
+}
+
+/// The meta key of the line saying why a store was updated ([`SqliteStore::take_upgrade_note`]).
+const UPGRADE_NOTE: &str = "upgrade_note";
+
+/// Format `from` (< 4) → 4 (FIND.md), inside `init`'s transaction after the earlier steps, so a
+/// failure rolls back to the file as it was: the old FTS table and its triggers dropped (`init`
+/// creates the new ones and indexes every row), `nodes.parts` added and filled from each label,
+/// the Rust files' cache rows marked so the next build reads them again (calls inside macros:
+/// no stale callers), and one line saying why, for the next build or session to show.
+fn migrate_to_4(tx: &Connection, from: u64) -> Sql<()> {
+    let has = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, bool>(0));
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS nodes_ai; DROP TRIGGER IF EXISTS nodes_ad; \
+         DROP TRIGGER IF EXISTS nodes_au; DROP TABLE IF EXISTS nodes_fts;",
+    )?;
+    if has("SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'nodes'")?
+        && !has("SELECT count(*) > 0 FROM pragma_table_info('nodes') WHERE name = 'parts'")?
+    {
+        tx.execute_batch("ALTER TABLE nodes ADD COLUMN parts TEXT NOT NULL DEFAULT '';")?;
+        let labels: Vec<(i64, String)> = tx
+            .prepare("SELECT id, label FROM nodes")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Sql<_>>()?;
+        let mut put = tx.prepare("UPDATE nodes SET parts = ?2 WHERE id = ?1")?;
+        for (id, label) in labels {
+            let parts = crate::query::name_parts(&label);
+            if !parts.is_empty() {
+                put.execute(params![id, parts])?;
+            }
+        }
+    }
+    if has("SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'files'")? {
+        // A language the walk never reports, so `file_extract` reads each such file again.
+        tx.execute(
+            "UPDATE files SET language = 'rust (format 3)' WHERE language = 'rust'",
+            [],
+        )?;
+    }
+    tx.execute(
+        "UPDATE meta SET value = '4' WHERE key = 'format_version'",
+        [],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        params![
+            UPGRADE_NOTE,
+            format!(
+                "knowledge store updated from format {from} to {KC_FORMAT_VERSION}: `find` now \
+                 matches parts of names and word prefixes, so its search index was rebuilt; Rust \
+                 files are read again on this build (calls inside macros)"
+            )
+        ],
+    )?;
+    tracing::info!("knowledge store migrated from format {from} to 4");
     Ok(())
 }
 
@@ -1153,6 +1242,7 @@ fn apply_tx(c: &Connection, batch: &Batch, now: u64) -> Sql<Applied> {
             continue;
         }
         let extra = n.extra.to_string();
+        let parts = crate::query::name_parts(&n.label);
         let ev = &n.evidence;
         let values = params![
             n.key,
@@ -1180,6 +1270,7 @@ fn apply_tx(c: &Connection, batch: &Batch, now: u64) -> Sql<Applied> {
             n.trust.capped(n.origin).as_str(),
             n.author,
             n.packet,
+            parts,
         ];
         if let Some((_, was_live, _, _)) = existing {
             c.prepare_cached(
@@ -1188,7 +1279,7 @@ fn apply_tx(c: &Connection, batch: &Batch, now: u64) -> Sql<Applied> {
                  evidence_end = ?11, evidence_session = ?12, evidence_turn = ?13, \
                  evidence_message = ?14, evidence_commit = ?15, valid_from = ?16, valid_to = NULL, \
                  observed_at = ?17, expired_at = NULL, extra = ?18, trust = ?19, author = ?20, \
-                 packet = ?21 WHERE key = ?1",
+                 packet = ?21, parts = ?22 WHERE key = ?1",
             )?
             .execute(values)?;
             if !was_live && n.kind == NodeKind::Symbol {
@@ -1201,9 +1292,9 @@ fn apply_tx(c: &Connection, batch: &Batch, now: u64) -> Sql<Applied> {
                 "INSERT INTO nodes (key, kind, level, label, text, origin, source, confidence, \
                  evidence_path, evidence_start, evidence_end, evidence_session, evidence_turn, \
                  evidence_message, evidence_commit, valid_from, observed_at, extra, \
-                 trust, author, packet, first_seen_at, added_session) \
+                 trust, author, packet, parts, first_seen_at, added_session) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18, ?19, ?20, ?21, ?17, ?22)",
+                 ?18, ?19, ?20, ?21, ?22, ?17, ?23)",
             )?
             .execute(rusqlite::params_from_iter(
                 values

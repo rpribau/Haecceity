@@ -99,7 +99,8 @@ async fn write(
 
 /// Writes until the fake reports (the first write of a file type only starts the server).
 async fn ready(h: &mut Harness, root: &Path) {
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         if write(h, root, "probe.fk", "ERROR probe")
             .await
             .1
@@ -230,7 +231,9 @@ async fn project_server_is_pending_until_approved() {
         let mut seen = Vec::new();
         let mut errors = Vec::new();
         let mut pending = None;
-        for _ in 0..20 {
+        // Until the ask or the error is reported (bounded): a start on a busy host takes a while.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
             let (events, result) = write(&mut h, &root, "a.fk", "ERROR one\n").await;
             assert_eq!(result, "Wrote file successfully.");
             seen.extend(asks(&events));

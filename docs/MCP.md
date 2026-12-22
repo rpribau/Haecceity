@@ -24,6 +24,14 @@ alone in the TUI; [EXTENSIONS §11](EXTENSIONS.md#11-trust-what-a-project-can-an
 `hae.json(c)`; any other key in it is ignored with a warning. It is never read from a project directory. A name
 already defined anywhere is refused: remove it first.
 
+**Approval (T54B).** A server of `mcp.json` starts only once you approved its definition, as a project server: the
+trust screen (the terminal's, or the page's) asks at the start that first sees it, showing its program or address,
+the header names and the `{env:}` variables it receives. The approval is yours, not a project's
+(`<state_dir>/trust/user/`): one per server, in every project; changing the entry asks again. The catalog's add on
+the page records it as it writes. Without a person (scripts, CI), a rule in a layer you control approves it, as for
+project servers: `"permission": {"mcp_project_server": {"<name>": "allow"}}` in `HAE_CONFIG_CONTENT` or your
+`hae.jsonc`. Servers of your `hae.jsonc` start as before.
+
 **Secrets.** A value that looks like a secret must be written as an `{env:NAME}` reference, resolved when hae
 starts: every header value, an env value or command flag whose name contains `key`, `token`, `secret`, `pass`,
 `auth`, `cred`, `cookie`, `session`, `bearer` or `private`, URL user info, and such a URL query parameter. Otherwise
@@ -45,6 +53,34 @@ of a server's `command` (Context7's documented `--api-key {env:CONTEXT7_API_KEY}
 is not: a cloned project's `hae.jsonc` can read it with `{env:}` and child processes inherit it. Pass the secret
 through the server's `env`/`environment` under a secret-shaped name instead when the server accepts that (most read
 their key from the environment), and do not run sessions in a project you do not trust with such a server configured.
+
+## From the web page: the MCP Registry
+
+The web UI (`hae serve`) adds remote servers from the official MCP Registry (`registry.modelcontextprotocol.io`, or
+the server `mcp_catalog.url` names in your own config): **Settings › Connections › Add a server**
+([WEB-UI.md](WEB-UI.md#settings)). It is the same write as `hae mcp add <name> <url> --header …` into
+`<config_dir>/mcp.json`, made by `hae serve` with the same writer and the same secret rule, one server at a time:
+
+- **Only remote servers** whose address the registry gives as public `https`, with headers you name a variable for.
+  A server that needs a program on this machine (npm, PyPI, a container) is counted, not offered: add it here with
+  `hae mcp add <name> -- <command>`.
+- **Variables, never values.** For each header you give the name of an environment variable; the entry holds
+  `{env:NAME}` and the page shows only whether it is set where `hae serve` runs. A variable that already holds
+  another credential (a provider's key, a forge token, a web search key, `HAE_*`, the TLS and proxy variables) is
+  refused: write such an entry with `hae mcp add` if you mean it.
+- **What is shown is what is written.** The page shows the exact entry before the add; the add is refused unless that
+  entry was shown at least 300 ms before, from this window, and the registry's record still hashes the same.
+- **Only a person adds one.** The add needs a paired browser window; `hae run`, `--auto`, ACP, `serve --stdio`, a
+  tool, a skill and the model cannot reach it. `"mcp_catalog": {"enabled": false}` turns the catalog off.
+- **The address is checked once, when you add it.** The chat's MCP client connects later to whatever the name then
+  resolves to; a name that changes to a private address is not refused again.
+- **After adding**, the server is yours as with `hae mcp add`: it starts in your next chat without a trust approval;
+  a sign-in is `hae mcp login <name>`. Nothing updates by itself: when the registry changes the record, its recipe
+  says so; remove and add it again to take the new one. Where it came from is `<data_dir>/mcp-catalog.json`; the page
+  removes only a server listed there whose entry still points at the same host (`hae mcp remove` removes any).
+
+What a search and a lookup reveal to the registry: the search words or the server's name, the time, and the client's
+name and version (`Haecceity-Fetch/<version>`); nothing is asked in the background ([WEB.md](WEB.md)).
 
 ## Signing in to a remote server (OAuth)
 
@@ -96,8 +132,9 @@ before it expires, and sent only to that server's exact URL, by a client that fo
 
 `hae mcp import` reads the MCP servers you set up in another tool, lists them, asks `add N server(s) to
 …/mcp.json? [y/N]` and adds them to `<config_dir>/mcp.json` (your `hae.jsonc` is never written). It starts
-nothing. The servers are then yours, like those of `hae mcp add`: a session starts them without an approval and
-`/mcp` lists them.
+nothing. Like those of `hae mcp add`, each starts once you approve it: the trust screen asks at the next start
+(T54B: anything with your file access, a session's `bash` included, can write `mcp.json`, so only your approval of
+a definition starts it; the catalog's add on the page is that approval). `/mcp` lists them.
 
 | `--from` | Reads |
 |---|---|

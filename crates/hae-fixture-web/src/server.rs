@@ -92,6 +92,12 @@ fn acceptor() -> TlsAcceptor {
 /// Binds one loopback listener that speaks TLS or plain HTTP, whichever the client starts with (a TLS
 /// ClientHello begins with byte 0x16), and serves until the returned set is dropped.
 pub(crate) async fn start(log: Log) -> (SocketAddr, JoinSet<()>) {
+    start_as(log, None).await
+}
+
+/// `start`, with every request answered as if it named `only` (MC1's `--registry`: a request to
+/// `http://127.0.0.1:<port>` names no virtual host).
+pub(crate) async fn start_as(log: Log, only: Option<&'static str>) -> (SocketAddr, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
     let acceptor = acceptor();
@@ -106,26 +112,31 @@ pub(crate) async fn start(log: Log) -> (SocketAddr, JoinSet<()>) {
                     return;
                 }
                 if first[0] != 0x16 {
-                    return serve(TokioIo::new(stream), false, None, log).await;
+                    return serve(TokioIo::new(stream), false, None, log, only).await;
                 }
                 let Ok(stream) = acceptor.accept(stream).await else {
                     return;
                 };
                 let sni = stream.get_ref().1.server_name().map(str::to_string);
-                serve(TokioIo::new(stream), true, sni, log).await;
+                serve(TokioIo::new(stream), true, sni, log, only).await;
             });
         }
     });
     (addr, tasks)
 }
 
-async fn serve<S>(io: TokioIo<S>, https: bool, sni: Option<String>, log: Log)
-where
+async fn serve<S>(
+    io: TokioIo<S>,
+    https: bool,
+    sni: Option<String>,
+    log: Log,
+    only: Option<&'static str>,
+) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let svc = service_fn(move |req: hyper::Request<Incoming>| {
         let (sni, log) = (sni.clone(), log.clone());
-        async move { Ok::<_, Infallible>(answer(req, https, sni, &log).await) }
+        async move { Ok::<_, Infallible>(answer(req, https, sni, &log, only).await) }
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .serve_connection(io, svc)
@@ -137,6 +148,7 @@ async fn answer(
     https: bool,
     sni: Option<String>,
     log: &Log,
+    only: Option<&'static str>,
 ) -> hyper::Response<UnsyncBoxBody<Bytes, Infallible>> {
     let headers: Vec<(String, String)> = req
         .headers()
@@ -154,7 +166,10 @@ async fn answer(
         .and_then(|h| h.to_str().ok())
         .or(req.uri().host())
         .unwrap_or("");
-    let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let host = only.map_or_else(
+        || host.split(':').next().unwrap_or("").to_ascii_lowercase(),
+        str::to_owned,
+    );
     let target = req
         .uri()
         .path_and_query()

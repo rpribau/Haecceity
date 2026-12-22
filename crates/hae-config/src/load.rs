@@ -83,6 +83,11 @@ pub struct LoadedConfig {
     /// approval (`mcp_project_server` permission) before starting these: a cloned repo's
     /// config is untrusted and would otherwise execute arbitrary commands.
     pub project_mcp_servers: BTreeSet<String>,
+    /// T54B: MCP server names that `<config_dir>/mcp.json` defines (and no project layer does):
+    /// the file `hae mcp add`, `import` and the catalog write, and any program can. Core starts
+    /// one only once the person approved its definition (the user trust store), as a project
+    /// server.
+    pub tool_mcp_servers: BTreeSet<String>,
     /// Command names defined (or redefined) by a `Project` layer. Their `` !`cmd` ``
     /// substitutions need user approval (`project_code` permission), as project MCP servers do.
     pub project_commands: BTreeSet<String>,
@@ -140,6 +145,10 @@ pub struct LoadedConfig {
     /// written, from any layer. A trust item is shown with these: never a value read from the
     /// environment or a file.
     pub written: BTreeMap<String, Written>,
+    /// FR5: provider id → (origin it was saved for, Unix seconds saved) of every key in the key
+    /// file (`crate::keys`); never a value. The values are in `substitutions` as
+    /// `{keys.json:<id>}`.
+    pub stored_keys: BTreeMap<String, (String, u64)>,
     /// S2: the folder of your own config (`LoadOptions::global_dir` or [`crate::config_dir`]),
     /// the only place `/config set` writes (`crate::write`). `None` when there is no home.
     pub user_dir: Option<PathBuf>,
@@ -231,8 +240,48 @@ fn reserved_modes(
 pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     INSERTED.with(|i| i.borrow_mut().clear());
     WRITTEN.with(|w| w.borrow_mut().clear());
-    let result = load_layers(options);
+    let mut result = load_layers(options);
     let mut hidden = INSERTED.with(|i| std::mem::take(&mut *i.borrow_mut()));
+    // FR5: the stored keys join the record of inserted secrets, so no warning or error of the
+    // loader can show one; the loaded config keeps where and when each was saved, no value.
+    if let Some(data) = crate::keys::dir_in(&options.env) {
+        let root = match &result {
+            Ok(loaded) => loaded.project_root.clone(),
+            Err(_) => options.cwd.clone(),
+        };
+        let (keys, notes) = crate::keys::load(&data, &[&root, &options.cwd]);
+        for (id, stored) in keys {
+            let placeholder = format!("{}{id}}}", crate::keys::MARK);
+            hidden.push((stored.key.expose().to_owned(), placeholder));
+            if let Ok(loaded) = &mut result {
+                loaded
+                    .stored_keys
+                    .insert(id, (stored.host, stored.saved_at));
+            }
+        }
+        if let Ok(loaded) = &mut result {
+            loaded.warnings.extend(notes);
+        }
+    }
+    if let Ok(loaded) = &mut result {
+        // T56-001: only your own config files may move a stored key's address.
+        let urls = std::iter::once(("nvidia".to_owned(), "provider.base_url".to_owned())).chain(
+            loaded
+                .config
+                .providers
+                .keys()
+                .map(|id| (id.clone(), format!("providers.{id}.base_url"))),
+        );
+        let foreign: Vec<String> = urls
+            .filter(|(_, key)| {
+                loaded
+                    .layer_of(key)
+                    .is_some_and(|l| l.origin != ConfigOrigin::Global)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        loaded.config.foreign_base_urls.extend(foreign);
+    }
     let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
     let key_names = match &result {
         Ok(loaded) => loaded.key_names.clone(),
@@ -381,6 +430,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     let mut merged = serde_json::Value::Object(Default::default());
     let mut layers = Vec::new();
     let mut project_mcp_servers = BTreeSet::new();
+    let mut tool_mcp_servers = BTreeSet::new();
     let mut project_commands = BTreeSet::new();
     let mut project_hooks = BTreeSet::new();
     let mut project_lsp_servers = BTreeSet::new();
@@ -434,14 +484,31 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     ));
                 }
             }
+            if let Some(mcp) = value.get("mcp").and_then(|m| m.as_object()) {
+                tool_mcp_servers.extend(mcp.keys().cloned());
+            }
             steps.push(Step::Layer(ConfigOrigin::Global, Some(tool_owned), value));
         }
         steps.push(Step::Markdown(ConfigOrigin::Global, dir));
     }
+    // T58-007: a relative path would resolve against the project, so the project's own file would be
+    // trusted as this layer; the model keys folder has the same rule (`keys::in_project`).
     if let Some(path) = options.env.get("HAE_CONFIG").filter(|p| !p.is_empty()) {
-        let path = cwd.join(crate::paths::expand_home(path));
-        let value = read_layer(&path, &options.env, &mut key_names)?;
-        steps.push(Step::Layer(ConfigOrigin::EnvFile, Some(path), value));
+        let path = PathBuf::from(crate::paths::expand_home(path));
+        if !path.is_absolute() {
+            warnings.push(format!(
+                "HAE_CONFIG {} is ignored: it must be an absolute path (or start with ~/)",
+                path.display()
+            ));
+        } else if crate::keys::in_project(&path, &[&project_root, cwd]) {
+            warnings.push(format!(
+                "HAE_CONFIG {} is ignored: it is inside the project",
+                path.display()
+            ));
+        } else {
+            let value = read_layer(&path, &options.env, &mut key_names)?;
+            steps.push(Step::Layer(ConfigOrigin::EnvFile, Some(path), value));
+        }
     }
     // Read before the project layers (applied after them) so its key names are known there.
     let content = match options
@@ -789,8 +856,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 }
             }
             // TK0 (KNOWLEDGE-CORE-2.md §13.2): a repository cannot make a person publish, join a
-            // team or sign in to a forge.
-            for section in ["team", "forge"] {
+            // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere.
+            for section in ["team", "forge", "mcp_catalog"] {
                 match object.remove(section) {
                     Some(serde_json::Value::Object(keys)) => {
                         for key in keys.keys() {
@@ -1056,6 +1123,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     });
     key_layers.retain(|key, _| kept.contains(key));
     let mut config = deserialize(&merged).map_err(|err| name_hook_file(err, &sources))?;
+    finish_forge(&mut config.forge, &mut warnings);
     for (id, dir) in plugin_hooks {
         if let Some(hook) = config.hooks.get_mut(&id) {
             hook.plugin_dir = Some(dir);
@@ -1201,11 +1269,14 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         ));
         config.tui.motion = None;
     }
+    tool_mcp_servers
+        .retain(|name| config.mcp.contains_key(name) && !project_mcp_servers.contains(name));
     Ok(LoadedConfig {
         config,
         layers,
         project_root,
         project_mcp_servers,
+        tool_mcp_servers,
         project_commands,
         project_hooks,
         project_lsp_servers,
@@ -1223,6 +1294,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         key_layers,
         substitutions: Vec::new(),
         written: BTreeMap::new(),
+        stored_keys: BTreeMap::new(),
         user_dir: global_dir,
     })
 }
@@ -1633,6 +1705,47 @@ pub fn display_path(path: &Path, project_root: &Path) -> String {
 }
 
 /// Field names of [`Config`], read from its `Deserialize` impl so the list cannot drift.
+/// 0.3.1 [A9], [A3]: every caller looks a forge up by its lower-cased host, so a key typed in
+/// another case is lower-cased (with a warning); `ca_file` gets `~` expanded and is dropped
+/// unless it is then absolute (a relative path would resolve against the project, letting a
+/// repository supply the trust root).
+fn finish_forge(forge: &mut BTreeMap<String, crate::ForgeConfig>, warnings: &mut Vec<String>) {
+    let mixed: Vec<String> = forge
+        .keys()
+        .filter(|k| k.chars().any(|c| c.is_uppercase()))
+        .cloned()
+        .collect();
+    for key in mixed {
+        let entry = forge.remove(&key).expect("listed above");
+        let lower = key.to_lowercase();
+        match forge.entry(lower.clone()) {
+            std::collections::btree_map::Entry::Occupied(_) => warnings.push(format!(
+                "forge.{key} is ignored: forge.{lower} is set too (forge hosts are compared in \
+                 lower case)"
+            )),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                warnings.push(format!(
+                    "forge.{key} is read as forge.{lower} (forge hosts are compared in lower case)"
+                ));
+                slot.insert(entry);
+            }
+        }
+    }
+    for (host, entry) in forge.iter_mut() {
+        if let Some(path) = entry.ca_file.take() {
+            let expanded = crate::paths::expand_home(&path);
+            if Path::new(&expanded).is_absolute() {
+                entry.ca_file = Some(expanded);
+            } else {
+                warnings.push(format!(
+                    "forge.{host}.ca_file {path:?} is ignored: it must be an absolute path (or \
+                     start with ~/)"
+                ));
+            }
+        }
+    }
+}
+
 fn top_level_keys() -> &'static [&'static str] {
     fields_of::<Config>()
 }

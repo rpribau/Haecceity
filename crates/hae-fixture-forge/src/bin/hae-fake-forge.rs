@@ -4,6 +4,9 @@
 //! - `key <login> <public key line>`: a signing key on the account;
 //! - `merge <n>`: pull request `<n>` of `acme/billing` merged and closed now.
 //!
+//! With `--gitea` (0.3.1 GT1) it serves the fake Gitea on plain HTTP instead (its API under
+//! `/api/v1`); `key` then adds an SSH key to the account (refused when another account has it).
+//!
 //! Every answer is `ok` or `error: …` on stdout. Never a real host.
 
 use std::io::Write;
@@ -37,13 +40,24 @@ fn now_iso() -> String {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let forge = FakeForge::start().await;
+    let gitea = std::env::args().skip(1).any(|a| a == "--gitea");
+    let forge = if gitea {
+        FakeForge::start_gitea().await
+    } else {
+        FakeForge::start().await
+    };
     println!("{}", forge.url());
     let _ = std::io::stdout().flush();
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let words: Vec<&str> = line.split_whitespace().collect();
         let answer = match words.as_slice() {
+            ["key", login, key @ ..] if !key.is_empty() && gitea => {
+                match forge.with(|s| s.add_key(login, &key.join(" "), "hae")) {
+                    Ok(_) => "ok".to_owned(),
+                    Err(e) => format!("error: {e}"),
+                }
+            }
             ["key", login, key @ ..] if !key.is_empty() => {
                 let key = key.join(" ");
                 forge.with(|s| {
@@ -64,9 +78,16 @@ async fn main() {
                     issue["state"] = json!("closed");
                     issue["updated_at"] = json!(at);
                     issue["pull_request"]["merged_at"] = json!(at);
+                    if gitea {
+                        issue["pull_request"]["merged"] = json!(true);
+                    }
                     if let Some(pr) = s.pulls.get_mut(&("acme/billing".to_owned(), n)) {
                         pr["merged"] = json!(true);
                         pr["merged_at"] = json!(at);
+                        if gitea {
+                            pr["state"] = json!("closed");
+                            pr["updated_at"] = json!(at);
+                        }
                     }
                     "ok".to_owned()
                 }),

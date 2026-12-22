@@ -12,7 +12,7 @@ case "$mode" in
     repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
     if [ "${HAE_UI_HOST_NODE:-}" = "1" ]; then
       if [ -z "${HAE_BIN:-}" ]; then
-        (cd "$repo" && cargo build -p hae -p hae-fixture-forge --quiet)
+        (cd "$repo" && cargo build -p hae -p hae-fixture-forge --quiet && cargo build -p hae-fixture-web --example serve --quiet)
         export HAE_BIN="$repo/target/debug/hae"
       fi
       exec "$(dirname "${BASH_SOURCE[0]}")/node.sh" npx playwright test --config e2e/playwright.real.config.ts

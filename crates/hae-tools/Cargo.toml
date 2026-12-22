@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 hae-protocol.workspace = true
+hae-config.workspace = true
 hae-web.workspace = true
 futures.workspace = true
 schemars.workspace = true

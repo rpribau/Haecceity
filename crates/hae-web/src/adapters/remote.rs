@@ -78,8 +78,8 @@ pub(crate) async fn query(
         .collect())
 }
 
-/// The loopback address to dial when `server` is on this machine.
-pub(crate) fn loopback(server: &Url) -> Option<SocketAddr> {
+/// The loopback address to dial when `server` is on this machine (`pub` for the MCP registry client, MC1).
+pub fn loopback(server: &Url) -> Option<SocketAddr> {
     let port = server.port_or_known_default()?;
     let ip = match server.host()? {
         url::Host::Domain(d) if d.eq_ignore_ascii_case("localhost") => {

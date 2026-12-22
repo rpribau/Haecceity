@@ -882,6 +882,15 @@ rule and the floor below decide who may add items and rules.
   merged `permission` of the global, `HAE_CONFIG`, `HAE_CONFIG_CONTENT` and CLI layers only), on the keys
   `mcp_project_server` (pattern = the server name) and `project_code` (pattern = the command). Agent rules and project
   layers never reach it.
+- T54B (docs/design/notes/T54B.md): a server of `<config_dir>/mcp.json` (`LoadedConfig::tool_mcp_servers`) is a trust
+  item like a project server (`Engine::gated`, `gated_candidate`, the `mcp_project_server` ask with `scope: "user"`),
+  its item `TrustContext::user_mcp` (no project in it) and its approval in `TrustStore::user`
+  (`<state_dir>/trust/user/`, chosen by `TrustState::store_of(kind, id)`); it runs with the person's sign-ins and where
+  it always ran. The catalog's add records the approval. `hae_core::PERSON_VERBS` (CLI) and
+  `hae_core::commands::PERSON_COMMANDS` (engine) are the one list each of what acts for the person: a forced `bash`
+  ask and a refusal when the process carries `HAE_UNDER_SESSION`; under that mark the TUI, `hae serve` and `hae setup`
+  do not start. Every child that runs a model's or a config's code starts in a new session
+  (`hae_config::child`: the `hae` binary as launcher, `setsid` then `exec`): no controlling terminal.
 - A project layer's `provider` object is dropped before merging, with the warning `<path>: provider settings from a
   project config are ignored (they could redirect the API key)`.
 - A project layer's `instructions` entry that resolves outside the project root, and a `{file:}` in a project layer
@@ -1002,7 +1011,7 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `knowledge.map_tokens` / `tool_max_chars` | 600 / 6 000 | the map block's budget (0: no block, no tool, no `## knowledge` part) / one tool answer's cap (KC4) |
 | `knowledge.hint` | true | the `KnowledgeHint` block on a search for a name the map holds and the last line of an empty `knowledge` answer (SOUL, RETR B); a user key (a project layer's is dropped) |
 | `knowledge.retrieve_tokens` | 400 | the budget (bytes / 4) of the map hits attached to a user message (RETR A); 0 turns it off; a user key (a project layer's is dropped) |
-| `knowledge.languages` / `exclude` / `git` | `["rust","typescript","javascript","python","go","bash","swift","markdown"]` / `[]` / true | the walk's symbol languages (also named in the prompt's `## knowledge` part and the tool description), its extra skips, and the `git log` read (KC2) |
+| `knowledge.languages` / `exclude` / `git` | `["rust","typescript","javascript","python","go","bash","swift","c","cpp","csharp","markdown"]` / `[]` / true | the walk's symbol languages (also named in the prompt's `## knowledge` part and the tool description), its extra skips, and the `git log` read (KC2) |
 | `knowledge.max_files` / `max_file_bytes` / `max_nodes` | 20 000 / 1 MiB / 200 000 | KC2's walk; `max_nodes`: KC4 cuts new nodes of an extractor batch beyond it, with one warning |
 | `team.repository` | null | the team (TK4 `RepoTeam::open`: only when the clone exists, i.e. after `hae team join`); no project layer sets any `team.*` or `forge.*` key (TK0) |
 | `team.publish` / `level` / `redact` / `redact_labels` | `"ask"` / `"work"` / the six globs / `[]` | TK4's session end: `ask` keeps the packet pending, `auto` publishes it, `off` builds none; the rest is the packet builder's (TK2) |

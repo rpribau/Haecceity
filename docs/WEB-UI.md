@@ -10,7 +10,9 @@ Firefox, Safari and other systems have not been checked by a person yet (`docs/U
 
 ## Start
 
-In the project folder, with your provider's key in the environment as for the TUI (README "API key", docs/PROVIDERS.md):
+In the project folder, with your provider's key in the environment as for the TUI (README "API key", docs/PROVIDERS.md),
+or with none: then `hae serve` prints `No key for <provider>: the page opens on the set-up.` before its banner and the
+page opens on **The set-up** (below). `hae serve --stdio`, `hae run` and `hae acp` still stop without a key.
 
 ```sh
 hae serve --open        # serve on 127.0.0.1 and open the pairing link in your default browser
@@ -196,8 +198,49 @@ another window." Offline, every answer is off with "Answers wait until the conne
   focus, never from its field), **Or answer in your own words** with **Send**, and **Skip, end the turn**.
 
 A failed turn ends with what happened, that nothing changed, and the actions (**Retry the turn**, **Choose another
-model**). A model without a key says **No key for <provider>**, the variable to set as a command with **Copy the
-command**, and a model that has a key; never a field for the key.
+model**). A model without a key says **No key for <provider>**, **Set it up here** (the set-up, below), the variable to
+set as a command with **Copy the command**, and a model that has a key; the block itself has no field for the key.
+
+## The set-up
+
+The page opens on it by itself when the main model's provider has no key (`initialize` says `setup_needed`), and from
+**Settings › Providers and keys › Set up a model** at any time. A person whose environment works never sees it. It is
+the terminal's five steps (`hae setup`, docs/design/V0.3.1.md §5.1):
+
+1. **Choose how to talk to a model.** NVIDIA, OpenAI, Anthropic, OpenRouter, **A local server**, and **Claude plan,
+   through the Claude Code CLI · experimental** (last, never the first choice), then the providers of your own config
+   that need a key. Each row says its state before anything is asked (`Key in NVIDIA_API_KEY (your environment)`,
+   `Key saved 21 Dec`, `Key in your config`, `Needs a key`, `claude found` / `claude not found`); what is usable now
+   stands first under **Ready now**. Under the sentence, the reading of the project: `Reading <project> · Files 412 of
+   1,003` with a meter, then the phase's word alone (Git history, Memory files), `Past sessions 12 of 38`, then nothing
+   (the knowledge map needs no model). **A local server** asks first: **Look** asks the usual ports of Ollama, LM Studio,
+   vLLM and llama.cpp on this machine, one second each, no key. **Not now** opens the chat.
+2. **A key for <provider>**: a password field that draws no character, not even dots; beside its label, the count
+   (`41 characters`). Where keys of that provider are made, where the key will be kept (the key file, readable by you
+   only) and that the environment variable, when set where `hae serve` runs, wins.
+3. **Check this key with <host>?** It asks the provider for its model list; no prompt is sent. The host is the one the
+   request goes to, and when it is not the provider's own address the page says which layer set it. A key that starts
+   like another provider's is pointed out first. **Check** (the default) or **Save without checking**; for a ready
+   provider, **Skip the check**. The buttons wait 300 ms after the step appears, so the Enter that ended the field never
+   answers the question. A failed check says why in the provider's words behind a rule (`[key]` where it echoed the
+   key): refused (401, 403), no credit (402), limited (429), a proxy (407), an untrusted certificate, no network.
+   Nothing is saved; **Try again**, **Type another key**, and **Save anyway** for the network kinds and 429 only. A
+   list the provider gives to anyone saves the key and says it proves nothing: your first message will.
+4. **Choose a model · <provider>**: the provider's own list (or the one Haecceity knows, when the check was skipped),
+   the measured models first and marked, a rule, the rest; the filter narrows a long list (60 drawn, the rest
+   counted); any id typed is offered as itself. **Use for new chats** saves `model` with `/config set` (a click or a key
+   of yours; an id the picker does not know is refused there, and the page shows the line to put in your config).
+5. **Ready**: `New chats use <model>, saved in <config>`, and **Start the first chat**. No restart: the key is used by
+   the next request.
+
+Esc goes one step back (on the first step it leaves). The key lives only in that field while its three steps are
+open: it is cleared when a key is saved, when you leave the step, and when the tab was hidden for more than a minute.
+It is never in the page's storage, a URL, a toast or the console, and nothing the server sends carries it.
+
+Afterwards **Settings › Providers and keys** shows each key's source in words: `In OPENAI_API_KEY (your environment).
+A restart of hae serve picks up a changed variable.`, or `Saved 21 Dec · in ~/.local/share/hae/model-keys/keys.json`
+with **Replace** (the set-up at that key) and **Remove** (it asks once). No character of a key is ever shown, because
+none is ever sent back.
 
 ## The outcome
 
@@ -248,10 +291,31 @@ choice, a list): a click or a key of yours saves it to your config with `/config
 offers **Undo**; a script's click saves nothing. A saved value applies to new chats. The rows show what your config
 files say now (what a new chat starts with); where the open chat started with another value the row adds "This chat
 still uses <value>", also after a reload. **New chat** starts with the saved value. In **Connections**, each server's
-switch uses or stops it in this project (`/mcp enable|disable`, never your config).
+switch uses or stops it in this project (`/mcp enable|disable`, never your config). One more write, from the
+MCP registry only: **one remote MCP server at a time** into your `<config_dir>/mcp.json` (and removing a server added
+that way); see "In the terminal only".
+
+**Connections › Add a server** (0.3.1). The row right under the list of servers opens the catalog in place of the
+section (the section list stays; "‹ Connections" goes back). Nothing is asked until you submit a search (three to 64
+characters; the line under the box names the registry your words go to). Each result reads who published it first
+(the GitHub account or the domain the registry checked, a letter tile instead of any icon), then the registry name,
+the version and its age, then the publisher's title and description behind a rule, then the host; the ones that
+cannot be added from here follow under "Not addable from here" with the reason, and those that need a program on
+this machine are only counted. Opening one shows its recipe: the registry name as the heading (never the publisher's
+title), **where your requests go** in large type with the whole address under it, the publisher's words behind the
+rule as plain text (escaped, no link, no image), and for each header the name of an environment variable (the host's
+suggestion first), **Set** or **Not set** where `hae serve` runs, and in the page's own words "The value of $NAME is
+sent to <host> with every request"; a variable that already holds another credential is refused before any click.
+"What will be written" is the host's own entry; **Add this server** is at the end, enabled once the end of the
+details has been on screen and 300 ms have passed, from your click or a key whose focus arrived by Tab (a script's
+click adds nothing). A refusal says why in words; a record the registry changed in between is read again. After an
+add: the file, the entry, **Undo**, **New chat** (this chat goes on without it) and, for a server without a header,
+`hae mcp login <name>` with **Copy**. Connections then lists it ("Starts in your next chat" until a new chat loads it)
+with "From the registry: <name> <version>" (its recipe, which says when the registry's record changed since) and
+**Remove**; a server added any other way is removed in a terminal.
 
 **What it cannot write.** Every other row says how to change it (the file and the JSON, or the command) and has no
-control: providers, keys and headers, permission rules, hooks, MCP servers, plugins, agents, commands, `verify.command`,
+control: providers, keys of anything but a model provider (those are the set-up's), headers, permission rules, hooks, MCP servers, plugins, agents, commands, `verify.command`,
 skill paths, a project's config files. A pending project server links to **Review**; a server that needs a sign-in
 shows `hae mcp login <server>`. **Settings › Knowledge** shows the store (counts, size, path, last build) with
 **Open the map** and **Rebuild…** (it asks first). On a narrow screen the sections list comes first and a section opens
@@ -341,7 +405,9 @@ Pairing).
 
 ## In the terminal only
 
-The page never takes a key or a secret. It can write **one file**, your own config
+The page takes one kind of secret, in one place: a model provider's key, in the set-up, sent once to `hae serve` on
+this machine over the paired connection (not encrypted; it does not leave this machine), written to your key file and
+never sent back. Every other secret (an MCP header, a token, a forge sign-in) stays in the terminal. It can write **one file**, your own config
 (`~/.config/hae/hae.jsonc`, or `hae.json` when that is the one you have), and only these keys, one at a
 time, with `/config set <key> <json>` (S2):
 
@@ -363,16 +429,32 @@ is a symbolic link, writable by other users, or not valid JSONC. Only a person c
 editor over ACP, a `hae serve --stdio` client and anything a model does (its answer, a subagent, a skill or a
 project command's text) cannot.
 
+**One MCP server from the registry (0.3.1).** The page can also add **one remote MCP server at a time, only from the
+MCP registry**, to `<config_dir>/mcp.json` only, and remove a server it added. The host (`hae serve`) fetches the
+registry's record, never the page; you read what will be written (the address and its host, every header name, which
+are secrets, and for each the name of the environment variable whose value is sent with every request), and your
+click adds exactly that entry, with the same writer as `hae mcp add` (atomic, 0600; refused when the file is a link,
+writable by others or not plain JSON). The page sends choices only (a registry name, a version, a remote's number,
+variable names, a local name), never an address, a header, a command or a secret: secrets stay `{env:NAME}`
+references. The host refuses the add unless this paired browser asked for that record and was shown that exact entry
+at least 300 ms before, and the record, fetched again, is unchanged; a variable that already holds another
+credential (a provider's key, a forge token, a web key, `HAE_*`, the TLS and proxy variables) is refused. Where each
+such server came from is kept in `<data_dir>/mcp-catalog.json`, and only a server listed there whose entry is still a
+remote on that host can be removed from the page. A server that needs a local program, a project's servers and
+anything with a secret value stay in the terminal. `hae run`, `--auto`, an editor over ACP, a `hae serve --stdio`
+client and anything a model does cannot add or remove one; `"mcp_catalog": {"enabled": false}` turns it off.
+
 The page **never** writes: a project's config files, any other key (permission rules, hooks, MCP servers, plugins,
 providers, base URLs, keys, headers, `extensions`, `verify.command`, agents, commands; refused with the file to edit
 instead), the trust store, the memory files, the knowledge store, or a path that comes from what it sends. These stay
 commands:
 
 - `hae mcp login <server>` (and `logout`): MCP sign-in.
-- `hae mcp add`, `hae mcp import`, `remove`, `enable`, `disable`: MCP configuration (docs/MCP.md).
+- `hae mcp add`, `hae mcp import`, `remove`, `enable`, `disable`: MCP configuration (docs/MCP.md), except the one
+  registry server at a time above.
 - `hae skills install <identifier>` and the other `skills` commands.
-- Provider keys: set them in the environment of `hae serve` (a turn whose model has none says **No key for
-  <provider>** with the command).
+- Provider keys from the environment: set them where `hae serve` runs and restart it (a key typed in the set-up needs
+  no restart). `hae key set|list|remove` manages the key file from a terminal.
 
 ## Security, in plain words
 
@@ -399,7 +481,11 @@ or remote script (CSP). No TLS: loopback only, by design.
 - A command line (`/review …`) appears only in the tab that sent it; a turn a command starts can mark a waiting prompt
   as started one turn early until the turn ends (the transcript is right afterwards).
 - A queued prompt cannot be withdrawn.
-- MCP sign-in, adding servers, installing skills and keys stay in the terminal (above).
+- MCP sign-in, adding servers, installing skills and every secret but a model provider's key stay in the terminal
+  (above).
+- The set-up's key crosses from the browser to `hae serve` unencrypted, on this machine only (root can read loopback
+  traffic); a key is not wiped from the browser tab's memory; a page that was taken over can replace or remove a saved
+  key, never read one. A browser may still offer to remember the field: decline.
 - The licences of what the page bundles: the palette's **Third-party licences** (`/licenses.txt`).
 
 ## Troubleshooting

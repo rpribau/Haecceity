@@ -42,12 +42,17 @@ jobs:
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "CHANGELOG.md has no section \"## [$version]\""; exit 1
           fi
+          # A pre-release (a version with a hyphen) is never "latest", so its install line names the version.
+          case "$version" in *-*) pin="HAE_VERSION=$version " ;; *) pin="" ;; esac
           {
             echo
-            echo "Install: \`curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GH_REPO/$TAG/install.sh | sh\`"
+            echo "Install: \`curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GH_REPO/$TAG/install.sh | ${pin}sh\`"
           } >> notes.md
       - name: Create the draft release
-        run: gh release create "$TAG" --draft --verify-tag --title "Haecceity ${TAG#v}" --notes-file notes.md
+        run: |
+          # A version with a pre-release part is created as a pre-release, so publishing it never makes it Latest.
+          case "${TAG#v}" in *-*) pre=--prerelease ;; *) pre="" ;; esac
+          gh release create "$TAG" --draft $pre --verify-tag --title "Haecceity ${TAG#v}" --notes-file notes.md
 
   build:
     needs: draft

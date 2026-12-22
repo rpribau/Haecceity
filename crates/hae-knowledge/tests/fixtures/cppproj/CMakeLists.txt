@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(Lantern LANGUAGES CXX)
+add_subdirectory(core)
+add_subdirectory(app)
+add_executable(flame_test tests/flame_test.cpp)
+enable_testing()
+add_test(NAME flame COMMAND flame_test)

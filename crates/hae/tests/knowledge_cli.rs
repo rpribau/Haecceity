@@ -515,3 +515,91 @@ async fn multibyte_names_and_text_next_to_a_scheme_do_not_panic() {
     let run = hae(&p, &config(&server, json!({})), &["run", "--auto", "hola"]).await;
     ok(run);
 }
+
+/// T51-011: `build` says it set a damaged store aside; the reading verbs say to rebuild.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_store_is_named_by_build_and_the_reading_verbs() {
+    let p = Project::new();
+    p.write("a.rs", "fn a() {}\n");
+    knowledge(&p, &["build"]).await;
+    let st = store_dir(&p);
+    for wal in ["core.sqlite-wal", "core.sqlite-shm"] {
+        let _ = std::fs::remove_file(st.join(wal));
+    }
+    std::fs::write(st.join("core.sqlite"), "not a database ".repeat(8)).unwrap();
+    let status = hae(&p, &json!({}), &["knowledge", "status"]).await;
+    assert!(!status.success, "{status:?}");
+    assert!(status.stderr.contains("hae knowledge build"), "{status:?}");
+    let build = knowledge(&p, &["build"]).await;
+    assert!(
+        build
+            .stderr
+            .contains("was damaged; it was set aside as core.sqlite.corrupt-"),
+        "{build:?}"
+    );
+    knowledge(&p, &["status"]).await;
+}
+
+/// FIND.md: a store of the 0.3.0 format (3) is brought up to 4 by the next `build`, which says
+/// why on stderr once; `find` then matches name parts and prefixes.
+#[tokio::test(flavor = "multi_thread")]
+async fn build_updates_a_format_3_store_and_says_why() {
+    let p = fixture();
+    knowledge(&p, &["build"]).await;
+    let db = rusqlite::Connection::open(store_dir(&p).join("core.sqlite")).unwrap();
+    // The 0.3.0 schema: no `parts`, the old FTS table and triggers, format 3.
+    db.execute_batch(
+        r#"DROP TRIGGER nodes_ai; DROP TRIGGER nodes_ad; DROP TRIGGER nodes_au; DROP TABLE nodes_fts;
+        ALTER TABLE nodes DROP COLUMN parts;
+        CREATE VIRTUAL TABLE nodes_fts USING fts5(
+          label, text, key UNINDEXED, content='nodes', content_rowid='id',
+          tokenize = "unicode61 remove_diacritics 2 tokenchars '_'");
+        CREATE TRIGGER nodes_ai AFTER INSERT ON nodes BEGIN
+          INSERT INTO nodes_fts(rowid, label, text, key) VALUES (new.id, new.label, new.text, new.key); END;
+        CREATE TRIGGER nodes_ad AFTER DELETE ON nodes BEGIN
+          INSERT INTO nodes_fts(nodes_fts, rowid, label, text, key) VALUES ('delete', old.id, old.label, old.text, old.key); END;
+        CREATE TRIGGER nodes_au AFTER UPDATE OF label, text, key ON nodes BEGIN
+          INSERT INTO nodes_fts(nodes_fts, rowid, label, text, key) VALUES ('delete', old.id, old.label, old.text, old.key);
+          INSERT INTO nodes_fts(rowid, label, text, key) VALUES (new.id, new.label, new.text, new.key); END;
+        INSERT INTO nodes_fts(nodes_fts) VALUES ('rebuild');
+        UPDATE meta SET value = '3' WHERE key = 'format_version';"#,
+    )
+    .unwrap();
+    drop(db);
+    // A read verb refuses the older format and says how to update it.
+    let run = hae(&p, &json!({}), &["knowledge", "find", "net"]).await;
+    assert!(!run.success, "{run:?}");
+    assert!(run.stderr.contains("hae knowledge build"), "{run:?}");
+    let run = knowledge(&p, &["build"]).await;
+    assert!(
+        run.stderr
+            .contains("knowledge store updated from format 3 to 4"),
+        "{run:?}"
+    );
+    let run = knowledge(&p, &["build"]).await;
+    assert!(!run.stderr.contains("format"), "said once: {run:?}");
+    // `prep` is only a prefix (of the Python function `prepare`).
+    let run = knowledge(&p, &["find", "--json", "prep"]).await;
+    let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    let hits = out["hits"].as_array().unwrap();
+    assert!(hits.iter().any(|h| h["label"] == "prepare"), "{out}");
+}
+
+/// FR1 (V0.3.1 §5.3): `build` runs the set-up's standalone build; with stderr not a terminal its
+/// output is what it always was: no progress line, no control character, the same stdout.
+#[tokio::test(flavor = "multi_thread")]
+async fn build_off_a_terminal_prints_no_progress() {
+    let p = Project::new();
+    p.write("src/lib.rs", "pub fn one() {}\n");
+    p.write("README.md", "# demo\n");
+    let run = knowledge(&p, &["build"]).await;
+    assert_eq!(run.stderr, "", "{run:?}");
+    assert!(!run.stdout.contains('\r') && !run.stdout.contains('\x1b'));
+    let first = run.stdout.lines().next().unwrap();
+    assert!(first.starts_with("built: ") && first.ends_with(" references resolved"));
+    assert!(run.stdout.contains("nodes       "), "{run:?}");
+    // Nothing changed: the same words again, still nothing on stderr.
+    let again = knowledge(&p, &["build"]).await;
+    assert_eq!(again.stderr, "");
+    assert!(again.stdout.starts_with("built: 0 inserted, "), "{again:?}");
+}

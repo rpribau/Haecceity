@@ -1074,7 +1074,7 @@ async fn run(
         args.extend(["--effort".to_owned(), effort.to_owned()]);
     }
     args.extend(["--session-id".to_owned(), session_id.clone()]);
-    let mut cmd = tokio::process::Command::new(&cli);
+    let mut cmd = hae_config::child::command(&cli);
     cmd.args(&args)
         .env_clear()
         .envs(&env)
@@ -1084,8 +1084,9 @@ async fn run(
         .stderr(std::process::Stdio::piped());
     let mut wrap = CommandWrap::from(cmd);
     wrap.wrap(KillOnDrop);
+    // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
     #[cfg(unix)]
-    wrap.wrap(process_wrap::tokio::ProcessGroup::leader());
+    wrap.wrap(hae_config::child::OwnGroup);
     let mut child = wrap
         .spawn()
         .map_err(|e| ProviderError::Transport(format!("cannot start {}: {e}", cli.display())))?;

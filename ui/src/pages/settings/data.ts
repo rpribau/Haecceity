@@ -81,6 +81,8 @@ export interface McpRow {
   origin: Origin | null;
   path: string | null;
   auth: "none" | "signed_in" | "needs_sign_in" | null;
+  /** Added from the MCP Registry (MC4): its registry name and version, as the host escaped them. */
+  catalog: { name: string; version: string } | null;
 }
 
 export interface SkillRow {
@@ -198,6 +200,7 @@ export function parseMcp(data: unknown): McpRow[] {
         origin: origin(o.origin),
         path: str(o.path),
         auth: auth === "none" || auth === "signed_in" || auth === "needs_sign_in" ? auth : null,
+        catalog: str(obj(o.catalog).name) && str(obj(o.catalog).version) ? { name: str(obj(o.catalog).name)!, version: str(obj(o.catalog).version)! } : null,
       },
     ];
   });
@@ -230,7 +233,10 @@ export function parseKnowledge(reply: CommandReplyEvent): KnowledgeData {
 
 /** Load everything Settings shows. One command at a time: replies are matched by command name, and `/memory` is
  * asked twice. A failed command leaves its section's error; the others still load. */
+let loads = 0; // only the latest load writes: one started on a chat that was left must not land over the new chat's
+
 export async function loadSettings(c: Controller): Promise<void> {
+  const load = ++loads;
   const errors: SettingsData["errors"] = {};
   const next: Partial<SettingsData> = {};
   const ask = async <K extends keyof SettingsData["errors"]>(section: K, name: string, args: string, take: (r: CommandReplyEvent) => void) => {
@@ -249,7 +255,7 @@ export async function loadSettings(c: Controller): Promise<void> {
   await ask("memory", "memory", "", (r) => (next.memoryFiles = r.text));
   await ask("memory", "memory", "pending", (r) => (next.memoryPending = arr(obj(r.data).pending).length));
   await ask("knowledge", "knowledge", "status", (r) => (next.knowledge = parseKnowledge(r)));
-  settingsData.setState((s) => ({ ...s, ...next, errors, loaded: true }));
+  if (load === loads) settingsData.setState((s) => ({ ...s, ...next, errors, loaded: true }));
 }
 
 /** The setting of a key for new chats (the files as they are now), if the server sent it. */

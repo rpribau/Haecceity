@@ -10,8 +10,9 @@ publish.workspace = true
 # Every dependency TK3 needs is declared here by TK0 (docs/design/KNOWLEDGE-CORE-2.md §9, §13.2):
 # nobody edits this file or Cargo.lock during the wave.
 [features]
-# TK4's scripted `Forge` double (`test_support`), for hae-core's tests.
-test-support = []
+# TK4's scripted `Forge` double (`test_support`), for hae-core's tests; 0.3.1 [A1]: with
+# hae-net's test resolver, so GT0's `host::client_with` exists in this crate's own tests.
+test-support = ["hae-net/test-support"]
 
 [dependencies]
 hae-protocol.workspace = true
@@ -30,11 +31,18 @@ reqwest.workspace = true
 url.workspace = true
 sha2.workspace = true
 httpdate.workspace = true
+# 0.3.1 B0 (GT3): the loopback listener and PKCE helpers of MC6's OAuth sign-in
+hae-mcp.workspace = true
 
 [dev-dependencies]
+# 0.3.1 [A1]: the crate's own integration tests run with `test-support` (as hae-net's do)
+hae-forge = { path = ".", features = ["test-support"] }
+hae-net = { workspace = true, features = ["test-support"] }
 hae-fixture-forge.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
 tempfile.workspace = true
+# 0.3.1 GT0 (coordinator-approved): the TLS listeners of tests/host.rs
+tokio-rustls = "0.26"
 
 [lints]
 workspace = true

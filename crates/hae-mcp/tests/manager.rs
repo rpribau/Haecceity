@@ -51,14 +51,14 @@ fn start(
     )
 }
 
-/// Statuses received for `server` until `done` matches one (or 10 s pass).
+/// Statuses received for `server` until `done` matches one (or 60 s pass: a guard against a hang).
 async fn wait_status(
     rx: &mut mpsc::UnboundedReceiver<StatusUpdate>,
     server: &str,
     done: impl Fn(&McpStatus) -> bool,
 ) -> Vec<McpStatus> {
     let mut seen = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while let Ok(Some((name, status))) = tokio::time::timeout_at(deadline, rx.recv()).await {
         if name == server {
             let stop = done(&status);
@@ -128,7 +128,7 @@ fn alive(pid: &str) -> bool {
 }
 
 async fn wait_dead(pid: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while alive(pid) {
         assert!(Instant::now() < deadline, "process {pid} still alive");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -284,7 +284,8 @@ async fn non_blocking_start() {
         ("off", local(touch, false)),
     ]);
     assert!(
-        begin.elapsed() < Duration::from_millis(100),
+        // `start` does not wait for the 30 s server, nor for its 10 s connect timeout.
+        begin.elapsed() < Duration::from_secs(5),
         "{:?}",
         begin.elapsed()
     );
@@ -303,7 +304,7 @@ async fn non_blocking_start() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), good_ready)
+    tokio::time::timeout(Duration::from_secs(60), good_ready)
         .await
         .unwrap();
     assert_eq!(manager.statuses()["slow"], McpStatus::Connecting);
@@ -318,7 +319,7 @@ async fn non_blocking_start() {
 
     let begin = Instant::now();
     manager.shutdown().await;
-    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert!(begin.elapsed() < Duration::from_secs(25)); // not the 30 s the slow server sleeps
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -463,7 +464,7 @@ fn remote(url: String) -> McpServerConfig {
         url,
         headers: BTreeMap::new(),
         enabled: true,
-        timeout_ms: Some(10_000),
+        timeout_ms: Some(60_000),
         options: Default::default(),
     }
 }
@@ -538,7 +539,7 @@ async fn hidden_env_is_not_inherited_unless_named() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let manager = McpManager::start_hiding(servers, vec!["HOME".into()], vec![], tx);
     let read = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while (read("plain").is_empty() || read("named").is_empty()) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

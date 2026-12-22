@@ -22,7 +22,7 @@ fn member(tmp: &Path, lead: &Machine, login: &str) -> Machine {
         &lead.team.remote,
         &format!("acct:github.com/{login}"),
     );
-    repo::join(&m.team, &m.account, login, NOW).unwrap();
+    repo::join(&m.team, &m.account, login, NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     m.edit_state(|s| s.anchors.push(lead_fp));
     let outcome = lead.verb(
@@ -152,7 +152,7 @@ fn t48_002_a_member_makes_herself_lead_for_every_new_joiner() {
     // Bob joins with no `--lead-key`; the forge lists every member's signing key, as the guide
     // asks each of them to add one (the engine fetches the keys of every `people/<login>`).
     let bob = Machine::new(tmp.path(), "bob", &lead.team.remote, "acct:github.com/bob");
-    repo::join(&bob.team, &bob.account, "Bob", NOW).unwrap();
+    repo::join(&bob.team, &bob.account, "Bob", NOW, None).unwrap();
     let (lead_fp, mallory_fp) = (lead.fingerprint(), mallory.fingerprint());
     bob.edit_state(|s| {
         s.forge_keys.insert("lead".into(), vec![lead_fp]);
@@ -233,9 +233,9 @@ fn t48_004_a_key_removed_from_the_forge_keeps_signing() {
     let tmp = tempfile::tempdir().unwrap();
     let (_, url) = bare(tmp.path());
     let lead = Machine::new(tmp.path(), "lead", &url, "acct:github.com/lead");
-    repo::init(&lead.team, &lead.account, NOW).unwrap();
+    repo::init(&lead.team, &lead.account, NOW, None).unwrap();
     let alice = Machine::new(tmp.path(), "alice", &url, "acct:github.com/alice");
-    repo::join(&alice.team, &alice.account, "Alice", NOW).unwrap();
+    repo::join(&alice.team, &alice.account, "Alice", NOW, None).unwrap();
     // Route (a) only: the forge lists Alice's key; no roster entry.
     let alice_fp = alice.fingerprint();
     lead.edit_state(|s| {
@@ -299,7 +299,7 @@ fn t48_005_a_retired_lead_key_signs_a_back_dated_directive() {
         &lead.team.remote,
         "acct:github.com/lead2",
     );
-    repo::join(&lead2.team, &lead2.account, "Lead Two", NOW).unwrap();
+    repo::join(&lead2.team, &lead2.account, "Lead Two", NOW, None).unwrap();
     let k2 = key_of(&lead2);
     lead.verb(
         Verb::Roster(RosterVerb::AddLead {

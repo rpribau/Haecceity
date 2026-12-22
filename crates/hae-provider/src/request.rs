@@ -147,6 +147,22 @@ pub enum ProviderEvent {
     Finish(FinishReason),
 }
 
+impl ProviderEvent {
+    /// T56-011: a text, reasoning or tool-call argument that may hold `key` (any form
+    /// `hae_config::keys::echoes` knows) is replaced by the fixed sentence.
+    pub fn without_key(mut self, key: &str) -> Self {
+        let text = match &mut self {
+            Self::ReasoningDelta(t) | Self::TextDelta(t) => t,
+            Self::ToolCall(call) => &mut call.arguments,
+            Self::Usage(_) | Self::Finish(_) => return self,
+        };
+        if hae_config::keys::echoes(text, key) {
+            *text = hae_config::keys::NOT_SHOWN.into();
+        }
+        self
+    }
+}
+
 /// Stream of normalised events for one request. Dropping it cancels the HTTP request.
 pub type EventStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
 

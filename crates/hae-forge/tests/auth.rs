@@ -141,6 +141,23 @@ async fn a_refused_token_is_marked_and_not_sent_again() {
     assert_eq!(forge.seen().len(), n);
 }
 
+/// T58-008: a request read `old`, another process signed in again (`new`), then the 401 for `old` arrived.
+/// The newer sign-in must not be replaced by the refused copy of the old one.
+#[tokio::test]
+async fn a_401_does_not_overwrite_a_newer_sign_in() {
+    let data = tempfile::tempdir().unwrap();
+    auth::save(data.path(), &token("ghu_old", None)).unwrap();
+    let read_by_request = auth::load(data.path(), "github.com").unwrap();
+    auth::save(data.path(), &token("ghu_new", None)).unwrap();
+    auth::mark_refused(data.path(), &read_by_request).await;
+    let now = auth::load(data.path(), "github.com").unwrap();
+    assert_eq!(now.access_token, "ghu_new");
+    assert!(!now.refused);
+    // The token that is on disk and was refused is still marked.
+    auth::mark_refused(data.path(), &token("ghu_new", None)).await;
+    assert!(auth::load(data.path(), "github.com").unwrap().refused);
+}
+
 #[cfg(unix)]
 #[test]
 fn token_files_are_private_and_loose_ones_ignored() {
@@ -196,7 +213,6 @@ fn which_adapter_a_host_gets() {
         ("gitlab.com", None),
         ("ghe.corp.com", None),
         ("gitlab.com", Some(kind("gitlab"))),
-        ("codeberg.org", Some(kind("gitea"))),
     ] {
         assert!(
             matches!(
@@ -206,6 +222,15 @@ fn which_adapter_a_host_gets() {
             "{host}"
         );
     }
+    // 0.3.1 GT2: `kind: "gitea"` (any case) is the Gitea adapter; never inferred from the host.
+    for k in ["gitea", "Gitea"] {
+        let gitea = hae_forge::adapter("codeberg.org", Some(&kind(k)), None).unwrap();
+        assert_eq!(gitea.kind(), hae_forge::ForgeKind::Gitea);
+    }
+    assert!(matches!(
+        hae_forge::adapter("gitea.com", None, None),
+        Err(ForgeError::Unsupported)
+    ));
     assert!(matches!(
         hae_forge::adapter("../etc", None, None),
         Err(ForgeError::Failed(_))
@@ -346,9 +371,15 @@ async fn the_default_app_refreshes_github_com_and_rotates_the_refresh_token() {
             0o600
         );
     }
-    // One token file, no temporary file left behind.
+    // One token file, no temporary file left behind; beside it only the refresh lock (GT3).
     let dir = data.path().join(auth::AUTH_DIR).join("github.com");
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    assert!(dir.join("alice.lock").is_file());
+    let others = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name() != "alice.lock")
+        .count();
+    assert_eq!(others, 1);
 }
 
 #[tokio::test]
@@ -431,4 +462,61 @@ async fn a_dead_refresh_token_needs_a_new_sign_in_once() {
     assert!(matches!(gh.whoami().await, Err(ForgeError::NeedsLogin)));
     assert_eq!(forge.seen().len(), 1);
     assert!(auth::load(data.path(), "github.com").unwrap().refused);
+}
+
+/// A loopback server whose every answer is `status` and `body`, sent `delay` after the request
+/// (a forge that takes its time over a refresh; T58-011).
+async fn slow_forge(status: u16, body: &'static str, delay: std::time::Duration) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                tokio::time::sleep(delay).await;
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+    url
+}
+
+/// T58-011: a sign-in saved while another process refreshes the same file waits for that
+/// refresh, and the file keeps the sign-in, not the refused old token.
+#[tokio::test]
+async fn a_sign_in_saved_during_a_refresh_is_kept() {
+    let base = slow_forge(
+        400,
+        r#"{"error":"invalid_grant"}"#,
+        std::time::Duration::from_millis(1500),
+    )
+    .await;
+    let data = tempfile::tempdir().unwrap();
+    expired(data.path(), REFRESH_TOKEN);
+    let gh = GitHub::new("github.com", Some(base.clone())).with_store(
+        Some(data.path()),
+        Some(base),
+        Some("cid".to_owned()),
+    );
+    let login = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        auth::save_signed_in(data.path(), &token("gta_NEW", Some(now() + 3600)))
+            .await
+            .unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(gh.whoami(), login);
+    assert!(matches!(refreshed, Err(ForgeError::NeedsLogin)));
+    let kept = auth::load(data.path(), "github.com").unwrap();
+    assert_eq!(
+        (kept.access_token.as_str(), kept.refused),
+        ("gta_NEW", false)
+    );
 }

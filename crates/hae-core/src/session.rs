@@ -228,4 +228,35 @@ impl SessionStore {
             .into_iter()
             .find(|s| s.prompted && s.project.as_deref() == Some(project)))
     }
+
+    /// T51-010: `latest`, plus one line (file and reason) for each session file that cannot be
+    /// read and was written after the one chosen (all of them when none was), so `--continue`
+    /// never falls back to an older session without saying so.
+    pub fn latest_noting(
+        &self,
+        project: &Path,
+    ) -> Result<(Option<SessionSummary>, Vec<String>), CoreError> {
+        let found = self.latest(project)?;
+        let after = found.as_ref().and_then(|s| {
+            std::fs::metadata(self.path(&s.id).ok()?)
+                .ok()?
+                .modified()
+                .ok()
+        });
+        let mut skipped = Vec::new();
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".json").filter(|id| !id.starts_with('.')) else {
+                continue;
+            };
+            let newer = match (after, e.metadata().and_then(|m| m.modified())) {
+                (Some(after), Ok(mtime)) => mtime > after,
+                _ => true,
+            };
+            if let (true, Err(reason)) = (newer, self.load(id)) {
+                skipped.push(format!("{} was skipped: {reason}", e.path().display()));
+            }
+        }
+        Ok((found, skipped))
+    }
 }

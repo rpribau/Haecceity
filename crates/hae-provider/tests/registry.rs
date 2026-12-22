@@ -159,3 +159,172 @@ async fn discovery_reads_what_the_server_reports() {
         "nothing listening"
     );
 }
+
+/// FR5: the key file is read after the config, the environment and `env_file`, bound to the
+/// origin of `base_url` and never for plain http to another machine.
+mod key_file {
+    use super::*;
+    use hae_config::ProviderConfig;
+    use hae_config::keys::{self, Secret, Stored};
+    use hae_provider::ApiKey;
+
+    const STORED: &str = "planted-key-stored0042";
+
+    fn stored(host: &str) -> Stored {
+        Stored {
+            key: Secret::new(STORED.into()),
+            host: host.into(),
+            saved_at: 1,
+        }
+    }
+
+    fn provider(base_url: &str) -> ProviderConfig {
+        ProviderConfig {
+            base_url: base_url.into(),
+            api_key_env: vec!["OPENAI_API_KEY".into()],
+            ..ProviderConfig::default()
+        }
+    }
+
+    fn resolve(
+        config: &ProviderConfig,
+        env: &[(&str, &str)],
+        root: &std::path::Path,
+        s: &Stored,
+    ) -> Result<String, ProviderError> {
+        let env = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ApiKey::resolve_with(config, &env, root, Some(s)).map(|k| k.expose().to_owned())
+    }
+
+    #[test]
+    fn the_order_is_config_environment_env_file_then_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = stored("https://api.openai.com");
+        let mut p = provider("https://api.openai.com/v1");
+        assert_eq!(resolve(&p, &[], tmp.path(), &s).unwrap(), STORED);
+        std::fs::write(tmp.path().join(".env"), "OPENAI_API_KEY=from-env-file\n").unwrap();
+        p.env_file = Some(".env".into());
+        assert_eq!(resolve(&p, &[], tmp.path(), &s).unwrap(), "from-env-file");
+        let env = [("OPENAI_API_KEY", "from-environment")];
+        assert_eq!(
+            resolve(&p, &env, tmp.path(), &s).unwrap(),
+            "from-environment"
+        );
+        p.api_key = Some("from-config".into());
+        assert_eq!(resolve(&p, &env, tmp.path(), &s).unwrap(), "from-config");
+        // A provider that takes no key never gets the stored one.
+        let keyless = ProviderConfig {
+            base_url: "https://api.openai.com/v1".into(),
+            api_key_env: vec![],
+            ..ProviderConfig::default()
+        };
+        assert_eq!(resolve(&keyless, &[], tmp.path(), &s).unwrap(), "");
+    }
+
+    #[test]
+    fn another_origin_or_plain_http_leaves_the_stored_key_unused() {
+        let root = std::path::Path::new(".");
+        let s = stored("https://api.openai.com");
+        for (base, why) in [
+            (
+                "https://proxy.example/v1",
+                "saved for https://api.openai.com; this provider's address is now https://proxy.example: save the key again",
+            ),
+            (
+                "http://api.openai.com/v1",
+                "saved for https://api.openai.com; this provider's address is now http://api.openai.com",
+            ),
+            (
+                "https://api.openai.com:8443/v1",
+                "address is now https://api.openai.com:8443",
+            ),
+        ] {
+            let Err(ProviderError::MissingApiKey { tried }) =
+                resolve(&provider(base), &[], root, &s)
+            else {
+                panic!("{base}");
+            };
+            assert_eq!(tried[0], "OPENAI_API_KEY");
+            assert!(
+                tried[1].starts_with("keys.json (") && tried[1].contains(why),
+                "{tried:?}"
+            );
+            assert!(!format!("{tried:?}").contains(STORED));
+        }
+        // Saved for plain http to another machine (a hand-edited file): never sent.
+        let lan = stored("http://gateway.lan");
+        let Err(ProviderError::MissingApiKey { tried }) =
+            resolve(&provider("http://gateway.lan/v1"), &[], root, &lan)
+        else {
+            panic!();
+        };
+        assert!(tried[1].contains("plain http"), "{tried:?}");
+        // Plain http to this machine is fine.
+        let local = stored("http://127.0.0.1:8080");
+        assert_eq!(
+            resolve(&provider("http://127.0.0.1:8080/v1"), &[], root, &local).unwrap(),
+            STORED
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_saved_after_a_missing_key_is_found_by_the_next_get_and_forget_rebuilds() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .and(header("authorization", format!("Bearer {STORED}").as_str()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"id": "m1"}]})),
+            )
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("hae");
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "providers": {"openai": {"base_url": server.uri()}},
+        }))
+        .unwrap();
+        let set = ProviderSet::new(&config, &BTreeMap::new(), tmp.path().join("project"))
+            .with_keys(Some(data.clone()));
+        assert!(matches!(
+            set.get("openai"),
+            Err(ProviderError::MissingApiKey { .. })
+        ));
+        let origin = keys::origin(&server.uri()).unwrap();
+        keys::save(
+            &data,
+            &[],
+            "openai",
+            &Secret::new(STORED.into()),
+            &origin,
+            1,
+        )
+        .unwrap();
+        let built = set.get("openai").unwrap();
+        assert_eq!(built.list_models().await.unwrap(), ["m1"]);
+        // Built once and kept, until forgotten.
+        keys::remove(&data, &[], "openai").unwrap();
+        assert!(set.get("openai").is_ok());
+        set.forget("openai");
+        assert!(matches!(
+            set.get("openai"),
+            Err(ProviderError::MissingApiKey { .. })
+        ));
+        // `ProviderSet::new` alone reads no file.
+        keys::save(
+            &data,
+            &[],
+            "openai",
+            &Secret::new(STORED.into()),
+            &origin,
+            1,
+        )
+        .unwrap();
+        let plain = ProviderSet::new(&config, &BTreeMap::new(), tmp.path().join("project"));
+        assert!(plain.get("openai").is_err());
+    }
+}

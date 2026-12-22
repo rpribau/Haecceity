@@ -7,24 +7,25 @@
 //! a spawned task the next user input aborts (§3.2, F9). Everything here is a short synchronous
 //! call or a queued job: a turn never waits for the store except the tool's own read.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use hae_config::KnowledgeConfig;
+use hae_knowledge::extract::extract_project_with;
 use hae_knowledge::model::{
     MAX_OUTPUT_TOKENS, SYSTEM_PROMPT, USER_MAX_CHARS, cost, parses, user_prompt,
 };
 use hae_knowledge::query::{for_model, sanitize};
 use hae_knowledge::{
     ADDED_MAX, Answer, Applied, Batch, Budget, CallSummary, ExtractConfig, Language, MeView,
-    ModelInput, ModelTier, NodeKind, NodeRef, Observation, Origin, Query, Scope, Seeds, Store,
-    extract_files, extract_memory, extract_project, map_block, observe, parse_output, registry,
-    should_run,
+    ModelInput, ModelTier, NodeKind, NodeRef, Observation, Origin, Query, Scope, Seeds, Stats,
+    Store, extract_files, extract_memory, map_block, observe, parse_output, registry, should_run,
 };
+use hae_protocol::wire::{Reading, ReadingPhase};
 use hae_protocol::{AgentEvent, KnowledgeRef, ToolDefinition, keys};
 use hae_tools::{PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::json;
@@ -291,6 +292,182 @@ pub struct KnowledgeCore {
     /// `knowledge` tool's routing reads (TK4: keys `directive:`, `concept:`, `card:`, `person:`,
     /// `repo:`, `team:` go here) and TK6 sets with [`KnowledgeCore::with_team`]. `None` today.
     team: Option<Arc<dyn Store>>,
+    /// What the build is reading (FR1): [`progress_for`] the project root.
+    progress: Arc<Progress>,
+}
+
+/// What a build is reading now (V0.3.1 §5.3, FR1): the phase and, for the files and the past
+/// sessions, `done` of `total` where `total` was counted before the first was done. Atomics, read
+/// by every surface ([`Progress::snapshot`]); no event is sent. A build that reads no file stays
+/// quiet: its later phases are not published, and it ends `done`.
+pub struct Progress {
+    phase: AtomicU8,
+    done: AtomicU64,
+    total: AtomicU64,
+    /// This build read files: its later phases are shown.
+    loud: AtomicBool,
+    /// FR3: one build of the project at a time in this process. The set-up's standalone build
+    /// and the engine's start build share this progress; without it they walk the same files
+    /// twice and their counts interleave (the reading went back).
+    one: Mutex<()>,
+}
+
+const PHASES: [ReadingPhase; 6] = [
+    ReadingPhase::Off,
+    ReadingPhase::Files,
+    ReadingPhase::History,
+    ReadingPhase::Memory,
+    ReadingPhase::Sessions,
+    ReadingPhase::Done,
+];
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            phase: AtomicU8::new(0),
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            loud: AtomicBool::new(false),
+            one: Mutex::new(()),
+        }
+    }
+}
+
+impl Progress {
+    pub fn snapshot(&self) -> Reading {
+        let phase = PHASES[usize::from(self.phase.load(Ordering::SeqCst)).min(PHASES.len() - 1)];
+        Reading {
+            phase,
+            done: self.done.load(Ordering::SeqCst),
+            total: self.total.load(Ordering::SeqCst),
+        }
+    }
+
+    fn set(&self, phase: ReadingPhase, done: u64, total: u64) {
+        self.done.store(done, Ordering::SeqCst);
+        self.total.store(total, Ordering::SeqCst);
+        let i = PHASES.iter().position(|p| *p == phase).unwrap_or(0);
+        self.phase.store(i as u8, Ordering::SeqCst);
+    }
+
+    /// The extractor's callback: `(0, total)` decides whether this build is shown.
+    fn files(&self, done: u64, total: u64) {
+        if done == 0 {
+            self.loud.store(total > 0, Ordering::SeqCst);
+        }
+        if self.loud.load(Ordering::SeqCst) {
+            self.set(ReadingPhase::Files, done, total);
+        }
+    }
+
+    /// A phase whose count is `done` of `total` (0: not known), shown only after files were read.
+    fn phase(&self, phase: ReadingPhase, done: u64, total: u64) {
+        if self.loud.load(Ordering::SeqCst) {
+            self.set(phase, done, total);
+        }
+    }
+
+    fn finish(&self) {
+        self.loud.store(false, Ordering::SeqCst);
+        self.set(ReadingPhase::Done, 0, 0);
+    }
+
+    fn off(&self) {
+        self.loud.store(false, Ordering::SeqCst);
+        self.set(ReadingPhase::Off, 0, 0);
+    }
+}
+
+/// The one [`Progress`] of a project in this process: the engine's core sets it, and a front end
+/// takes it before the engine starts (the core is built inside the engine's task). `off` until a
+/// core builds.
+pub fn progress_for(project_root: &Path) -> Arc<Progress> {
+    static ALL: LazyLock<Mutex<BTreeMap<PathBuf, Arc<Progress>>>> = LazyLock::new(Mutex::default);
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry(canonical(project_root)).or_default().clone()
+}
+
+/// What [`build_standalone`] did: the counts `hae knowledge build` prints, and its lines for
+/// stderr (an upgrade note, the `max_nodes` cut, a registry not written), in order.
+pub struct Built {
+    pub applied: Applied,
+    pub stats: Stats,
+    pub notes: Vec<String>,
+}
+
+/// `hae knowledge build` without an engine (V0.3.1 §5.3): the store's upkeep, the project's
+/// changed files and git history, the memory files, the registry's row; `progress` follows it.
+/// The set-up runs the same build. Errors read as the command's always did.
+pub fn build_standalone(
+    loaded: &hae_config::LoadedConfig,
+    project_root: &Path,
+    data_dir: &Path,
+    progress: Arc<Progress>,
+) -> anyhow::Result<Built> {
+    use anyhow::Context as _;
+    let config = &loaded.config.knowledge;
+    if !config.enabled {
+        progress.off();
+        anyhow::bail!("the knowledge core is off (knowledge.enabled: false)");
+    }
+    let _one = crate::run::lock(&progress.one);
+    let now = now_secs();
+    let dir = hae_knowledge::store_dir(data_dir, project_root);
+    let store = hae_knowledge::SqliteStore::open(&dir, project_root, now)
+        .with_context(|| format!("opening the knowledge store in {}", dir.display()))?;
+    let result = (|| {
+        let mut notes: Vec<String> = store.take_upgrade_note().into_iter().collect();
+        // T51-011: say what the open did to a damaged store, as the engine does.
+        notes.extend(set_aside(&dir.join("core.sqlite"), now).map(|l| format!("hae: {l}")));
+        // KRET: the store's upkeep, as the engine's start build does it.
+        retention_pass(&store, now);
+        let secrets = crate::commands::secrets_of(loaded);
+        let cfg = extract_config(config, project_root, secrets);
+        let mut project = extract_project_with(&cfg, &store.files()?, &|done, total| {
+            progress.files(done, total);
+            if done == total && cfg.git {
+                progress.phase(ReadingPhase::History, 0, 0);
+            }
+        })?;
+        let cut = bound_nodes(&store, &mut project, config.max_nodes);
+        if cut > 0 {
+            notes.push(format!(
+                "knowledge.max_nodes reached: {cut} new nodes of this build were not stored \
+                 (raise knowledge.max_nodes or add knowledge.exclude)"
+            ));
+        }
+        let mut applied = store.apply(project, now)?;
+        progress.phase(ReadingPhase::Memory, 0, 0);
+        let learned = hae_config::legacy::project_path(project_root, crate::LEARNED_FILE);
+        let memory = extract_memory(
+            &data_dir.join("memory"),
+            learned.is_file().then_some(learned.as_path()),
+            &cfg.secrets,
+            now,
+        );
+        let more = store.apply(memory, now)?;
+        applied.inserted += more.inserted;
+        applied.updated += more.updated;
+        applied.expired += more.expired;
+        applied.resolved_refs += more.resolved_refs;
+        applied.rejected_items += more.rejected_items;
+        let stats = store.stats()?;
+        // T51-004: a store `build` made is a project this machine opened (find --all, me).
+        let row = registry::Row {
+            nodes: stats.nodes,
+            ..registry::row(project_root, config.git, 0, now)
+        };
+        if let Err(e) = registry::record(data_dir, row, now) {
+            notes.push(format!("hae: knowledge registry not written: {e}"));
+        }
+        anyhow::Ok(Built {
+            applied,
+            stats,
+            notes,
+        })
+    })();
+    progress.finish();
+    result
 }
 
 /// "knowledge: git history skipped: <why>" when `knowledge.git` is on and
@@ -462,6 +639,11 @@ impl KnowledgeCore {
         }
         match hae_knowledge::SqliteStore::open(&dir, project_root, now) {
             Ok(store) => {
+                // FIND.md: a store brought up to this format says why, once, with the start notes.
+                let left = [left, store.take_upgrade_note()]
+                    .into_iter()
+                    .flatten()
+                    .reduce(|a, b| format!("{a}\n{b}"));
                 if let Some(note) = left {
                     let _ = std::fs::write(dir.join(NOT_TAKEN), note);
                 }
@@ -520,10 +702,12 @@ impl KnowledgeCore {
             .reduce(|a, b| format!("{a}\n{b}"));
         let (jobs, rx) = mpsc::unbounded_channel();
         let outbox = Arc::new(Outbox {
+            max_nodes: opts.config.max_nodes,
             events,
             state: Mutex::default(),
         });
         tokio::spawn(work(store.clone(), rx, outbox.clone()));
+        let progress = progress_for(&opts.project_root);
         Arc::new(Self {
             store,
             opts,
@@ -540,6 +724,7 @@ impl KnowledgeCore {
             started: Mutex::default(),
             warning: Mutex::new(warning),
             team: None,
+            progress,
         })
     }
 
@@ -564,6 +749,11 @@ impl KnowledgeCore {
 
     pub fn store(&self) -> &Arc<dyn Store> {
         &self.store
+    }
+
+    /// What this core's build is reading (V0.3.1 §5.3); the same as [`progress_for`] its root.
+    pub fn progress(&self) -> Arc<Progress> {
+        self.progress.clone()
     }
 
     /// The session got the map, the tool and the base-prompt sentence (decided once, §5.4).
@@ -638,6 +828,9 @@ impl KnowledgeCore {
     }
 
     fn build_now(&self, store: &dyn Store, clear: Option<bool>) -> bool {
+        // FR3: a standalone build of this project (the set-up's) finishes first; this one then
+        // finds its files known and reads nothing.
+        let _one = crate::run::lock(&self.progress.one);
         let now = now_secs();
         // The store's upkeep: in the background worker, so a large store does not delay the start.
         retention_pass(store, now);
@@ -649,12 +842,22 @@ impl KnowledgeCore {
             }
         }
         let known = store.files().unwrap_or_default();
-        match extract_project(&self.extract, &known) {
+        let progress = &self.progress;
+        let git = self.extract.git;
+        match extract_project_with(&self.extract, &known, &|done, total| {
+            progress.files(done, total);
+            if done == total && git {
+                progress.phase(ReadingPhase::History, 0, 0);
+            }
+        }) {
             Ok(batch) => changed |= self.apply_bounded(store, batch, now).is_some(),
             Err(e) => tracing::warn!(error = %e, "knowledge build: walk failed"),
         }
+        progress.phase(ReadingPhase::Memory, 0, 0);
         changed |= self.memory_now(store, now);
-        changed | self.backfill(store, now)
+        changed |= self.backfill(store, now);
+        progress.finish();
+        changed
     }
 
     /// Apply an extractor batch within `knowledge.max_nodes` (§4.3): beyond the cap the batch's
@@ -696,11 +899,15 @@ impl KnowledgeCore {
             .take(BACKFILL_SESSIONS)
             .map(|s| s.id)
             .collect();
+        let total = ids.len() as u64;
+        let mut done = 0;
         let mut changed = false;
         for page in ids.chunks(BACKFILL_PAGE) {
             let mut batch = Batch::default();
             let mut marks = Vec::new();
             for id in page {
+                self.progress.phase(ReadingPhase::Sessions, done, total);
+                done += 1;
                 let Ok(session) = sessions.load(id) else {
                     continue;
                 };
@@ -1220,7 +1427,8 @@ pub fn cap_new_nodes(batch: &mut Batch, room: u64, exists: &dyn Fn(&str) -> bool
 }
 
 /// The note [`KnowledgeCore::open`] leaves in a new store folder for the start's one warning:
-/// an old store of the same repository was not taken (T49-018).
+/// an old store of the same repository was not taken (T49-018), or the store was brought up to
+/// this format (FIND.md).
 const NOT_TAKEN: &str = "not-taken.txt";
 
 /// `<db>.corrupt-<unix>` beside `db`, renamed at or after `since` (KC1's `quick_check` rule, §4.3):
@@ -1251,6 +1459,8 @@ pub fn set_aside(db: &Path, since: u64) -> Option<String> {
 /// `TurnStarted` and clears it after `TurnFinished`, so no background event can land between two
 /// events of a turn.
 struct Outbox {
+    /// `knowledge.max_nodes`: a delivered count at or past it sets `capped`.
+    max_nodes: u64,
     events: mpsc::Sender<AgentEvent>,
     state: Mutex<OutboxState>,
 }
@@ -1262,7 +1472,10 @@ struct OutboxState {
 }
 
 impl Outbox {
-    fn deliver(&self, event: AgentEvent) {
+    fn deliver(&self, mut event: AgentEvent) {
+        if let AgentEvent::KnowledgeUpdated { nodes, capped, .. } = &mut event {
+            *capped = *nodes >= self.max_nodes;
+        }
         let mut s = crate::run::lock(&self.state);
         let event = coalesce(s.held.take(), event);
         if s.in_turn {
@@ -1290,6 +1503,7 @@ fn coalesce(old: Option<AgentEvent>, new: AgentEvent) -> AgentEvent {
                 building,
                 rejected_items: b,
                 added: added_b,
+                capped,
             },
         ) => {
             let mut added: Vec<_> = added_a.into_iter().chain(added_b).flatten().collect();
@@ -1301,6 +1515,7 @@ fn coalesce(old: Option<AgentEvent>, new: AgentEvent) -> AgentEvent {
                 building,
                 rejected_items: a + b,
                 added: (!added.is_empty()).then_some(added),
+                capped,
             }
         }
         (_, new) => new,
@@ -1394,6 +1609,7 @@ fn updated_with(
         building,
         rejected_items,
         added: (!added.is_empty()).then_some(added),
+        capped: false, // set by the outbox, which knows `knowledge.max_nodes`
     })
 }
 
@@ -1443,7 +1659,7 @@ fn known_notes(store: &dyn Store, paths: &[String]) -> Vec<NodeRef> {
 pub fn languages(names: &[String]) -> Vec<Language> {
     use Language::*;
     [
-        Rust, TypeScript, Tsx, JavaScript, Python, Go, Bash, Swift, Markdown,
+        Rust, TypeScript, Tsx, JavaScript, Python, Go, Bash, Swift, C, Cpp, CSharp, Markdown,
     ]
     .into_iter()
     .filter(|l| names.iter().any(|n| n == l.config_name()))

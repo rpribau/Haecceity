@@ -16,7 +16,7 @@ use hae_config::LoadedConfig;
 use hae_knowledge::query::for_human;
 use hae_knowledge::{
     Answer, EXPIRED_KEEP_DAYS, NodeKind, Query, Relation, Scope, Seeds, SqliteStore, Stats, Store,
-    extract_memory, extract_project, registry, store_dir,
+    registry, store_dir,
 };
 use hae_protocol::visible;
 
@@ -110,6 +110,66 @@ pub enum KnowledgeCommand {
     },
 }
 
+/// `hae knowledge build`: [`hae_core::knowledge::build_standalone`]. On a terminal one stderr
+/// line follows what it reads (V0.3.1 §5.3), rewritten in place and cleared at the end; not on a
+/// terminal the output is what it always was.
+fn build(loaded: &LoadedConfig, data_dir: &Path, dir: &Path, json: bool) -> Result<ExitCode> {
+    use std::io::{IsTerminal, Write};
+    let progress = hae_core::knowledge::progress_for(&loaded.project_root);
+    let shown = std::io::stderr().is_terminal().then(|| {
+        let progress = progress.clone();
+        let root = &loaded.project_root;
+        let name = root.file_name().map_or_else(
+            || root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut last = String::new();
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                let line = hae_tui::AppState::reading_words(&name, &progress.snapshot())
+                    .unwrap_or_default();
+                if line != last {
+                    let mut err = std::io::stderr().lock();
+                    let _ = write!(err, "\r\x1b[2K{line}");
+                    let _ = err.flush();
+                    last = line;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if !last.is_empty() {
+                eprint!("\r\x1b[2K");
+            }
+        });
+        (stop, thread)
+    });
+    let built =
+        hae_core::knowledge::build_standalone(loaded, &loaded.project_root, data_dir, progress);
+    if let Some((stop, thread)) = shown {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = thread.join();
+    }
+    let built = built?;
+    for note in &built.notes {
+        eprintln!("{note}");
+    }
+    let (applied, stats) = (built.applied, built.stats);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"applied": applied, "stats": stats})
+        );
+    } else {
+        println!(
+            "built: {} inserted, {} updated, {} expired, {} references resolved",
+            applied.inserted, applied.updated, applied.expired, applied.resolved_refs
+        );
+        print_status(&dir.join("core.sqlite"), &stats);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// T49-014: a verb that reads other projects or acts for the person refuses when a Haecceity
 /// session started this process (`hae_config::UNDER_SESSION`, set on every child of a
 /// session); in the person's own terminal it runs. Inside a session the same read is the
@@ -117,22 +177,14 @@ pub enum KnowledgeCommand {
 pub fn refuse_under_session(verb: &str) -> Result<()> {
     if std::env::var_os(hae_config::UNDER_SESSION).is_some() {
         bail!(
-            "`hae {verb}` reads other projects or acts for you, and a Haecceity session \
-             started this command; run it in your own terminal, or approve it when Haecceity asks"
+            "`hae {verb}` reads other projects, acts for you or sends your key to a provider, \
+             and a Haecceity session started this command; run it in your own terminal, or approve it when Haecceity asks"
         );
     }
     Ok(())
 }
 
 pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
-    match &command {
-        KnowledgeCommand::Find { all: true, .. } => refuse_under_session("knowledge find --all")?,
-        KnowledgeCommand::Me { .. } => refuse_under_session("knowledge me")?,
-        KnowledgeCommand::Forget { yes: true, .. } => {
-            refuse_under_session("knowledge forget --yes")?;
-        }
-        _ => {}
-    }
     let config = &loaded.config.knowledge;
     if !config.enabled {
         eprintln!("hae: the knowledge core is off (knowledge.enabled: false)");
@@ -152,70 +204,33 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
     };
     let root = &loaded.project_root;
     let dir = store_dir(&data_dir, root);
+    if let KnowledgeCommand::Build { json } = command {
+        return build(loaded, &data_dir, &dir, json);
+    }
     let opening = || format!("opening the knowledge store in {}", dir.display());
-    // A read verb creates nothing: the store read-only when it exists (`build` and `purge` write).
-    let store = if matches!(
-        command,
-        KnowledgeCommand::Build { .. } | KnowledgeCommand::Purge { .. }
-    ) {
+    // A read verb creates nothing: the store read-only when it exists (`purge` writes; `build`
+    // opened its own above).
+    let store = if matches!(command, KnowledgeCommand::Purge { .. }) {
         SqliteStore::open(&dir, root, now).with_context(opening)?
     } else {
-        match SqliteStore::open_read_only(&dir).with_context(opening)? {
-            Some(store) => store,
-            None => return no_store(command, &data_dir, root, now),
+        match SqliteStore::open_read_only(&dir) {
+            Ok(Some(store)) => store,
+            Ok(None) => return no_store(command, &data_dir, root, now),
+            Err(e) if e.is_damaged() => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "{}; it is damaged: `hae knowledge build` sets it aside and rebuilds it",
+                    opening()
+                )));
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(opening())),
         }
     };
+    // FIND.md: a store this command brought up to the current format says why (read verbs never do).
+    if let Some(note) = store.take_upgrade_note() {
+        eprintln!("{note}");
+    }
     match command {
-        KnowledgeCommand::Build { json } => {
-            // KRET: the store's upkeep, as the engine's start build does it.
-            hae_core::knowledge::retention_pass(&store, now);
-            let secrets = hae_core::commands::secrets_of(loaded);
-            let cfg = hae_core::knowledge::extract_config(config, root, secrets);
-            let mut project = extract_project(&cfg, &store.files()?)?;
-            let cut = hae_core::knowledge::bound_nodes(&store, &mut project, config.max_nodes);
-            if cut > 0 {
-                eprintln!(
-                    "knowledge.max_nodes reached: {cut} new nodes of this build were not stored \
-                     (raise knowledge.max_nodes or add knowledge.exclude)"
-                );
-            }
-            let learned = hae_config::legacy::project_path(root, hae_core::LEARNED_FILE);
-            let memory = extract_memory(
-                &data_dir.join("memory"),
-                learned.is_file().then_some(learned.as_path()),
-                &cfg.secrets,
-                now,
-            );
-            let mut applied = store.apply(project, now)?;
-            let more = store.apply(memory, now)?;
-            applied.inserted += more.inserted;
-            applied.updated += more.updated;
-            applied.expired += more.expired;
-            applied.resolved_refs += more.resolved_refs;
-            applied.rejected_items += more.rejected_items;
-            let stats = store.stats()?;
-            // T51-004: a store `build` made is a project this machine opened (find --all, me).
-            let row = registry::Row {
-                nodes: stats.nodes,
-                ..registry::row(root, config.git, 0, now)
-            };
-            match registry::record(&data_dir, row, now) {
-                Ok(_) => {}
-                Err(e) => eprintln!("hae: knowledge registry not written: {e}"),
-            }
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({"applied": applied, "stats": stats})
-                );
-            } else {
-                println!(
-                    "built: {} inserted, {} updated, {} expired, {} references resolved",
-                    applied.inserted, applied.updated, applied.expired, applied.resolved_refs
-                );
-                print_status(&dir.join("core.sqlite"), &stats);
-            }
-        }
+        KnowledgeCommand::Build { .. } => unreachable!("built above"),
         KnowledgeCommand::Status { json } => {
             let stats = store.stats()?;
             if json {

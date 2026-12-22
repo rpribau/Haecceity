@@ -21,7 +21,9 @@ import type {
   Settings,
   Snapshot,
 } from "../src/gen";
+import { createCatalogHost, type CatalogOptions } from "./catalog-fixtures";
 import { knowledgeStore } from "./knowledge-fixtures";
+import { setupHost, type SetupFixture } from "./setup-fixtures";
 import { TEAM_COMMANDS, teamStore, type TeamFixture } from "./team-fixtures";
 
 export interface MockSession {
@@ -53,7 +55,7 @@ export interface MockWireOptions {
   /** Ring size in events (older ones need a snapshot to attach). */
   ring?: number;
   /** `/mcp`'s reply data (UI7d). */
-  mcpServers?: { server: string; type: string; project: boolean; status: unknown; tools: string[]; origin?: string; path?: string | null; auth?: string }[];
+  mcpServers?: { server: string; type: string; project: boolean; status: unknown; tools: string[]; origin?: string; path?: string | null; auth?: string; catalog?: { name: string; version: string } | null }[];
   /** `/config` and `/permissions` reply data (S1's contract: e2e/settings-fixtures.ts). */
   settings?: { config: unknown; permissions: unknown };
   /** `/skills`'s reply data. */
@@ -68,8 +70,14 @@ export interface MockWireOptions {
   /** WE12 ([A26]): the catalog gains `/web`; `/web`, `/web log`, `/web sources` answer in the core's shapes
    * (`hae-core/src/commands/web.rs`), the log with a raw control character the page must escape. */
   web?: boolean;
+  /** MC4: the four `catalog/*` methods answer from e2e/catalog-fixtures.ts (they are "method not found" without it);
+   * an add or a remove changes `mcpServers`. */
+  catalog?: CatalogOptions;
   /** Refuse the next trust decision with this reason (a test of every -32020 the host sends). */
   trustRefusal?: TrustRefusal;
+  /** 0.3.1 FR4: the set-up's five `setup/*` methods answer from e2e/setup-fixtures.ts, `initialize` says
+   * `setup_needed`, and `/config set model` saves (or, with `save: "link"`, is refused). */
+  setup?: SetupFixture & { save?: "ok" | "link" };
 }
 
 /** `/web [log|sources]` as `hae-core/src/commands/web.rs` answers (text and data). */
@@ -202,8 +210,13 @@ interface Conn {
 
 export function createMockWire(options: MockWireOptions = {}) {
   const o = { ...MOCK_DEFAULTS, ...options };
+  const shost = o.setup ? setupHost(o.setup) : null;
+  /** Every frame the mock sent to a page, in order (a test greps them for a planted key). */
+  const sent: string[] = [];
   // A save changes this wire's own copy of the settings, never the shared fixture.
   if (o.settings) o.settings = structuredClone(o.settings);
+  // MC4: the catalog adds to and removes from this wire's own copy of the `/mcp` rows.
+  const catalog = o.catalog ? createCatalogHost(o.catalog, (o.mcpServers = [...(o.mcpServers ?? [])])) : null;
   const pace = o.pace ?? 30;
   let secretUsed = false;
   let connections = 0;
@@ -380,6 +393,16 @@ export function createMockWire(options: MockWireOptions = {}) {
           const [verb, server] = op.args.split(" ");
           emit(slot, { type: "command_reply", name: "mcp", format: "plain", text: `${server}: ${verb}d (remembered for this project)`, is_error: false });
           emit(slot, { type: "mcp_status_changed", server: server!, status: verb === "disable" ? { type: "disabled" } : { type: "connected", tool_count: 3 } });
+          return {};
+        }
+        if (op.name === "config" && op.args.startsWith("set model ") && shost && !o.settings) {
+          const value = JSON.parse(op.args.slice("set model ".length)) as string;
+          if (o.setup?.save === "link") {
+            emit(slot, { type: "command_reply", name: "config", format: "plain", text: "~/.config/hae/hae.jsonc is a link: Haecceity writes only a plain file of yours, so nothing was saved.", is_error: true });
+          } else {
+            shost.setModel(value);
+            emit(slot, { type: "command_reply", name: "config", format: "plain", text: `model: → ${JSON.stringify(value)}`, is_error: false, data: { key: "model", old: null, new: value, path: "~/.config/hae/hae.jsonc", applies: "new_chats" } as never });
+          }
           return {};
         }
         if (op.name === "config" && op.args.startsWith("set ") && o.settings) {
@@ -628,7 +651,11 @@ export function createMockWire(options: MockWireOptions = {}) {
   }
 
   /** One WebSocket connection: feed it each text frame; `reply` sends a frame back, `close` closes. */
-  function connection(reply: Reply, close: (code: number) => void) {
+  function connection(out: Reply, close: (code: number) => void) {
+    const reply: Reply = (text) => {
+      sent.push(text);
+      out(text);
+    };
     const conn: Conn = { id: `c${++connections}`, send: reply, close, slots: new Set() };
     let initialized = false;
     const respond = (id: unknown, result: unknown) => reply(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -664,6 +691,7 @@ export function createMockWire(options: MockWireOptions = {}) {
           project: o.project,
           yolo_allowed: o.yoloAllowed ?? false,
           limits: { max_message_bytes: 4194304, max_live_sessions: 4, ring_bytes: 33554432 },
+          ...(shost ? { setup_needed: shost.needed() } : {}),
         });
       }
       if (!initialized) return error(m.id, -32001, "not initialized");
@@ -735,6 +763,8 @@ export function createMockWire(options: MockWireOptions = {}) {
         case "session/op": {
           const slot = slots.get(String(p.slot));
           if (!slot) return error(m.id, -32004, "unknown slot", { slot: p.slot });
+          // As the host: a slot this connection detached takes no ops (T53-002).
+          if (!conn.slots.has(slot.id)) return error(m.id, -32004, "attach to the slot before sending it ops", { slot: p.slot });
           const result = op(slot, p.op as Op, conn);
           if (result.error) return error(m.id, ...result.error);
           return respond(m.id, { accepted: true });
@@ -757,7 +787,17 @@ export function createMockWire(options: MockWireOptions = {}) {
         }
         case "agents/list":
           return respond(m.id, { agents: o.agents ?? MOCK_AGENTS });
+        case "catalog/search":
+        case "catalog/get":
+        case "catalog/add":
+        case "catalog/remove":
+          if (!catalog) return error(m.id, -32601, "method not found");
+          return void catalog.handle(m.method, p).then((r) => ("result" in r ? respond(m.id, r.result) : error(m.id, ...r.error)));
         default:
+          if (shost && m.method.startsWith("setup/")) {
+            void shost.handle(m.method, p).then((a) => ("error" in a ? error(m.id, ...a.error) : respond(m.id, a.result)));
+            return;
+          }
           return error(m.id, -32601, "method not found");
       }
     };
@@ -766,10 +806,15 @@ export function createMockWire(options: MockWireOptions = {}) {
 
   return {
     options: o,
+    /** The set-up's pretend host (what `setup/key_set` received, the saved providers). */
+    setup: shost,
+    sent,
     /** The fake knowledge store (what `/knowledge reject` changed, for the explorer's tests). */
     knowledge: kstore,
     /** The fake team layer: the commands the page sent, the state its verbs changed. */
     team: tstore,
+    /** The pretend catalog host (its `writes`), when `catalog` is set. */
+    catalog,
     cardLinks,
     pair,
     connection,

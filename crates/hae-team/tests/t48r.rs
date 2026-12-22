@@ -25,7 +25,7 @@ fn member(tmp: &Path, lead: &Machine, login: &str) -> Machine {
         &lead.team.remote,
         &format!("acct:github.com/{login}"),
     );
-    repo::join(&m.team, &m.account, login, NOW).unwrap();
+    repo::join(&m.team, &m.account, login, NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     m.edit_state(|s| s.anchors.push(lead_fp));
     lead.verb(
@@ -46,7 +46,7 @@ fn fresh(tmp: &Path, lead: &Machine, login: &str) -> Machine {
         &lead.team.remote,
         &format!("acct:github.com/{login}"),
     );
-    repo::join(&m.team, &m.account, login, NOW).unwrap();
+    repo::join(&m.team, &m.account, login, NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     m.edit_state(|s| s.anchors.push(lead_fp));
     m
@@ -434,7 +434,7 @@ fn t48_019_a_merge_ends_a_retired_leads_directive_for_new_readers_and_rebuilds()
         &lead.team.remote,
         "acct:github.com/lead2",
     );
-    repo::join(&lead2.team, &lead2.account, "Lead Two", NOW).unwrap();
+    repo::join(&lead2.team, &lead2.account, "Lead Two", NOW, None).unwrap();
     let k2 = key_of(&lead2);
     lead.verb(
         Verb::Roster(RosterVerb::AddLead {

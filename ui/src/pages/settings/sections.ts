@@ -61,6 +61,7 @@ export const NOT_SHOWN: Record<string, string> = {
   team: "the team layer's settings (rows come with the Team place)",
   forge: "forges by host (rows come with the Team place)",
   web: "the web engine's settings: the Web section's rows (each with its key in your file); /web shows the state",
+  mcp_catalog: "the catalog of Add a server (0.3.1; rows come with Connections)",
 };
 
 export const USER_CONFIG = "~/.config/hae/hae.jsonc";
@@ -88,7 +89,7 @@ export const SECTIONS: SectionDef[] = [
     id: "providers",
     group: "Model",
     title: "Providers and keys",
-    lede: "Where requests go and whether each provider has a key. Keys are read from the environment of hae serve; this page never shows or takes one.",
+    lede: "Where requests go and where each provider's key comes from: your config, the environment of hae serve, or the key file. Set up a model takes a key once and saves it in the key file; this page never shows one.",
     rows: [
       { id: "providers", label: "Providers", meaning: "", block: "providers", change: "none", covers: ["providers.*", "provider.dialect", "provider.base_url", "provider.api_key", "provider.api_key_env", "provider.env_file", "provider.headers", "provider.settings"] },
       { id: "provider.connect_timeout_ms", label: "Connect timeout", meaning: "TCP and TLS connect, every provider.", keys: ["provider.connect_timeout_ms"], change: "file" },
@@ -134,13 +135,14 @@ export const SECTIONS: SectionDef[] = [
     id: "connections",
     group: "Tools",
     title: "Connections",
-    lede: "MCP servers give the model more tools. Add, remove and sign in from a terminal; keys and tokens never pass through this page.",
+    lede: "MCP servers give the model more tools. Add one from the MCP Registry here, any other in a terminal; keys and tokens never pass through this page.",
     rows: [
       { id: "servers", label: "MCP servers", meaning: "", block: "servers", covers: ["mcp.*"], change: "none" },
+      // MC4 (MOCKS-031 decision 1): the entry sits right under the list; the control is Settings.tsx's `mcp-add` part.
+      { id: "mcp-add", label: "Add a server", meaning: "From the MCP Registry: servers that run elsewhere, so nothing is installed on this machine. Any other server: hae mcp add or hae mcp import in a terminal.", change: "page" },
       { id: "mcp.startup_timeout_ms", label: "Start timeout", meaning: "Connect and the first tool list, per server. 15 s unless a server sets it.", change: "file", how: `"mcp": { "<server>": { "startup_timeout_ms": 15000 } }` },
       { id: "mcp.tool_timeout_ms", label: "Tool timeout", meaning: "Each call, per server. 120 s unless a server sets it.", change: "file", how: `"mcp": { "<server>": { "tool_timeout_ms": 120000 } }` },
       { id: "mcp.include", label: "Which tools a server offers", meaning: "Globs on the server's own tool names.", change: "file", how: `"mcp": { "<server>": { "exclude": ["delete_*"] } }` },
-      { id: "mcp-add", label: "Add or import a server", meaning: "From the command line, or from .mcp.json, .cursor/mcp.json, .vscode/mcp.json.", change: "command", how: "hae mcp add <name> -- <command>   ·   hae mcp import" },
     ],
   },
   {

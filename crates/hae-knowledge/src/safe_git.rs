@@ -226,7 +226,11 @@ const ISOLATED_OVERRIDES: &[(&str, &str)] = &[
 
 /// [`Scope::Team`] only (T48-020): the team clone's credentials are Haecceity's askpass alone; the
 /// empty value resets the list, so the person's helpers neither answer nor store the forge token.
-const TEAM_OVERRIDES: &[(&str, &str)] = &[("credential.helper", "")];
+const TEAM_OVERRIDES: &[(&str, &str)] = &[
+    ("credential.helper", ""),
+    // R5 (T58-003): a forge never tells git where to go; the private root stays with one host.
+    ("http.followRedirects", "false"),
+];
 
 /// The oldest git Haecceity runs (T49-010): 2.31 is the first that reads `GIT_CONFIG_COUNT`, the
 /// only form the overrides can take for a `git` a shell starts ([`Scope::Person`]). Commands
@@ -239,7 +243,7 @@ pub fn git_version() -> Result<(), String> {
     static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
     CHECKED
         .get_or_init(|| {
-            let out = Command::new("git")
+            let out = hae_config::child::std_command("git")
                 .arg("--version")
                 .current_dir(std::env::temp_dir())
                 .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -565,7 +569,7 @@ pub fn command_with(
     also: &[(&str, &str)],
 ) -> Result<Command, String> {
     let prepared = prepare(dir, scope, also)?;
-    let mut command = Command::new(program);
+    let mut command = hae_config::child::std_command(program);
     command.current_dir(dir);
     if scope == Scope::Isolated {
         command.env_clear();
@@ -727,7 +731,7 @@ impl Entry {
 /// says why git does not read the file (and so why nothing is run with it).
 fn listed(path: &Path, input: Option<&str>) -> Result<Vec<Entry>, String> {
     use std::io::Write;
-    let mut command = Command::new("git");
+    let mut command = hae_config::child::std_command("git");
     command
         .args(["--no-pager", "config", "--list", "-z", "--show-origin"])
         .args(["--show-scope", "--no-includes", "--file"])
@@ -890,6 +894,37 @@ mod tests {
                 .unwrap()
                 .contains("git does not read")
         );
+    }
+
+    /// T54-021: every key that makes git run a program is either overridden at command scope or
+    /// refuses the repository, so no git the engine runs executes what a repository's config names.
+    #[test]
+    fn every_program_key_is_overridden_or_refused() {
+        for key in [
+            "core.fsmonitor",
+            "core.hooksPath",
+            "core.pager",
+            "core.editor",
+            "sequence.editor",
+            "gpg.program",
+        ] {
+            assert!(OVERRIDES.iter().any(|(k, _)| *k == key), "{key} not pinned");
+        }
+        for key in ["credential.helper", "core.askPass"] {
+            assert!(ISOLATED_OVERRIDES.iter().any(|(k, _)| *k == key), "{key}");
+        }
+        for text in [
+            "[core]\n\tsshCommand = x\n",
+            "[core]\n\taskPass = x\n",
+            "[core]\n\tgitProxy = x\n",
+            "[credential]\n\thelper = x\n",
+            "[alias]\n\tst = !x\n",
+            "[include]\n\tpath = x\n",
+            "[diff]\n\texternal = x\n",
+            "[filter \"x\"]\n\tsmudge = x\n[filter \"x\"]\n\tclean = y\n[core]\n\tattributesFile = z\n",
+        ] {
+            assert!(unsafe_key(text, NEUTRALISED).is_some(), "{text}");
+        }
     }
 
     #[test]

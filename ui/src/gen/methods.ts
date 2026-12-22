@@ -2,6 +2,14 @@
 import type { Accepted } from "./Accepted";
 import type { AgentsListResult } from "./AgentsListResult";
 import type { AttachResult } from "./AttachResult";
+import type { CatalogAddParams } from "./CatalogAddParams";
+import type { CatalogAddResult } from "./CatalogAddResult";
+import type { CatalogGetParams } from "./CatalogGetParams";
+import type { CatalogGetResult } from "./CatalogGetResult";
+import type { CatalogRemoveParams } from "./CatalogRemoveParams";
+import type { CatalogRemoveResult } from "./CatalogRemoveResult";
+import type { CatalogSearchParams } from "./CatalogSearchParams";
+import type { CatalogSearchResult } from "./CatalogSearchResult";
 import type { ClosedParams } from "./ClosedParams";
 import type { CommandsListResult } from "./CommandsListResult";
 import type { Empty } from "./Empty";
@@ -17,6 +25,14 @@ import type { SessionOpParams } from "./SessionOpParams";
 import type { SessionOpenParams } from "./SessionOpenParams";
 import type { SessionOpenResult } from "./SessionOpenResult";
 import type { SessionPromptParams } from "./SessionPromptParams";
+import type { SetupKeyRemoveParams } from "./SetupKeyRemoveParams";
+import type { SetupKeyRemoveResult } from "./SetupKeyRemoveResult";
+import type { SetupKeySetParams } from "./SetupKeySetParams";
+import type { SetupKeySetResult } from "./SetupKeySetResult";
+import type { SetupLocalResult } from "./SetupLocalResult";
+import type { SetupModelsParams } from "./SetupModelsParams";
+import type { SetupModelsResult } from "./SetupModelsResult";
+import type { SetupStatusResult } from "./SetupStatusResult";
 import type { SlotParams } from "./SlotParams";
 import type { TrustListResult } from "./TrustListResult";
 
@@ -36,6 +52,15 @@ export type Methods = {
   "models/list": { params: Empty; result: ModelsListResult };
   "agents/list": { params: Empty; result: AgentsListResult };
   "trust/list": { params: SlotParams; result: TrustListResult };
+  "catalog/search": { params: CatalogSearchParams; result: CatalogSearchResult };
+  "catalog/get": { params: CatalogGetParams; result: CatalogGetResult };
+  "catalog/add": { params: CatalogAddParams; result: CatalogAddResult };
+  "catalog/remove": { params: CatalogRemoveParams; result: CatalogRemoveResult };
+  "setup/status": { params: Empty; result: SetupStatusResult };
+  "setup/local": { params: Empty; result: SetupLocalResult };
+  "setup/models": { params: SetupModelsParams; result: SetupModelsResult };
+  "setup/key_set": { params: SetupKeySetParams; result: SetupKeySetResult };
+  "setup/key_remove": { params: SetupKeyRemoveParams; result: SetupKeyRemoveResult };
 };
 
 /** Server notifications: method → params. */

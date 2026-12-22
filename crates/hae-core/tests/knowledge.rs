@@ -453,8 +453,25 @@ struct SlowStore {
 impl SlowStore {
     fn note(&self, what: &'static str) {
         self.log.lock().unwrap().push(what);
+        self.probe();
+    }
+
+    fn probe(&self) {
+        if let Some((store, progress, seen)) = &*PROBE.lock().unwrap()
+            && *store == std::ptr::from_ref(self) as usize
+        {
+            seen.lock().unwrap().push(progress.snapshot());
+        }
     }
 }
+
+/// FR1: where a `SlowStore` call reads the build's progress (one test sets it).
+type Probe = (
+    usize,
+    Arc<knowledge::Progress>,
+    Arc<Mutex<Vec<hae_protocol::wire::Reading>>>,
+);
+static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
 
 impl Store for SlowStore {
     fn path(&self) -> Option<&Path> {
@@ -464,6 +481,7 @@ impl Store for SlowStore {
         self.inner.stats()
     }
     fn apply(&self, batch: Batch, now: u64) -> store::Result<Applied> {
+        self.probe();
         self.inner.apply(batch, now)
     }
     fn files(&self) -> store::Result<Vec<FileSeen>> {
@@ -1396,6 +1414,25 @@ async fn updates_are_held_inside_a_turn_and_sent_at_its_end() {
     core.build(Some(false));
     core.settled().await;
     assert!(rx.try_recv().is_ok());
+}
+
+/// `KnowledgeUpdated.capped` is true once the store holds `knowledge.max_nodes` nodes (T51).
+#[tokio::test]
+async fn updates_say_when_max_nodes_is_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    for (max_nodes, capped) in [(1, true), (1_000, false)] {
+        let (events, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut opts = options(dir.path());
+        opts.config.max_nodes = max_nodes;
+        let core = KnowledgeCore::new(filled(), opts, events, None);
+        core.build(Some(false));
+        core.settled().await;
+        let event = rx.try_recv().expect("an update");
+        assert!(
+            matches!(&event, AgentEvent::KnowledgeUpdated { capped: c, .. } if *c == capped),
+            "max_nodes {max_nodes}: {event:?}"
+        );
+    }
 }
 
 /// KC3's condition, through the engine path: a call that touches a file the walk extracted does
@@ -2340,7 +2377,7 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
     // The languages are `knowledge.languages`' code languages, as the extractors have them now.
     assert!(
         only.contains(
-            "(it reads symbols in Rust, TypeScript, JavaScript, Python, Go, Bash and Swift)"
+            "(it reads symbols in Rust, TypeScript, JavaScript, Python, Go, Bash, Swift, C, C++ and C#)"
         ),
         "{only}"
     );
@@ -2615,4 +2652,98 @@ async fn an_empty_answer_points_to_grep() {
             assert_eq!(ends, expect && id != "c", "{id}: {content}");
         }
     }
+}
+
+/// FR1 (V0.3.1 §5.3): the start build's phases in order, as the store's calls see them: the
+/// files, then memory, then the sessions counted `n of 3`; `done` at the end. No event: a start
+/// build stays silent. A build with nothing changed shows nothing; a disabled core is `off`.
+#[tokio::test]
+async fn the_build_reports_its_phases_in_order() {
+    use hae_protocol::wire::{Reading, ReadingPhase as P};
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/lib.rs"), "pub fn one() {}\n").unwrap();
+    std::fs::write(project.join("README.md"), "# demo\n").unwrap();
+    let sessions = SessionStore {
+        dir: tmp.path().join("sessions"),
+    };
+    for i in 0..3 {
+        let mut s = session(&format!("ses_{i}"), &project);
+        s.messages = vec![Message::User {
+            content: "hi".into(),
+        }];
+        sessions.save(&s).unwrap();
+    }
+    let progress = knowledge::progress_for(&project);
+    assert_eq!(progress.snapshot().phase, P::Off, "off until a core builds");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(SlowStore {
+        inner: MemStore::new(),
+        log: Mutex::default(),
+        wait: Duration::ZERO,
+    });
+    let target = Arc::as_ptr(&store) as usize;
+    *PROBE.lock().unwrap() = Some((target, progress.clone(), seen.clone()));
+    let (events, mut rx) = tokio::sync::mpsc::channel(64);
+    let core = KnowledgeCore::new(store.clone(), options(tmp.path()), events, None);
+    assert!(Arc::ptr_eq(&core.progress(), &progress));
+    core.build(None);
+    core.settled().await;
+    let first: Vec<Reading> = std::mem::take(&mut *seen.lock().unwrap());
+    let mut phases: Vec<P> = first.iter().map(|r| r.phase).collect();
+    phases.dedup();
+    // `files()` is read before the walk counts (the previous build's `off`); the project's apply
+    // after the last file (history: the core reads git by default).
+    assert_eq!(
+        phases,
+        [P::Off, P::History, P::Memory, P::Sessions],
+        "{first:?}"
+    );
+    let counts: Vec<(u64, u64)> = (first.iter())
+        .filter(|r| r.phase == P::Sessions)
+        .map(|r| (r.done, r.total))
+        .collect();
+    assert!(
+        counts.starts_with(&[(0, 3)]) && counts.contains(&(2, 3)),
+        "{counts:?}"
+    );
+    assert_eq!(progress.snapshot().phase, P::Done);
+    assert!(rx.try_recv().is_err(), "the start build sends no event");
+
+    // Nothing changed: no phase is published before `done`.
+    core.build(None);
+    core.settled().await;
+    *PROBE.lock().unwrap() = None;
+    let again = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(
+        again.iter().all(|r| matches!(r.phase, P::Done | P::Off)),
+        "{again:?}"
+    );
+    assert_eq!(progress.snapshot().phase, P::Done);
+}
+
+/// FR1: the standalone build (`hae knowledge build`, the set-up's) follows the same phases and
+/// ends `done`; with the core disabled it is `off` and builds nothing.
+#[test]
+fn the_standalone_build_ends_done_and_a_disabled_core_is_off() {
+    use hae_protocol::wire::ReadingPhase as P;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("lib.rs"), "pub fn one() {}\n").unwrap();
+    let data = tmp.path().join("data");
+    let mut loaded = hae_config::LoadedConfig {
+        project_root: project.clone(),
+        ..Default::default()
+    };
+    let progress = Arc::new(knowledge::Progress::default());
+    let built = knowledge::build_standalone(&loaded, &project, &data, progress.clone()).unwrap();
+    assert!(built.applied.inserted > 0 && built.stats.nodes > 0);
+    assert_eq!(progress.snapshot().phase, P::Done);
+
+    loaded.config.knowledge.enabled = false;
+    let off = knowledge::build_standalone(&loaded, &project, &data, progress.clone());
+    assert!(off.is_err());
+    assert_eq!(progress.snapshot().phase, P::Off);
 }

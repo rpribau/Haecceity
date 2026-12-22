@@ -601,7 +601,8 @@ pub async fn discover(http: &reqwest::Client, resource: &str) -> Result<Discover
     })
 }
 
-fn random(bytes: usize) -> Result<String, AuthError> {
+/// `bytes` random bytes, URL-safe base64 (a `state`, a verifier). Public for GT3's Gitea sign-in.
+pub fn random(bytes: usize) -> Result<String, AuthError> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| failed(format!("no random numbers: {e}")))?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
@@ -691,14 +692,28 @@ fn oauth_error(value: &serde_json::Value) -> String {
     }
 }
 
-/// What the browser (or a paste) brought back.
-#[derive(Debug, Default)]
-struct Callback {
-    code: Option<String>,
-    state: Option<String>,
-    iss: Option<String>,
-    error: Option<String>,
-    error_description: Option<String>,
+/// What the browser (or a paste) brought back. Public for GT3's Gitea sign-in; its `Debug`
+/// never prints the code or the state.
+#[derive(Default)]
+pub struct Callback {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub iss: Option<String>,
+    pub error: Option<String>,
+    pub error_description: Option<String>,
+}
+
+impl std::fmt::Debug for Callback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = |v: &Option<String>| v.as_ref().map(|_| "<redacted>");
+        f.debug_struct("Callback")
+            .field("code", &hidden(&self.code))
+            .field("state", &hidden(&self.state))
+            .field("iss", &self.iss)
+            .field("error", &self.error)
+            .field("error_description", &self.error_description)
+            .finish()
+    }
 }
 
 fn callback_from(url: &reqwest::Url) -> Callback {
@@ -718,7 +733,7 @@ fn callback_from(url: &reqwest::Url) -> Callback {
 }
 
 /// A pasted address (the one the browser ended on), or just its query.
-fn pasted(text: &str) -> Option<Callback> {
+pub fn pasted(text: &str) -> Option<Callback> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -737,7 +752,7 @@ const PAGE_FAIL: &str =
 
 /// Accepts connections on `listener` until one sends a full request within [`CALLBACK_READ`];
 /// answers that one request and returns its target. A connection that sends nothing is closed.
-async fn one_request(listener: &tokio::net::TcpListener) -> Result<Callback, AuthError> {
+pub async fn one_request(listener: &tokio::net::TcpListener) -> Result<Callback, AuthError> {
     loop {
         let (mut stream, _) = listener
             .accept()
@@ -1092,22 +1107,22 @@ pub fn open_browser(url: &str) -> bool {
         .filter(|b| !b.trim().is_empty());
     let mut command = match program {
         Some(program) => {
-            let mut c = std::process::Command::new(program.trim());
+            let mut c = hae_config::child::std_command(program.trim());
             c.arg(url);
             c
         }
         None if cfg!(target_os = "macos") => {
-            let mut c = std::process::Command::new("open");
+            let mut c = hae_config::child::std_command("open");
             c.arg(url);
             c
         }
         None if cfg!(windows) => {
-            let mut c = std::process::Command::new("rundll32");
+            let mut c = hae_config::child::std_command("rundll32");
             c.args(["url.dll,FileProtocolHandler", url]);
             c
         }
         None => {
-            let mut c = std::process::Command::new("xdg-open");
+            let mut c = hae_config::child::std_command("xdg-open");
             c.arg(url);
             c
         }

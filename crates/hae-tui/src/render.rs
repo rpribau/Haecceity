@@ -426,6 +426,14 @@ impl AppState {
                 out.push(Line::from(spans));
             }
         }
+        if let Some(example) = &self.example {
+            if !out.is_empty() {
+                out.push(Line::default());
+            }
+            for l in chrome::wrap(example, g.measure()) {
+                out.push(at_margin(l, Role::Quiet));
+            }
+        }
         out
     }
 
@@ -490,6 +498,12 @@ impl AppState {
                 .running_words()
                 .unwrap_or_else(|| format!("{word} {secs}s"));
             left.push((1, vec![styled(what, Role::Ink)]));
+        }
+        let name = self.project.as_ref().map_or("", |p| p.name.as_str());
+        if let Some(words) = (self.reading.as_ref()).and_then(|r| AppState::reading_words(name, r))
+        {
+            // Leaves after the thinking level and before the model (§5.3's narrow widths).
+            left.push((4, vec![styled(words, Role::Quiet)]));
         }
         if self.agent_shown() {
             left.push((3, vec![styled(visible(&self.agent), Role::Ink)]));
@@ -556,6 +570,35 @@ impl AppState {
         }
         right.push((0, vec![styled("hae", Role::Quiet)]));
         chrome::status(g, left, right)
+    }
+}
+
+impl AppState {
+    /// What the knowledge build is reading, in words (V0.3.1 §5.3): `reading <name> 41%` while
+    /// files are read, then `reading <name> · history`, `· memory`, `· sessions 12 of 38` (the word
+    /// alone when the count is not known); `None` when `done` or `off`. A number only where both
+    /// of its parts were counted. `name` is the project's (shown through `visible`; `""`: none).
+    pub fn reading_words(name: &str, reading: &hae_protocol::wire::Reading) -> Option<String> {
+        use hae_protocol::wire::ReadingPhase as P;
+        let head = match name {
+            "" => "reading".to_owned(),
+            name => format!("reading {}", visible(name)),
+        };
+        let sep = theme::glyph(theme::SEP);
+        let counted = |word: &str| match reading.total {
+            0 => format!("{head} {sep} {word}"),
+            total => format!("{head} {sep} {word} {} of {total}", reading.done.min(total)),
+        };
+        match reading.phase {
+            P::Off | P::Done => None,
+            P::Files => Some(match reading.total {
+                0 => head,
+                total => format!("{head} {}%", reading.done.min(total) * 100 / total),
+            }),
+            P::History => Some(counted("history")),
+            P::Memory => Some(counted("memory")),
+            P::Sessions => Some(counted("sessions")),
+        }
     }
 }
 

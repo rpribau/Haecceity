@@ -61,6 +61,10 @@ pub enum ProviderError {
         message: String,
         retry_after: Option<Duration>,
     },
+    /// FR2 (`[P5]`): 402 (the account cannot pay) and 407 (a proxy wants credentials), kept apart
+    /// so the set-up's check can name them; shown as any other unexpected status. Never retried.
+    #[error("bad request: HTTP {status}: {message}")]
+    Refused { status: u16, message: String },
     /// 5xx.
     #[error("server error ({status}): {message}")]
     Server { status: u16, message: String },
@@ -89,6 +93,39 @@ impl ProviderError {
                 | Self::FirstByteTimeout { .. }
                 | Self::StreamIdle { .. }
         )
+    }
+
+    /// T56-004, T56-011: the text of the error with `key` cut out, once, for every caller. A
+    /// provider's text is hostile: a 401 may echo the key it refused. A text that still holds the
+    /// key in any form `hae_config::keys::echoes` knows is replaced by the fixed sentence; the
+    /// status code stays.
+    pub fn without_key(mut self, key: &str) -> Self {
+        if key.is_empty() {
+            return self;
+        }
+        let clean = |text: &mut String| {
+            *text = text.replace(key, "[key]");
+            if hae_config::keys::echoes(text, key) {
+                *text = hae_config::keys::NOT_SHOWN.into();
+            }
+        };
+        match &mut self {
+            Self::Auth { message, .. }
+            | Self::ModelUnavailable { message, .. }
+            | Self::BadRequest { message }
+            | Self::UnsupportedParam { message, .. }
+            | Self::ContextOverflow { message }
+            | Self::RateLimited { message, .. }
+            | Self::Refused { message, .. }
+            | Self::Server { message, .. }
+            | Self::Config { message, .. } => clean(message),
+            Self::Transport(text) | Self::Decode(text) => clean(text),
+            Self::Redirected { target, .. } => clean(target),
+            Self::MissingApiKey { .. }
+            | Self::FirstByteTimeout { .. }
+            | Self::StreamIdle { .. } => {}
+        }
+        self
     }
 
     /// Map a non-2xx response to an error. `model` is the requested id (for `ModelUnavailable`).
@@ -151,6 +188,7 @@ impl ProviderError {
                 message,
             },
             400 => Self::BadRequest { message },
+            402 | 407 => Self::Refused { status, message },
             _ => Self::BadRequest {
                 message: format!("HTTP {status}: {message}"),
             },
@@ -186,6 +224,43 @@ pub(crate) async fn error_body(mut response: reqwest::Response, limit: Duration)
     let _ = tokio::time::timeout(limit, read).await;
     body.truncate(ERROR_BODY_CAP);
     String::from_utf8_lossy(&body).into_owned()
+}
+
+/// The most of a model list that is read (FR2, `[P5]`): a larger answer is an error, never
+/// held in memory.
+pub const MODEL_LIST_CAP: usize = 2 * 1024 * 1024;
+
+/// The body of a successful response, at most `cap` bytes; more is a `Decode` error.
+pub(crate) async fn capped_body(
+    mut response: reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, ProviderError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        if body.len() + chunk.len() > cap {
+            return Err(ProviderError::Decode(format!(
+                "the answer is larger than {} KiB",
+                cap / 1024
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// A request that failed before a status, with its causes (`invalid peer certificate`,
+/// `connection refused`, `unsuccessful tunnel`): the set-up's check tells TLS, proxy and network
+/// failures apart by them. The URL is never in the text.
+pub(crate) fn transport(e: reqwest::Error) -> ProviderError {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(next) = cause {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        cause = next.source();
+    }
+    ProviderError::Transport(text)
 }
 
 /// A redirect response as [`ProviderError::Redirected`] (scheme, host and port of its

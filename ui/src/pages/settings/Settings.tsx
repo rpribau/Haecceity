@@ -13,7 +13,9 @@ import { controller } from "../../start";
 import { setTheme, useTheme, type ThemeChoice } from "../../theme";
 import { visible, visibleLines } from "../../text/visible";
 import { trustWaiting } from "../../state/slot";
-import { Connections } from "./Connections";
+import { catalogView } from "../../state/catalog";
+import { Catalog } from "./catalog/Catalog";
+import { AddServer, Connections } from "./Connections";
 import { loadSettings, settingOf, settingsData, type SettingsData } from "./data";
 import { namingNote, Store } from "./Knowledge";
 import { Layers } from "./Layers";
@@ -151,6 +153,8 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
     }
     case "servers":
       return { extra: <Connections servers={data.mcp} onChanged={reload} /> };
+    case "mcp-add":
+      return { value: <AddServer /> };
     case "mcp.startup_timeout_ms":
     case "mcp.tool_timeout_ms": {
       const field = row.id.slice(4);
@@ -245,13 +249,16 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   useStore(slot, (s) => s.settings); // the chat's model and mode rows follow the chat
   useStore(slot, (s) => s.mode);
   const landing = useStore(settingsLanding, (s) => s);
+  const catalog = useStore(catalogView, (s) => s.screen !== null);
   const [query, setQuery] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const reload = () => controller && void loadSettings(controller);
+  // T53-002: New chat or a switch changes the slot under an open Settings: load again from the chat that is open.
+  const slotId = useStore(slot, (s) => s.slot);
   useEffect(() => {
     if (ready) reload();
-  }, [ready]);
+  }, [ready, slotId]);
   // Land on a row: scroll it into view, give it the focus and highlight it for a moment.
   useEffect(() => {
     if (!landing.row || landing.section !== tab) return;
@@ -344,35 +351,41 @@ export function Settings({ tab }: { tab: SettingsTab }) {
         )}
       </aside>
       <section className="sbody" aria-labelledby="set-h">
-        <button type="button" className="btn btn-ghost btn-sm back-narrow" onClick={() => go("overview")}>
-          ‹ Settings
-        </button>
-        <h2 id="set-h" ref={heading} tabIndex={-1}>
-          {section.title}
-        </h2>
-        {section.lede && <p className="lede">{section.lede}</p>}
-        {errors.length > 0 && (
-          <p className="page-error" role="alert">
-            {errors.map(([what, text]) => `/${what}: ${visible(text ?? "")}`).join(" · ")}
-          </p>
-        )}
-        {!data.loaded ? (
-          <p className="empty-line">Reading the settings…</p>
-        ) : tab === "overview" ? (
-          <Overview data={data} live={live} trust={trust} needs={needs} go={go} />
+        {tab === "connections" && catalog ? (
+          <Catalog />
         ) : (
-          section.rows.map((row) => {
-            const id = rowDomId(section.id, row.id);
-            const { value, extra, important, warn } = parts(row, data, reload);
-            if (row.block && ["providers", "servers", "skills", "store", "layers"].includes(row.block)) {
-              return (
-                <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
-                  {row.block === "layers" ? <Layers config={data.config} /> : extra}
-                </div>
-              );
-            }
-            return <Row key={row.id} id={id} section={section.id} row={row} settings={(row.keys ?? []).map((k) => settingOf(data, k))} env={env} value={value} extra={extra} important={important} warn={warn} flash={flash === id} onSaved={reload} />;
-          })
+          <>
+            <button type="button" className="btn btn-ghost btn-sm back-narrow" onClick={() => go("overview")}>
+              ‹ Settings
+            </button>
+            <h2 id="set-h" ref={heading} tabIndex={-1}>
+              {section.title}
+            </h2>
+            {section.lede && <p className="lede">{section.lede}</p>}
+            {errors.length > 0 && (
+              <p className="page-error" role="alert">
+                {errors.map(([what, text]) => `/${what}: ${visible(text ?? "")}`).join(" · ")}
+              </p>
+            )}
+            {!data.loaded ? (
+              <p className="empty-line">Reading the settings…</p>
+            ) : tab === "overview" ? (
+              <Overview data={data} live={live} trust={trust} needs={needs} go={go} />
+            ) : (
+              section.rows.map((row) => {
+                const id = rowDomId(section.id, row.id);
+                const { value, extra, important, warn } = parts(row, data, reload);
+                if (row.block && ["providers", "servers", "skills", "store", "layers"].includes(row.block)) {
+                  return (
+                    <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
+                      {row.block === "layers" ? <Layers config={data.config} /> : extra}
+                    </div>
+                  );
+                }
+                return <Row key={row.id} id={id} section={section.id} row={row} settings={(row.keys ?? []).map((k) => settingOf(data, k))} env={env} value={value} extra={extra} important={important} warn={warn} flash={flash === id} onSaved={reload} />;
+              })
+            )}
+          </>
         )}
       </section>
     </div>

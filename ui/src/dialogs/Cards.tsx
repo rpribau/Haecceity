@@ -228,6 +228,10 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   const shown = bashRuns ? [visibleLines(runs)] : patterns;
   const [once, deny] = ONCE[request.permission] ?? ["Allow once", "Don't allow"];
   const cwd = metaText(request, "cwd");
+  // T54-016: a command that runs a file this session wrote with no ask says so, in the engine's words.
+  const written = metaText(request, "written");
+  // T54-022: an ask says why it is asked, in the engine's words.
+  const because = metaText(request, "because");
   // WE12 (WEB-ENGINE.md §1.5): the hosts a web search plan contacts, as the TUI's `contacts:` line.
   const listed = request.metadata && typeof request.metadata === "object" && !Array.isArray(request.metadata) ? request.metadata.hosts : null;
   const hosts = request.permission === "web_search" && Array.isArray(listed) ? listed.filter((h): h is string => typeof h === "string") : [];
@@ -275,6 +279,8 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
       {more("runs", runsBox)}
       {diff && <Diff diff={diff} path={patterns[0]} full box={diffBox} />}
       {more("diff", diffBox)}
+      {because && <p className="ask-meta ask-because">{visibleLines(because)}</p>}
+      {written && <p className="ask-meta ask-written">{visibleLines(written)}</p>}
       {facts.length > 0 && <p className="ask-meta">{facts.join(" · ")}</p>}
       {error && (
         <p className="ask-error" role="alert">

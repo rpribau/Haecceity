@@ -5330,3 +5330,103 @@ fn readme_images() {
         s
     });
 }
+
+/// FR1 (V0.3.1 §5.3): the reading segment of the status line, from the closure the binary hands
+/// in, redrawn on the tick: a percentage only while files are counted, the phase's name after,
+/// `n of m` for the sessions, nothing at `done`; it leaves before the model as the width shrinks.
+#[test]
+fn status_line_reading_segment() {
+    use hae_protocol::wire::{Reading, ReadingPhase as P};
+    let now = std::sync::Arc::new(std::sync::Mutex::new(Reading {
+        phase: P::Files,
+        done: 412,
+        total: 1003,
+    }));
+    let mut s = state();
+    s.set_project(crate::Project {
+        name: "tamarind".into(),
+        facts: Vec::new(),
+        knows: None,
+    });
+    s.apply(&AgentEvent::SessionStarted {
+        protocol_version: hae_protocol::PROTOCOL_VERSION,
+        session_id: "ses_1".into(),
+        agent: "build".into(),
+        model: "nvidia/nemotron-3-super".into(),
+        thinking: true,
+        reasoning_budget: None,
+    });
+    let source = now.clone();
+    s.set_reading(Box::new(move || *source.lock().unwrap()));
+    let status = |s: &mut AppState, w: u16| {
+        let shown = screen(s, w, 24).backend().to_string();
+        shown.lines().last().unwrap().to_owned()
+    };
+    let mut lines = vec![status(&mut s, 80)];
+    for reading in [
+        Reading {
+            phase: P::History,
+            done: 0,
+            total: 0,
+        },
+        Reading {
+            phase: P::Sessions,
+            done: 12,
+            total: 38,
+        },
+        Reading {
+            phase: P::Sessions,
+            done: 0,
+            total: 0,
+        },
+        Reading {
+            phase: P::Done,
+            done: 0,
+            total: 0,
+        },
+    ] {
+        *now.lock().unwrap() = reading;
+        s.dirty = false;
+        s.tick();
+        assert!(s.dirty, "the tick redraws a changed reading");
+        lines.push(status(&mut s, 80));
+    }
+    s.tick();
+    assert!(!s.dirty, "an unchanged reading draws nothing");
+    *now.lock().unwrap() = Reading {
+        phase: P::Files,
+        done: 412,
+        total: 1003,
+    };
+    s.tick();
+    for w in [60, 48, 40, 30] {
+        lines.push(status(&mut s, w));
+    }
+    assert!(lines[0].contains("reading tamarind 41%"), "{}", lines[0]);
+    assert!(lines[2].contains("sessions 12 of 38"), "{}", lines[2]);
+    assert!(!lines[4].contains("reading"), "done: {}", lines[4]);
+    insta::assert_snapshot!("status_line_reading", lines.join("\n"));
+}
+
+/// FR1: the words of each phase, and `off` and `done` say nothing; no number without its total.
+#[test]
+fn reading_words_per_phase() {
+    use hae_protocol::wire::{Reading, ReadingPhase as P};
+    let r = |phase, done, total| Reading { phase, done, total };
+    let w = |name: &str, reading| AppState::reading_words(name, &reading);
+    assert_eq!(w("t", r(P::Off, 0, 0)), None);
+    assert_eq!(w("t", r(P::Done, 5, 5)), None);
+    assert_eq!(w("t", r(P::Files, 0, 0)).as_deref(), Some("reading t"));
+    assert_eq!(
+        w("t", r(P::Files, 1003, 1003)).as_deref(),
+        Some("reading t 100%")
+    );
+    assert_eq!(
+        w("", r(P::Memory, 0, 0)).as_deref(),
+        Some("reading · memory")
+    );
+    assert_eq!(
+        w("a\u{1b}b", r(P::Files, 1, 4)).as_deref(),
+        Some("reading a\\u{1b}b 25%")
+    );
+}

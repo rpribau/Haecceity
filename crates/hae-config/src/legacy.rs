@@ -55,6 +55,7 @@ pub(crate) fn project_notice(dir: &Path, shown: &str, old_files: bool) -> Option
         (false, true) => "sentinel.json(c) is",
         (false, false) => return None,
     };
+    let shown = if shown.is_empty() { "." } else { shown };
     Some(format!(
         "{shown}: {what} read under the old name for this release; rename to .hae/ and hae.jsonc"
     ))
@@ -268,6 +269,12 @@ mod tests {
             project_notice(root, "p", false)
                 .unwrap()
                 .starts_with("p: .sentinel/ ")
+        );
+        // T51-009: the project folder itself is named `.`, never empty.
+        assert!(
+            project_notice(root, "", false)
+                .unwrap()
+                .starts_with(".: .sentinel/ ")
         );
         // A new `.hae/` with its own learned.md: the old skills folder is still read.
         std::fs::create_dir_all(root.join(".hae")).unwrap();

@@ -219,3 +219,221 @@ async fn auto_slots_approve_nothing() {
         .unwrap_err();
     assert_eq!(reason(&e), "not_paired");
 }
+
+/// MC3: the pure half of the `catalog/add` gate (0.3.1 §4.5): each refusal, and the first that holds wins.
+mod catalog_gate {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
+
+    use hae_host::ConnectionInfo;
+    use hae_host::gate::{
+        Served, catalog_add, catalog_error, catalog_fresh, catalog_local_name, catalog_read,
+        catalog_remove, catalog_var_allowed, catalog_vars, names_clash,
+    };
+    use hae_protocol::wire::CatalogRefusal as R;
+    use tokio::time::Instant;
+
+    fn person() -> ConnectionInfo {
+        super::browser()
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn served(at: Instant) -> Served {
+        Served {
+            at,
+            hash: "h1".into(),
+            preview: Some((0, vars(&[("Authorization", "MCP_KEY")]))),
+        }
+    }
+
+    #[test]
+    fn every_add_refusal_and_their_order() {
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_millis(300);
+        let s = served(t0);
+        let v = vars(&[("Authorization", "MCP_KEY")]);
+        let gate =
+            |enabled,
+             conn: &ConnectionInfo,
+             served: Option<&Served>,
+             remote,
+             vars: &_,
+             hash,
+             now| { catalog_add(enabled, conn, served, remote, vars, hash, now) };
+        assert_eq!(gate(true, &person(), Some(&s), 0, &v, "h1", later), Ok(()));
+        // 1 before everything.
+        assert_eq!(
+            gate(false, &ConnectionInfo::default(), None, 0, &v, "h2", t0),
+            Err(R::Disabled)
+        );
+        // 2: config_write's conditions, before the memory.
+        for conn in [
+            ConnectionInfo::default(),
+            ConnectionInfo {
+                paired: false,
+                ..person()
+            },
+            ConnectionInfo {
+                interactive: false,
+                ..person()
+            },
+            ConnectionInfo {
+                trust_screen: false,
+                ..person()
+            },
+            ConnectionInfo {
+                auto_respond: true,
+                ..person()
+            },
+        ] {
+            assert_eq!(
+                gate(true, &conn, None, 0, &v, "h2", t0),
+                Err(R::NotPaired),
+                "{conn:?}"
+            );
+        }
+        // 3: a get that showed this remote with these variables, before the clock.
+        assert_eq!(
+            gate(true, &person(), None, 0, &v, "h1", t0),
+            Err(R::GetRequired)
+        );
+        let recipe_only = Served {
+            preview: None,
+            ..s.clone()
+        };
+        assert_eq!(
+            gate(true, &person(), Some(&recipe_only), 0, &v, "h1", later),
+            Err(R::GetRequired)
+        );
+        assert_eq!(
+            gate(true, &person(), Some(&s), 1, &v, "h1", t0),
+            Err(R::GetRequired),
+            "another remote"
+        );
+        let other = vars(&[("Authorization", "MCP_OTHER")]);
+        assert_eq!(
+            gate(true, &person(), Some(&s), 0, &other, "h1", t0),
+            Err(R::GetRequired),
+            "other variables"
+        );
+        assert_eq!(
+            gate(
+                true,
+                &person(),
+                Some(&s),
+                0,
+                &v,
+                "h2",
+                t0 + Duration::from_millis(299)
+            ),
+            Err(R::TooSoon),
+            "too soon comes before the hash"
+        );
+        // 4, first half: the hash the page sends.
+        assert_eq!(
+            gate(true, &person(), Some(&s), 0, &v, "h2", later),
+            Err(R::StaleRecipe)
+        );
+        // 4, second half: the record fetched again.
+        assert_eq!(catalog_fresh(&s, "h1"), Ok(()));
+        assert_eq!(catalog_fresh(&s, "h3"), Err(R::StaleRecipe));
+    }
+
+    #[test]
+    fn read_and_remove_need_a_paired_person() {
+        assert_eq!(catalog_read(true, &person()), Ok(()));
+        assert_eq!(catalog_read(false, &person()), Err(R::Disabled));
+        assert_eq!(
+            catalog_read(
+                true,
+                &ConnectionInfo {
+                    interactive: true,
+                    ..ConnectionInfo::default()
+                }
+            ),
+            Err(R::NotPaired),
+            "stdio"
+        );
+        assert_eq!(catalog_remove(true, &person()), Ok(()));
+        assert_eq!(
+            catalog_remove(false, &ConnectionInfo::default()),
+            Err(R::Disabled)
+        );
+        assert_eq!(
+            catalog_remove(
+                true,
+                &ConnectionInfo {
+                    trust_screen: false,
+                    ..person()
+                }
+            ),
+            Err(R::NotPaired)
+        );
+    }
+
+    #[test]
+    fn names_and_variables() {
+        let taken = |n: &str| n == "mine";
+        assert_eq!(catalog_local_name("ok_name-2", taken), Ok(()));
+        assert_eq!(catalog_local_name(&"a".repeat(32), taken), Ok(()));
+        for bad in ["", "a b", "../x", "é", &"a".repeat(33)] {
+            assert_eq!(catalog_local_name(bad, taken), Err(R::BadName), "{bad:?}");
+        }
+        assert_eq!(catalog_local_name("mine", taken), Err(R::NameTaken));
+        // T54-008: by case, and by a `_` relation, in both directions; sharing letters is not a clash.
+        for (a, b, clash) in [
+            ("GitHub", "github", true),
+            ("github_tools", "github", true),
+            ("github", "github_tools", true),
+            ("github-tools", "github", false),
+            ("git_hub", "github", false),
+        ] {
+            assert_eq!(names_clash(a, b), clash, "{a} {b}");
+            let clashes = |n: &str| names_clash(n, b);
+            let want = if clash { Err(R::NameTaken) } else { Ok(()) };
+            assert_eq!(catalog_local_name(a, clashes), want, "{a} beside {b}");
+        }
+        assert_eq!(
+            catalog_local_name("../mine", taken),
+            Err(R::BadName),
+            "the name first"
+        );
+
+        let refused: BTreeSet<String> = ["NVIDIA_API_KEY", "TEAM_GIT_TOKEN"]
+            .map(String::from)
+            .into();
+        let valid =
+            |v: &str| v.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') && !v.is_empty();
+        assert!(catalog_var_allowed("MCP_KEY", &refused));
+        for no in ["NVIDIA_API_KEY", "team_git_token", "HAE_CONFIG", "hae_x"] {
+            assert!(!catalog_var_allowed(no, &refused), "{no}");
+        }
+        assert_eq!(
+            catalog_vars(&vars(&[("A", "MCP_KEY"), ("B", "")]), &refused, valid),
+            Ok(())
+        );
+        let (reason, why) =
+            catalog_vars(&vars(&[("A", "NVIDIA_API_KEY")]), &refused, valid).unwrap_err();
+        assert_eq!(reason, R::BadVariable);
+        assert!(why.contains("NVIDIA_API_KEY"), "{why}");
+        let (_, why) = catalog_vars(&vars(&[("A", "bad\u{1b}[31m")]), &refused, valid).unwrap_err();
+        assert!(!why.contains('\u{1b}'), "escaped: {why}");
+        let many: BTreeMap<String, String> = (0..17)
+            .map(|i| (format!("H{i}"), "MCP_K".to_owned()))
+            .collect();
+        assert_eq!(
+            catalog_vars(&many, &refused, valid).unwrap_err().0,
+            R::BadVariable
+        );
+
+        let e = catalog_error(R::TooSoon, None);
+        assert_eq!(e.code, -32021);
+        assert_eq!(e.data, Some(serde_json::json!({"reason": "too_soon"})));
+    }
+}

@@ -304,6 +304,15 @@ async fn t36_double_presses_between_trust_and_ordinary_asks() {
             tui.send("o");
             std::thread::sleep(Duration::from_millis(80));
             tui.send("o");
+            // Wait for what comes next (the next dialog's own words, or the turn's end), not a
+            // fixed time: on a busy host the next dialog took longer than 400 ms to draw. Then
+            // 400 ms more, so a late effect of the double press would show.
+            let next = ["edit of", "touch bash-ran-2", "done"][step];
+            assert!(
+                tui.wait_for(next, Duration::from_secs(30)),
+                "{next:?} never on screen:\n{}",
+                tui.screen()
+            );
             std::thread::sleep(Duration::from_millis(400));
             let screen = tui.screen();
             order.push((trust, screen.contains("say why")));

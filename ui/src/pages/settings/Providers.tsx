@@ -1,7 +1,16 @@
 // Settings › Providers and keys (UI-DESIGN-2 §5.3.2): every provider with its key state (set / not set and from
 // which variable, never the value: S1 sends `{set, variable}` only), its address and what uses it. A key is read from
-// the environment of hae serve; the page never shows, takes or reveals one.
+// the config, the environment of hae serve or the key file (0.3.1); the page never shows or reveals one. "Set up a
+// model" opens the set-up (FR4), the one place the page takes a key; a saved key has Replace and Remove there.
+import { useCallback, useEffect, useState } from "react";
+import type { SetupProvider, SetupStatusResult } from "../../gen";
+import { trustedOk } from "../../dialogs/gesture";
+import { refusalText } from "../../state/dialogs";
+import { controller } from "../../start";
 import { visible } from "../../text/visible";
+import { setupKeyRemove, setupStatus } from "../../wire/client";
+import { openSetup } from "../setup/Setup";
+import { savedOn } from "../setup/model";
 import type { ConfigData, KeyState, SettingsData } from "./data";
 import { OriginChip } from "./Row";
 
@@ -78,12 +87,77 @@ function keyFrom(p: ProviderRow) {
   return <span className="origin" title={visible(p.key.variable)}>Env file</span>;
 }
 
+/** Remove asks once, in place (§5.6). */
+function RemoveKey({ p, done }: { p: SetupProvider; done: (error: string | null) => void }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn-danger btn-sm"
+      onClick={(e) => {
+        if (!trustedOk(e.nativeEvent) || !controller) return;
+        if (!asking) return setAsking(true);
+        setupKeyRemove(controller, { provider: p.id }).then(
+          () => done(null),
+          (err) => done(refusalText(err)),
+        );
+      }}
+    >
+      {asking ? "Remove the saved key?" : "Remove"}
+    </button>
+  );
+}
+
+/** The key's source as the set-up reads it (presence only), with Replace and Remove for a saved one. */
+function SavedKey({ p, file, reload }: { p: SetupProvider; file: string; reload: (error: string | null) => void }) {
+  if (p.key_source === "env")
+    return (
+      <span className="fine2">
+        In <code>{visible(p.key_vars.join(" or "))}</code> (your environment). A restart of hae serve picks up a changed variable.
+      </span>
+    );
+  if (p.key_source !== "file") return null;
+  return (
+    <span className="fine2">
+      Saved {p.saved_at_ms ? savedOn(p.saved_at_ms) : ""} · in <code>{visible(file)}</code>{" "}
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => openSetup(p.id)}>
+        Replace
+      </button>
+      <RemoveKey p={p} done={reload} />
+    </span>
+  );
+}
+
 export function Providers({ data }: { data: SettingsData }) {
   const rows = providerRows(data);
   const uses = usesOf(data);
+  const [status, setStatus] = useState<SetupStatusResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback((why: string | null = null) => {
+    setError(why);
+    if (controller) setupStatus(controller).then(setStatus, () => setStatus(null));
+  }, []);
+  useEffect(() => load(), [load]);
   if (!data.config) return null;
+  const setup = (id: string) => status?.providers.find((p) => p.id === id);
   return (
     <>
+      <div className="srow">
+        <div className="sl">
+          <b>Set up a model</b>
+          <p>Add or replace a key, check it, and choose a model for new chats.</p>
+        </div>
+        <div className="sc">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => openSetup()}>
+            Set up a model
+          </button>
+        </div>
+      </div>
+      {error && (
+        <p className="page-error" role="alert">
+          {visible(error)}
+        </p>
+      )}
       <table className="prov-t" aria-label="Providers">
         <thead>
           <tr>
@@ -102,8 +176,10 @@ export function Providers({ data }: { data: SettingsData }) {
                 <td>
                   <b>{visible(p.id)}</b>
                 </td>
-                {keyCell(p, used.length > 0)}
-                <td>{keyFrom(p)}</td>
+                {setup(p.id)?.key === "set" ? <td className="ok">Set</td> : keyCell(p, used.length > 0)}
+                <td>
+                  {setup(p.id)?.key_source ? <SavedKey p={setup(p.id)!} file={status?.key_file ?? "the key file"} reload={load} /> : keyFrom(p)}
+                </td>
                 <td className="mono">{p.dialect === "claude_code" ? "the claude CLI" : visible(p.baseUrl.replace(/^https?:\/\//, ""))}</td>
                 <td>{used.length ? used.join(", ") : p.dialect === "claude_code" ? "nothing; not started until you choose one of its models" : "nothing"}</td>
               </tr>
@@ -112,9 +188,9 @@ export function Providers({ data }: { data: SettingsData }) {
         </tbody>
       </table>
       <p className="fine2">
-        A key is read from its variable in the environment where <code>hae serve</code> runs (or a <code>{"{env:}"}</code> or{" "}
-        <code>{"{file:}"}</code> in your config), never from a project. Set it there and restart the server; <code>hae models --provider &lt;id&gt;</code>{" "}
-        lists what a provider offers.
+        A key is read from your config, then its variable in the environment where <code>hae serve</code> runs (or a{" "}
+        <code>{"{env:}"}</code> or <code>{"{file:}"}</code> in your config), then the key file the set-up writes; never from a project. No
+        character of a key is ever shown here. <code>hae models --provider &lt;id&gt;</code> lists what a provider offers.
       </p>
     </>
   );

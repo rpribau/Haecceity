@@ -594,6 +594,32 @@ impl TrustContext {
         )
     }
 
+    /// T54B: server `name` of the person's `mcp.json` (`source`): [`Self::mcp`] with no project
+    /// in it, so one approval holds in every project. Files its command names are bound wherever
+    /// they are; it runs where it always did (no `cwd_resolved`); `env_reads` are the `{env:}`
+    /// names it reads (what the ask shows: a header that carries a model key says so).
+    pub fn user_mcp(&self, name: &str, server: &McpServerConfig, source: &Path) -> TrustItem {
+        let anywhere = TrustContext {
+            root: PathBuf::from("/"),
+            ..TrustContext::default()
+        };
+        let mut item = anywhere.mcp(name, server);
+        if matches!(server, McpServerConfig::Local { cwd: None, .. }) {
+            item.cwd_resolved = None;
+        }
+        item.sources = vec![source.display().to_string()];
+        item.env_reads = (self.written.entries.get(&format!("mcp.{name}")).into_iter())
+            .flat_map(|written| written.values().flatten())
+            .filter_map(|piece| match piece {
+                hae_config::Piece::Env { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        item
+    }
+
     /// Project hook `id`; its files as the hook runner binds them (`$HAE_PROJECT_DIR`,
     /// `$HAE_PLUGIN_DIR`).
     pub fn hook(&self, id: &str, hook: &HookConfig) -> TrustItem {
@@ -987,6 +1013,15 @@ pub fn team_store_dir(state_dir: &Path, team_hash: &str) -> PathBuf {
     store_root(state_dir).join("team").join(team_hash)
 }
 
+/// What the user store's `project` field holds (T54B): never a canonical root, never a team's.
+const USER_PROJECT: &str = "user:";
+
+/// `<state_dir>/trust/user`: the approvals of the MCP servers of `<config_dir>/mcp.json` (T54B),
+/// one per person, not per project.
+pub fn user_store_dir(state_dir: &Path) -> PathBuf {
+    store_root(state_dir).join("user")
+}
+
 /// `<state_dir>/trust` for this process's state directory, if there is one.
 pub fn default_store_root() -> Option<PathBuf> {
     hae_config::state_dir().map(|d| store_root(&d))
@@ -1060,9 +1095,28 @@ impl TrustStore {
         store
     }
 
+    /// The approvals of the servers in the person's `mcp.json` (T54B): `<state_dir>/trust/user/`.
+    /// Only `mcp` items are honoured or written here.
+    pub fn user(state_dir: Option<&Path>) -> Self {
+        let mut store = Self::default();
+        let Some(state) = state_dir else {
+            return store;
+        };
+        store.project = USER_PROJECT.to_owned();
+        let dir = user_store_dir(state);
+        store.read(&dir);
+        store.dir = Some(dir);
+        store
+    }
+
     /// A team store (`TrustStore::team`), as opposed to a project's.
     fn is_team(&self) -> bool {
         self.project.starts_with(TEAM_PREFIX)
+    }
+
+    /// The user store (`TrustStore::user`).
+    fn is_user(&self) -> bool {
+        self.project == USER_PROJECT
     }
 
     fn read(&mut self, dir: &Path) {
@@ -1134,6 +1188,9 @@ impl TrustStore {
         if (approval.kind == TrustKind::TeamKey) != self.is_team() {
             return Err("a team key belongs in trust/team/<team hash>/ only".into());
         }
+        if self.is_user() && approval.kind != TrustKind::Mcp {
+            return Err("trust/user/ holds MCP servers only".into());
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         if name.as_deref() != Some(entry_name(approval.kind, &approval.id).as_str()) {
             return Err("file name does not match its kind and id".into());
@@ -1184,6 +1241,11 @@ impl TrustStore {
         if (item.kind() == TrustKind::TeamKey) != self.is_team() {
             return Err(std::io::Error::other(
                 "a team key is remembered per team (TrustStore::team), nothing else is",
+            ));
+        }
+        if self.is_user() && item.kind() != TrustKind::Mcp {
+            return Err(std::io::Error::other(
+                "the user store remembers MCP servers only",
             ));
         }
         let approval = StoredApproval {

@@ -5,6 +5,9 @@
 //! exit code stays the same.
 
 pub mod auto_respond;
+pub mod catalog;
+pub mod doctor;
+pub mod setup;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -82,9 +85,12 @@ pub fn load_config(
     Ok((options, loaded))
 }
 
-/// Every configured provider; none is contacted and no key is checked yet.
+/// Every configured provider; none is contacted and no key is checked yet. A provider's key
+/// comes from its config, the environment, `env_file`, then (FR5) the key file of the data folder
+/// of `options.env`.
 pub fn providers(loaded: &LoadedConfig, options: &LoadOptions) -> ProviderSet {
     ProviderSet::new(&loaded.config, &options.env, loaded.project_root.clone())
+        .with_keys(hae_config::keys::dir_in(&options.env))
 }
 
 /// `<state_dir>/learn/ledger.jsonl`, the failure ledger `hae learn` reads.
@@ -110,6 +116,11 @@ pub struct Catalogs {
 pub struct Host {
     loaded: LoadedConfig,
     providers: Arc<dyn Provider>,
+    /// FR2: the same providers, typed, when the host built them from the config ([`Host::new`],
+    /// [`Host::setup`]): the set-up reads their environment and key folder and calls `forget`.
+    set: Option<Arc<ProviderSet>>,
+    /// FR2: the set-up's standalone knowledge build was started (once per host).
+    reading: std::sync::Once,
     catalogs: Catalogs,
     store: SessionStore,
     data: PathBuf,
@@ -157,10 +168,21 @@ impl Host {
             .as_deref()
             .unwrap_or(hae_config::DEFAULT_MODEL);
         providers.get(&loaded.config.parse_model_ref(model).0)?;
+        Self::setup(loaded, providers, cwd, front_end)
+    }
+
+    /// FR2 (`docs/design/V0.3.1.md` §5.4): [`Host::new`] without the main provider's check, for
+    /// the set-up: an engine spawned from it reports a missing key as an event on its first turn.
+    pub fn setup(
+        loaded: LoadedConfig,
+        providers: ProviderSet,
+        cwd: PathBuf,
+        front_end: Vec<CommandDef>,
+    ) -> Result<Self> {
         let data = hae_config::data_dir().context("cannot determine the data directory")?;
-        let mut host = Self::from_parts(
+        let mut host = Self::setup_in(
             loaded,
-            Arc::new(providers),
+            providers,
             cwd,
             front_end,
             data,
@@ -169,6 +191,46 @@ impl Host {
         let env = hae_config::legacy::process_env();
         host.catalogs.models.extend(claude_choices(&env));
         Ok(host)
+    }
+
+    /// [`Host::setup`] on given folders (tests and embedders), keeping the typed provider set.
+    pub fn setup_in(
+        loaded: LoadedConfig,
+        providers: ProviderSet,
+        cwd: PathBuf,
+        front_end: Vec<CommandDef>,
+        data: PathBuf,
+        state: Option<PathBuf>,
+    ) -> Result<Self> {
+        let set = Arc::new(providers);
+        let mut host = Self::from_parts(loaded, set.clone(), cwd, front_end, data, state)?;
+        host.set = Some(set);
+        Ok(host)
+    }
+
+    /// The typed provider set ([`Host::setup_in`]); `None` for a host built from given parts.
+    pub fn provider_set(&self) -> Option<&Arc<ProviderSet>> {
+        self.set.as_ref()
+    }
+
+    /// The data folder (sessions, tool output, the knowledge store).
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data
+    }
+
+    /// The state folder (the trust store, the ledger).
+    pub fn state_dir(&self) -> Option<&std::path::Path> {
+        self.state.as_deref()
+    }
+
+    /// The working directory engines start in.
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.cwd
+    }
+
+    /// Runs `start` the first time it is called on this host (FR2: the reading build).
+    pub(crate) fn once_reading(&self, start: impl FnOnce()) {
+        self.reading.call_once(start);
     }
 
     /// [`Host::new`] without the provider check, on given folders: an embedder's or a test's
@@ -204,6 +266,8 @@ impl Host {
         Ok(Self {
             loaded,
             providers,
+            set: None,
+            reading: std::sync::Once::new(),
             catalogs: Catalogs {
                 models,
                 commands,
@@ -284,7 +348,14 @@ impl Host {
     /// engine then drops its copy of an approval that is no longer on disk, an unattended slot's
     /// included (engines read the store once, at open).
     pub fn forget_stored(&self, kind: hae_protocol::TrustKind, id: &str) {
-        let mut store = hae_core::TrustStore::open(self.state.as_deref(), self.project_root());
+        // T54B: a server of the person's `mcp.json` is approved in the user store.
+        let mut store = if kind == hae_protocol::TrustKind::Mcp
+            && self.current().tool_mcp_servers.contains(id)
+        {
+            hae_core::TrustStore::user(self.state.as_deref())
+        } else {
+            hae_core::TrustStore::open(self.state.as_deref(), self.project_root())
+        };
         if let Err(e) = store.forget(kind, id) {
             tracing::warn!(target: "hae::trust", error = %e, "forget: the trust store was not changed");
         }
@@ -305,12 +376,13 @@ impl Host {
     /// `--continue` (the latest session of this project) or `--session <id>`.
     pub fn resolve_resume(&self, latest: bool, id: Option<String>) -> Result<Option<String>> {
         Ok(match (latest, id) {
-            (true, _) => Some(
-                self.store
-                    .latest(&self.loaded.project_root)?
-                    .context("no session to continue")?
-                    .id,
-            ),
+            (true, _) => {
+                let (found, skipped) = self.store.latest_noting(&self.loaded.project_root)?;
+                for line in skipped {
+                    eprintln!("hae: --continue: {line}");
+                }
+                Some(found.context("no session to continue")?.id)
+            }
             (false, id) => id,
         })
     }

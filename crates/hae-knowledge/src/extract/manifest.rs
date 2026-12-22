@@ -1,5 +1,6 @@
 //! Package manifests (§2.1 `Package`, `Dependency`): `Cargo.toml` with `[package]`,
-//! `package.json`, `pyproject.toml` (`[project]` or `[tool.poetry]`), `go.mod`, `Package.swift`.
+//! `package.json`, `pyproject.toml` (`[project]` or `[tool.poetry]`), `go.mod`, `Package.swift`,
+//! and the C, C++ and C# build files of `buildfiles.rs`.
 //! A manifest that does not define a package (a Cargo workspace root) still declares
 //! dependencies.
 
@@ -14,8 +15,10 @@ pub(crate) const NAMES: [&str; 5] = [
     "pyproject.toml",
 ];
 
+/// One of [`NAMES`], or a C/C++/C# build file (`buildfiles.rs`).
 pub(crate) fn is_manifest(path: &str) -> bool {
     NAMES.contains(&path.rsplit('/').next().unwrap_or(path))
+        || super::buildfiles::is_build_file(path)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +44,8 @@ pub(crate) struct Manifest {
     /// `(name, description)` when the manifest defines a package.
     pub package: Option<(String, String)>,
     pub deps: Vec<Dep>,
-    /// `go.mod`'s module path (imports under it are the project's own).
+    /// `go.mod`'s module path (imports under it are the project's own), or a `.csproj`'s root
+    /// namespace (a `using` under it points at that project).
     pub go_module: Option<String>,
     /// `Package.swift`'s targets, each a package of its own (same `path`, the target's `dir`).
     pub targets: Vec<Manifest>,
@@ -98,6 +102,7 @@ pub(crate) fn parse(path: &str, text: &str, mtime: u64) -> Manifest {
         "pyproject.toml" => python(text, &mut m),
         "go.mod" => go(text, &mut m),
         "Package.swift" => super::swiftpm::parse(text, &mut m),
+        _ if super::buildfiles::is_build_file(path) => super::buildfiles::parse(name, text, &mut m),
         _ => {}
     }
     m

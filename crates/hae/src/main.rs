@@ -46,8 +46,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 mod doctor_cmd;
 mod forge_cmd;
+mod key_cmd;
 mod knowledge_cmd;
 mod mcp_cmd;
+mod setup_cmd;
 mod team_cmd;
 mod web_cmd;
 
@@ -260,6 +262,13 @@ enum Command {
         #[command(subcommand)]
         command: mcp_cmd::McpCommand,
     },
+    /// Save, list or remove a model provider's key in the key file
+    /// (`<data_dir>/model-keys/keys.json`, 0600). The config and the environment still win over
+    /// it. A key is never an argument: `set` asks for it, or reads one line of stdin.
+    Key {
+        #[command(subcommand)]
+        command: key_cmd::KeyCommand,
+    },
     /// The web UI (alpha) and the wire on 127.0.0.1 only: prints a link to pair your browser
     /// once (`p` then Enter for a new one); Ctrl+C stops and saves every session. `--stdio`
     /// speaks the wire on stdin/stdout instead (for scripts; never decides trust).
@@ -293,6 +302,10 @@ enum Command {
         #[command(subcommand)]
         command: web_cmd::WebCommand,
     },
+    /// The guided set-up on a terminal (it also opens by itself when the main model has no key):
+    /// choose a provider, give it a key (masked; saved in the key file), check it, choose a
+    /// model; then the session opens. Not on a terminal: use `hae key set`.
+    Setup,
 }
 
 #[derive(Subcommand)]
@@ -350,11 +363,52 @@ enum Format {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // T54B: `hae __session <program> <args>…`, the launcher of the engine's children
+    // (`hae_config::child`): a new session (no controlling terminal), then the program itself.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(hae_config::child::LAUNCH_ARG.as_ref()) {
+        return launch();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        hae_config::child::set_launcher(exe);
+    }
     // TK6 (audit F13): git runs this binary as the team clone's `GIT_ASKPASS`.
     if let Ok(host) = std::env::var(hae_team::repo::ASKPASS_ENV) {
         return askpass(&host).await;
     }
     let cli = Cli::parse();
+    // T54-011: a verb that acts for the person refuses when a session started it (the one table
+    // `hae_core::PERSON_VERBS`, which also makes a `bash` command naming it a forced ask).
+    if matches!(
+        cli.command,
+        Some(
+            Command::Knowledge { .. }
+                | Command::Team { .. }
+                | Command::Forge { .. }
+                | Command::Mcp { .. }
+                | Command::Key { .. }
+                | Command::Doctor
+                | Command::Models { .. }
+        )
+    ) && let Some(verb) = hae_core::person_verb(&std::env::args().skip(1).collect::<Vec<_>>())
+        && let Err(e) = knowledge_cmd::refuse_under_session(&verb)
+    {
+        return failed(e);
+    }
+    // T54-014: a front end that makes this process a person's (the terminal UI, the paired page,
+    // the set-up) does not start for a session's child; `hae run`, `hae acp` and `serve --stdio`
+    // do, and refuse the engine's person-only commands (`hae_core::commands::PERSON_COMMANDS`).
+    let person_front = matches!(
+        cli.command,
+        None | Some(Command::Setup) | Some(Command::Serve { stdio: false, .. })
+    );
+    if person_front && std::env::var_os(hae_config::UNDER_SESSION).is_some() {
+        eprintln!(
+            "hae: a Haecceity session started this command; the terminal UI, `hae serve` and \
+             `hae setup` are for you: run them in your own terminal"
+        );
+        return ExitCode::from(2);
+    }
     // The rename: said once, on stderr, before the TUI takes the screen.
     let env_notice = hae_config::legacy::env_notice(
         std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()),
@@ -366,13 +420,28 @@ async fn main() -> ExitCode {
         eprintln!("{line}");
     }
     init_logging();
-    // TD1: with no subcommand on a terminal, a missing key opens the first-run screen (§4.1)
+    // TD1, FR3: with no subcommand on a terminal, a missing key opens the set-up (§5.5)
+    let setup = matches!(cli.command, Some(Command::Setup));
     let interactive = {
         use std::io::IsTerminal;
-        cli.command.is_none() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+        (cli.command.is_none() || setup)
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
     };
-    match run(cli).await {
-        Ok(code) => code,
+    if setup && !interactive {
+        eprintln!(
+            "hae: hae setup needs a terminal; without one, save a key with: printf %s \"$KEY\" | hae key set <provider>"
+        );
+        return ExitCode::from(2);
+    }
+    let result = if setup {
+        Ok(None)
+    } else {
+        run(cli).await.map(Some)
+    };
+    match result {
+        Ok(Some(code)) => code,
+        Ok(None) => setup_then_session(true).await,
         Err(e)
             if interactive
                 && matches!(
@@ -380,29 +449,61 @@ async fn main() -> ExitCode {
                     Some(hae_provider::ProviderError::MissingApiKey { .. })
                 ) =>
         {
-            let project = std::env::current_dir()
-                .ok()
-                .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .unwrap_or_default();
-            match hae_tui::first_run(&project, &hae_config::TuiConfig::default()) {
-                Ok(Some(choice)) => eprintln!("{}", first_run_next(choice)),
-                Ok(None) => {}
-                Err(err) => eprintln!("hae: {e:#} ({err})"),
-            }
-            ExitCode::FAILURE
+            setup_then_session(false).await
         }
-        Err(e) => {
-            tracing::error!("{e:#}");
-            eprintln!("hae: {e:#}");
-            // First run with no key: what to do next (work item 15).
-            if let Some(hae_provider::ProviderError::MissingApiKey { tried }) =
-                e.downcast_ref::<hae_provider::ProviderError>()
-            {
-                eprintln!("{}", doctor_cmd::no_key_help(tried));
-            }
-            ExitCode::FAILURE
-        }
+        Err(e) => failed(e),
     }
+}
+
+/// The launcher (`hae_config::child`): `setsid`, then `exec` of the rest of the arguments; the pid
+/// stays, so the caller's group and kill bookkeeping hold.
+#[cfg(unix)]
+fn launch() -> ExitCode {
+    use std::os::unix::ffi::OsStringExt;
+    let argv: Vec<std::ffi::CString> = std::env::args_os()
+        .skip(2)
+        .filter_map(|a| std::ffi::CString::new(a.into_vec()).ok())
+        .collect();
+    let Some(program) = argv.first() else {
+        eprintln!("hae: {} needs a program", hae_config::child::LAUNCH_ARG);
+        return ExitCode::from(127);
+    };
+    // Fails only for a group leader, which the engine never starts here.
+    let _ = nix::unistd::setsid();
+    let Err(e) = nix::unistd::execvp(program, &argv);
+    eprintln!("hae: cannot start {}: {e}", program.to_string_lossy());
+    ExitCode::from(127)
+}
+
+/// FR3: the set-up, then (when the person started) the session in this process with the config
+/// loaded again. `again`: `hae setup`, so leaving it is not a failure.
+async fn setup_then_session(again: bool) -> ExitCode {
+    let mut cli = Cli::parse();
+    cli.command = None;
+    match setup_cmd::run(cli.model.as_deref(), cli.agent.as_deref(), again).await {
+        Ok(hae_tui::SetupEnd::Started(_)) => run(cli).await.unwrap_or_else(failed),
+        Ok(hae_tui::SetupEnd::Left) => {
+            eprintln!("hae setup opens this again.");
+            if again {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => failed(e),
+    }
+}
+
+fn failed(e: anyhow::Error) -> ExitCode {
+    tracing::error!("{e:#}");
+    eprintln!("hae: {e:#}");
+    // First run with no key: what to do next (work item 15).
+    if let Some(hae_provider::ProviderError::MissingApiKey { tried }) =
+        e.downcast_ref::<hae_provider::ProviderError>()
+    {
+        eprintln!("{}", doctor_cmd::no_key_help(tried));
+    }
+    ExitCode::FAILURE
 }
 
 /// Answers git's credential prompt (`argv[1]`) for the team clone: the token of `host` from the
@@ -429,17 +530,34 @@ async fn askpass(host: &str) -> ExitCode {
     let data = hae_config::data_dir();
     let config = loaded.config.forge.get(host);
     let mut token = hae_forge::auth::git_token(host, config, data.as_deref(), now);
-    // An expired device-flow token (GitHub's expire after 8 hours): refreshed before git gets it.
+    // An expired sign-in (GitHub's expire after 8 hours, a Gitea's after one): refreshed
+    // before git gets it, through the host's own adapter and rule (GT4, audit finding 10).
     if token.is_none()
         && let Some(dir) = data.as_deref()
     {
         let test = hae_forge::test_url();
-        token = hae_forge::github::GitHub::new(host, test.clone())
-            .with_store(Some(dir), test, hae_forge::github::client_id(host, config))
-            .current_token()
-            .await
-            .ok()
-            .flatten();
+        let gitea = config
+            .and_then(|c| c.kind.as_deref())
+            .is_some_and(|k| k.eq_ignore_ascii_case("gitea"));
+        token = if gitea {
+            match hae_forge::host::rule(host, config) {
+                Ok(rule) => {
+                    hae_forge::gitea::Gitea::new(host, test.as_ref().map(|t| format!("{t}/api/v1")))
+                        .with_rule(rule)
+                        .with_store(Some(dir), test, config.and_then(|c| c.client_id.clone()))
+                        .current_token()
+                        .await
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            hae_forge::github::GitHub::new(host, test.clone())
+                .with_store(Some(dir), test, hae_forge::github::client_id(host, config))
+                .current_token()
+                .await
+        }
+        .ok()
+        .flatten();
     }
     match token.and_then(|t| hae_team::repo::askpass_answer(&prompt, host, &t)) {
         Some(answer) => {
@@ -456,34 +574,38 @@ fn askpass_tickets() -> Option<std::path::PathBuf> {
 }
 
 /// Makes this binary the team clone's `GIT_ASKPASS` when `remote` is `https` and a token is
-/// held for its host (audit F13); otherwise the person's own git credentials only.
+/// held for its host (audit F13), expired or not (the askpass refreshes it, GT4); otherwise the
+/// person's own git credentials only. The host's `ca_file` goes with it, as git's
+/// `GIT_SSL_CAINFO` (GT4).
 pub(crate) fn team_askpass(remote: &str, config: &hae_config::Config) {
     let host = remote
         .strip_prefix("https://")
         .and_then(|r| r.split('/').next())
         .map(|a| a.rsplit('@').next().unwrap_or(a).to_ascii_lowercase());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let askpass = host
-        .filter(|h| {
-            hae_forge::auth::git_token(
-                h,
-                config.forge.get(h),
-                hae_config::data_dir().as_deref(),
-                now,
-            )
-            .is_some()
-        })
-        .zip(std::env::current_exe().ok())
-        .zip(askpass_tickets())
-        .map(|((host, program), tickets)| hae_team::repo::Askpass {
-            program,
+    let data = hae_config::data_dir();
+    let askpass = host.map(|host| {
+        let entry = config.forge.get(&host);
+        let signed_in = hae_forge::auth::pat(entry).is_some()
+            || (data.as_deref())
+                .and_then(|d| hae_forge::auth::load(d, &host))
+                .is_some_and(|t| !t.refused);
+        let login = signed_in
+            .then(|| std::env::current_exe().ok().zip(askpass_tickets()))
+            .flatten();
+        hae_team::repo::Askpass {
+            ca_file: entry
+                .and_then(|c| c.ca_file.as_deref())
+                .map(std::path::PathBuf::from),
+            direct: hae_forge::host::rule(&host, entry).is_ok_and(|r| r.policy.lan),
+            program: login.as_ref().map(|l| l.0.clone()),
+            tickets: login.map(|l| l.1),
             host,
-            tickets,
-        });
-    hae_team::repo::set_askpass(askpass);
+        }
+    });
+    // Only a host with a forge entry or a sign-in gets the helper; others keep git's defaults.
+    hae_team::repo::set_askpass(
+        askpass.filter(|a| a.program.is_some() || a.ca_file.is_some() || a.direct),
+    );
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
@@ -554,6 +676,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         let config_dir = options.global_dir.clone().or_else(hae_config::config_dir);
         return mcp_cmd::run(command, &loaded, config_dir, hae_config::data_dir()).await;
     }
+    if let Some(Command::Key { command }) = cli.command {
+        return Ok(key_cmd::run(command, &loaded, &options));
+    }
     if let Some(Command::Web { command }) = cli.command {
         let config_dir = options.global_dir.clone().or_else(hae_config::config_dir);
         return web_cmd::run(command, &loaded, config_dir).await;
@@ -576,10 +701,24 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             eprintln!("hae: {why}");
             return Ok(ExitCode::from(2));
         }
-        // The same checks as the TUI (the main model's key) before anything is served.
+        // The same checks as the TUI (the main model's key) before anything is served; 0.3.1 FR4
+        // (Q7): with no key the page serves and opens on the set-up. `--stdio` fails as before.
         let providers = hae_host::providers(&loaded, &options);
+        let model = loaded
+            .config
+            .model
+            .as_deref()
+            .unwrap_or(hae_config::DEFAULT_MODEL);
+        let main_provider = loaded.config.parse_model_ref(model).0;
+        match providers.get(&main_provider) {
+            Err(hae_provider::ProviderError::MissingApiKey { .. }) if !stdio => {
+                eprintln!("No key for {main_provider}: the page opens on the set-up.");
+            }
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
         // S2: each new chat loads the config again, so `/config set` applies to it.
-        let host = hae_host::Host::new(loaded, providers, cwd, hae_serve::web_commands())?
+        let host = hae_host::Host::setup(loaded, providers, cwd, hae_serve::web_commands())?
             .with_reload(options.clone());
         let options = hae_serve::run::RunOptions {
             port,
@@ -647,9 +786,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             | Command::Team { .. }
             | Command::Forge { .. }
             | Command::Mcp { .. }
+            | Command::Key { .. }
             | Command::Web { .. }
             | Command::Serve { .. }
-            | Command::Acp,
+            | Command::Acp
+            | Command::Setup,
         ) => {
             unreachable!("dispatched before the API key")
         }
@@ -732,6 +873,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let catalogs = host.catalogs();
             let mut state = hae_tui::AppState::new(tui);
             state.set_project(project_view(&host));
+            // FR3: no session file yet on this machine: one example question
+            if host.store().list().is_ok_and(|l| l.is_empty()) {
+                state.set_example(first_example(host.project_root()));
+            }
+            // V0.3.1 §5.3: what the engine's start build is reading, in the status line.
+            let reading = hae_core::knowledge::progress_for(host.project_root());
+            state.set_reading(Box::new(move || reading.snapshot()));
             state.set_agents(catalogs.agents.clone());
             state.set_commands(catalogs.commands.iter().map(Into::into).collect());
             state.set_builtins(catalogs.core_builtins.clone());
@@ -755,19 +903,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-/// What to do after the first-run screen's choice (§4.1; `hae_tui::PROVIDERS`'s order).
-fn first_run_next(choice: usize) -> String {
-    match choice {
-        0 => "Next: export NVIDIA_API_KEY=<your key> (from build.nvidia.com), then run hae again."
-            .to_owned(),
-        1 => "Next: export OPENROUTER_API_KEY=<your key>, then run hae --model openrouter/<id>."
-            .to_owned(),
-        2 => "Next: export ANTHROPIC_API_KEY=<your key>, then run hae --model anthropic/<id>."
-            .to_owned(),
-        _ => "Next: run hae --model ollama/<id> or lmstudio/<id>, or add your server's URL to \
-              `providers` in your config (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md); no key is needed."
-            .to_owned(),
-    }
+/// FR3: the empty screen's example on the first session of this machine.
+fn first_example(root: &std::path::Path) -> String {
+    let name = root
+        .file_name()
+        .map_or_else(String::new, |n| visible(&n.to_string_lossy()));
+    format!("For example: how is {name} put together, and where does it start?")
 }
 
 /// TD1 (TUI-DESIGN §4.2): what the TUI's empty screen and the terminal's title say of the
@@ -781,7 +922,7 @@ fn project_view(host: &hae_host::Host) -> hae_tui::Project {
         |n| n.to_string_lossy().into_owned(),
     );
     let mut facts = Vec::new();
-    if let Ok(head) = std::fs::read_to_string(root.join(".git/HEAD"))
+    if let Some(head) = read_head(&root.join(".git/HEAD"))
         && let Some(branch) = head.trim().strip_prefix("ref: refs/heads/")
     {
         facts.push(visible(branch));
@@ -799,6 +940,22 @@ fn project_view(host: &hae_host::Host) -> hae_tui::Project {
         hae_config::data_dir().as_deref(),
     );
     hae_tui::Project { name, facts, knows }
+}
+
+/// T50-002: `.git/HEAD` only when it is a regular file (a FIFO would block the read for good, a link
+/// to a device never ends), and at most 256 bytes of it; anything else is "no branch".
+fn read_head(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(256)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
 }
 
 /// `today`, `yesterday`, `N days ago` from two times in seconds (UTC days).
@@ -864,12 +1021,19 @@ fn usage_error(message: &str) -> ! {
 fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
     let state = hae_config::state_dir();
     let store = hae_core::TrustStore::open(state.as_deref(), project_root);
+    // T54B: the approvals of your `mcp.json` servers, which hold in every project.
+    let user = hae_core::TrustStore::user(state.as_deref());
     if json {
         let value = serde_json::json!({
             "project": store.project(),
             "store": store.dir(),
             "approvals": store.approvals().collect::<Vec<_>>(),
             "ignored": store.problems,
+            "user": {
+                "store": user.dir(),
+                "approvals": user.approvals().collect::<Vec<_>>(),
+                "ignored": user.problems,
+            },
         });
         println!("{value}");
         return Ok(ExitCode::SUCCESS);
@@ -891,7 +1055,23 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
         Some(_) => println!("no remembered approvals for {}", visible(store.project())),
         None => println!("no trust store: no state directory or project root"),
     }
-    for problem in &store.problems {
+    let mut mine = vec![["KIND", "ID", "APPROVED", "SUMMARY"].map(str::to_owned)];
+    for approval in user.approvals() {
+        mine.push([
+            approval.kind.as_str().to_owned(),
+            visible(&approval.id),
+            civil_date(approval.approved_at),
+            visible(&approval.summary),
+        ]);
+    }
+    if let (Some(dir), true) = (user.dir(), mine.len() > 1) {
+        println!(
+            "{} (your mcp.json, every project)",
+            visible(&dir.display().to_string())
+        );
+        print_table(&mine);
+    }
+    for problem in store.problems.iter().chain(&user.problems) {
         eprintln!("[trust] {}", visible(problem));
     }
     Ok(ExitCode::SUCCESS)
@@ -1540,6 +1720,10 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
             visible(&request.patterns.join(" "))
         ),
         AgentEvent::Retrying { message, .. } => eprintln!("[retry] {}", note(message)),
+        // T51-007: the engine sends config warnings and the web notice as `config:` errors.
+        AgentEvent::Error { message } if message.starts_with("config: ") => {
+            eprintln!("[warning] {}", note(&message["config: ".len()..]))
+        }
         AgentEvent::Error { message } => eprintln!("[error] {}", note(message)),
         AgentEvent::Subagent { agent, event, .. } => {
             if let AgentEvent::Error { message } = event.as_ref() {
@@ -1585,17 +1769,88 @@ fn init_logging() {
             .get("HAE_LOG")
             .and_then(|f| tracing_subscriber::EnvFilter::try_new(f).ok())
             .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info"));
-        let _ = tracing_subscriber::fmt()
+        // FR2 (R11), T56-006: at `trace` these crates log every frame whole (a `setup/key_set`
+        // request, an `initialize` token, a request's headers). A second filter on the layer, not a
+        // directive of the person's filter (a module's directive, `tungstenite::protocol=trace`,
+        // would be more specific than a crate's cap): never below info, whatever HAE_LOG names.
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        let layer = tracing_subscriber::fmt::layer()
             .with_writer(Mutex::new(file))
             .with_ansi(false)
-            .with_env_filter(filter)
-            .try_init();
+            .with_filter(filter)
+            .with_filter(tracing_subscriber::filter::filter_fn(|m| {
+                frame_logging_allowed(m.target(), *m.level())
+            }));
+        let _ = tracing_subscriber::registry().with(layer).try_init();
     }
+}
+
+/// The crates that can print a whole frame, and any module of them.
+const FRAME_CRATES: [&str; 6] = [
+    "tungstenite",
+    "tokio_tungstenite",
+    "h2",
+    "hyper",
+    "hyper_util",
+    "reqwest",
+];
+
+/// False for an event below `info` from a crate of [`FRAME_CRATES`] (or a module of one).
+fn frame_logging_allowed(target: &str, level: tracing::Level) -> bool {
+    level <= tracing::Level::INFO
+        || !FRAME_CRATES.iter().any(|c| {
+            target
+                .strip_prefix(c)
+                .is_some_and(|r| r.is_empty() || r.starts_with("::"))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_crates_are_capped_at_info_whatever_the_target() {
+        use tracing::Level;
+        for t in [
+            "tungstenite::protocol",
+            "hyper::proto::h1",
+            "reqwest",
+            "h2::codec::framed_read",
+        ] {
+            assert!(!frame_logging_allowed(t, Level::TRACE), "{t}");
+            assert!(!frame_logging_allowed(t, Level::DEBUG), "{t}");
+            assert!(frame_logging_allowed(t, Level::INFO), "{t}");
+        }
+        assert!(frame_logging_allowed("hae_core::run", Level::TRACE));
+        assert!(frame_logging_allowed("hyperfoo", Level::TRACE));
+    }
+
+    /// T50-002: a FIFO or a link to a device is "no branch", and the read does not block.
+    #[cfg(unix)]
+    #[test]
+    fn head_is_read_only_from_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = dir.path().join("HEAD");
+        std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        assert_eq!(read_head(&head).as_deref(), Some("ref: refs/heads/main\n"));
+        let fifo = dir.path().join("FIFO");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(read_head(&fifo), None);
+        let zero = dir.path().join("ZERO");
+        std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+        assert_eq!(read_head(&zero), None);
+        std::fs::write(&head, "x".repeat(10_000)).unwrap();
+        assert_eq!(read_head(&head).unwrap().len(), 256);
+    }
 
     #[test]
     fn days_ago_in_words() {

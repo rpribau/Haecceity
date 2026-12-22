@@ -534,8 +534,8 @@ fn a_format_1_store_migrates_and_answers_the_same() {
     let (db, before, stats) = format_1_store(&root);
     assert_eq!(format(db.path()), "1");
     let store = SqliteStore::open(db.path(), &root, MTIME + 1).unwrap();
-    // 1 → 2 → 3 in one transaction (TK0, KNOWLEDGE-CORE-2.md §3.4).
-    assert_eq!(format(db.path()), "3");
+    // 1 → 2 → 3 → 4 in one transaction (TK0, KNOWLEDGE-CORE-2.md §3.4; FIND.md).
+    assert_eq!(format(db.path()), "4");
     // Every node, edge and file is there; every query answers as before (`first_seen_at` is
     // `observed_at`, the adding session the session evidence: what this store had written).
     let after = store.stats().unwrap();
@@ -620,7 +620,7 @@ fn a_format_2_store_migrates_once_and_answers_the_same() {
     let (db, before, stats) = format_2_store(&root);
     assert_eq!(format(db.path()), "2");
     let store = SqliteStore::open(db.path(), &root, MTIME + 1).unwrap();
-    assert_eq!(format(db.path()), "3");
+    assert_eq!(format(db.path()), "4");
     let after = store.stats().unwrap();
     assert_eq!(
         (after.nodes, after.edges, after.files, after.sessions),
@@ -663,7 +663,7 @@ fn an_interrupted_migration_leaves_the_file_usable() {
     assert!(!status.success(), "the child aborted");
     assert_eq!(format(db.path()), "2");
     let store = SqliteStore::open(db.path(), &root, MTIME + 1).unwrap();
-    assert_eq!(format(db.path()), "3");
+    assert_eq!(format(db.path()), "4");
     assert_eq!(answers(&store), before);
     assert_eq!(
         store.node("sym:src/lib.rs::Store").unwrap().unwrap().trust,

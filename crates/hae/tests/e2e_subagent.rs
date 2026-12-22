@@ -134,7 +134,14 @@ async fn tui_status_line_follows_the_child() {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
     let p = Project::new();
-    let server = MockNvidia::start(delegation("sleep 2")).await;
+    // The child's command ends when the test creates `go` (outside the project), once "step 1" is on the screen:
+    // the child runs for as long as the drawing takes, however busy the host is.
+    let go = p.home.path().join("go");
+    let server = MockNvidia::start(delegation(&format!(
+        "while [ ! -e '{}' ]; do sleep 0.1; done",
+        go.display()
+    )))
+    .await;
     let cfg = config(&server, review(json!({})));
     let size = |rows, cols| PtySize {
         rows,
@@ -194,6 +201,7 @@ async fn tui_status_line_follows_the_child() {
             "{}",
             screen()
         );
+        std::fs::write(&go, "").unwrap();
         assert!(wait(&|| screen().contains("Finished.")), "{}", screen());
         let before = raw.lock().unwrap().len();
         pair.master.resize(size(30, 100)).unwrap();
@@ -202,7 +210,7 @@ async fn tui_status_line_follows_the_child() {
         assert!(wait(&|| redrawn().contains("Finished.")), "{}", redrawn());
         assert!(redrawn().contains("review:"), "{}", redrawn());
         assert!(!redrawn().contains("step"), "{}", redrawn());
-        assert!(!redrawn().contains("\"sleep"), "{}", redrawn());
+        assert!(!redrawn().contains("while"), "{}", redrawn());
         writer.write_all(b"\x04").unwrap();
         writer.flush().unwrap();
         let start = Instant::now();

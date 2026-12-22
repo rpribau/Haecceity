@@ -1,0 +1,296 @@
+/* The guided set-up (V0.3.1.md §5.1, §5.6): ported from docs/design/ui-mock-3/mock.css (its setup-* and reading
+   parts, as they are). Tokens of theme.css only. A column like the pairing page, one step at a time. */
+
+/* Model, provider or local-server text stands behind a rule (as model text does in the ask). */
+.setup .cat-quote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-2);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.setup .cat-back {
+  margin: 0 0 var(--space-3) calc(-1 * var(--space-2));
+}
+
+.setup {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 10vh var(--space-6) var(--space-12);
+}
+
+.setup h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--t-hero);
+  font-weight: 600;
+  letter-spacing: var(--tracking-hero);
+  line-height: var(--lh-hero);
+}
+
+.setup h2:focus {
+  outline: none;
+}
+
+.setup .lede {
+  margin: 0 0 var(--space-5);
+  color: var(--ink-2);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+
+.setup h3 {
+  margin: var(--space-6) 0 var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+/* The reading line: a number only where both parts are counted (§5.3); a meter only in a counted phase. */
+.reading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-6);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.reading-n {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.reading-meter {
+  grid-column: 1 / -1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--press);
+}
+
+.reading-meter span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--ink-2);
+}
+
+.setup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.setup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px var(--space-3);
+  width: 100%;
+  min-height: 52px;
+  padding: 10px var(--space-3);
+  border-radius: var(--r-m);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.setup-row:hover:not(:disabled) {
+  background: var(--hover);
+  transition: none;
+}
+
+.setup-row b {
+  font-weight: 600;
+}
+
+.setup-row .setup-how {
+  grid-column: 1;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  overflow-wrap: anywhere;
+}
+
+.setup-row .setup-how code {
+  font-size: var(--t-meta);
+}
+
+.setup-row .setup-go {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  white-space: nowrap;
+}
+
+.setup-row.ready .setup-go {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.setup-main {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.setup-rest {
+  margin-top: var(--space-4);
+}
+
+.setup-rule {
+  margin: var(--space-1) var(--space-3);
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.setup-label {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 var(--space-1);
+  color: var(--ink-2);
+}
+
+.setup-filter {
+  width: 100%;
+  height: var(--control-lg);
+  margin: 0 0 var(--space-2);
+  background: var(--raised);
+  font-size: var(--t-mono);
+  font-family: var(--font-mono);
+}
+
+/* The key field draws no character of the key, not even the browser's dots: the count beside its label is all the page
+   shows of it (the mock's decision); the caret still shows where typing goes. */
+.setup-key {
+  color: transparent;
+  caret-color: var(--ink);
+}
+
+.setup-key::selection {
+  color: transparent;
+}
+
+.setup-models {
+  max-height: 46vh;
+  overflow: auto;
+  margin: 0 calc(-1 * var(--space-3));
+  padding: 0 var(--space-3);
+}
+
+.setup-model {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 36px;
+  padding: 6px var(--space-3);
+  border-radius: var(--r-s);
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  text-align: left;
+}
+
+.setup-model:hover {
+  background: var(--hover);
+}
+
+.setup-model[aria-checked="true"] {
+  background: var(--press);
+}
+
+.setup-model .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.setup-model .setup-tag {
+  flex: none;
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: var(--t-meta);
+}
+
+.setup-local {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-ui);
+}
+
+.setup-local .mono {
+  color: var(--ink-2);
+}
+
+.setup-local .ok {
+  color: var(--ok);
+}
+
+.setup-local .off {
+  color: var(--ink-3);
+}
+
+.setup-checks {
+  margin: 0 0 var(--space-5);
+}
+
+.setup-checks li {
+  margin-top: var(--space-1);
+}
+
+.setup-checks ul {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+.setup-actions .grow {
+  flex: 1;
+}
+
+.setup .turn-error-cmd {
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.setup-foot {
+  margin-top: var(--space-10);
+}
+
+.setup-steps {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-5);
+  color: var(--ink-2);
+}
+
+.setup .fine2 {
+  max-width: none;
+}
+
+@media (max-width: 860px) {
+  .setup {
+    padding: var(--space-6) var(--space-4) var(--space-12);
+  }
+  .setup-actions .btn {
+    flex: 1 1 auto;
+  }
+  .setup-actions .grow {
+    display: none;
+  }
+  .setup-local {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .setup-local .mono {
+    grid-column: 1;
+  }
+}

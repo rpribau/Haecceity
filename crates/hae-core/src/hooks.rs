@@ -191,7 +191,9 @@ impl Hooks {
             stdout,
         };
         // shortcut: POSIX `sh` only, as `command.rs::run_shell`; add `cmd /C` with Windows.
-        let mut cmd = CommandWrap::with_new("sh", |c| {
+        let mut cmd = CommandWrap::from(hae_config::child::command("sh"));
+        {
+            let c = cmd.command_mut();
             c.arg("-c")
                 .arg(&hook.command)
                 .current_dir(&self.dir)
@@ -208,9 +210,10 @@ impl Hooks {
             if let Some(dir) = &hook.plugin_dir {
                 c.env("HAE_PLUGIN_DIR", dir);
             }
-        });
+        }
+        // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
         #[cfg(unix)]
-        cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+        cmd.wrap(hae_config::child::OwnGroup);
         cmd.wrap(KillOnDrop);
         let mut child = match cmd.spawn() {
             Ok(child) => child,

@@ -22,6 +22,7 @@ import { openPage, pages, type Page } from "../state/dialogs";
 import { Icon } from "../icons/Icon";
 import { palette } from "./Palette";
 import { Knowledge, Palette as PaletteView, Review, Settings, Team } from "./places";
+import { Setup } from "../pages/setup/Setup";
 import { AgentPicker, ModeMenu, ModelPicker } from "./Pickers";
 import { Sidebar } from "./Sidebar";
 import { StatusStack } from "./StatusStack";
@@ -132,7 +133,7 @@ function moveRegion(back: boolean) {
   next.focus();
 }
 
-const PLACE_TITLE: Record<Exclude<Page, "chat">, string> = { knowledge: "Knowledge", team: "Team", review: "Review", settings: "Settings" };
+const PLACE_TITLE: Record<Exclude<Page, "chat">, string> = { knowledge: "Knowledge", team: "Team", review: "Review", settings: "Settings", setup: "Set-up" };
 
 /** Review, Settings or Knowledge: its title and the package's view (places.ts). Esc goes back to the chat unless
  * the view used it (the explorer goes back a level first). */
@@ -161,6 +162,7 @@ function Place({ page }: { page: Exclude<Page, "chat"> }) {
           {page === "settings" && open.tab && <Settings tab={open.tab} />}
           {page === "knowledge" && <Knowledge node={open.node} />}
           {page === "team" && <Team />}
+          {page === "setup" && <Setup />}
         </div>
       </div>
     </main>

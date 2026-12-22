@@ -19,6 +19,8 @@ pub(crate) enum Act {
     /// Qualifies the names inside without being a symbol (a Rust `impl`).
     Container(String),
     Call(String),
+    /// Calls inside a Rust macro's arguments, with each one's line offset from the macro's.
+    MacroCalls(Vec<(String, u32)>),
     TypeRef(String),
     Import(Vec<Import>),
 }
@@ -39,6 +41,10 @@ pub(crate) enum Import {
     Bash(String),
     /// `import Module` / `import struct Module.Type`: the module.
     Swift(String),
+    /// `#include "spec"` / `#include <spec>`: the spec without its quotes or brackets.
+    Include(String),
+    /// `using A.B;` / `using static A.B;` / `using X = A.B;`: the namespace or type.
+    CSharp(String),
 }
 
 pub(crate) fn grammar(l: Language) -> Option<tree_sitter::Language> {
@@ -51,6 +57,9 @@ pub(crate) fn grammar(l: Language) -> Option<tree_sitter::Language> {
         Language::Go => tree_sitter_go::LANGUAGE.into(),
         Language::Bash => tree_sitter_bash::LANGUAGE.into(),
         Language::Swift => tree_sitter_swift::LANGUAGE.into(),
+        Language::C => tree_sitter_c::LANGUAGE.into(),
+        Language::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        Language::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
         Language::Markdown => return None,
     })
 }
@@ -70,6 +79,9 @@ pub(crate) fn classify(l: Language, node: Node, src: &str, at: At) -> Act {
         Language::Go => go(node, src),
         Language::Bash => bash(node, src),
         Language::Swift => swift(node, src, at),
+        Language::C => c_family(node, src, at, false),
+        Language::Cpp => c_family(node, src, at, true),
+        Language::CSharp => csharp(node, src, at),
         Language::Markdown => Act::None,
     }
 }
@@ -161,6 +173,72 @@ fn type_name(s: &str) -> String {
         .to_owned()
 }
 
+/// Nested macros read inside one macro's arguments, at most.
+const MACRO_DEPTH: u32 = 8;
+
+/// The calls inside a Rust macro's arguments (`println!("{}", open(x))` → `open`): the token
+/// tree, with its own delimiters, parsed as an expression inside a function body; a macro whose
+/// arguments do not parse as expressions (a DSL, `macro_rules!` patterns) gives none. Nested
+/// macros are read the same way, iteratively, at most [`MACRO_DEPTH`] deep, so a hostile file
+/// costs at most that many parses of its own bytes.
+fn macro_calls(node: Node, src: &str) -> Vec<(String, u32)> {
+    let Some(tree) = (0..node.named_child_count())
+        .filter_map(|i| node.named_child(i as u32))
+        .find(|c| c.kind() == "token_tree")
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .is_err()
+    {
+        return out;
+    }
+    let base = node.start_position().row as u32;
+    // (argument text, its first line's offset from the macro's, depth)
+    let mut todo = vec![(
+        text(tree, src).to_owned(),
+        tree.start_position().row as u32 - base,
+        1,
+    )];
+    while let Some((args, row, depth)) = todo.pop() {
+        // One line of wrapper before the text, so rows inside it are the text's own.
+        let wrapped = format!("fn f() {{\n{args};\n}}");
+        let Some(parsed) = parser.parse(&wrapped, None) else {
+            continue;
+        };
+        if parsed.root_node().has_error() {
+            continue;
+        }
+        let mut stack = vec![parsed.root_node()];
+        let mut cursor = parsed.walk();
+        while let Some(n) = stack.pop() {
+            let at = row + (n.start_position().row as u32).saturating_sub(1);
+            match n.kind() {
+                "call_expression" => {
+                    if let Act::Call(name) = call(n, &wrapped, "function") {
+                        out.push((name, at));
+                    }
+                }
+                "macro_invocation" if depth < MACRO_DEPTH => {
+                    if let Some(t) = (0..n.named_child_count())
+                        .filter_map(|i| n.named_child(i as u32))
+                        .find(|c| c.kind() == "token_tree")
+                    {
+                        let at = row + (t.start_position().row as u32).saturating_sub(1);
+                        todo.push((text(t, &wrapped).to_owned(), at, depth + 1));
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(n.named_children(&mut cursor));
+        }
+    }
+    out
+}
+
 fn rust(node: Node, src: &str, at: At) -> Act {
     match node.kind() {
         "function_item" | "function_signature_item" => def(
@@ -187,6 +265,10 @@ fn rust(node: Node, src: &str, at: At) -> Act {
             None => Act::None,
         },
         "call_expression" => call(node, src, "function"),
+        "macro_invocation" => match macro_calls(node, src) {
+            calls if calls.is_empty() => Act::None,
+            calls => Act::MacroCalls(calls),
+        },
         "type_identifier" => type_ref(node, src),
         "use_declaration" => match field(node, "argument", src) {
             Some(path) => Act::Import(vec![Import::RustUse(path)]),
@@ -447,6 +529,213 @@ fn swift(node: Node, src: &str, at: At) -> Act {
             match module {
                 Some(m) => Act::Import(vec![Import::Swift(m.to_owned())]),
                 None => Act::None,
+            }
+        }
+        _ => Act::None,
+    }
+}
+
+/// The name a C/C++ declarator declares when it declares a function: through pointer,
+/// reference and parenthesised declarators to the `function_declarator`, then its own
+/// `declarator` (an identifier, a field name, `A::b`, `~T`, `operator+`). `None` for a variable.
+fn function_name(declarator: Node, src: &str) -> Option<String> {
+    let mut d = declarator;
+    for _ in 0..16 {
+        match d.kind() {
+            "function_declarator" => {
+                let name = text(d.child_by_field_name("declarator")?, src);
+                let name: String = name.split_whitespace().collect();
+                return (!name.is_empty()).then_some(name);
+            }
+            "pointer_declarator"
+            | "reference_declarator"
+            | "parenthesized_declarator"
+            | "attributed_declarator" => {
+                d = d
+                    .child_by_field_name("declarator")
+                    .or_else(|| d.named_child(0))?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// A function or method of C/C++: `A::B::f` becomes the name `f` with the prefix `A::B` (template
+/// arguments dropped), as a Go method's receiver does; a qualified definition is a `method`. A
+/// GoogleTest `TEST(Suite, Name)` (and `TEST_F`, `TEST_P`, `TYPED_TEST`) is the test `Suite.Name`.
+fn c_function(node: Node, src: &str, at: At, declarator: Node) -> Act {
+    let Some(full) = function_name(declarator, src) else {
+        return Act::None;
+    };
+    let mut plain = String::new();
+    let mut depth = 0u32;
+    for c in full.chars() {
+        match c {
+            '<' if !plain.ends_with("operator") => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            c if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    let (prefix, name) = match plain.rsplit_once("::") {
+        Some((p, n)) if !p.is_empty() && !n.is_empty() => (Some(p.to_owned()), n.to_owned()),
+        _ => (None, plain),
+    };
+    if prefix.is_none()
+        && matches!(
+            name.as_str(),
+            "TEST" | "TEST_F" | "TEST_P" | "TYPED_TEST" | "TYPED_TEST_P"
+        )
+        && node.kind() == "function_definition"
+    {
+        let params = (declarator.child_by_field_name("parameters"))
+            .or_else(|| declarator.named_child(0)?.child_by_field_name("parameters"))
+            .map(|p| text(p, src))
+            .unwrap_or("");
+        let parts: Vec<&str> = params
+            .trim_matches(['(', ')'])
+            .split(',')
+            .map(str::trim)
+            .collect();
+        if let [suite, test] = parts.as_slice()
+            && identifier(suite)
+            && identifier(test)
+        {
+            return Act::Def {
+                name: format!("{suite}.{test}"),
+                kind: "test",
+                class: false,
+                prefix: None,
+            };
+        }
+    }
+    let kind = if at.class || prefix.is_some() {
+        "method"
+    } else {
+        "function"
+    };
+    Act::Def {
+        name,
+        kind,
+        class: false,
+        prefix,
+    }
+}
+
+/// C and C++ (`cpp`): functions and their prototypes (a declaration is a symbol too: a header's
+/// API), `struct`/`union`/`enum` with a body, C++ `class`, `namespace`, `typedef` and `using X =`,
+/// function-like macros, calls, type references and `#include`. A C++ `struct` or `class` holds
+/// methods; a C `struct` holds fields only.
+fn c_family(node: Node, src: &str, at: At, cpp: bool) -> Act {
+    let tagged = |kind: &'static str, class: bool| {
+        if node.child_by_field_name("body").is_some() {
+            def(node, src, kind, class)
+        } else {
+            match field(node, "name", src) {
+                Some(n) => Act::TypeRef(type_name(&n)),
+                None => Act::None,
+            }
+        }
+    };
+    match node.kind() {
+        "function_definition" | "declaration" | "field_declaration" => {
+            match node.child_by_field_name("declarator") {
+                Some(d) => c_function(node, src, at, d),
+                None => Act::None,
+            }
+        }
+        "struct_specifier" => tagged("struct", cpp),
+        "class_specifier" => tagged("class", true),
+        "union_specifier" => tagged("union", cpp),
+        "enum_specifier" => tagged("enum", false),
+        "namespace_definition" => def(node, src, "namespace", false),
+        "type_definition" => match node.child_by_field_name("declarator") {
+            Some(d) if d.kind() == "type_identifier" => Act::Def {
+                name: text(d, src).to_owned(),
+                kind: "type",
+                class: false,
+                prefix: None,
+            },
+            _ => Act::None,
+        },
+        "alias_declaration" => def(node, src, "type", false),
+        "preproc_function_def" => def(node, src, "macro", false),
+        "call_expression" => call(node, src, "function"),
+        "new_expression" => call(node, src, "type"),
+        "type_identifier" => {
+            // A typedef's own name is its declarator, not a reference.
+            let own = node.parent().is_some_and(|p| {
+                p.kind() == "type_definition"
+                    && p.child_by_field_name("declarator")
+                        .is_some_and(|d| d.id() == node.id())
+            });
+            if own { Act::None } else { type_ref(node, src) }
+        }
+        "preproc_include" => {
+            let spec = node.child_by_field_name("path").map(|p| {
+                let t = text(p, src).trim();
+                t.trim_matches(['"', '<', '>']).trim().to_owned()
+            });
+            match spec {
+                Some(s) if !s.is_empty() => Act::Import(vec![Import::Include(s)]),
+                _ => Act::None,
+            }
+        }
+        _ => Act::None,
+    }
+}
+
+/// C#: namespaces (block and file-scoped) qualify their types; classes, structs, records and
+/// interfaces hold methods, constructors (named after the type, as written), properties and
+/// local functions; `new T(…)` is a call to `T`; a `using` names a namespace.
+fn csharp(node: Node, src: &str, at: At) -> Act {
+    match node.kind() {
+        "namespace_declaration" | "file_scoped_namespace_declaration" => {
+            def(node, src, "namespace", false)
+        }
+        "class_declaration" => def(node, src, "class", true),
+        "struct_declaration" => def(node, src, "struct", true),
+        "record_declaration" => def(node, src, "record", true),
+        "interface_declaration" => def(node, src, "interface", true),
+        "enum_declaration" => def(node, src, "enum", false),
+        "delegate_declaration" => def(node, src, "type", false),
+        "method_declaration" | "constructor_declaration" => def(node, src, "method", false),
+        "property_declaration" => def(node, src, "property", false),
+        "local_function_statement" => def(
+            node,
+            src,
+            if at.class { "method" } else { "function" },
+            false,
+        ),
+        "invocation_expression" => call(node, src, "function"),
+        "object_creation_expression" => call(node, src, "type"),
+        "identifier" => {
+            // C# has no type-identifier node: a type is an identifier in a `type` field or a
+            // base list.
+            let Some(p) = node.parent() else {
+                return Act::None;
+            };
+            let is_type = p.kind() == "base_list"
+                || p.child_by_field_name("type")
+                    .is_some_and(|t| t.id() == node.id());
+            if is_type && p.kind() != "object_creation_expression" {
+                Act::TypeRef(text(node, src).to_owned())
+            } else {
+                Act::None
+            }
+        }
+        "using_directive" => {
+            let alias = node.child_by_field_name("name").map(|n| n.id());
+            let mut cursor = node.walk();
+            let target = node
+                .named_children(&mut cursor)
+                .filter(|c| Some(c.id()) != alias)
+                .find(|c| matches!(c.kind(), "qualified_name" | "identifier"))
+                .map(|c| text(c, src).split_whitespace().collect::<String>());
+            match target {
+                Some(t) if !t.is_empty() => Act::Import(vec![Import::CSharp(t)]),
+                _ => Act::None,
             }
         }
         _ => Act::None,

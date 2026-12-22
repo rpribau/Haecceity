@@ -526,9 +526,19 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         let mut words = request.patterns.clone();
         words.extend(request.metadata["command"].as_str().map(str::to_owned));
         let script_all = words.join("\n");
-        let named = places
-            .iter()
-            .find(|place| lower(&script_all).contains(&lower(&place.name)));
+        // T54-015: the words as the shell will see them (quotes dropped, `~` and `$HOME` put in).
+        let shell_words = crate::gate_words::words(&script_all);
+        let unquoted = lower(
+            &shell_words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        let named = places.iter().find(|place| {
+            let name = lower(&place.name);
+            lower(&script_all).contains(&name) || unquoted.contains(&name)
+        });
         // T49-019: a glob word is resolved up to its last folder before the glob
         // (`../sessions/*.json` names `../sessions`).
         let folders: Vec<&str> = script_all
@@ -547,12 +557,44 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
             .iter()
             .find_map(|real| hit(&real.to_string_lossy()))
         };
-        if let Some(place) = named.or_else(resolved) {
+        // T56-002: a glob that expands to one (`../*/keys.json`), read from the project or a
+        // folder the command `cd`s into.
+        let globbed = || {
+            let bases = command_bases(&script_all, root);
+            script_all
+                .split(|c: char| c.is_whitespace() || "'\"`;&|()<>,=".contains(c))
+                .filter(|w| w.contains(['*', '?', '[']))
+                .flat_map(|w| bases.iter().flat_map(move |b| expand_glob(&b.join(w))))
+                .find_map(|real| hit(&real.to_string_lossy()))
+        };
+        // T54-015: a word with `~`, `$HOME` or an XDG variable is expanded as the shell will before
+        // the match. T54-023: a variable the gate cannot know beside a glob is not read (T54B §5.3).
+        let expanded = || {
+            let bases = command_bases(&script_all, root);
+            shell_words
+                .iter()
+                .filter(|w| !w.unknown && (w.expanded || w.text.contains(['*', '?', '['])))
+                .flat_map(|w| {
+                    bases
+                        .iter()
+                        .flat_map(move |b| expand_glob(&b.join(&w.text)))
+                })
+                .find_map(|real| hit(&real.to_string_lossy()))
+        };
+        if let Some(place) = named.or_else(resolved).or_else(globbed).or_else(expanded) {
             return Err(ToolError::Failed(format!(
                 "refused: the command names {} (sign-in tokens, keys, and the knowledge and \
                  session stores are never read by a command; the knowledge and session tools \
                  read them)",
                 place.label
+            )));
+        }
+        // T56-002: a recursive read (`grep -r`, `rg`, `find`, `tar`, `cp -r`, …) of a folder that
+        // holds one (the data folder, the home folder, `/`), or of a folder it cannot resolve.
+        if let Some(why) = recursive_over(&script_all, root, &places) {
+            return Err(ToolError::Failed(format!(
+                "refused: {why} (sign-in tokens and keys are never read by a command; search a \
+                 folder that does not hold Haecceity's data folder, such as the project)"
             )));
         }
         return Ok(());
@@ -577,6 +619,223 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         }
     }
     Ok(())
+}
+
+/// The folders a command's words are read from: `root`, and each folder a `cd`/`pushd` leads to,
+/// as the shell follows them (T54-019): no word (or only flags) is the home folder, a relative
+/// word is joined to the folder the `cd` before it led to.
+fn command_bases(script: &str, root: &Path) -> Vec<PathBuf> {
+    let mut bases = vec![root.to_path_buf()];
+    let mut here = root.to_path_buf();
+    for words in crate::gate_words::commands(script) {
+        if !matches!(words.first().map(String::as_str), Some("cd" | "pushd")) {
+            continue;
+        }
+        let to = words[1..].iter().find(|w| !w.starts_with('-'));
+        here = match to {
+            Some(word) => here.join(word),
+            None => std::env::var_os("HOME").map_or(here, PathBuf::from),
+        };
+        bases.push(here.clone());
+    }
+    bases
+}
+
+/// T54-019: `name` matches the shell pattern `pattern` (`*`, `?`, `[a-z]`, `[!x]`), one path component.
+fn glob_match(name: &str, pattern: &str) -> bool {
+    fn go(n: &[char], p: &[char]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some('*') => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
+            Some('?') => !n.is_empty() && go(&n[1..], &p[1..]),
+            Some('[') => {
+                let Some(end) = p.iter().skip(2).position(|c| *c == ']').map(|i| i + 2) else {
+                    return !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]);
+                };
+                let (negate, set) = match p[1] {
+                    '!' | '^' => (true, &p[2..end]),
+                    _ => (false, &p[1..end]),
+                };
+                let Some(c) = n.first() else { return false };
+                let mut inside = false;
+                let mut i = 0;
+                while i < set.len() {
+                    if set.get(i + 1) == Some(&'-') && i + 2 < set.len() {
+                        inside |= set[i] <= *c && *c <= set[i + 2];
+                        i += 3;
+                    } else {
+                        inside |= set[i] == *c;
+                        i += 1;
+                    }
+                }
+                inside != negate && go(&n[1..], &p[end + 1..])
+            }
+            Some(c) => n.first() == Some(c) && go(&n[1..], &p[1..]),
+        }
+    }
+    let (n, p): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
+    go(&n, &p)
+}
+
+/// T56-002: the real paths a glob `pattern` (absolute) matches now, `*`, `?` and `[…]` per
+/// component (any name, dot files too: more than the shell, never less), 512 at most; `**` (zsh)
+/// is any depth, down to 6 folders and 20 000 entries.
+fn expand_glob(pattern: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    let mut found = vec![PathBuf::from("/")];
+    for part in pattern.components() {
+        let name = match part {
+            Component::RootDir | Component::Prefix(_) | Component::CurDir => continue,
+            Component::ParentDir => {
+                found.iter_mut().for_each(|p| p.push(".."));
+                continue;
+            }
+            Component::Normal(name) => name.to_string_lossy().into_owned(),
+        };
+        if name == "**" {
+            let mut level = found.clone();
+            let mut seen = 0;
+            for _ in 0..6 {
+                level = level
+                    .iter()
+                    .filter_map(|dir| std::fs::read_dir(dir).ok())
+                    .flat_map(|entries| entries.flatten())
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .take(20_000usize.saturating_sub(seen))
+                    .collect();
+                seen += level.len();
+                found.extend(level.iter().cloned());
+            }
+            continue;
+        }
+        if !name.contains(['*', '?', '[']) {
+            found.iter_mut().for_each(|p| p.push(&name));
+            continue;
+        }
+        found = found
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.flatten().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| glob_match(&n.to_string_lossy(), &name))
+            })
+            .take(512)
+            .collect();
+    }
+    found.iter().filter_map(|p| p.canonicalize().ok()).collect()
+}
+
+/// T56-012: the `git` subcommands that stage or print the files of a work tree.
+const GIT_READS: &[&str] = &[
+    "add",
+    "commit",
+    "diff",
+    "show",
+    "log",
+    "grep",
+    "stash",
+    "archive",
+    "format-patch",
+    "cat-file",
+    "blame",
+    "whatchanged",
+];
+
+/// T56-002: why `script` reads a credential place recursively: a recursive reader (`grep -r`,
+/// `rg`, `find`, `tar`, `zip`, `rsync`, `cp -r`, …) with a folder that holds one of `places`
+/// (from `root` or a folder it `cd`s into; `.` when it names none), or one it cannot resolve (a
+/// variable, a substitution).
+// shortcut: words, not a shell parse: a reader behind an alias or a script it wrote is not seen,
+// nor a path a program builds; the declared residual (docs/design/notes/T54B.md).
+fn recursive_over(
+    script: &str,
+    root: &Path,
+    places: &[crate::permission::Credential],
+) -> Option<String> {
+    let words: Vec<&str> = script
+        .split(|c: char| c.is_whitespace() || ";&|()<>".contains(c))
+        .map(|w| w.trim_matches(['\'', '"']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let program = |w: &str| w.rsplit('/').next().unwrap_or(w).to_owned();
+    let short_flag = |w: &str, f: char| w.starts_with('-') && !w.starts_with("--") && w.contains(f);
+    let recursive = words.iter().enumerate().any(|(at, w)| {
+        let rest = &words[at + 1..];
+        match program(w).as_str() {
+            "rg" | "ag" | "ack" | "find" | "fd" | "tar" | "zip" | "rsync" => true,
+            "grep" | "egrep" | "fgrep" => rest
+                .iter()
+                .any(|a| short_flag(a, 'r') || short_flag(a, 'R') || a.starts_with("--recursive")),
+            // T56-012: git's view of a tree is a recursive read of it (`add -A`, `diff`, `show`).
+            "git" => rest.iter().any(|a| GIT_READS.contains(a)),
+            "cp" | "scp" => rest.iter().any(|a| {
+                short_flag(a, 'r')
+                    || short_flag(a, 'R')
+                    || short_flag(a, 'a')
+                    || *a == "--recursive"
+            }),
+            _ => false,
+        }
+    });
+    if !recursive {
+        return None;
+    }
+    let git = words.iter().any(|w| program(w) == "git");
+    // Each place's own folder, in both spellings.
+    let held: Vec<PathBuf> = places
+        .iter()
+        .flat_map(|p| &p.patterns)
+        .map(|p| p.split("/*").next().unwrap_or(p).to_owned())
+        .flat_map(|p| std::iter::once(p.clone()).chain(crate::permission::resolved_spelling(&p)))
+        .map(PathBuf::from)
+        .collect();
+    let home = std::env::var("HOME").ok();
+    let bases = command_bases(script, root);
+    let (mut roots, mut unresolved) = (Vec::new(), None);
+    for word in words.iter().filter(|w| !w.starts_with('-')) {
+        if word.contains(['$', '`']) {
+            unresolved.get_or_insert(*word);
+            continue;
+        }
+        let word = match (word.strip_prefix('~'), &home) {
+            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                format!("{home}{rest}")
+            }
+            _ => (*word).to_owned(),
+        };
+        roots.extend(
+            bases
+                .iter()
+                .filter_map(|b| b.join(&word).canonicalize().ok()),
+        );
+    }
+    // A word it cannot resolve may be the folder when no other word is one (`grep -r x "$D"`).
+    if roots.is_empty() {
+        if let Some(word) = unresolved {
+            return Some(format!(
+                "a recursive read of `{word}`, a path it cannot resolve"
+            ));
+        }
+        roots.push(root.to_path_buf());
+    }
+    if git {
+        // The whole work tree is what git sees, whatever folder it is started in.
+        for dir in &mut roots {
+            if let Some(top) = dir.ancestors().find(|a| a.join(".git").exists()) {
+                *dir = top.to_path_buf();
+            }
+        }
+    }
+    roots.into_iter().find_map(|dir| {
+        held.iter().any(|place| place.starts_with(&dir)).then(|| {
+            format!(
+                "a recursive read of {}, which holds Haecceity's keys",
+                dir.display()
+            )
+        })
+    })
 }
 
 impl CallGate {
@@ -622,6 +881,7 @@ impl CallGate {
                 metadata: serde_json::json!({
                     "command": request.metadata["command"],
                     "message": "this command names a file Haecceity guards",
+                    "because": "this command names a file Haecceity guards: one that shapes what runs in later sessions or commands, or a key or token file",
                 }),
             };
             self.manager
@@ -707,6 +967,30 @@ impl CallGate {
     }
 }
 
+impl CallGate {
+    /// T54-016: see [`crate::written`].
+    fn written_files(&self, request: &mut PermissionAsk) {
+        let files = self.manager.unasked_edits();
+        if files.is_empty() {
+            return;
+        }
+        let mut script = request.patterns.join("\n");
+        if let Some(command) = request.metadata["command"].as_str() {
+            script.push('\n');
+            script.push_str(command);
+        }
+        let words = crate::gate_words::plain(&script);
+        let bases = command_bases(&script, &self.root);
+        if let Some(note) = crate::written::note(&files, &words, &bases, &self.root) {
+            request.metadata["written"] = note.text.into();
+            if let Some(reason) = note.reason {
+                request.metadata["because"] = reason.into();
+            }
+            request.patterns.extend(note.verbs);
+        }
+    }
+}
+
 impl PermissionGate for CallGate {
     fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         let mut env = if self.manager.mode() == PermissionMode::Plan {
@@ -725,6 +1009,9 @@ impl PermissionGate for CallGate {
     fn ask(&self, mut request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
             if request.permission == keys::BASH {
+                // T54-016: a command that runs what this session wrote unasked says so, and a
+                // person-only verb in such a file makes it the forced ask a direct spelling is.
+                self.written_files(&mut request);
                 lock(&self.bash_patterns).clone_from(&request.patterns);
                 self.installed_skill_files(&mut request).await?;
             }
@@ -792,9 +1079,29 @@ impl PermissionGate for CallGate {
                     dropped.extend(items.into_iter().map(|item| (item, path.clone())));
                 }
             }
+            // An edit that rules allow (accept-edits inside the project) is not asked about: the
+            // later `bash` ask names the file (T54-016).
+            let unasked = request.permission == keys::EDIT
+                && self.manager.rules_allow(&request).unwrap_or(false);
+            let written = real_paths(&request.patterns, &self.root);
+            // T54-022: an ask always says why it is asked.
+            if request.permission == keys::EDIT
+                && request
+                    .patterns
+                    .iter()
+                    .any(|p| crate::permission::guarded_edit(p))
+                && request.metadata["because"].is_null()
+            {
+                request.metadata["because"] = "this file shapes what runs later (Haecceity's config, \
+                    a git config, hook, attributes or modules file): a later command or session runs what it holds"
+                    .into();
+            }
             self.manager
                 .ask_for(Some(self.call_id.clone()), request)
                 .await?;
+            if unasked {
+                self.manager.note_unasked_edits(&written);
+            }
             // Only an edit that is going to be applied drops approvals and stops servers (T35-002).
             for ((kind, id), path) in dropped {
                 self.trust.unapprove(&[(kind, id.clone())], &path);
@@ -878,6 +1185,10 @@ struct Engine {
     config: Config,
     project_root: PathBuf,
     project_mcp: BTreeSet<String>,
+    /// T54B: the servers of the person's `mcp.json` (`LoadedConfig::tool_mcp_servers`) and that
+    /// file: started only once approved, as project servers, from the user trust store.
+    tool_mcp: BTreeSet<String>,
+    tool_mcp_file: Option<PathBuf>,
     project_commands: BTreeSet<String>,
     /// `LoadedConfig::{trusted_permission, trusted_agent_permission}`: the floor of the session
     /// rules (`apply_ruleset`, T25-003).
@@ -1080,6 +1391,8 @@ impl ChildContext {
             config: self.config.clone(),
             project_root: self.project_root.clone(),
             project_mcp: BTreeSet::new(),
+            tool_mcp: BTreeSet::new(),
+            tool_mcp_file: None,
             project_commands: BTreeSet::new(),
             provider: self.provider.clone(),
             tools: self.tools.clone(),
@@ -1363,6 +1676,10 @@ impl Engine {
             session.id.clone(),
             trust_ctx.written.clone(),
         ));
+        trust_state.set_user(
+            TrustStore::user(deps.trust_state_dir.as_deref()),
+            deps.config.tool_mcp_servers.clone(),
+        );
         let lsp = Lsp::new(
             &config,
             &deps.config.project_root,
@@ -1467,6 +1784,8 @@ impl Engine {
             config,
             project_root: deps.config.project_root,
             project_mcp: deps.config.project_mcp_servers,
+            tool_mcp: deps.config.tool_mcp_servers,
+            tool_mcp_file: deps.config.user_dir.as_deref().map(hae_config::mcp_file),
             project_commands: deps.config.project_commands,
             trusted_permission: deps.config.trusted_permission,
             trusted_agent_permission: deps.config.trusted_agent_permission,
@@ -2097,7 +2416,7 @@ impl Engine {
             .mcp
             .clone()
             .into_iter()
-            .partition(|(name, _)| self.project_mcp.contains(name));
+            .partition(|(name, _)| self.gated(name));
         if !trusted.is_empty() {
             // MC6: your own servers use your own sign-ins.
             lock(&self.mcp).push(McpManager::start_with_auth(
@@ -2114,8 +2433,31 @@ impl Engine {
         }
     }
 
-    /// Start project MCP server `name` if its definition, checked now, is approved and it is
-    /// not running; else report it `Pending` or `Disabled`.
+    /// A server that starts only once approved: a project's, or one of the person's `mcp.json`
+    /// (T54B).
+    fn gated(&self, name: &str) -> bool {
+        self.project_mcp.contains(name) || self.tool_mcp.contains(name)
+    }
+
+    /// The `mcp.json` file when `name` is one of its servers (T54B): its item is the user one.
+    fn tool_file(&self, name: &str) -> Option<PathBuf> {
+        (self.tool_mcp.contains(name) && !self.project_mcp.contains(name))
+            .then(|| self.tool_mcp_file.clone())
+            .flatten()
+    }
+
+    /// The trust candidate of gated server `name` as `server` defines it now.
+    fn gated_candidate(&self, name: &str, server: &McpServerConfig) -> Candidate {
+        gated_candidate(
+            &self.trust_ctx,
+            name,
+            server,
+            self.tool_file(name).as_deref(),
+        )
+    }
+
+    /// Start gated MCP server `name` (a project's, or an `mcp.json` one) if its definition,
+    /// checked now, is approved and it is not running; else report it `Pending` or `Disabled`.
     async fn start_project_mcp(&self, name: &str) {
         let Some(server) = self.config.mcp.get(name) else {
             return;
@@ -2123,7 +2465,8 @@ impl Engine {
         if !self.start_mcp {
             return;
         }
-        let candidate = mcp_candidate(&self.trust_ctx, name, server);
+        let user_file = self.tool_file(name);
+        let candidate = self.gated_candidate(name, server);
         let status = self.trust_state.check(&candidate).await;
         // A manager whose own launch check left it pending (T42-001) starts again once approved;
         // a running one is left alone.
@@ -2139,16 +2482,21 @@ impl Engine {
         }
         let status = match status {
             Status::Approved => {
-                let one =
-                    BTreeMap::from([(name.to_owned(), runs_where_hashed(server, &candidate))]);
-                let (state, ctx, config) = (
+                // An `mcp.json` server runs where it always did; a project one where it was hashed.
+                let runs = match user_file {
+                    Some(_) => server.clone(),
+                    None => runs_where_hashed(server, &candidate),
+                };
+                let one = BTreeMap::from([(name.to_owned(), runs)]);
+                let (state, ctx, config, file) = (
                     self.trust_state.clone(),
                     self.trust_ctx.clone(),
                     server.clone(),
+                    user_file.clone(),
                 );
                 // Every launch of this server re-checks its item now: restarts and reconnects too.
                 let approve: hae_mcp::Approve = Arc::new(move |name: &str| {
-                    let candidate = mcp_candidate(&ctx, name, &config);
+                    let candidate = gated_candidate(&ctx, name, &config, file.as_deref());
                     let state = state.clone();
                     Box::pin(async move {
                         match state.check(&candidate).await {
@@ -2158,17 +2506,22 @@ impl Engine {
                         }
                     })
                 });
-                // MC6: a project server only ever sees a sign-in made for it, never yours.
+                // MC6: a project server only ever sees a sign-in made for it, never yours; one of
+                // your `mcp.json` uses yours.
+                let auth = match user_file {
+                    Some(_) => hae_mcp::auth::Auth::user(hae_config::data_dir().as_deref()),
+                    None => hae_mcp::auth::Auth::project(
+                        hae_config::data_dir().as_deref(),
+                        &self.project_root,
+                    ),
+                };
                 lock(&self.mcp).push(McpManager::start_with_auth(
                     one,
                     self.key_names.clone(),
                     vec![self.project_root.clone()],
                     self.mcp_status.clone(),
                     Some(approve),
-                    hae_mcp::auth::Auth::project(
-                        hae_config::data_dir().as_deref(),
-                        &self.project_root,
-                    ),
+                    auth,
                 ));
                 return;
             }
@@ -2183,8 +2536,8 @@ impl Engine {
     fn live_candidate(&self, kind: TrustKind, id: &str) -> Option<Candidate> {
         let ctx = &self.trust_ctx;
         match kind {
-            TrustKind::Mcp if self.project_mcp.contains(id) => {
-                Some(mcp_candidate(ctx, id, self.config.mcp.get(id)?))
+            TrustKind::Mcp if self.gated(id) => {
+                Some(self.gated_candidate(id, self.config.mcp.get(id)?))
             }
             TrustKind::Hook if self.hooks.is_project(id) => {
                 Some(hook_candidate(ctx, id, self.config.hooks.get(id)?))
@@ -2972,11 +3325,11 @@ impl Engine {
         // TR2/TR3: a project server reconnects or is enabled only while its definition and
         // files, checked now, are approved; otherwise it is stopped and stays pending or
         // rejected (a restart must never run changed or unapproved code).
-        if self.project_mcp.contains(server)
+        if self.gated(server)
             && enabled != Some(false)
             && let Some(config) = self.config.mcp.get(server)
             && (self.trust_state)
-                .check(&mcp_candidate(&self.trust_ctx, server, config))
+                .check(&self.gated_candidate(server, config))
                 .await
                 != Status::Approved
         {
@@ -3006,7 +3359,7 @@ impl Engine {
                     }
                     done.map_err(|e| e.to_string())
                 }
-                None if self.project_mcp.contains(server) => Err(format!(
+                None if self.gated(server) => Err(format!(
                     "{}: a project server that is not approved in this session; it is not \
                      started (approve it with /trust)",
                     hae_protocol::visible(server)
@@ -3040,7 +3393,7 @@ impl Engine {
         let failures: Vec<String> = lock(&self.mcp)
             .iter()
             .flat_map(|m| m.required_failures())
-            .filter(|(name, _)| !self.project_mcp.contains(name))
+            .filter(|(name, _)| !self.gated(name))
             .map(|(_, reason)| reason)
             .collect();
         (!failures.is_empty())
@@ -5271,6 +5624,27 @@ fn mcp_candidate(ctx: &TrustContext, name: &str, server: &McpServerConfig) -> Ca
     Candidate::new(ctx.mcp(name, server), ask)
 }
 
+/// T54B: [`mcp_candidate`] for a gated server: `user_file` is the person's `mcp.json` when the
+/// server is one of its own (the user item: no project in it, the variables it reads, the file
+/// shown as its source), else the project's item.
+fn gated_candidate(
+    ctx: &TrustContext,
+    name: &str,
+    server: &McpServerConfig,
+    user_file: Option<&Path>,
+) -> Candidate {
+    let candidate = mcp_candidate(ctx, name, server);
+    let Some(file) = user_file else {
+        return candidate;
+    };
+    let item = ctx.user_mcp(name, server, file);
+    let mut ask = candidate.ask;
+    ask.metadata["source"] = serde_json::json!(file.display().to_string());
+    ask.metadata["env_vars"] = serde_json::json!(item.env_reads);
+    ask.metadata["scope"] = serde_json::json!("user");
+    Candidate::new(item, ask)
+}
+
 /// Project command `name` as a trust item when its template has `` !`cmd` `` substitutions:
 /// the template as written, `$ARGUMENTS` left in place (§4.6).
 fn command_candidate(ctx: &TrustContext, name: &str, command: &CommandConfig) -> Option<Candidate> {
@@ -6139,5 +6513,108 @@ mod written_tests {
             }
         }
         out
+    }
+}
+
+#[cfg(all(test, unix))]
+mod t56_tests {
+    use super::*;
+
+    fn bash(command: &str) -> PermissionAsk {
+        PermissionAsk {
+            permission: keys::BASH.to_owned(),
+            patterns: vec![command.to_owned()],
+            always: Vec::new(),
+            metadata: serde_json::json!({ "command": command }),
+        }
+    }
+
+    /// T56-002: the key folder read through a glob in its name, from a folder above it, or by a
+    /// recursive read whose root holds it (from the project, a `cd`, a path it cannot resolve) is
+    /// refused; ordinary reads in the project are not.
+    #[test]
+    fn t56_002_globs_and_recursive_reads_of_the_key_folder_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let root = data.join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        let shown = data.display().to_string();
+        for command in [
+            "cat ../model-key?/keys.json",
+            "cat ../*/keys.json",
+            "cat ../m*/keys.json",
+            "grep -r planted ..",
+            &format!("grep -r planted {shown}"),
+            "cd .. && cat */keys.json",
+            "cat $(ls -d ../mod*)/keys.json",
+            "rg planted ..",
+            "cd .. && grep -rn planted .",
+            "find .. -name keys.json -exec cat {} +",
+            "tar cf - .. | base64",
+            "grep -r planted \"$D\"",
+        ] {
+            assert!(
+                credentials(&bash(command), &root, Some(&data)).is_err(),
+                "{command}"
+            );
+        }
+        for command in [
+            "grep -r TODO .",
+            "grep -rn TODO src",
+            "rg fn",
+            "cat src/*.rs",
+            "ls ..",
+            "grep -r \"$PATTERN\" .",
+            "find . -name '*.rs'",
+        ] {
+            assert!(
+                credentials(&bash(command), &root, Some(&data)).is_ok(),
+                "{command}"
+            );
+        }
+    }
+
+    /// T56-012: git's view of a tree that holds the key folder (`add -A`, `commit -a`, `diff`,
+    /// `show`, `log -p`) is refused as a read of it; the same commands in a project that does not
+    /// hold it are not.
+    #[test]
+    fn t56_012_git_commands_over_a_tree_with_the_key_folder_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let data = home.join(".local/share/hae");
+        let root = home.join("work/app");
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for command in [
+            "git add -A && git commit -qm y",
+            "git diff HEAD~1 | grep -o planted",
+            "git log -p -1",
+            "git show HEAD",
+            "git -C ~ add -A",
+            &format!("git -C {} stash -u", home.display()),
+        ] {
+            let at = if command.contains("-C") { &root } else { &home };
+            assert!(
+                credentials(&bash(command), at, Some(&data)).is_err(),
+                "{command}"
+            );
+        }
+        // A tree that does not hold it (its own repository below the home folder).
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for command in [
+            "git add -A",
+            "git diff HEAD~1",
+            "git log -p -1",
+            "git status",
+        ] {
+            assert!(
+                credentials(&bash(command), &root, Some(&data)).is_ok(),
+                "{command}"
+            );
+        }
     }
 }

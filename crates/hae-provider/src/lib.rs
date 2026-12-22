@@ -18,9 +18,9 @@ mod sse;
 mod wire;
 
 pub use claude_code::ClaudeCodeProvider;
-pub use client::{ApiKey, NvidiaProvider};
+pub use client::{ApiKey, NvidiaProvider, local_models};
 pub use error::ProviderError;
-pub use http::build_client;
+pub use http::{build_client, direct_if_local};
 pub use models::{KNOWN_MODELS, ModelInfo, looks_like_chat, model_info};
 pub use profile::ModelProfile;
 pub use registry::ProviderSet;

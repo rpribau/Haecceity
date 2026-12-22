@@ -829,7 +829,12 @@ fn languages_by_extension_and_config() {
         ("a.sh", Some(Language::Bash)),
         ("a.swift", Some(Language::Swift)),
         ("a.MD", Some(Language::Markdown)),
-        ("a.c", None),
+        ("a.c", Some(Language::C)),
+        ("a.h", Some(Language::C)),
+        ("a.cc", Some(Language::Cpp)),
+        ("a.HPP", Some(Language::Cpp)),
+        ("a.cs", Some(Language::CSharp)),
+        ("a.m", None),
         ("Makefile", None),
     ] {
         assert_eq!(Language::from_path(Path::new(path)), lang, "{path}");
@@ -862,4 +867,34 @@ fn two_thousand_files_in_time() {
     let elapsed = start.elapsed().unwrap();
     assert_eq!(keys(&batch, NodeKind::File).len(), 2_001);
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// FR1 (V0.3.1 §5.3): the reading progress counts the files read, `(0, total)` first, `done`
+/// rising by one to `total`; a second build with nothing changed reports no total above zero.
+#[test]
+fn progress_counts_the_files_read() {
+    use hae_knowledge::extract::extract_project_with;
+    use std::cell::RefCell;
+    let (_tmp, root) = fixture();
+    let cfg = config(&root);
+    let calls = RefCell::new(Vec::new());
+    let batch = extract_project_with(&cfg, &[], &|d, t| calls.borrow_mut().push((d, t))).unwrap();
+    let calls = calls.into_inner();
+    let total = batch.replaces_files.len() as u64;
+    assert!(total > 0);
+    assert_eq!(calls.first(), Some(&(0, total)));
+    assert!(calls.iter().all(|&(_, t)| t == total));
+    let done: Vec<u64> = calls.iter().map(|&(d, _)| d).collect();
+    assert_eq!(
+        done,
+        (0..=total).collect::<Vec<_>>(),
+        "monotonic, by one, ends at total"
+    );
+
+    let store = MemStore::new();
+    store.apply(batch, MTIME).unwrap();
+    let again = RefCell::new(Vec::new());
+    let known = store.files().unwrap();
+    extract_project_with(&cfg, &known, &|d, t| again.borrow_mut().push((d, t))).unwrap();
+    assert_eq!(again.into_inner(), vec![(0, 0)]);
 }

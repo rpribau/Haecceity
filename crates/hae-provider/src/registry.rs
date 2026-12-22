@@ -21,6 +21,8 @@ pub struct ProviderSet {
     config: Config,
     env: BTreeMap<String, String>,
     project_root: PathBuf,
+    /// FR5: the data folder whose key file `get` reads; `None` reads no file.
+    keys: Option<PathBuf>,
     built: Mutex<HashMap<String, Arc<dyn Provider>>>,
 }
 
@@ -31,8 +33,34 @@ impl ProviderSet {
             config: config.clone(),
             env: env.clone(),
             project_root,
+            keys: None,
             built: Mutex::default(),
         }
+    }
+
+    /// FR5: read the key file of the data folder `data_dir` when a provider is built (after its
+    /// config and environment). Read when needed, never cached, so a key saved after a
+    /// `MissingApiKey` is found by the next `get`.
+    pub fn with_keys(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.keys = data_dir;
+        self
+    }
+
+    /// The environment keys are read from (FR2's set-up: presence only, never a value shown).
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    /// The data folder whose key file is read ([`ProviderSet::with_keys`]).
+    pub fn keys_dir(&self) -> Option<&std::path::Path> {
+        self.keys.as_deref()
+    }
+
+    /// Drops the built provider `id` (empty: the default), so the next `get` builds it again with
+    /// the key that applies then.
+    pub fn forget(&self, id: &str) {
+        let id = if id.is_empty() { DEFAULT_PROVIDER } else { id };
+        self.built.lock().unwrap().remove(id);
     }
 
     /// Provider `id` (empty: the default), built and cached on first use.
@@ -53,7 +81,14 @@ impl ProviderSet {
             return Err(error(&format!("set providers.{id}.base_url")));
         }
         // `env_file` is only ever set for `nvidia` (the `provider` block of your own config).
-        let key = ApiKey::resolve(&config, &self.env, &self.project_root)?;
+        let takes_key = !(config.api_key_env.is_empty() && config.env_file.is_none());
+        let stored = match &self.keys {
+            Some(data) if takes_key => hae_config::keys::load(data, &[&self.project_root])
+                .0
+                .remove(id),
+            _ => None,
+        };
+        let key = ApiKey::resolve_with(&config, &self.env, &self.project_root, stored.as_ref())?;
         let provider: Arc<dyn Provider> = match config.dialect {
             Dialect::OpenaiChat => Arc::new(NvidiaProvider::new(&config, key)?),
             Dialect::AnthropicMessages => {

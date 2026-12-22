@@ -1,0 +1,13 @@
+---
+source: crates/hae-tui/src/tests.rs
+expression: "lines.join(\"\\n\")"
+---
+"  manual · reading tamarind 41% · nemotron-3-super · high                  hae  "
+"  manual · reading tamarind · history · nemotron-3-super · high            hae  "
+"  manual · reading tamarind · sessions 12 of 38 · nemotron-3-super · high  hae  "
+"  manual · reading tamarind · sessions · nemotron-3-super · high           hae  "
+"  manual · nemotron-3-super · high                                         hae  "
+"  manual · reading tamarind 41% · nemotron-3-super     hae  "
+"  manual · nemotron-3-super                hae  "
+"  manual · nemotron-3-super        hae  "
+"  manual                 hae  "

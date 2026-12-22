@@ -8,6 +8,7 @@
 //! tool output (`ToolError::Failed`).
 
 pub mod auth;
+pub mod catalog;
 pub mod probe;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -904,7 +905,16 @@ async fn connect(
             let (program, args) = command
                 .split_first()
                 .ok_or_else(|| config_error("the command is empty (mcp.<name>.command).".into()))?;
-            let mut cmd = tokio::process::Command::new(program);
+            // T54-024: a program with nothing to run is a failed server, worded here; one that is
+            // there starts through the launcher, whose `PATH` and folder are the child's.
+            if let Some(kind) = hae_config::child::missing(
+                program,
+                cwd.as_deref(),
+                environment.get("PATH").map(std::ffi::OsStr::new),
+            ) {
+                return Err(spawn_failure(shown, program, cwd.is_some(), &kind.into()));
+            }
+            let mut cmd = hae_config::child::command_in(program, cwd.as_deref());
             for name in &inner.hidden_env {
                 cmd.env_remove(name);
             }
@@ -916,8 +926,9 @@ async fn connect(
             let mut wrap = process_wrap::tokio::CommandWrap::from(cmd);
             wrap.wrap(process_wrap::tokio::KillOnDrop);
             // Own process group so `npx`-style launchers die with their children.
+            // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
             #[cfg(unix)]
-            wrap.wrap(process_wrap::tokio::ProcessGroup::leader());
+            wrap.wrap(hae_config::child::OwnGroup);
             let started = Instant::now();
             let (transport, pipe) = TokioChildProcess::builder(wrap)
                 .stderr(std::process::Stdio::piped())

@@ -34,6 +34,7 @@ const TABLE: &[(&str, Handler)] = &[
     ("rebind.fixture.test", sites::reached),
     ("mixed.fixture.test", sites::reached),
     ("search.fixture.test", mocks::handle),
+    (mocks::mcp_registry::HOST, mocks::mcp_registry::handle),
 ];
 
 /// Every served host name.

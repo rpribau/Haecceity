@@ -433,10 +433,10 @@ fn init_refuses_a_repository_that_holds_a_team_and_join_is_idempotent() {
         &lead.team.remote,
         "acct:github.com/other",
     );
-    let err = repo::init(&other.team, &other.account, NOW).unwrap_err();
+    let err = repo::init(&other.team, &other.account, NOW, None).unwrap_err();
     assert!(err.to_string().contains("already holds a team"), "{err}");
     let head = alice.origin();
-    let lines = repo::join(&alice.team, &alice.account, "Alice", NOW + 5).unwrap();
+    let lines = repo::join(&alice.team, &alice.account, "Alice", NOW + 5, None).unwrap();
     assert!(lines.iter().any(|l| l.contains("signing")), "{lines:?}");
     assert!(
         lines
@@ -498,7 +498,7 @@ fn a_packet_of_the_join_hour_verifies() {
     let url = lead.team.remote.clone();
     let bob = Machine::new(tmp.path(), "bob", &url, "acct:github.com/bob");
     let joined = NOW + 1_800;
-    repo::join(&bob.team, &bob.account, "Bob", joined).unwrap();
+    repo::join(&bob.team, &bob.account, "Bob", joined, None).unwrap();
     lead.verb(
         Verb::Roster(roster::RosterVerb::Add {
             login: "bob".into(),
@@ -513,4 +513,31 @@ fn a_packet_of_the_join_hour_verifies() {
     assert_eq!(reasons(&report), vec![]);
     let ses = format!("ses:{}", packet.session.reference);
     assert!(lead.store.node(&ses).unwrap().is_some());
+}
+
+/// GT4 (D2, D4): `init` and `join` print a Gitea's own protection recipe and key advice for
+/// `kind: "gitea"`; every other host keeps GitHub's lines byte for byte (both pinned).
+#[test]
+fn the_hints_of_init_and_join_per_forge_kind() {
+    for (kind, name) in [(Some("gitea"), "gitea"), (None, "github")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, url) = bare(tmp.path());
+        let lead = Machine::new(tmp.path(), "lead", &url, "acct:git.home.arpa/alice");
+        let mut lines = repo::init(&lead.team, &lead.account, NOW, kind).unwrap();
+        let bob = Machine::new(tmp.path(), "bob", &url, "acct:git.home.arpa/bob");
+        lines.push("--- join".into());
+        lines.extend(repo::join(&bob.team, &bob.account, "Bob", NOW, kind).unwrap());
+        let (lead_fp, bob_fp) = (lead.fingerprint(), bob.fingerprint());
+        let text: Vec<String> = lines
+            .iter()
+            .map(|l| match l.starts_with("ssh-ed25519 ") {
+                true => "<public key>".to_owned(),
+                false => l
+                    .replace(&url, "<remote>")
+                    .replace(&lead_fp, "<lead fingerprint>")
+                    .replace(&bob_fp, "<bob fingerprint>"),
+            })
+            .collect();
+        insta::assert_snapshot!(format!("hints_{name}"), text.join("\n"));
+    }
 }

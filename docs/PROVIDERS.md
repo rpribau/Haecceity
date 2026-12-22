@@ -61,7 +61,42 @@ that are clearly not chat models (`embed`, `rerank`, `safety`, `guard`, `parse`,
 ## 3. Keys
 
 Per provider, the first non-empty value wins: `api_key` (use `"{env:NAME}"` or `"{file:path}"`, not a literal), then
-each variable in `api_key_env` from the environment, then (only `nvidia`) the same names in `provider.env_file`.
+each variable in `api_key_env` from the environment, then (only `nvidia`) the same names in `provider.env_file`, then
+the key file (below).
+
+### The key file
+
+`hae key set <provider>` saves a key so you do not have to export it in every shell. It asks for the key on the
+terminal without showing it, or reads one line of stdin (`printf %s "$KEY" | hae key set openai`). There is no
+argument for the key: a command line is visible to other users and kept in your shell's history (`hae key set
+openai <key>` is refused, and says so).
+
+| Command | Does |
+|---|---|
+| `hae key list [--json]` | every provider that takes a key, where its key comes from (`environment NAME`, `key file, saved <date>`, `your config`, `env file <path>`, `none`) and the key file's path; never a value |
+| `hae key set <provider>` | saves (or replaces) that provider's key |
+| `hae key remove <provider>` | removes it and says what applies now |
+
+- **Where:** `<data_dir>/model-keys/keys.json`, that is `~/.local/share/hae/model-keys/keys.json` (or
+  `$XDG_DATA_HOME/hae/…`); the folder is 0700, the file 0600. No config key names or moves it. It is a file of its
+  own so `hae.jsonc` can be shared and committed without a secret in it.
+- **Order:** read last. An `api_key`, an exported variable or `env_file` wins over it; `hae key list` says which.
+- **Bound to the address:** a key is saved for the origin of the provider's `base_url` (scheme, host, port). If that
+  address changes (in any config layer), the stored key is not used until you save it again, and the missing-key
+  message says so. No key is saved for, or sent to, plain `http` on another machine (`http://localhost` and
+  `127.0.0.1` are fine).
+- **Not used, with a warning:** a file that is a link, not a regular file, readable or writable by group or others
+  (`chmod 600` it), owned by another user, larger than 64 KiB or written by a newer Haecceity; and a key folder that
+  is inside the project or the directory you run in (for example an `XDG_DATA_HOME` set by a repository's
+  `.envrc`): a key is never written into a project.
+- **The model's tools** cannot read, list, search or edit the folder, and a `bash` command that names it, a path into
+  it or a glob in it is refused, in every mode. A command that builds the path at run time is not seen (the same
+  limit as the stored sign-ins): in a repository you do not trust, keep `bash` on `ask`, or keep the key in the
+  environment only (`hae key remove`).
+- **Rotating:** `hae key set <provider>` again, then revoke the old key at the provider. **Removing:** `hae key
+  remove <provider>`; the last one removes the file.
+- **Backups:** the file is in clear in a backup of your home folder (an OS keychain would not be). Leave
+  `model-keys/` out of file sync and dotfiles repositories.
 
 Every provider's key variables (the built-in names above, every `api_key_env` name, and every `{env:}` name in an
 `api_key` or in `headers` of your own config) are **key variables**: removed from every process Haecceity starts

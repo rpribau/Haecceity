@@ -732,6 +732,51 @@ fn timing_on_a_14000_node_store() {
         }
         assert!(times[4] < TIME_LIMIT, "{q}: {times:?}");
     }
+    // FIND.md: the passes' worst cases, a word every symbol holds as a part (`type`) and a
+    // prefix of it (`typ`); the find pass of A over a question of such words.
+    for q in [
+        "where is each type of file swift used",
+        "Which typ of fil is this",
+    ] {
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let t = Instant::now();
+            retrieve::for_message(&s, q, 400, Instant::now() + TIME_LIMIT).unwrap();
+            times.push(t.elapsed());
+        }
+        times.sort();
+        println!(
+            "{n} nodes, {q:?}: median {:?}, max {:?}",
+            times[2], times[4]
+        );
+        assert!(times[4] < TIME_LIMIT, "{q}: {times:?}");
+    }
+    for text in ["Type0x0x0x0", "type", "typ", "file swift", "frame encoder"] {
+        let mut times = Vec::new();
+        let mut hits = 0;
+        for _ in 0..5 {
+            let t = Instant::now();
+            let a = s.answer(
+                &Query::Find {
+                    text: text.into(),
+                    kinds: Vec::new(),
+                    limit: Some(10),
+                    scope: Scope::Project,
+                },
+                &Seeds::default(),
+            );
+            times.push(t.elapsed());
+            if let Ok(Answer::Found(f)) = a {
+                hits = f.hits.len();
+            }
+        }
+        times.sort();
+        println!(
+            "{n} nodes, find {text:?}: {hits} hits, median {:?}, max {:?}",
+            times[2], times[4]
+        );
+        assert!(times[4] < TIME_LIMIT, "{text}: {times:?}");
+    }
     let noted = HashSet::new();
     let t = Instant::now();
     let b = retrieve::for_search(

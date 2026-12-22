@@ -49,7 +49,7 @@ none. Opening a package lists its modules first and its dependencies as a group 
 folder, files whose head says they are generated, one-line bundles) stay `File` nodes but are left out of `find` unless
 you ask for files (`kinds: ["file"]`).
 
-**Languages in 0.3.0.** Other files (C, C++, C#, Java, Ruby, …) are file nodes only. Turn a language off with
+**Languages.** Other files (Objective-C, Java, Ruby, …) are file nodes only. Turn a language off with
 `knowledge.languages` (`"typescript"` covers TSX too).
 
 | Language | Files | What the graph gets |
@@ -61,10 +61,13 @@ you ask for files (`kinds: ["file"]`).
 | Go | `.go` | symbols, calls, type references, dependency imports |
 | Bash | `.sh`, `.bash` | functions, calls, `source` |
 | Swift | `.swift` | symbols (types, extensions under the type they extend, functions, `init`, top-level and `static` `let`/`var`), calls, type references, `import` of a target or a dependency |
+| C | `.c`, `.h` | functions and prototypes, `struct`/`union`/`enum`, `typedef`, function-like macros, calls, type references, `#include` of a project file; a definition references its prototype |
+| C++ | `.cc`, `.cpp`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp` (and a `.h` that C++ includes) | as C, plus classes, namespaces, methods (an out-of-class `A::f` definition references its declaration in the header), `using X =`, GoogleTest `TEST(Suite, Name)` as the test `Suite.Name` |
+| C# | `.cs` | namespaces, classes, structs, records, interfaces, enums, methods, constructors, properties, calls, type references, `using` of a project or a NuGet package |
 | Markdown | `.md`, `.markdown` | documents, headings, links, code mentions |
-| Manifests | `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `Package.swift` | packages and dependencies; each SwiftPM target is a package of its own |
+| Manifests | `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `Package.swift`, `CMakeLists.txt`, `meson.build`, a root `Makefile`, `*.csproj`, `*.sln` | packages and dependencies; each SwiftPM target is a package of its own |
 | Config | `hae.json`, `hae.jsonc` | config keys (no value for secret-looking keys) |
-| Anything else | | a `File` node only (C, C++, C#, Java and the rest: §14 Q2) |
+| Anything else | | a `File` node only (Objective-C, Java and the rest) |
 
 A language left out of `knowledge.languages` gives `File` nodes only.
 
@@ -76,6 +79,21 @@ parsed with the Swift grammar and only literal strings are read. The package's `
 targets it depends on and containing the dependencies of the products it names. Anything computed (a variable, an
 interpolated string, a function call) is skipped. `import X` in a Swift file points at the target `X` of the same
 package, or at the dependency that provides product `X`.
+
+**C and C++ builds.** Nothing is run or configured (no `cmake`, no `make`); build files are read as text and a
+value made from a variable (`${NAME}`) is skipped. Each `CMakeLists.txt` that names a project (`project(…)`) or a
+target (`add_library`, `add_executable`) is a package at its folder, named by the project, else its first target; its
+text lists the targets and marks `(test)` the ones an `add_test` runs. `meson.build` is a package where it calls
+`project('name', …)`; a `Makefile` (or `makefile`, `GNUmakefile`) is a package at the project root only. `#include`
+points at a project file: beside the including file, then in each folder above it and that folder's `include/`. A
+`.h` is C, or C++ when the project has C++ and no C sources, or when a C++ file includes it in a project with both.
+
+**C# projects.** Each `.csproj` is a package named by its `<AssemblyName>` (else the file name); its
+`<PackageReference>`s are NuGet dependencies with their version, each `<ProjectReference>` an imports edge to that
+project, and a test project (one that references the test SDK, xUnit, NUnit or MSTest, or sets `<IsTestProject>`)
+says `C# project (test)`. A `.sln` is a package named after the file that contains the projects it lists. `using X`
+points at the project whose root namespace (`<RootNamespace>`, else the assembly name) is `X` or holds it, else at a
+NuGet package of the file's project named so (`using Xunit` finds `xunit`).
 
 **A project without a manifest.** Code outside every package (a project with only `requirements.txt`, an Xcode
 project without `Package.swift`, scripts beside a Cargo workspace's members) puts the project root on the map as a
@@ -113,7 +131,12 @@ A name is a key (`mod:src/net`), a project path (`src/net`, `docs/guide.md`: the
 there), or a label. When a label names a package, its root module and the dependency on it, the package opens; a name
 that still matches several nodes answers with the candidates, open one by its key. `find` ranks the nodes holding every
 word first; when no node holds them all (a question), it ranks those holding any of them. Words are only words:
-`find "Store::open(x) -y"` searches `store`, `open`, `x` and `y`; there is no stemming (`net` does not find `network`).
+`find "Store::open(x) -y"` searches `store`, `open`, `x` and `y`. A word finds, in this order: a node holding it as a
+whole word (`host`); then a node whose name holds it as a part (`HostService`, `HOST_CONFIG`; names split at camelCase,
+PascalCase, `_`, `-`, digits and acronym runs, so `http` finds `HTTPServer`); then, for a word of three or more
+characters, a node holding a word that starts with it (`pars` finds `parser`, `net` finds `network`). A part is never
+matched from the middle of a word (`ost` does not find `host`). `open`, `path`, `recent` and `more` resolve a name on
+whole words only. There is no stemming and there are no synonyms (`parsing` does not find `parser`).
 
 The same from a shell, for scripts, with no API key and no model:
 
@@ -235,7 +258,7 @@ In your user config (`~/.config/hae/hae.jsonc`):
   "enabled": true,                 // the store, the tool and the map
   "map_tokens": 600,               // the prompt block budget; 0 removes the map, its prompt part and the tool
   "tool_max_chars": 6000,          // one tool answer
-  "languages": ["rust", "typescript", "javascript", "python", "go", "bash", "swift", "markdown"],
+  "languages": ["rust", "typescript", "javascript", "python", "go", "bash", "swift", "c", "cpp", "csharp", "markdown"],
   "exclude": [],                   // extra globs the walk skips, for example "fixtures/**"
   "git": true,                     // read the last 500 commits
   "max_files": 20000,
@@ -302,12 +325,23 @@ naming `hae knowledge forget <key>`.
 
 ## Limits (0.3.0)
 
-- Calls between symbols are approximate: resolved by name within a file or a package, not by a compiler.
-- Symbols for seven code languages only, plus Markdown documents (above); other files are file nodes. A `languages` list in your own config
-  that predates Swift leaves Swift out until you add `"swift"`.
+- Calls between symbols are approximate: resolved by name within a file or a package, not by a compiler. In Rust, a
+  call inside a macro's arguments counts when the arguments parse as expressions (`println!`, `format!`, `assert!`,
+  `vec!`, …); a macro with its own syntax (`macro_rules!` patterns, a DSL such as `json!({...})`) adds no calls, and
+  macros nested more than eight deep are not read further.
+- Symbols for ten code languages only, plus Markdown documents (above); other files are file nodes. A `languages` list in your own config
+  that predates Swift, C, C++ or C# leaves them out until you add `"swift"`, `"c"`, `"cpp"`, `"csharp"`.
 - Swift: no macro expansion, no property wrappers, no generic or overload resolution, no conditional compilation
   (`#if` branches are all read), no Objective-C; a call into another target is not resolved (calls resolve within a
   file or a package, and each target is a package).
+- C and C++: no preprocessor (every `#if` branch is read, macros are not expanded, a macro used as a type or a
+  name confuses the parse of that line), no overload or template resolution; a qualified definition `A::f` is a
+  `method` even when `A` is a namespace; a definition is linked to a declaration only in a header the file includes
+  directly. A call into another `CMakeLists.txt` package is not resolved. Catch2 `TEST_CASE("…")` is not a named
+  test. `add_subdirectory` and `target_link_libraries` are not edges.
+- C#: no overload, generic or partial-class resolution; a constructor is named after its type, so a reference to the
+  type also points at its constructors; a method's signature line may be its attribute (`[Fact]`). A call into
+  another project is not resolved. `Directory.Build.props`, `Directory.Packages.props` and `.slnx` are not read.
 - A folder that a new manifest takes over from the root package (a project without a manifest that gains one in a
   subfolder) stays listed under the root package too until `/knowledge rebuild`.
 - No embeddings or semantic search: ranking is text match (FTS5) plus graph distance from what the turn touched.
@@ -317,7 +351,12 @@ naming `hae knowledge forget <key>`.
 - `/search` and `session_search` are unchanged and still the way to read what was literally said.
 - Example and test projects inside your tree (a `Cargo.toml` or `package.json` in a fixtures folder) become packages
   on the map like any other; list their folders in `knowledge.exclude` to keep them out.
-- `find` matches whole words: no stemming, no synonyms.
+- `find` matches whole words, name parts and word prefixes (three characters or more): no stemming, no synonyms, no
+  match inside a word, no typo tolerance. Only a node's label is split into parts; its text matches by whole words
+  and prefixes.
+- A store written by 0.3.0 (format 3) is updated to format 4 when a session or `hae knowledge build` opens it, in one
+  transaction: the search index is rebuilt and its Rust files are read again by that build (calls inside macros),
+  and one line says why. Until then the reading commands refuse it and `find --all` skips it.
 - A store written by 0.3.0-alpha (format 1) is migrated to format 2 when it is opened, in one transaction: its nodes
   take their `observed_at` as first seen; a migration that fails leaves the format-1 file as it was and the session
   runs without the map. Binary and generated files of such a store are marked as their files change, or at once with

@@ -84,6 +84,16 @@ fn shells() -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether `command` has a lone `&` (a background job), not `&&`, `>&` or `&>`.
+fn backgrounds(command: &str) -> bool {
+    let b = command.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i] == b'&'
+            && !(i > 0 && matches!(b[i - 1], b'&' | b'>' | b'\\'))
+            && !matches!(b.get(i + 1), Some(b'&' | b'>'))
+    })
+}
+
 /// Whether `shell -c command` creates the marker, in a fresh directory.
 async fn creates_marker(shell: &str, command: &str) -> bool {
     let dir = tempfile::tempdir().unwrap();
@@ -95,8 +105,14 @@ async fn creates_marker(shell: &str, command: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .status();
-    let _ = tokio::time::timeout(Duration::from_secs(10), child).await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), child).await;
+    // A `&` job can touch the marker after the shell exited: wait for it, not a fixed 20 ms.
+    if backgrounds(command) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !dir.path().join(MARKER).exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     dir.path().join(MARKER).exists()
 }
 

@@ -409,6 +409,55 @@ pub fn terms(text: &str) -> Vec<String> {
     out
 }
 
+/// The parts of a label's names that are not whole words of it (FIND.md), space-separated, each
+/// once: `HostService` → `Host Service`, `export_csv` → `export csv`, `HTTPServer` → `HTTP Server`,
+/// `sha256sum` → `sha 256 sum`, `__init__` → `init`. Splits on `_`, any other letter → upper, the last
+/// capital of an acronym run before a lowercase letter, and letter ↔ digit; one-character parts
+/// are dropped. Indexed in the FTS `parts` column (format 4), so a part finds the whole name.
+pub fn name_parts(label: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for word in label.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        let chars: Vec<(usize, char)> = word.char_indices().collect();
+        let mut pieces: Vec<&str> = Vec::new();
+        let mut start: Option<usize> = None;
+        for (k, &(at, c)) in chars.iter().enumerate() {
+            if c == '_' {
+                if let Some(s) = start.take() {
+                    pieces.push(&word[s..at]);
+                }
+                continue;
+            }
+            let Some(s) = start else {
+                start = Some(at);
+                continue;
+            };
+            let prev = chars[k - 1].1;
+            let next = chars.get(k + 1).map(|x| x.1);
+            let boundary = (c.is_uppercase() && !prev.is_uppercase())
+                || (c.is_uppercase()
+                    && prev.is_uppercase()
+                    && next.is_some_and(char::is_lowercase))
+                || (c.is_numeric() != prev.is_numeric());
+            if boundary && at > s {
+                pieces.push(&word[s..at]);
+                start = Some(at);
+            }
+        }
+        if let Some(s) = start {
+            pieces.push(&word[s..]);
+        }
+        if pieces.len() == 1 && pieces[0] == word {
+            continue;
+        }
+        for p in pieces {
+            if p.chars().count() > 1 && !out.iter().any(|o| o.eq_ignore_ascii_case(p)) {
+                out.push(p);
+            }
+        }
+    }
+    out.join(" ")
+}
+
 /// The header of every tool answer (§8.2): what the text is, and that it is data.
 pub fn frame() -> String {
     format!(
@@ -985,4 +1034,34 @@ pub fn overview_of(
             .then_with(|| (&a.from, &a.to, &a.relation).cmp(&(&b.from, &b.to, &b.relation)))
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_parts;
+
+    #[test]
+    fn name_parts_split_every_identifier_style() {
+        let cases = [
+            ("HostService", "Host Service"),
+            ("export_csv", "export csv"),
+            ("HTTPServer", "HTTP Server"),
+            ("XMLHttpRequest", "XML Http Request"),
+            ("parseHTTP2Frame", "parse HTTP Frame"),
+            ("sha256sum", "sha 256 sum"),
+            ("__init__", "init"),
+            ("export-csv", ""),
+            ("parser", ""),
+            ("Frame format", ""),
+            ("Store::open_all", "open all"),
+            ("Type0x0x0x0", "Type"),
+            ("ÜberCafé_größe", "Über Café größe"),
+            ("日本語Parser", "日本語 Parser"),
+            ("ａｂｃＤｅｆ", "ａｂｃ Ｄｅｆ"),
+            ("", ""),
+        ];
+        for (label, parts) in cases {
+            assert_eq!(name_parts(label), parts, "{label}");
+        }
+    }
 }

@@ -269,6 +269,8 @@ pub struct AppState {
     pub(crate) verdict: Option<Verdict>,
     /// TK6: the team's last `TeamUpdated` as the notices said it (pending publish, new directives).
     team_said: (bool, u64),
+    /// The `knowledge.max_nodes` notice was shown (once per session).
+    capped_said: bool,
     /// TKL: the open card question (§6.3), answered by one key on an empty editor.
     pub(crate) card_ask: Option<CardAsk>,
     /// TD6: the card this session was linked to from the card question (the status line's `#42`).
@@ -320,6 +322,12 @@ pub struct AppState {
     pub(crate) shown_secs: Option<u64>,
     /// The project the empty screen and the terminal's title name (TD1, §4.2).
     pub(crate) project: Option<Project>,
+    /// FR3: on this machine's first session, one example question under the empty screen.
+    pub(crate) example: Option<String>,
+    /// What the knowledge build is reading (V0.3.1 §5.3), asked on each tick.
+    reading_of: Option<Box<dyn Fn() -> hae_protocol::wire::Reading + Send>>,
+    /// The reading the status line shows (the last tick's).
+    pub(crate) reading: Option<hae_protocol::wire::Reading>,
     /// The config's `tui` section: the look is detected from it at start (TD0).
     pub(crate) config: TuiConfig,
     /// The transcript's turn focus and folds (TD2, `transcript.rs`).
@@ -364,6 +372,7 @@ impl AppState {
             map: None,
             verdict: None,
             team_said: (false, 0),
+            capped_said: false,
             card_ask: None,
             linked_card: None,
             team_place: None,
@@ -390,6 +399,9 @@ impl AppState {
             busy_since: None,
             shown_secs: None,
             project: None,
+            example: None,
+            reading_of: None,
+            reading: None,
             config: config.clone(),
             td: crate::transcript::View::default(),
             last_error: None,
@@ -667,7 +679,17 @@ impl AppState {
             AgentEvent::Reminder { .. } | AgentEvent::HookFinished { .. } => {}
             // The knowledge core's counts (KC0b): `/knowledge status` shows them; nothing to draw.
             // TD7: an open map reads its page again once a build or batch is done.
-            AgentEvent::KnowledgeUpdated { building, .. } => {
+            AgentEvent::KnowledgeUpdated {
+                building, capped, ..
+            } => {
+                if *capped && !self.capped_said {
+                    self.capped_said = true;
+                    self.notice(
+                        "knowledge.max_nodes is reached: later nodes of a build are not stored \
+                         (raise knowledge.max_nodes or add knowledge.exclude)",
+                        false,
+                    );
+                }
                 if let Some(map) = self.map.as_mut().filter(|_| !building) {
                     map.stale = true;
                 }
@@ -786,6 +808,13 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// FR3 (V0.3.1 §5.5): the very first session of this machine shows one quiet example of a
+    /// question about the project on its empty screen.
+    pub fn set_example(&mut self, example: String) {
+        self.example = Some(example);
+        self.dirty = true;
+    }
+
     /// The terminal's title (OSC 2, §2): the project first.
     pub fn title(&self) -> String {
         match &self.project {
@@ -805,6 +834,19 @@ impl AppState {
         if secs != self.shown_secs {
             self.dirty = true;
         }
+        let reading = self.reading_of.as_ref().map(|f| f());
+        if reading != self.reading {
+            self.reading = reading;
+            self.dirty = true;
+        }
+    }
+
+    /// Where the status line reads what the knowledge build is reading (V0.3.1 §5.3): asked on
+    /// every tick; the segment shows while the phase is neither `done` nor `off`.
+    pub fn set_reading(&mut self, reading: Box<dyn Fn() -> hae_protocol::wire::Reading + Send>) {
+        self.reading = Some(reading());
+        self.reading_of = Some(reading);
+        self.dirty = true;
     }
 
     /// The seconds the status line shows for the running turn, in steps of the motion setting.

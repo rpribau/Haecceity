@@ -24,6 +24,7 @@ graphify-out
 CLAUDE.md
 docs/TUI-MANUAL-TEST.md
 docs/UI-MANUAL-TEST.md
+docs/TEAM-GITEA-TEST.md
 docs/V0.1-CHECKLIST.md
 "
 
@@ -84,6 +85,9 @@ if os.environ.get("HAE_PUBLIC_DENYLIST"):
 TEST_KEYS = {
     "crates/hae-tools/tests/fixtures/tls-localhost.key",
     "crates/hae-tools/tests/fixtures/tls-fixture-web.key",
+    "crates/hae-tools/tests/fixtures/tls-localhost-root2.key",
+    "crates/hae-tools/tests/fixtures/tls-localhost-expired.key",
+    "crates/hae-tools/tests/fixtures/tls-localhost-selfsigned.key",
 }
 # Third-party licence notices reproduce their authors' addresses, as their licences require.
 NOTICES = {"THIRD-PARTY-LICENSES.md", "crates/hae-serve/web/THIRD-PARTY-NOTICES.txt", "crates/hae-serve/web/THIRD-PARTY.json"}

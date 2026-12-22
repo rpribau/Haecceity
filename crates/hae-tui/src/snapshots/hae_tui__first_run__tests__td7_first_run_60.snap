@@ -1,28 +1,24 @@
 ---
-source: crates/hae-tui/src/first_run.rs
+source: crates/hae-tui/src/first_run_tests.rs
 expression: frame
 ---
                                                             
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
   Haecceity                                                 
-  hek-SEE-i-tee: the quality of being this one, and no      
-  other                                                     
+  hek-SEE-i-tee: the quality of being this one, and no ...  
                                                             
   hae learns this project: what is in it, what happened in  
-  it, and who did what. To talk about tamarind, it needs a  
-  model.                                                    
+  it, and who did what. It is reading tamarind now; that    
+  needs no model. To talk, it needs one.                    
                                                             
-> 1  NVIDIA           set NVIDIA_API_KEY, from build....    
-  2  OpenRouter       set OPENROUTER_API_KEY                
-  3  Anthropic        set ANTHROPIC_API_KEY                 
-  4  A local server   an OpenAI-compatible URL, no key      
+> 1  NVIDIA                        needs a key              
+  2  OpenAI                        needs a key              
+  3  Anthropic                     needs a key              
+  4  OpenRouter                    needs a key              
+  5  A local server                not looked for           
+  6  Claude plan - experimental    claude not found         
                                                             
-  Keys stay in your environment; hae never writes one to    
-  the project. /model changes this later.                   
+  Keys stay out of the project: in your environment, or in  
+  hae's own key file. /model changes this later.            
                                                             
-  1-4 to choose, or type a provider's name           enter  
-  manual - no model                                    hae
+  1-6 or type a name - enter choose - esc leave             
+  manual - reading tamarind 41% - no model             hae

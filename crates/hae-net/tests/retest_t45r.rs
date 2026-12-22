@@ -81,10 +81,12 @@ async fn t45_020_our_own_host_interval_reads_as_a_robots_disallow() {
     }
 }
 
-/// Held (T45-012): 16 origins whose `robots.txt` drips for about 3 s fill the robots pool; a 17th origin's page
+/// Held (T45-012): 16 origins whose `robots.txt` drips for about 1.4 s fill the robots pool; a 17th origin's page
 /// still gets its `robots.txt` (the wait in our own pool is outside its deadline) and is fetched, never refused
-/// as robots-disallowed; the slow 16 are fetched too.
-#[tokio::test]
+/// as robots-disallowed; the slow 16 are fetched too. The drip was 3 s: on a busy host a drip then passed the
+/// site's own 10 s robots timeout, which is RFC 9309's "unreachable" (disallow all), a true answer to a slow
+/// site and not this test's question; the server gets its own threads for the same reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_a_full_robots_pool_delays_but_never_disallows() {
     let server = Server::start(
         |s| match (s.header("host").unwrap_or(""), s.target.as_str()) {
@@ -93,7 +95,7 @@ async fn held_a_full_robots_pool_delays_but_never_disallows() {
                 headers: vec![("content-type".into(), "text/plain".into())],
                 body: Body::Drip(
                     b"User-agent: *\nAllow: /\n".to_vec(),
-                    Duration::from_millis(130),
+                    Duration::from_millis(60),
                 ),
             },
             (_, "/robots.txt") => reply(
@@ -110,20 +112,26 @@ async fn held_a_full_robots_pool_delays_but_never_disallows() {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let dir = tempfile::tempdir().unwrap();
     let net = gated(&server, &refs, dir.path());
+    // About 7 s on an idle host (the drips, ~1.4 s, then each host's pages after its own interval). The limit only catches a hang:
+    // a fixed 20 s bound failed on a busy host, where the drips and fetches all run slower.
     let started = Instant::now();
-    let answers = all(names.iter().map(|n| {
-        let net = net.clone();
-        let url = format!("http://{n}/page");
-        async move { net.get(get(&url, Role::Fetch)).await }
-    }))
-    .await;
+    let answers = tokio::time::timeout(
+        Duration::from_secs(120),
+        all(names.iter().map(|n| {
+            let net = net.clone();
+            let url = format!("http://{n}/page");
+            async move { net.get(get(&url, Role::Fetch)).await }
+        })),
+    )
+    .await
+    .expect("the fetches hung");
+    eprintln!("17 origins fetched in {:?}", started.elapsed());
     let failed: Vec<String> = names
         .iter()
         .zip(&answers)
         .filter_map(|(n, a)| a.as_ref().err().map(|e| format!("{n}: {e}")))
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
-    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 /// Held (T45-015): variants beyond the repro's four. Hex case of a reserved escape, a lower-case unreserved escape

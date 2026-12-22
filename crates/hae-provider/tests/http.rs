@@ -312,6 +312,38 @@ async fn list_models_hides_only_non_chat_models() {
     );
 }
 
+/// FR2 (`[P5]`): a model list over 2 MiB is an error, never read whole; 402 and 407 keep their
+/// status (the set-up's check names them) and read as before.
+#[tokio::test]
+async fn a_model_list_is_capped_and_402_407_keep_their_status() {
+    let server = MockServer::start().await;
+    let big = format!(
+        r#"{{"data":[{{"id":"{}"}}]}}"#,
+        "m".repeat(2 * 1024 * 1024 + 1)
+    );
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(big))
+        .mount(&server)
+        .await;
+    match provider(&server.uri(), 5_000).list_models().await {
+        Err(ProviderError::Decode(why)) => assert!(why.contains("larger than"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    for status in [402, 407] {
+        let e = error_for(status, r#"{"message":"pay"}"#).await;
+        assert_eq!(
+            e,
+            ProviderError::Refused {
+                status,
+                message: "pay".into()
+            }
+        );
+        assert_eq!(e.to_string(), format!("bad request: HTTP {status}: pay"));
+        assert!(!e.is_retryable());
+    }
+}
+
 /// PV0: a model outside the Nemotron table is sent as is.
 #[tokio::test]
 async fn unknown_model_is_sent() {

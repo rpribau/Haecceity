@@ -1,12 +1,13 @@
 // Errors in the turn and the first run (UI-DESIGN-2 §6.4, §6.8). A failed turn ends with one block: what happened,
 // what it means, and the actions as buttons (Retry the turn, Choose another model). A missing key names the
-// provider, the variable and where to set it as a copyable command; keys never pass through the page, so it has no
-// field. The pairing screen shows the terminal lines a person is looking for, the link highlighted.
+// provider, the variable and where to set it as a copyable command, and opens the set-up (0.3.1 FR4), whose key field
+// is the page's only one. The pairing screen shows the terminal lines a person is looking for, the link highlighted.
 import { findModel } from "../state/models";
 import "./cards.css";
 import type { ModelChoice, Settings } from "../gen";
 import { CopyButton } from "../render/Code";
 import { app } from "../state/app";
+import { openPage } from "../state/dialogs";
 import type { Block } from "../state/slot";
 import { connection, slot, useStore } from "../state/store";
 import { controller } from "../start";
@@ -71,8 +72,8 @@ function NoKey({ message }: { message: string }) {
         ) : (
           "The model needs"
         )}{" "}
-        <code>{visible(variable ?? "its API key")}</code> in the environment of <code>hae serve</code>. Keys never
-        pass through this page. Set it where the server runs, then start it again:
+        <code>{visible(variable ?? "its API key")}</code> in the environment of <code>hae serve</code>, or a key saved
+        by the set-up. Set it up here (no restart), or set the variable where the server runs and start it again:
       </p>
       <div className="turn-error-cmd">
         <pre>
@@ -84,6 +85,9 @@ function NoKey({ message }: { message: string }) {
         <CopyButton text={command.split("   #")[0]!} label="Copy the command" />
       </div>
       <div className="turn-error-actions">
+        <button type="button" className="btn ask-btn primary" onClick={() => openPage("setup")}>
+          Set it up here
+        </button>
         <button type="button" className="btn ask-btn secondary" onClick={chooseModel}>
           Choose a model that has a key
         </button>

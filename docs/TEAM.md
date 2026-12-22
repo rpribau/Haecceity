@@ -2,7 +2,8 @@
 
 A team shares what its members' sessions **worked on**, not what was said in them: which repository, branch, files,
 symbols and commits a session touched, the card it was about, and the labels the agent named. Everything travels
-through one git repository on the team's forge (GitHub in 0.3.0); there is no Haecceity server. Every member gets the
+through one git repository on the team's forge (GitHub, or since 0.3.1 your own Gitea: [On your own
+Gitea](#on-your-own-gitea)); there is no Haecceity server. Every member gets the
 same picture: the team map, a board that moves by itself, and the leads' directives in every agent's instructions.
 Without the knowledge core's model step (or without a key for it) no topics or decisions are named, so the team's
 picture is people × repositories × cards × files × the lead's concepts; anyone can fill the gap with
@@ -165,9 +166,109 @@ withheld and `/team` says what to compare.
 
 `hae forge status` shows who you are signed in as; `hae forge logout github.com` forgets a stored sign-in.
 
+## On your own Gitea
+
+Since 0.3.1 the team can live on a Gitea of your own (1.23 or newer), on your network, over HTTPS with a certificate
+from an authority you made. Everything above holds; this section says what is different. A step-by-step check with a
+second person is in the repository's test script.
+
+**What the Gitea's admin does once.**
+
+1. Set Gitea's `ROOT_URL` to the address people type (`https://<host>/`): Gitea builds its sign-in and paging
+   addresses from it. A Gitea under a sub-path (`https://<host>/gitea/`) is not supported.
+2. Register Haecceity as an OAuth application: **Site Administration › Applications** (any user can do the same under
+   their own Settings › Applications; the application works for every account either way). Name **Haecceity**,
+   redirect URI **`http://127.0.0.1/callback`**, **Confidential client off** (Haecceity is a public client: it keeps no
+   secret and proves itself with PKCE). Note the **client id** and give it to the team: it is not a secret. Never
+   reuse one of Gitea's built-in applications (`tea`, `git-credential-manager`, …).
+3. For the team repository (an empty, private repository, for example `<lead>/team-knowledge`): Settings ›
+   Branches › protect `main`: **allow pushes** for everyone with write access, **no force push**, **no protected file
+   patterns** and **no required signed commits** (Haecceity publishes by pushing to `main`, its commits are unsigned,
+   and a file pattern would refuse the leads' own pushes; the signatures inside the files are the control).
+   `hae team init` prints the same recipe. Members are collaborators with **Write**, readers with **Read**; keep the
+   leads and the repository's admins the same people.
+
+**Each person's config** (your own `~/.config/hae/hae.jsonc`; a project's `hae.jsonc` can never set `forge.*`, and
+says so with a warning that `hae extensions` shows):
+
+```jsonc
+{
+  "forge": {
+    "<host>": {
+      "kind": "gitea",                         // never guessed from the name
+      "client_id": "<the application's client id>",
+      "allow_private": true,                   // only for a Gitea on your own network
+      "ca_file": "~/caddy-root.crt"            // only when its certificate comes from your own authority
+    }
+  },
+  "team": { "repository": "https://<host>/<lead>/team-knowledge" }
+}
+```
+
+The key is the host as you type it, in lower case, with its port when it has one (`"git.home.arpa:3000"`). Then
+`hae forge check <host>` says, one line each, whether the entry, the addresses, the certificate, the version and
+your sign-in are right, and what to do when one is not; with `--repo <owner>/<name>` it adds your role there and a
+`git ls-remote` over HTTPS with the same sign-in. It exits 1 on any `fail`.
+
+**`allow_private`: a forge on your own network.** Without it a forge host must be a public name with public
+addresses: a reserved name (`*.home.arpa`, `*.lan`, `localhost`, …) or a private address is refused before anything is
+sent, with the sentence that names the key. With it, and only for `kind: "gitea"`, the host may be a reserved name,
+use any port, and resolve to `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7` or loopback. Never allowed,
+even then: link-local (`169.254/16`, `fe80::/10`), the cloud metadata addresses, multicast, `0/8`, `240/4` and the
+documentation ranges. For **every** forge host, public ones included, the name is resolved before each connection,
+every address it answers must be allowed (one refused address refuses the host), and the connection is pinned to
+those addresses for 60 seconds. With a proxy variable set (`HTTPS_PROXY`, `ALL_PROXY`), a host without
+`allow_private` goes through the proxy: its name is still resolved and a private answer refused, but the connection
+is the proxy's to check (`hae forge status` says so). A host with `allow_private` always connects directly.
+
+**`ca_file`: your own authority, for this host only.** When the Gitea's certificate comes from an authority you made
+(Caddy's `tls internal` makes one: its root is `pki/authorities/local/root.crt` in Caddy's data folder, for the
+packaged service `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`), copy that **root certificate**
+(PEM, never its key) to each machine and name it in `ca_file`. Haecceity trusts it for this one host, beside the
+system's roots, and for nothing else: not the model provider, not another forge, not another program. The team
+clone's git gets the same file (`GIT_SSL_CAINFO`) for that host. The file must be a regular file of at most 1 MiB
+holding a certificate and no private key; a file other users may write gets a warning in `forge check`. It must be
+the root of an authority that issued the server's certificate: a server's own self-signed certificate is not
+supported (Linux refuses it as a server certificate, macOS may not, so it would work for one person and not the
+other). Installing the root in the system's store instead also works, but then it vouches for every site in every
+program of that machine. TLS is always verified: there is no switch to turn it off, and `http.sslVerify=false` is
+never the answer. When git, not Haecceity, refuses the certificate, Haecceity says so and names `ca_file` (or
+`git config --global http.https://<host>/.sslCAInfo <root.pem>`).
+
+**Signing in.** `hae forge login <host>` opens your browser on the Gitea's own page
+(`https://<host>/login/oauth/authorize?…`, also printed), you approve, and the browser comes back to a one-time
+listener on `127.0.0.1` on a random port. On a machine without a browser (`--no-browser`, or over SSH) open the
+printed address anywhere and paste the address the browser ends on back into the terminal. The token is stored as on
+GitHub (`<data_dir>/forge-auth/<host>/<login>.json`, 0600, never printed); it lives one hour and is refreshed with the
+refresh token as needed, also by the git of the team clone. Two processes never refresh at once (a lock file beside
+it), so a Gitea that invalidates a used refresh token signs nobody out. Gitea has no device code flow in 0.3.1.
+
+**What the sign-in can reach.** It asks for `read:user read:organization read:issue write:issue read:repository
+write:repository`. Gitea has nothing narrower that can push, so **the sign-in can read and write every repository
+your account can**, not only the team's (`hae forge login` says so). To limit it, use a **dedicated account**: a Gitea
+user made for Haecceity, a collaborator (Write) on the team repository and (Read) on the repositories of the scope,
+and nothing else. Sign in as that account, or give Haecceity that account's personal access token (Settings ›
+Applications › Generate New Token, the same six scopes) in a variable: `"token_env": "GITEA_TOKEN"` in the entry, and
+`hae forge login <host> --pat-env GITEA_TOKEN` to check it once. A personal access token has no expiry: delete it in
+Gitea to revoke it. A refused token marks the host `needs sign-in` (`hae forge status`), once, with no retry; run
+`hae forge login <host>` again.
+
+**Vouching for keys.** Gitea has no signing-only keys: a key on a Gitea account also logs in over SSH. So on Gitea the
+lead's key is vouched by the fingerprint members compare (`hae team join … --lead-key SHA256:…`, read out by the lead
+from `init`'s output) and each member's key by the signed roster (`hae team roster add <login> --key SHA256:…`, the
+line `join` prints). Adding the key to your Gitea account (Settings › SSH / GPG Keys, as a read-only key) is the second
+way; it then also opens SSH access to your account. The lead of a team repository you own is you by definition; for
+anyone else's role a member cannot ask Gitea (it answers only admins), so the roster decides.
+
+**Not supported on Gitea in 0.3.1:** a **Forgejo** with the browser sign-in (its OAuth tokens reach the whole
+account; with a scoped personal access token it may work, untested, and `forge check` warns); a Gitea older than
+1.23 (no scoped tokens); a Gitea under a sub-path; a Gitea reached by an IPv6 literal (use a name); a server's own
+self-signed certificate as `ca_file`; writing board fields back to Gitea (cards mirror it one way); signed team
+commits. GitHub Enterprise on a private network stays unsupported (`allow_private` is for `kind: "gitea"` only).
+
 ## Roles
 
-| Role | From GitHub's permission on the team repository | May |
+| Role | From the forge's permission on the team repository | May |
 |---|---|---|
 | **lead** | named in the signed roster (admin or maintain on the forge is not enough until a lead adds them) | everything a member may; write the roster, the vocabulary and directives; confirm any link; pin any card; triage for the team |
 | **member** | write | publish work records; link and pin their own sessions and cards; propose concepts |
@@ -287,14 +388,25 @@ Five views:
 
 A person's name anywhere opens their page in place (Esc goes back).
 
-## Limits (0.3.0)
+## Limits (0.3.1)
 
-- One team per person; GitHub only (Gitea, Forgejo and GitLab in 0.3.1).
+- One team per person; GitHub and Gitea (1.23 or newer); not Forgejo with the browser sign-in, not GitLab.
 - The board reads issues and pull requests updated in the last 90 days on its first poll, then what changed since.
-- A team repository on a GitHub Enterprise host on a private network cannot be used in 0.3.0.
-- A forge host you configure is trusted by its name: its address is checked as written (a private or loopback
-  address, or a reserved name, is refused) but the name is not resolved and checked first. A GitHub Enterprise name
-  whose DNS answers a private or loopback address is sent your token (T48-017). Resolving, checking and pinning the
-  address for every forge host comes with private-host support in 0.3.1.
+- A team repository on a GitHub Enterprise host on a private network cannot be used: `allow_private` is for
+  `kind: "gitea"` only, and a GitHub Enterprise name that resolves to a private address is now refused.
+- With a proxy variable set, a public forge host's address is checked before each request but the connection is not
+  pinned (the proxy resolves it again).
+- The team clone's git resolves the forge's name itself: its address is not checked or pinned. For a host with
+  `allow_private` it connects directly; otherwise it uses your proxy settings. It follows no redirect, and with
+  `ca_file` it trusts that root only.
+- A forge's error text is shown only when it is short and does not hold your token in plain, percent, entity or
+  punctuation-split spellings; a token spelt otherwise (base64, hex, reversed) can still be shown.
+- `hae team init`, `join` and `push` show git's own error line, which can hold the forge's words (`remote error: …`).
+- A forge's key list is read up to 1 MiB a page and 100 keys, but the signing keys of a team are read for each login
+  without a deadline, so a slow forge can hold a sync.
+- A Gitea on a sub-path, a Gitea reached by an IPv6 literal, and a server's own self-signed certificate as `ca_file`
+  are not supported.
+- A Gitea sign-in can write every repository the account can (Gitea has no narrower scope that can push): use a
+  dedicated account to limit it.
 - Board fields are not written to the forge; cards mirror the forge one way.
 - The proposer uses no model; its accuracy is the line in Triage.

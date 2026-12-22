@@ -102,6 +102,10 @@ pub(crate) struct TrustState {
     /// TK4 (KNOWLEDGE-CORE-2.md §8.3 e, audit F15): the team's approvals (`team_key` items only),
     /// `TrustStore::team`; an empty store until the engine opens a team.
     team: Mutex<TrustStore>,
+    /// T54B: the approvals of the person's `mcp.json` servers (`TrustStore::user`), and their
+    /// names: an `mcp` item of one of them is remembered there, not in the project's store.
+    user: Mutex<TrustStore>,
+    user_mcp: Mutex<std::collections::BTreeSet<String>>,
     events: mpsc::Sender<AgentEvent>,
     session_id: String,
     entries: Mutex<BTreeMap<(TrustKind, String), Entry>>,
@@ -157,6 +161,8 @@ impl TrustState {
             rules,
             store: Mutex::new(store),
             team: Mutex::default(),
+            user: Mutex::default(),
+            user_mcp: Mutex::default(),
             events,
             session_id,
             entries: Mutex::default(),
@@ -422,9 +428,17 @@ impl TrustState {
         *lock(&self.team) = store;
     }
 
-    fn store_of(&self, kind: TrustKind) -> &Mutex<TrustStore> {
+    /// T54B: the user store and the `mcp.json` server names it decides.
+    pub fn set_user(&self, store: TrustStore, names: std::collections::BTreeSet<String>) {
+        *lock(&self.user) = store;
+        *lock(&self.user_mcp) = names;
+    }
+
+    fn store_of(&self, kind: TrustKind, id: &str) -> &Mutex<TrustStore> {
         if kind == TrustKind::TeamKey {
             &self.team
+        } else if kind == TrustKind::Mcp && lock(&self.user_mcp).contains(id) {
+            &self.user
         } else {
             &self.store
         }
@@ -542,7 +556,7 @@ impl TrustState {
         let key = (candidate.item.kind(), candidate.item.id.clone());
         let hash = item_hash(&candidate.item);
         let mut shown = self.shown(candidate, None);
-        let stored = lock(self.store_of(key.0))
+        let stored = lock(self.store_of(key.0, &key.1))
             .get(key.0, &key.1)
             .is_some_and(|a| a.hash == hash);
         {
@@ -673,7 +687,7 @@ impl TrustState {
         let hash = item_hash(item);
         let fields = ApprovalFields::of(&self.written_item(item));
         let changed = {
-            let store = lock(self.store_of(item.kind()));
+            let store = lock(self.store_of(item.kind(), &item.id));
             let mut entries = lock(&self.entries);
             let entry = entries.entry((item.kind(), item.id.clone())).or_default();
             if entry.rejected {
@@ -816,7 +830,7 @@ impl TrustState {
         }
         let mut write_error = None;
         {
-            let mut store = lock(self.store_of(kind));
+            let mut store = lock(self.store_of(kind, id));
             let mut entries = lock(&self.entries);
             let entry = entries.entry((kind, id.to_owned())).or_default();
             let shown = self.written_item(&candidate.item);
@@ -871,7 +885,7 @@ impl TrustState {
     /// This engine honours a remembered approval of `kind`/`id` whose store file is gone: a
     /// Forget taken in another engine (T44-015).
     pub fn forgotten(&self, kind: TrustKind, id: &str) -> bool {
-        lock(self.store_of(kind)).forgotten(kind, id)
+        lock(self.store_of(kind, id)).forgotten(kind, id)
     }
 
     /// Reject or Forget on arrival, also during a turn (T42-002): removing trust needs no hash
@@ -881,7 +895,7 @@ impl TrustState {
         let mut write_error = None;
         let mut known = true;
         let candidate = 'found: {
-            let mut store = lock(self.store_of(kind));
+            let mut store = lock(self.store_of(kind, id));
             let mut entries = lock(&self.entries);
             let Some(entry) = entries.get_mut(&(kind, id.to_owned())) else {
                 known = false;

@@ -1,0 +1,16 @@
+---
+source: crates/hae-team/tests/repo.rs
+expression: "text.join(\"\\n\")"
+---
+team repository ready: <remote> (branch main)
+your lead key: <lead fingerprint>
+<public key>
+members compare this fingerprint when they join (`hae team join <remote> --lead-key <fingerprint>`); or add it under Settings › SSH / GPG Keys of your account, as a read-only key: Gitea has no signing-only keys, so this key then also opens SSH access to your account
+on Gitea: the team repository › Settings › Branches › protect main: allow pushes, no force push, no protected file patterns, no required signed commits; hae verifies signatures, and dates them by the history: a rewritten history, or a merge of a branch forked earlier, misleads a member who joins after it
+branch names that link a card: <n>-…, …-<n>, …/<n>-…, #<n>, issue-<n>, GH-<n>
+--- join
+joined as acct:git.home.arpa/bob
+your publishing key (<bob fingerprint>):
+<public key>
+ask a lead to vouch for it: `hae team roster add bob --key <bob fingerprint>`
+or add it under Settings › SSH / GPG Keys of your account, as a read-only key: Gitea has no signing-only keys, so this key then also opens SSH access to your account

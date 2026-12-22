@@ -15,7 +15,13 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 jsonc-parser.workspace = true
 thiserror.workspace = true
 toml_edit.workspace = true
+url.workspace = true
+# T56-011: the key echoed in base64 (keys::echoes)
+base64 = "0.22"
 yaml-rust.workspace = true
+# T54B: the children the engine starts (`child`)
+tokio = { workspace = true, features = ["process"] }
+process-wrap.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

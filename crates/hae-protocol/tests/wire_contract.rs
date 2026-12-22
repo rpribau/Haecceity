@@ -32,6 +32,39 @@ macro_rules! contract_types {
             Notification,
             RpcError,
             TrustRefusal,
+            CatalogRefusal,
+            CatalogSearchParams,
+            CatalogSearchResult,
+            CatalogGetParams,
+            CatalogGetResult,
+            CatalogAddParams,
+            CatalogAddResult,
+            CatalogRemoveParams,
+            CatalogRemoveResult,
+            CatalogEntry,
+            CatalogRecipe,
+            CatalogRemote,
+            CatalogInput,
+            CatalogAdded,
+            SetupStatusResult,
+            SetupLocalResult,
+            SetupModelsParams,
+            SetupModelsResult,
+            SetupProvider,
+            SetupKeyState,
+            Reading,
+            ReadingPhase,
+            SetupCheck,
+            SetupCheckLevel,
+            LocalServer,
+            SetupErrorKind,
+            SetupKeySetParams,
+            SetupKeySetResult,
+            SetupKeyRemoveParams,
+            SetupKeyRemoveResult,
+            SetupRefusal,
+            SetupKeySource,
+            SetupCli,
             Empty,
             PeerInfo,
             Capabilities,
@@ -374,7 +407,23 @@ fn round_named(name: &str, value: &Value, what: &str) {
         SessionEventParams,
         SessionPromptParams,
         ResyncParams,
-        ClosedParams
+        ClosedParams,
+        CatalogSearchParams,
+        CatalogSearchResult,
+        CatalogGetParams,
+        CatalogGetResult,
+        CatalogAddParams,
+        CatalogAddResult,
+        CatalogRemoveParams,
+        CatalogRemoveResult,
+        SetupStatusResult,
+        SetupLocalResult,
+        SetupModelsParams,
+        SetupModelsResult,
+        SetupKeySetParams,
+        SetupKeySetResult,
+        SetupKeyRemoveParams,
+        SetupKeyRemoveResult
     );
 }
 
@@ -499,4 +548,40 @@ fn contract_types_have_both_derives() {
         ($($t:ty),* $(,)?) => { $( both::<$t>(); )* };
     }
     contract_types!(check);
+}
+
+/// 0.3.1 §2.2 (R11): the key a person types is in the params of `setup/key_set` and nowhere
+/// else. Every string property named `key` of the schema is listed here; the others are
+/// `CatalogInput.key`, a header's name (§2.1), and `KnowledgeRef.key`, a knowledge-store key:
+/// neither is a secret. `SetupProvider.key` is a state.
+#[test]
+fn only_setup_key_set_params_carries_a_key() {
+    let schema = schema();
+    let mut string_keys = Vec::new();
+    for (name, def) in schema["$defs"].as_object().unwrap() {
+        if let Some(key) = def.pointer("/properties/key")
+            && key["type"] == "string"
+        {
+            string_keys.push(name.as_str());
+        }
+    }
+    string_keys.sort_unstable();
+    assert_eq!(
+        string_keys,
+        ["CatalogInput", "KnowledgeRef", "SetupKeySetParams"]
+    );
+    assert_eq!(
+        schema["$defs"]["SetupProvider"]["properties"]["key"]["$ref"],
+        "#/$defs/SetupKeyState"
+    );
+    let params = SetupKeySetParams {
+        provider: "nvidia".into(),
+        key: "not-a-real-key".into(),
+        check: true,
+    };
+    assert!(!format!("{params:?}").contains("not-a-real-key"));
+    for (_, _, result) in METHODS {
+        let text = serde_json::to_string(&schema["$defs"][*result]).unwrap();
+        assert!(!text.contains("SetupKeySetParams"), "{result}");
+    }
 }

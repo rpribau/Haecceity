@@ -5,6 +5,7 @@
 //!
 //! Every JSON endpoint answers the query `mapping-break` with a 200 HTML page (the "mapping broke" case).
 
+pub(crate) mod mcp_registry;
 mod registry;
 
 use serde_json::{Value, json};

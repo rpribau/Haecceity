@@ -1,0 +1,32 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"token":"t0k","client":{"name":"hae-web","version":"0.3.1"},"capabilities":{"interactive":true,"trust_screen":true}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.1"},"connection_id":"c1","transport":"websocket","paired":true,"project":{"root":"/home/alice/billing","name":"billing"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":8,"ring_bytes":8388608},"setup_needed":true}}
+{"jsonrpc":"2.0","id":2,"method":"catalog/search","params":{"query":"issues"}}
+{"jsonrpc":"2.0","id":2,"result":{"entries":[{"name":"io.github.acme/issues","title":"Acme issues","description":"Reads the issues of a repository.","version":"1.2.0","published_at":"2026-11-30T10:00:00Z","verified_by":"GitHub account acme","hosts":["mcp.acme.example"],"addable":true},{"name":"org.example/local-only","description":"Runs on your machine.","version":"0.1.0","verified_by":"domain example.org","hosts":[],"addable":false,"why_not":"it has no remote; add it by hand with hae mcp add"}],"hidden_local":3,"source":"registry.modelcontextprotocol.io","cached":false}}
+{"jsonrpc":"2.0","id":3,"method":"catalog/get","params":{"name":"io.github.acme/issues","version":"1.2.0","remote":0,"vars":{"Authorization":"ACME_TOKEN"}}}
+{"jsonrpc":"2.0","id":3,"result":{"recipe":{"name":"io.github.acme/issues","version":"1.2.0","title":"Acme issues","description":"Reads the issues of a repository.","repository":"https://github.com/acme/issues-mcp","published_at":"2026-11-30T10:00:00Z","remotes":[{"index":0,"url":"https://mcp.acme.example/mcp","host":"mcp.acme.example","host_in_namespace":false,"proxy_host":false,"inputs":[{"key":"Authorization","required":true,"secret":true,"description":"Bearer token","suggested_env":"ACME_TOKEN"}],"addable":true}]},"recipe_hash":"sha256:9c1f","set":{"ACME_TOKEN":false},"entry":"\"acme-issues\": { \"type\": \"remote\", \"url\": \"https://mcp.acme.example/mcp\" }"}}
+{"jsonrpc":"2.0","id":4,"method":"catalog/get","params":{"name":"io.github.acme/issues","version":"1.2.0"}}
+{"jsonrpc":"2.0","id":4,"result":{"recipe":{"name":"io.github.acme/issues","version":"1.2.0","description":"Reads the issues of a repository.","remotes":[]},"recipe_hash":"sha256:9c1f","set":{},"added":{"local_name":"acme-issues","version":"1.2.0","recipe_hash":"sha256:9c1f","added_at_ms":1766300000000}}}
+{"jsonrpc":"2.0","id":5,"method":"catalog/add","params":{"name":"io.github.acme/issues","version":"1.2.0","remote":0,"recipe_hash":"sha256:9c1f","local_name":"acme-issues","vars":{"Authorization":"ACME_TOKEN"}}}
+{"jsonrpc":"2.0","id":5,"result":{"file":"~/.config/hae/mcp.json","local_name":"acme-issues","entry":"\"acme-issues\": { \"type\": \"remote\", \"url\": \"https://mcp.acme.example/mcp\" }"}}
+{"jsonrpc":"2.0","id":6,"method":"catalog/add","params":{"name":"io.github.acme/issues","version":"1.2.0","remote":0,"recipe_hash":"sha256:0000","local_name":"acme-issues","vars":{}}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32021,"message":"the recipe changed since it was shown; open it again","data":{"reason":"stale_recipe"}}}
+{"jsonrpc":"2.0","id":7,"method":"catalog/remove","params":{"local_name":"acme-issues"}}
+{"jsonrpc":"2.0","id":7,"result":{"removed":true,"file":"~/.config/hae/mcp.json"}}
+{"jsonrpc":"2.0","id":8,"method":"setup/status","params":{}}
+{"jsonrpc":"2.0","id":8,"result":{"needed":true,"model":"nvidia/nemotron-3-super","config_file":"~/.config/hae/hae.jsonc","providers":[{"id":"nvidia","label":"NVIDIA","key_vars":["NVIDIA_API_KEY"],"key":"not_set","local":false,"main":true},{"id":"ollama","label":"Ollama","key_vars":[],"key":"not_needed","local":true,"main":false}],"reading":{"phase":"files","done":120,"total":0},"checks":[{"level":"fail","what":"API key","detail":"NVIDIA_API_KEY is not set","fix":"export NVIDIA_API_KEY=… in the shell that starts hae"},{"level":"ok","what":"config","detail":"read without errors"}]}}
+{"jsonrpc":"2.0","id":9,"method":"setup/local","params":{}}
+{"jsonrpc":"2.0","id":9,"result":{"servers":[{"provider":"ollama","base_url":"http://127.0.0.1:11434/v1","models":["qwen3:8b"]}]}}
+{"jsonrpc":"2.0","id":10,"method":"setup/models","params":{"provider":"ollama"}}
+{"jsonrpc":"2.0","id":10,"result":{"models":["qwen3:8b"]}}
+{"jsonrpc":"2.0","id":11,"method":"setup/models","params":{"provider":"openrouter"}}
+{"jsonrpc":"2.0","id":11,"result":{"models":[],"error":"the provider answered 401: the key was refused"}}
+{"jsonrpc":"2.0","id":12,"method":"setup/key_set","params":{"provider":"nvidia","key":"not-a-real-key","check":true}}
+{"jsonrpc":"2.0","id":12,"result":{"saved":true,"check":{"models":["nvidia/nemotron-3-super"],"measured":1,"key_verified":true}}}
+{"jsonrpc":"2.0","id":13,"method":"setup/key_set","params":{"provider":"ollama","key":"not-a-real-key","check":false}}
+{"jsonrpc":"2.0","id":13,"error":{"code":-32022,"message":"ollama needs no key","data":{"reason":"no_key_needed"}}}
+{"jsonrpc":"2.0","id":14,"method":"setup/models","params":{"provider":"openrouter"}}
+{"jsonrpc":"2.0","id":14,"result":{"models":[],"error":"the provider refused the key","key_verified":true,"error_kind":"wrong_key"}}
+{"jsonrpc":"2.0","id":15,"method":"setup/key_remove","params":{"provider":"nvidia"}}
+{"jsonrpc":"2.0","id":15,"result":{"removed":true,"provider":{"id":"nvidia","label":"NVIDIA","key_vars":["NVIDIA_API_KEY"],"key":"not_set","local":false,"main":true}}}
+{"jsonrpc":"2.0","id":16,"method":"setup/status","params":{}}
+{"jsonrpc":"2.0","id":16,"result":{"needed":false,"model":"anthropic/claude-sonnet-5-5","config_file":"~/.config/hae/hae.jsonc","providers":[{"id":"anthropic","label":"Anthropic","key_vars":["ANTHROPIC_API_KEY"],"key":"set","local":false,"main":true,"key_source":"file","saved_at_ms":1766300000000,"where_key":"console.anthropic.com, API keys","host":"https://api.anthropic.com","host_note":"not Anthropic's own address; set in HAE_CONFIG_CONTENT"},{"id":"claude-subscription","label":"Claude subscription","key_vars":[],"key":"not_needed","local":true,"main":false,"cli":"not_found","experimental":true}],"reading":{"phase":"done","done":4,"total":4},"checks":[],"key_file":"~/.config/hae/keys.json"}}

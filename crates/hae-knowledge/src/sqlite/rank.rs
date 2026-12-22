@@ -19,13 +19,34 @@ pub(crate) const NEIGHBOURHOOD_CAP: usize = 5_000;
 const DAMPING: f64 = 0.85;
 const ITERATIONS: usize = 25;
 
-/// Each term as an FTS5 string (`"term"`, inner `"` doubled), joined by spaces (implicit AND):
-/// no user text is ever FTS5 syntax (F11).
-pub(crate) fn fts_query(terms: &[String]) -> String {
+/// Each term as an FTS5 string (`"term"`, inner `"` doubled), joined by `op` (`" "`: implicit
+/// AND): no user text is ever FTS5 syntax (F11). With `prefix`, each term of three or more
+/// characters matches as a word prefix (`"pars"*`).
+fn joined(terms: &[String], op: &str, prefix: bool) -> String {
     (terms.iter())
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .map(|t| {
+            let q = format!("\"{}\"", t.replace('"', "\"\""));
+            if prefix && t.chars().count() >= 3 {
+                q + "*"
+            } else {
+                q
+            }
+        })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(op)
+}
+
+/// `find`'s passes, best first (FIND.md): 0 every term a whole word of the label or text (the
+/// only pass before 0.3.1, and the only one a name resolves on); 1 also a part of the label's
+/// names (`host` → `HostService`); 2 also a word prefix (`pars` → `parser`). A hit ranks in the
+/// first pass that finds it.
+pub(crate) fn passes(terms: &[String], op: &str) -> Vec<String> {
+    let exact = joined(terms, op, false);
+    let mut out = vec![format!("{{label text}} : ({exact})"), exact];
+    if terms.iter().any(|t| t.chars().count() >= 3) {
+        out.push(joined(terms, op, true));
+    }
+    out
 }
 
 fn limit(limit: Option<u32>, default: u32) -> usize {
@@ -166,8 +187,11 @@ fn resolve(c: &Connection, name: &str, seeds: &Seeds) -> Sql<Result<Node, Vec<No
     })
 }
 
-/// Find: the top FTS5 hits (`bm25(nodes_fts, 3.0, 1.0)`, live, `kinds`), re-scored
-/// `0.6 × bm25_norm + 0.4 × ppr_norm`; ties by level, newest `observed_at`, key.
+/// Find: the top FTS5 hits (`bm25(nodes_fts, 3.0, 1.0, 0.0, 2.0)`: label, text, key, parts;
+/// live, `kinds`) of each of [`passes`] in turn, re-scored `0.6 × bm25_norm + 0.4 × ppr_norm`
+/// and ranked by pass first (with one pass found, the score is exactly that); ties by level,
+/// newest `observed_at`, key. `any`: every pass, and any term when no node holds them all; a
+/// name (`!any`) resolves on the first pass only.
 pub(crate) fn find(
     c: &Connection,
     text: &str,
@@ -179,12 +203,14 @@ pub(crate) fn find(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    // Binary and generated files only when files are asked for (A-K5).
+    // Binary and generated files only when files are asked for (A-K5). `IS 1`, not `= 1`: an
+    // ordinary file has neither key, and `NULL = 1` made the whole test NULL, so no ordinary
+    // file was ever found (FIND.md; `MemStore::hidden_file` was right).
     let hidden = if kinds.contains(&NodeKind::File) {
         ""
     } else {
-        " AND NOT (n.kind = 'file' AND (json_extract(n.extra, '$.binary') = 1 \
-         OR json_extract(n.extra, '$.generated') = 1))"
+        " AND NOT (n.kind = 'file' AND (json_extract(n.extra, '$.binary') IS 1 \
+         OR json_extract(n.extra, '$.generated') IS 1))"
     };
     let kind_filter = if kinds.is_empty() {
         hidden.to_owned()
@@ -194,49 +220,79 @@ pub(crate) fn find(
         format!(" AND n.kind IN ({}){hidden}", names.join(", "))
     };
     let mut st = c.prepare(&format!(
-        "SELECT n.id, -bm25(nodes_fts, 3.0, 1.0) AS score FROM nodes_fts \
+        "SELECT n.id, -bm25(nodes_fts, 3.0, 1.0, 0.0, 2.0) AS score FROM nodes_fts \
          JOIN nodes n ON n.id = nodes_fts.rowid \
          WHERE nodes_fts MATCH ?1 AND n.valid_to IS NULL{kind_filter} \
-         ORDER BY score DESC, n.id LIMIT {FTS_CANDIDATES}"
+         ORDER BY score DESC, n.id LIMIT ?2"
     ))?;
-    let mut raw: Vec<(i64, f64)> = st
-        .query_map([fts_query(&terms)], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Sql<_>>()?;
+    // (id, bm25, pass): each pass adds what the earlier ones did not find, up to the cap.
+    let mut raw: Vec<(i64, f64, usize)> = Vec::new();
+    let mut run = |op: &str, raw: &mut Vec<(i64, f64, usize)>| -> Sql<()> {
+        let mut seen: HashSet<i64> = HashSet::new();
+        let all = passes(&terms, op);
+        // A name resolves on whole words only, as before 0.3.1.
+        let used = if any { all.len() } else { 1 };
+        for (pass, q) in all.iter().take(used).enumerate() {
+            if raw.len() >= FTS_CANDIDATES {
+                break;
+            }
+            let cap = (FTS_CANDIDATES + raw.len()) as i64;
+            let rows: Vec<(i64, f64)> = st
+                .query_map(rusqlite::params![q, cap], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Sql<_>>()?;
+            for (id, bm) in rows {
+                if raw.len() < FTS_CANDIDATES && seen.insert(id) {
+                    raw.push((id, bm, pass));
+                }
+            }
+        }
+        Ok(())
+    };
+    run(" ", &mut raw)?;
     // Every term first; when no node holds them all, any term (a question's words, KC6).
     if any && raw.is_empty() && terms.len() > 1 {
-        raw = st
-            .query_map([fts_query(&terms).replace("\" \"", "\" OR \"")], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<Sql<_>>()?;
+        run(" OR ", &mut raw)?;
     }
     if raw.is_empty() {
         return Ok(Vec::new());
     }
-    let hit_ids: Vec<i64> = raw.iter().map(|(id, _)| *id).collect();
+    let hit_ids: Vec<i64> = raw.iter().map(|(id, _, _)| *id).collect();
     let ppr = pagerank(c, &hit_ids, &seed_ids(c, seeds)?)?;
-    let max_bm = raw.iter().map(|(_, s)| *s).fold(0.0, f64::max);
+    // BM25 is normalised within its pass (each pass is its own query); the passes found are
+    // bands of the score, best on top, so the score falls as the list goes down.
+    let mut found: Vec<usize> = raw.iter().map(|(_, _, p)| *p).collect();
+    found.sort_unstable();
+    found.dedup();
+    let max_bm = |pass: usize| {
+        (raw.iter())
+            .filter(|(_, _, p)| *p == pass)
+            .map(|(_, s, _)| *s)
+            .fold(0.0, f64::max)
+    };
     let max_pr = hit_ids
         .iter()
         .map(|id| ppr.get(id).copied().unwrap_or(0.0))
         .fold(0.0, f64::max);
     let norm = |v: f64, max: f64| if max > 0.0 { v / max } else { 0.0 };
+    let bands = found.len() as f64;
     let mut out = Vec::new();
-    for (id, bm) in raw {
+    for &(id, bm, pass) in &raw {
         let Some(node) = node_by_id(c, id)? else {
             continue;
         };
         let pr = ppr.get(&id).copied().unwrap_or(0.0);
-        let score = 0.6 * norm(bm, max_bm) + 0.4 * norm(pr, max_pr);
-        out.push((node, score as f32));
+        let score = 0.6 * norm(bm, max_bm(pass)) + 0.4 * norm(pr, max_pr);
+        let band = found.iter().position(|p| *p == pass).unwrap_or(0) as f64;
+        out.push((node, pass, ((score + bands - 1.0 - band) / bands) as f32));
     }
-    out.sort_by(|(a, sa), (b, sb)| {
-        sb.total_cmp(sa)
+    out.sort_by(|(a, pa, sa), (b, pb, sb)| {
+        pa.cmp(pb)
+            .then(sb.total_cmp(sa))
             .then(a.level.cmp(&b.level))
             .then(b.observed_at.cmp(&a.observed_at))
             .then(a.key.cmp(&b.key))
     });
-    Ok(out)
+    Ok(out.into_iter().map(|(n, _, s)| (n, s)).collect())
 }
 
 /// The live nodes the seeds name: `file:<path>` for each path, every live `Symbol` labelled
@@ -498,9 +554,25 @@ mod tests {
     #[test]
     fn fts_terms_are_quoted_strings() {
         assert_eq!(
-            fts_query(&terms("Store::open(x) -y")),
+            joined(&terms("Store::open(x) -y"), " ", false),
             "\"store\" \"open\" \"x\" \"y\""
         );
-        assert_eq!(fts_query(&["a\"b".into()]), "\"a\"\"b\"");
+        assert_eq!(joined(&["a\"b".into()], " ", false), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn passes_go_from_whole_words_to_parts_to_prefixes() {
+        let t = |s: &str| terms(s);
+        assert_eq!(
+            passes(&t("pars ab"), " "),
+            [
+                "{label text} : (\"pars\" \"ab\")",
+                "\"pars\" \"ab\"",
+                "\"pars\"* \"ab\""
+            ]
+        );
+        // No term long enough for a prefix: no third pass.
+        assert_eq!(passes(&t("ab"), " OR ").len(), 2);
+        assert_eq!(passes(&t("a b"), " OR ")[1], "\"a\" OR \"b\"");
     }
 }

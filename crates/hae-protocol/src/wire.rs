@@ -102,6 +102,12 @@ pub mod codes {
     pub const TOO_MANY_REQUESTS: i64 = -32010;
     pub const ALREADY_ANSWERED: i64 = -32014;
     pub const TRUST_DECISION_REFUSED: i64 = -32020;
+    /// `catalog/add` (and the other catalog verbs) refused; `data.reason` is a
+    /// [`CatalogRefusal`](super::CatalogRefusal) (0.3.1 §2.1).
+    pub const CATALOG_REFUSED: i64 = -32021;
+    /// `setup/key_set` or `setup/key_remove` refused; `data.reason` is a
+    /// [`SetupRefusal`](super::SetupRefusal) (0.3.1 §2.2).
+    pub const SETUP_REFUSED: i64 = -32022;
 }
 
 /// `data.reason` of a -32020 error (WIRE §4.2).
@@ -114,6 +120,25 @@ pub enum TrustRefusal {
     TrustListRequired,
     TooSoon,
     StaleHash,
+}
+
+/// `data.reason` of a -32021 error (0.3.1 §2.1, §4.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogRefusal {
+    Disabled,
+    NotPaired,
+    GetRequired,
+    TooSoon,
+    StaleRecipe,
+    NotAddable,
+    BadName,
+    NameTaken,
+    BadVariable,
+    FileRefused,
+    /// The registry did not answer or answered something unreadable; `message` says which.
+    Registry,
 }
 
 /// The methods: `(method, params type, result type)`, the names the schema's `$defs` and the
@@ -130,6 +155,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("models/list", "Empty", "ModelsListResult"),
     ("agents/list", "Empty", "AgentsListResult"),
     ("trust/list", "SlotParams", "TrustListResult"),
+    (
+        "catalog/search",
+        "CatalogSearchParams",
+        "CatalogSearchResult",
+    ),
+    ("catalog/get", "CatalogGetParams", "CatalogGetResult"),
+    ("catalog/add", "CatalogAddParams", "CatalogAddResult"),
+    (
+        "catalog/remove",
+        "CatalogRemoveParams",
+        "CatalogRemoveResult",
+    ),
+    ("setup/status", "Empty", "SetupStatusResult"),
+    ("setup/local", "Empty", "SetupLocalResult"),
+    ("setup/models", "SetupModelsParams", "SetupModelsResult"),
+    ("setup/key_set", "SetupKeySetParams", "SetupKeySetResult"),
+    (
+        "setup/key_remove",
+        "SetupKeyRemoveParams",
+        "SetupKeyRemoveResult",
+    ),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -219,6 +265,10 @@ pub struct InitializeResult {
     pub project: ProjectInfo,
     pub yolo_allowed: bool,
     pub limits: Limits,
+    /// 0.3.1: no provider is usable yet; the page opens the guided set-up (`setup/status`).
+    /// Absent: not known (a 0.3.0 server, or a host that does not say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_needed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -454,4 +504,385 @@ pub struct ClosedParams {
     pub reason: CloseReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+// 0.3.1 (`docs/design/V0.3.1.md` §2.1): the catalog verbs and the set-up state. Every string that
+// came from a registry or a provider is capped by the host and shown through `visible()`.
+
+/// `catalog/search`: 3 to 64 characters after trimming.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogSearchParams {
+    pub query: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogSearchResult {
+    pub entries: Vec<CatalogEntry>,
+    /// Entries left out because they only run on this machine (not addable from the page).
+    pub hidden_local: u32,
+    /// The registry asked, as a person reads it.
+    pub source: String,
+    /// The answer came from the cache.
+    pub cached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogGetParams {
+    pub name: String,
+    pub version: String,
+    /// The remote the person chose (`CatalogRemote::index`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<u32>,
+    /// Input key → the environment variable name the person chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vars: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogGetResult {
+    pub recipe: CatalogRecipe,
+    pub recipe_hash: String,
+    /// Environment variable name → it is set in the host's environment (never its value).
+    pub set: BTreeMap<String, bool>,
+    /// The `mcp.json` entry `catalog/add` would write, as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    /// This server was added from the catalog already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<CatalogAdded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogAddParams {
+    pub name: String,
+    pub version: String,
+    pub remote: u32,
+    pub recipe_hash: String,
+    pub local_name: String,
+    pub vars: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogAddResult {
+    pub file: String,
+    pub local_name: String,
+    pub entry: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogRemoveParams {
+    pub local_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogRemoveResult {
+    pub removed: bool,
+    pub file: String,
+}
+
+/// One search hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub description: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    /// `GitHub account acme` or `domain example.org`, built by the host from the name.
+    pub verified_by: String,
+    /// The hosts of its addable remotes.
+    pub hosts: Vec<String>,
+    pub addable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogRecipe {
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    pub remotes: Vec<CatalogRemote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogRemote {
+    pub index: u32,
+    pub url: String,
+    pub host: String,
+    /// The host is under the domain the name was verified for.
+    pub host_in_namespace: bool,
+    /// The host is a known proxy or hosting service, not the publisher's own.
+    pub proxy_host: bool,
+    pub inputs: Vec<CatalogInput>,
+    pub addable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogInput {
+    /// The header's name.
+    pub key: String,
+    pub required: bool,
+    pub secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub suggested_env: String,
+}
+
+/// Where a catalog-added server came from (`<data_dir>/mcp-catalog.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogAdded {
+    pub local_name: String,
+    pub version: String,
+    pub recipe_hash: String,
+    pub added_at_ms: u64,
+}
+
+/// `setup/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupStatusResult {
+    pub needed: bool,
+    pub model: String,
+    pub config_file: String,
+    pub providers: Vec<SetupProvider>,
+    pub reading: Reading,
+    pub checks: Vec<SetupCheck>,
+    /// §2.2: where saved keys live (`<config_dir>/keys.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupLocalResult {
+    pub servers: Vec<LocalServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupModelsParams {
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupModelsResult {
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// §2.2: how many leading models are measured ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<u32>,
+    /// §2.2: `false`: the list answers without a key, so it proves nothing about the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<SetupErrorKind>,
+}
+
+/// Why `setup/models` (or the check of `setup/key_set`) failed (§2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SetupErrorKind {
+    WrongKey,
+    NoCredit,
+    RateLimited,
+    Proxy,
+    Tls,
+    NoNetwork,
+    Other,
+}
+
+/// `setup/key_set`: the one wire message that carries a key (R11). Its `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupKeySetParams {
+    pub provider: String,
+    pub key: String,
+    /// Ask the provider for its models with the key before answering.
+    pub check: bool,
+}
+
+impl std::fmt::Debug for SetupKeySetParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupKeySetParams")
+            .field("provider", &self.provider)
+            .field("key", &"<redacted>")
+            .field("check", &self.check)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupKeySetResult {
+    pub saved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<SetupModelsResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupKeyRemoveParams {
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupKeyRemoveResult {
+    pub removed: bool,
+    pub provider: SetupProvider,
+}
+
+/// `data.reason` of a -32022 error (§2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SetupRefusal {
+    NotPaired,
+    UnknownProvider,
+    NoKeyNeeded,
+    BadKey,
+    FileRefused,
+    /// [P3]: the provider's address is plain `http` to another machine: the key would cross a
+    /// network in clear.
+    InsecureAddress,
+}
+
+/// Where a provider's key was found (§2.2; the order of resolution is config, env, file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SetupKeySource {
+    Config,
+    Env,
+    File,
+}
+
+/// `claude-subscription` only: the `claude` CLI was found on `PATH` (§2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SetupCli {
+    Found,
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupProvider {
+    pub id: String,
+    pub label: String,
+    /// The environment variables its key is read from (names only).
+    pub key_vars: Vec<String>,
+    pub key: SetupKeyState,
+    pub local: bool,
+    /// The main model's provider.
+    pub main: bool,
+    /// §2.2: where the key was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_source: Option<SetupKeySource>,
+    /// §2.2: a key in the key file: when it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<SetupCli>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<bool>,
+    /// §2.2: one line: where this provider's keys are made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub where_key: Option<String>,
+    /// FR2 (`[P6]`): the origin (`https://api.openai.com`) a check or a saved key's request goes
+    /// to, taken from the same `base_url` the request uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// FR2 (`[P6]`): set when a built-in provider's address is not its built-in one: a fixed
+    /// sentence and the layer that set it (`not OpenAI's own address; set in HAE_CONFIG_CONTENT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_note: Option<String>,
+}
+
+/// Whether a provider's key is present (never the key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SetupKeyState {
+    Set,
+    NotSet,
+    NotNeeded,
+}
+
+/// How far the knowledge core's first reading is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Reading {
+    pub phase: ReadingPhase,
+    pub done: u64,
+    /// 0: not known.
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingPhase {
+    Off,
+    Files,
+    History,
+    Memory,
+    Sessions,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupCheck {
+    pub level: SetupCheckLevel,
+    pub what: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SetupCheckLevel {
+    Ok,
+    Warn,
+    Fail,
+}
+
+/// A local OpenAI-compatible server found on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LocalServer {
+    pub provider: String,
+    pub base_url: String,
+    pub models: Vec<String>,
 }

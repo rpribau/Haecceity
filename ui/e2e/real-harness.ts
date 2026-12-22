@@ -58,6 +58,13 @@ export class Serve {
       mkdirSync(join(this.home, "data/hae/web"), { recursive: true });
       writeFileSync(join(this.home, "data/hae/web/notice-shown"), "");
     }
+    // T56-001: a stored key goes only to an address the person's own config file gave, never to one that
+    // HAE_CONFIG_CONTENT carries: the fixture's address is written there (a fresh home only: a shared home
+    // keeps the file it has, and its servers get the address from the environment as before).
+    if (!options.home) {
+      mkdirSync(join(this.home, "config/hae"), { recursive: true });
+      writeFileSync(join(this.home, "config/hae/hae.jsonc"), JSON.stringify({ provider: { base_url: provider.url } }));
+    }
     if (!options.cwd) {
       mkdirSync(this.project);
       if (!options.noGit) mkdirSync(join(this.project, ".git"));
@@ -75,7 +82,7 @@ export class Serve {
       mcp: { fixture: { type: "local", command: [process.execPath, MCP_FIXTURE] } },
       ...rest,
       provider: {
-        base_url: this.provider.url,
+        ...(this.options.home ? { base_url: this.provider.url } : {}),
         api_key: "test-key",
         requests_per_minute: 0,
         max_retries: 0,

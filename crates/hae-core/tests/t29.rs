@@ -44,6 +44,51 @@ fn latest_is_the_newest_session_of_the_project_with_a_prompt() {
     assert!(store.latest(Path::new("/nowhere")).unwrap().is_none());
 }
 
+/// T51-010: `--continue` names a newer session file it cannot read before falling back.
+#[test]
+fn latest_noting_names_a_newer_unreadable_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore {
+        dir: dir.path().join("sessions"),
+    };
+    store
+        .save(&Session {
+            id: "ses_old".into(),
+            project: Some("/p".into()),
+            messages: vec![Message::User {
+                content: "hi".into(),
+            }],
+            updated_at: 1,
+            ..Session::default()
+        })
+        .unwrap();
+    let bad = store.dir.join("ses_bad.json");
+    std::fs::write(&bad, "{\"garbage").unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&bad)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let (found, skipped) = store.latest_noting(Path::new("/p")).unwrap();
+    assert_eq!(found.unwrap().id, "ses_old");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(
+        skipped[0].contains("ses_bad.json was skipped: "),
+        "{skipped:?}"
+    );
+    // An unreadable file older than the chosen session is not mentioned.
+    let early = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    std::fs::File::options()
+        .write(true)
+        .open(&bad)
+        .unwrap()
+        .set_modified(early)
+        .unwrap();
+    assert!(store.latest_noting(Path::new("/p")).unwrap().1.is_empty());
+}
+
 #[tokio::test]
 async fn a_session_is_not_written_before_its_first_prompt() {
     let h = Harness::start(vec![], ToolRegistry::with_builtins(), json!({})).await;

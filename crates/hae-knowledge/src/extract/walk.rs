@@ -68,7 +68,7 @@ pub(crate) fn walk_with(cfg: &ExtractConfig, max_dirs: usize) -> Vec<Walked> {
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |e| {
             let name = e.file_name().to_string_lossy();
-            if ALWAYS_SKIPPED.contains(&name.as_ref()) {
+            if ALWAYS_SKIPPED.contains(&name.as_ref()) || key_folder(e.path()) {
                 return false;
             }
             match e.path().strip_prefix(&filter_root) {
@@ -123,6 +123,24 @@ pub(crate) fn walk_with(cfg: &ExtractConfig, max_dirs: usize) -> Vec<Walked> {
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+/// FR5 `[P10]`: Haecceity's model key folder (`model-keys/` holding a `keys.json`) is never
+/// walked, by its shape: this crate cannot ask where the data folder is.
+fn key_folder(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "model-keys")
+        && (std::fs::symlink_metadata(dir.join("keys.json")).is_ok() || has_key_temp(dir))
+}
+
+/// A `keys.json.<pid>.<hex>.tmp` left by a crashed first save holds the key too (T56-009).
+fn has_key_temp(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("keys.json.") && name.ends_with(".tmp")
+        })
+    })
 }
 
 /// A relative path as `/`-joined UTF-8 normal components; `None` for anything else.
@@ -200,6 +218,9 @@ pub(crate) fn accepts(cfg: &ExtractConfig, raw: &str) -> bool {
         {
             return false;
         }
+        if depth + 1 < parts.len() && key_folder(&cfg.root.join(parts[..=depth].join("/"))) {
+            return false;
+        }
         let target_is_dir = depth + 1 < parts.len() || is_dir;
         let target = parts[..=depth].join("/");
         if ignored(cfg, &parts[..depth], &target, target_is_dir) {
@@ -267,5 +288,37 @@ mod tests {
         let paths = |w: Vec<Walked>| w.into_iter().map(|w| w.path).collect::<Vec<_>>();
         assert_eq!(paths(walk_with(&cfg, 100)), ["zzz/a.rs"]);
         assert_eq!(paths(walk(&cfg)), ["zzz/a.rs"], "max(max_files, MIN_DIRS)");
+    }
+
+    /// FR5 [P10]: a project that is the data folder: `model-keys/keys.json` is neither walked nor
+    /// accepted; a folder of that name without a key file, and a project's own `keys.json`, are.
+    #[test]
+    fn the_model_key_folder_is_never_walked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("model-keys")).unwrap();
+        std::fs::write(root.join("model-keys/keys.json"), "{\"v\":1}").unwrap();
+        std::fs::write(root.join("model-keys/keys.json.1.ab.tmp"), "x").unwrap();
+        std::fs::create_dir_all(root.join("src/model-keys")).unwrap();
+        std::fs::write(root.join("src/model-keys/a.json"), "{}").unwrap();
+        std::fs::write(root.join("keys.json"), "{}").unwrap();
+        // T56-009: a crashed first save leaves only the temporary file, and that folder is skipped too.
+        std::fs::create_dir_all(root.join("deep/model-keys")).unwrap();
+        std::fs::write(root.join("deep/model-keys/keys.json.9.ef.tmp"), "x").unwrap();
+        let cfg = ExtractConfig {
+            root,
+            languages: Vec::new(),
+            exclude: Vec::new(),
+            max_files: 50,
+            max_file_bytes: 1024,
+            git: false,
+            secrets: Vec::new(),
+        };
+        let paths: Vec<String> = walk(&cfg).into_iter().map(|w| w.path).collect();
+        assert_eq!(paths, ["keys.json", "src/model-keys/a.json"]);
+        assert!(!accepts(&cfg, "model-keys/keys.json"));
+        assert!(!accepts(&cfg, "model-keys/keys.json.1.ab.tmp"));
+        assert!(!accepts(&cfg, "deep/model-keys/keys.json.9.ef.tmp"));
+        assert!(accepts(&cfg, "src/model-keys/a.json"));
     }
 }

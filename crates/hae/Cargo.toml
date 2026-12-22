@@ -38,7 +38,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.31", features = ["user", "process"] }
 
 [dev-dependencies]
 assert_cmd.workspace = true
@@ -52,6 +52,8 @@ vt100.workspace = true
 wiremock.workspace = true
 # TK3: `hae forge login` against the fake forge
 hae-fixture-forge.workspace = true
+# FIND: a store left at the 0.3.0 format (3) for `knowledge build` to update
+rusqlite = { workspace = true, features = ["bundled"] }
 
 [lints]
 workspace = true

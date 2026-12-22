@@ -146,9 +146,9 @@ impl Machine {
 pub fn team(tmp: &Path) -> (PathBuf, Machine, Machine) {
     let (dir, url) = bare(tmp);
     let lead = Machine::new(tmp, "lead", &url, "acct:github.com/lead");
-    repo::init(&lead.team, &lead.account, NOW).unwrap();
+    repo::init(&lead.team, &lead.account, NOW, None).unwrap();
     let alice = Machine::new(tmp, "alice", &url, "acct:github.com/alice");
-    repo::join(&alice.team, &alice.account, "Alice", NOW).unwrap();
+    repo::join(&alice.team, &alice.account, "Alice", NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     alice.edit_state(|s| s.anchors.push(lead_fp));
     let outcome = lead.verb(

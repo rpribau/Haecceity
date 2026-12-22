@@ -374,7 +374,8 @@ fn trust_and_format_3_fields() {
     assert_eq!(Trust::of(Origin::Det), Trust::Structural);
     assert_eq!(Trust::of(Origin::User), Trust::Confirmed);
     assert_eq!(Trust::of(Origin::Model), Trust::Proposed);
-    assert_eq!(KC_FORMAT_VERSION, 3);
+    // Format 4 (0.3.1, FIND.md) adds the FTS name parts; the format-3 fields above are unchanged.
+    assert_eq!(KC_FORMAT_VERSION, 4);
 
     let edge = json!({
         "src_key": "ses:s1", "dst_key": "card:github.com/acme/billing#42", "relation": "links",
@@ -497,7 +498,7 @@ fn batch_sort_is_canonical() {
 /// Every grammar the workspace declares loads into the locked tree-sitter (KC2 starts from here).
 #[test]
 fn grammars_load() {
-    let languages: [(&str, tree_sitter::Language, &str); 8] = [
+    let languages: [(&str, tree_sitter::Language, &str); 11] = [
         ("rust", tree_sitter_rust::LANGUAGE.into(), "fn main() {}"),
         (
             "typescript",
@@ -529,6 +530,21 @@ fn grammars_load() {
             "swift",
             tree_sitter_swift::LANGUAGE.into(),
             "struct S { func f() {} }\n",
+        ),
+        (
+            "c",
+            tree_sitter_c::LANGUAGE.into(),
+            "int main(void) { return 0; }\n",
+        ),
+        (
+            "cpp",
+            tree_sitter_cpp::LANGUAGE.into(),
+            "namespace n { class C { void f(); }; }\n",
+        ),
+        (
+            "csharp",
+            tree_sitter_c_sharp::LANGUAGE.into(),
+            "namespace N; class C { void F() {} }\n",
         ),
     ];
     for (name, language, source) in languages {

@@ -1,0 +1,15 @@
+[
+  "agent.*.permission",
+  "forge",
+  "mcp_catalog",
+  "permission",
+  "team",
+  "tui.ascii",
+  "tui.keybinds",
+  "tui.motion",
+  "tui.mouse",
+  "tui.show_thinking",
+  "tui.theme",
+  "version",
+  "web"
+]

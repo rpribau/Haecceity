@@ -359,3 +359,263 @@ async fn a_team_repository_above_the_clone_cap_is_refused() {
         "nothing cloned"
     );
 }
+
+/// GT4 (§3.7 items 1 to 4, audit findings 10 and 11): the team on a Gitea over HTTPS with a
+/// private root, as the owner's exit test runs it. The fake Gitea over TLS as
+/// `forge."localhost:<port>"` (`allow_private`, `ca_file`), its git routes behind
+/// `git http-backend`, an organisation's team repository, two members with their own homes.
+/// `init`, `join` and `roster add` clone, commit and push through hae's askpass; git trusts the
+/// test root through `GIT_SSL_CAINFO` only; the repository key has no port and still finds its
+/// forge entry; alice's push after her sign-in expired is refreshed through the Gitea path;
+/// bob's sync anchors the roster by the compared fingerprint though the Gitea will not tell
+/// him alice's role (403); a token without `write:repository` clones and its push names the
+/// scope; without the root git's refusal names `ca_file`. No token in any output or file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_on_a_gitea_over_https_with_a_private_root() {
+    use hae_fixture_forge::{
+        FakeForge, GITEA_ALICE_TOKEN, GITEA_BOB_TOKEN, GITEA_CLIENT_ID, GITEA_REFRESH_TOKEN, Grant,
+    };
+    let (alice, bob, carol) = (Project::new(), Project::new(), Project::new());
+    let f = FakeForge::start_tls().await;
+    gitea_repo(&f, &alice.home.path().join("srv"), "acme", "team-knowledge");
+    let carol_token = "eyJhbGciOiJSUzI1NiJ9.eyJjYXJvbCJ9.fake-gitea-carol-read-only";
+    let planted = "eyJhbGciOiJSUzI1NiJ9.eyJvbGQifQ.planted-expired-access";
+    f.with(|s| {
+        let mut repo = s.repos["alice/team-knowledge"].clone();
+        repo["full_name"] = json!("acme/team-knowledge");
+        repo["owner"] =
+            json!({"id": 3, "login": "acme", "username": "acme", "type": "Organization"});
+        s.repos.insert("acme/team-knowledge".into(), repo);
+        for (login, role) in [("alice", "admin"), ("bob", "write"), ("carol", "write")] {
+            s.roles
+                .insert(("acme/team-knowledge".into(), login.into()), role.into());
+        }
+        s.tokens.insert(carol_token.into(), "carol".into());
+        s.gitea
+            .scopes
+            .insert(carol_token.into(), "read:user read:repository".into());
+        s.gitea.refresh.insert(
+            GITEA_REFRESH_TOKEN.into(),
+            Grant {
+                login: "alice".into(),
+                scope: String::new(),
+                used: false,
+            },
+        );
+    });
+    let host = f.url().trim_start_matches("https://").to_owned();
+    let remote = format!("{}/acme/team-knowledge.git", f.url());
+    let entry = json!({"kind": "gitea", "client_id": GITEA_CLIENT_ID, "allow_private": true,
+                       "ca_file": FakeForge::root_pem_path()});
+    let none = json!({"forge": {&host: entry}});
+    let configured = json!({"forge": {&host: entry}, "team": {"repository": remote}});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    gitea_sign_in(&alice, &host, "alice", GITEA_ALICE_TOKEN, None, None);
+    gitea_sign_in(&bob, &host, "bob", GITEA_BOB_TOKEN, None, None);
+    gitea_sign_in(&carol, &host, "carol", carol_token, None, None);
+    let secrets = [
+        GITEA_ALICE_TOKEN,
+        GITEA_BOB_TOKEN,
+        GITEA_REFRESH_TOKEN,
+        carol_token,
+        planted,
+    ];
+    let clean = |run: &Run| {
+        for s in secrets {
+            assert!(
+                !run.stdout.contains(s) && !run.stderr.contains(s),
+                "{run:?}"
+            );
+        }
+    };
+
+    // alice: init over HTTPS, Gitea's wording (the remote's key has no port, its entry has).
+    let run = team(&alice, &none, &["init", &remote, "--as", "localhost/alice"]).await;
+    clean(&run);
+    assert!(run.success, "{run:?}");
+    assert!(
+        run.stdout.contains("on Gitea: the team repository › Settings › Branches › protect main: allow pushes, no force push, no protected file patterns, no required signed commits"),
+        "{run:?}"
+    );
+    assert!(!run.stdout.contains("CODEOWNERS"), "{run:?}");
+    let alice_fp = fingerprint(&run, "your lead key");
+
+    // bob: join with the compared lead key; Gitea's key advice, the roster first.
+    let run = team(
+        &bob,
+        &none,
+        &[
+            "join",
+            &remote,
+            "--as",
+            "localhost/bob",
+            "--lead-key",
+            &alice_fp,
+        ],
+    )
+    .await;
+    clean(&run);
+    assert!(run.success, "{run:?}");
+    assert!(
+        run.stdout.contains("Gitea has no signing-only keys"),
+        "{run:?}"
+    );
+    assert!(
+        !run.stdout.contains("never add it as an authentication key"),
+        "{run:?}"
+    );
+    let bob_fp = fingerprint(&run, "your publishing key");
+
+    // alice's sign-in has expired: the askpass refreshes it through the Gitea's own rule.
+    gitea_sign_in(
+        &alice,
+        &host,
+        "alice",
+        planted,
+        Some(GITEA_REFRESH_TOKEN),
+        Some(now - 10),
+    );
+    let run = team(
+        &alice,
+        &configured,
+        &["roster", "add", "bob", "--key", &bob_fp, "--json"],
+    )
+    .await;
+    clean(&run);
+    assert!(run.success, "{run:?}");
+    assert_eq!(json_line(&run)["outcome"], "pushed", "{run:?}");
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            alice
+                .home
+                .path()
+                .join(format!("data/hae/forge-auth/{host}/alice.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let fresh = kept["access_token"].as_str().unwrap().to_owned();
+    assert!(
+        fresh != planted && f.with(|s| s.tokens.get(&fresh).cloned()).as_deref() == Some("alice"),
+        "{kept}"
+    );
+    assert_ne!(
+        kept["refresh_token"], GITEA_REFRESH_TOKEN,
+        "the new pair is kept: {kept}"
+    );
+    assert!(kept["expires_at"].as_u64().unwrap() > now + 3_000, "{kept}");
+
+    // bob: the sync finds the forge from the portless key, is refused alice's role, and the
+    // roster anchored by the compared fingerprint decides.
+    let run = team(&bob, &configured, &["sync", "--json"]).await;
+    clean(&run);
+    assert!(run.success, "{run:?}");
+    assert_eq!(json_line(&run)["withheld"], json!([]), "{run:?}");
+    assert!(
+        f.seen().iter().any(|s| s
+            .uri
+            .contains("/repos/acme/team-knowledge/collaborators/alice/permission")
+            && s.status == 403),
+        "the forge was asked and said no: {:?}",
+        f.seen()
+            .iter()
+            .map(|s| (&s.uri, s.status))
+            .collect::<Vec<_>>()
+    );
+    let run = team(&bob, &configured, &["status", "--json"]).await;
+    let status: hae_team::TeamStatus = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert_eq!(status.role, hae_team::Role::Member, "{run:?}");
+
+    // carol: a token without write:repository clones, and the push names the scope.
+    let run = team(&carol, &none, &["join", &remote, "--as", "localhost/carol"]).await;
+    clean(&run);
+    assert!(run.success, "{run:?}");
+    assert!(
+        run.stdout.contains("joined locally")
+            && run
+                .stdout
+                .contains("the token lacks scope write:repository"),
+        "{run:?}"
+    );
+
+    // Without the root git's refusal names ca_file (and never turns verification off).
+    let carol2 = Project::new();
+    gitea_sign_in(&carol2, &host, "carol", carol_token, None, None);
+    let bare = json!({"forge": {&host: {"kind": "gitea", "client_id": GITEA_CLIENT_ID, "allow_private": true}}});
+    let run = team(
+        &carol2,
+        &bare,
+        &["join", &remote, "--as", "localhost/carol"],
+    )
+    .await;
+    clean(&run);
+    assert!(!run.success, "{run:?}");
+    assert!(
+        run.stderr.contains(&format!(
+            "git does not trust {host}'s certificate: set forge.\"{host}\".ca_file"
+        )),
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("sslVerify"), "{run:?}");
+
+    // No token in any file of any home but the sign-in files themselves.
+    for p in [&alice, &bob, &carol, &carol2] {
+        let mut stack = vec![p.home.path().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = e.path();
+                if path.ends_with("forge-auth") || path.ends_with("srv") {
+                    continue;
+                }
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(path);
+                } else if let Ok(bytes) = std::fs::read(&path) {
+                    let text = String::from_utf8_lossy(&bytes);
+                    for s in secrets.iter().copied().chain([fresh.as_str()]) {
+                        assert!(!text.contains(s), "{} holds a token", path.display());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// T58-003: a forge's redirect is an error for the team clone's git too, and the second host
+/// sees nothing. T58-004: without a sign-in git still gets the host's root and the advice names
+/// no placeholder.
+#[tokio::test(flavor = "multi_thread")]
+async fn git_follows_no_redirect_and_keeps_the_root_without_a_sign_in() {
+    use hae_fixture_forge::{FakeForge, GITEA_ALICE_TOKEN, GITEA_CLIENT_ID};
+    let p = Project::new();
+    let a = FakeForge::start_tls().await;
+    let b = FakeForge::start_tls().await;
+    gitea_repo(&b, &p.home.path().join("srvb"), "alice", "team-knowledge");
+    gitea_repo(&a, &p.home.path().join("srva"), "alice", "team-knowledge");
+    let host = a.url().trim_start_matches("https://").to_owned();
+    let remote = format!("{}/alice/team-knowledge.git", a.url());
+    let entry = json!({"kind": "gitea", "client_id": GITEA_CLIENT_ID, "allow_private": true,
+                       "ca_file": FakeForge::root_pem_path()});
+    let config = json!({"forge": {&host: entry}});
+    let args = ["team", "init", &remote, "--as", "localhost/alice"];
+    // No sign-in: git trusts the root, reaches the forge, and its refusal is not about a certificate.
+    let run = hae(&p, &config, &args).await;
+    assert!(
+        !run.stderr.contains("<host>") && !run.stderr.contains("trust"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        a.seen().iter().any(|s| s.uri.contains("info/refs")),
+        "{:?}",
+        a.seen()
+    );
+    gitea_sign_in(&p, &host, "alice", GITEA_ALICE_TOKEN, None, None);
+    a.with(|s| s.gitea.redirect_everything_to = Some(b.url()));
+    let run = hae(&p, &config, &args).await;
+    assert!(!run.success);
+    assert!(run.stderr.contains("redirect"), "{}", run.stderr);
+    assert!(b.seen().is_empty(), "{:?}", b.seen());
+}

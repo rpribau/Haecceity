@@ -21,7 +21,7 @@ expression: "ask(&s, json!({\"action\": \"find\", \"text\": \"store open\"}))"
         "message": null,
         "commit": null
       },
-      "score": 1.0
+      "score": 0.9887745
     },
     {
       "id": 9,
@@ -38,7 +38,7 @@ expression: "ask(&s, json!({\"action\": \"find\", \"text\": \"store open\"}))"
         "message": null,
         "commit": null
       },
-      "score": 0.69790936
+      "score": 0.8688752
     },
     {
       "id": 3,
@@ -55,7 +55,24 @@ expression: "ask(&s, json!({\"action\": \"find\", \"text\": \"store open\"}))"
         "message": null,
         "commit": null
       },
-      "score": 0.49252945
+      "score": 0.7200308
+    },
+    {
+      "id": 4,
+      "key": "doc:docs/guide.md",
+      "kind": "document",
+      "label": "Store guide",
+      "origin": "det",
+      "evidence": {
+        "path": "docs/guide.md",
+        "start": 1,
+        "end": 1,
+        "session": null,
+        "turn": null,
+        "message": null,
+        "commit": null
+      },
+      "score": 0.5
     }
   ],
   "searched": 23

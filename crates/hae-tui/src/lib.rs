@@ -16,6 +16,7 @@ mod markdown;
 mod places;
 mod render;
 mod resume;
+pub mod secret;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -46,7 +47,7 @@ use tokio::sync::mpsc;
 
 pub use app::{AppState, CommandInfo, ModelChoice, Project};
 pub use commands::builtin_commands;
-pub use first_run::{PROVIDERS, first_run};
+pub use first_run::{End as SetupEnd, Setup, first_run};
 pub use render::{trust_lines, visible};
 
 const TICK: Duration = Duration::from_millis(30);

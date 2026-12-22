@@ -204,7 +204,7 @@ fn install_prefixes(env: &Env) -> Vec<PathBuf> {
 /// Run `argv` with `env` and `input` on stdin, killing it after `timeout`; its stdout.
 pub fn run_sync(argv: &[PathBuf], args: &[&str], env: &Env, timeout: Duration) -> Option<String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(argv.first()?)
+    let mut child = hae_config::child::std_command(argv.first()?)
         .args(&argv[1..])
         .args(args)
         .env_clear()
@@ -994,7 +994,7 @@ pub async fn probe(
         .prefix("hae-claude-probe-")
         .tempdir()
         .ok()?;
-    let mut cmd = tokio::process::Command::new(cli);
+    let mut cmd = hae_config::child::command(cli);
     cmd.args(args)
         .env_clear()
         .envs(env)
@@ -1004,8 +1004,9 @@ pub async fn probe(
         .stderr(std::process::Stdio::null());
     let mut wrap = CommandWrap::from(cmd);
     wrap.wrap(KillOnDrop);
+    // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
     #[cfg(unix)]
-    wrap.wrap(process_wrap::tokio::ProcessGroup::leader());
+    wrap.wrap(hae_config::child::OwnGroup);
     let mut child = wrap.spawn().ok()?;
     if let Some(mut stdin) = child.stdin().take() {
         // Exited without reading: its output still counts.

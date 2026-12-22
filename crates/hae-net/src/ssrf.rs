@@ -78,6 +78,14 @@ fn private_v6(ip: Ipv6Addr) -> bool {
         // (:: and ::1 land in 0.0.0.0/8).
         return embedded(s[6], s[7]);
     }
+    if s[..4] == [0; 4] && s[4] == 0xffff && s[5] == 0 {
+        return embedded(s[6], s[7]); // ::ffff:0:0:0/96 IPv4-translated (SIIT, RFC 2765)
+    }
+    // ISATAP (`<prefix>:0:5efe:a.b.c.d`) under any prefix: a private IPv4 is refused here; a public
+    // one falls through, so the prefix rules below still apply to it.
+    if matches!(s[4], 0 | 0x200) && s[5] == 0x5efe && embedded(s[6], s[7]) {
+        return true;
+    }
     if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return embedded(s[6], s[7]); // 64:ff9b::/96 NAT64
     }
@@ -179,21 +187,103 @@ pub(crate) struct TestDns {
     pub(crate) root_pem: Vec<u8>,
 }
 
-/// Resolve once and check **every** address; an empty answer or any private address refuses the
+/// What one configured host may be (0.3.1 GT0, the forge host rule). `lan`: reserved names, the address
+/// classes of [`lan`] and any port are allowed; `roots_pem`: PEM roots trusted for this host's client only,
+/// merged with the system roots.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostPolicy {
+    pub lan: bool,
+    pub roots_pem: Vec<u8>,
+}
+
+/// The private classes a host opted in with `allow_private` may resolve to (design 0.3.1 D6, \[A5\]), written
+/// out rather than derived from [`private`]: IPv4 `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `127/8`
+/// except the metadata address `100.100.100.200`; IPv6 exactly `::1` and `fc00::/7` except `fd00:ec2::254`;
+/// an IPv4-mapped address (`::ffff:a.b.c.d`) is judged as its IPv4; every other embedded form (compatible,
+/// NAT64, 6to4) is never `lan`. Always a subset of [`private`].
+pub fn lan(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => lan_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return lan_v4(v4);
+            }
+            let s = v6.segments();
+            v6 == Ipv6Addr::LOCALHOST
+                || ((s[0] & 0xfe00) == 0xfc00
+                    && v6 != Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254))
+        }
+    }
+}
+
+fn lan_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    (a == 10
+        || (a == 172 && (16..32).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 100 && (64..128).contains(&b))
+        || a == 127)
+        && ip != Ipv4Addr::new(100, 100, 100, 200)
+}
+
+/// Whether `policy`'s host may connect to `ip`: a public address, or a [`lan`] one when opted in.
+fn allowed(ip: IpAddr, policy: &HostPolicy) -> bool {
+    !private(ip) || (policy.lan && lan(ip))
+}
+
+/// The lexical half of the host rule: scheme `https`, no user info, and with `!policy.lan` everything
+/// [`check_url`] refuses. With `policy.lan`: a reserved name passes, a literal passes when it is
+/// [`allowed`], any port passes. No DNS here.
+pub fn check_host_url(url: &Url, policy: &HostPolicy) -> Result<(), Refusal> {
+    if url.scheme() != "https" {
+        return Err(Refusal::Scheme(url.scheme().to_owned()));
+    }
+    if !policy.lan {
+        return check_url(url, &Lists::default());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Refusal::Userinfo);
+    }
+    match url.host() {
+        None => Err(Refusal::NoHost),
+        Some(Host::Ipv4(ip)) if !allowed(IpAddr::V4(ip), policy) => {
+            Err(Refusal::Private(ip.to_string()))
+        }
+        Some(Host::Ipv6(ip)) if !allowed(IpAddr::V6(ip), policy) => {
+            Err(Refusal::Private(format!("[{ip}]")))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// Where a checked address is really dialled (a test's mapping; `None`: the address itself).
+type Dial<'a> = dyn Fn(IpAddr, u16) -> Option<SocketAddr> + Send + Sync + 'a;
+/// A name lookup (a test's answer; `None`: the system's DNS).
+type LookupRef<'a> = &'a (dyn Fn(&str) -> Result<Vec<IpAddr>, String> + Send + Sync + 'a);
+
+/// Resolve once and check **every** address with `ok`; an empty answer or one refused address refuses the
 /// whole host (no mixed answers, no rebinding: the caller connects only to what is returned).
-pub(crate) async fn resolve_checked(
+async fn resolve_allowed(
     url: &Url,
-    test: Option<&TestDns>,
+    lookup: Option<LookupRef<'_>>,
+    ok: &(dyn Fn(IpAddr) -> bool + Send + Sync),
 ) -> Result<Vec<IpAddr>, Refusal> {
     let port = url.port_or_known_default().ok_or(Refusal::NoHost)?;
     let host = url.host().ok_or(Refusal::NoHost)?;
+    let literal = |ip: IpAddr| {
+        if ok(ip) {
+            Ok(vec![ip])
+        } else {
+            Err(Refusal::Private(ip.to_string()))
+        }
+    };
     let name = match &host {
         Host::Ipv4(ip) => return literal(IpAddr::V4(*ip)),
         Host::Ipv6(ip) => return literal(IpAddr::V6(*ip)),
         Host::Domain(d) => d.trim_end_matches('.').to_owned(),
     };
-    let addrs: Vec<IpAddr> = match test {
-        Some(t) => (t.lookup)(&name).unwrap_or_default(),
+    let addrs: Vec<IpAddr> = match lookup {
+        Some(l) => l(&name).unwrap_or_default(),
         None => match tokio::time::timeout(
             Duration::from_secs(10),
             tokio::net::lookup_host((name.as_str(), port)),
@@ -207,33 +297,44 @@ pub(crate) async fn resolve_checked(
     if addrs.is_empty() {
         return Err(Refusal::Unresolved(name));
     }
-    if let Some(ip) = addrs.iter().find(|ip| private(**ip)) {
+    if let Some(ip) = addrs.iter().find(|ip| !ok(**ip)) {
         return Err(Refusal::Private(format!("{name} ({ip})")));
     }
     Ok(addrs)
 }
 
-fn literal(ip: IpAddr) -> Result<Vec<IpAddr>, Refusal> {
-    if private(ip) {
-        return Err(Refusal::Private(ip.to_string()));
-    }
-    Ok(vec![ip])
+/// Resolve once and check **every** address; an empty answer or any private address refuses the
+/// whole host (no mixed answers, no rebinding: the caller connects only to what is returned).
+pub(crate) async fn resolve_checked(
+    url: &Url,
+    test: Option<&TestDns>,
+) -> Result<Vec<IpAddr>, Refusal> {
+    resolve_allowed(url, test.map(|t| &*t.lookup), &|ip| !private(ip)).await
 }
 
-/// A client that connects only to the checked `ips` on `port` for `url`'s host, sends `ua`, follows no
-/// redirect, keeps no cookies, sends no `Referer` and ignores proxy environment variables (a proxy would
-/// resolve the name itself and undo the check).
-pub(crate) fn client_for(
+/// The addresses `policy`'s host resolves to, every one [`allowed`] (an empty answer or one refused
+/// address refuses the host). For a caller that must check the answer without connecting itself (a
+/// request through the person's proxy).
+pub async fn resolve_host(url: &Url, policy: &HostPolicy) -> Result<Vec<IpAddr>, Refusal> {
+    resolve_allowed(url, None, &|ip| allowed(ip, policy)).await
+}
+
+/// The builder of a client that connects only to the checked `ips` on `port` for `url`'s host (through
+/// `dial` under a test), sends `ua`, follows no redirect, keeps no cookies, sends no `Referer`, ignores
+/// proxy environment variables (a proxy would resolve the name itself and undo the check) and trusts
+/// `roots` beside the system's.
+fn pinned_builder(
     url: &Url,
     ips: &[IpAddr],
     port: u16,
     ua: &str,
-    test: Option<&TestDns>,
-) -> Result<reqwest::Client, Refusal> {
+    dial: Option<&Dial<'_>>,
+    roots: &[u8],
+) -> Result<reqwest::ClientBuilder, Refusal> {
     let host = url.host_str().unwrap_or_default().to_owned();
-    let addrs: Vec<SocketAddr> = match test {
+    let addrs: Vec<SocketAddr> = match dial {
         None => ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect(),
-        Some(t) => ips.iter().filter_map(|ip| (t.dial)(*ip, port)).collect(),
+        Some(d) => ips.iter().filter_map(|ip| d(*ip, port)).collect(),
     };
     if addrs.is_empty() {
         return Err(Refusal::Unresolved(host));
@@ -246,16 +347,79 @@ pub(crate) fn client_for(
         .user_agent(ua);
     match url.host() {
         Some(Host::Domain(d)) => builder = builder.resolve_to_addrs(d, &addrs),
-        // A literal is pinned by itself; under the fixture it is never dialled unless `dial` maps it.
-        _ if test.is_some() => builder = builder.resolve_to_addrs(&host, &addrs),
+        // A literal is pinned by itself; under a test it is never dialled unless `dial` maps it.
+        _ if dial.is_some() => builder = builder.resolve_to_addrs(&host, &addrs),
         _ => {}
     }
-    if let Some(t) = test
-        && !t.root_pem.is_empty()
-        && let Ok(certs) = reqwest::Certificate::from_pem_bundle(&t.root_pem)
+    if !roots.is_empty()
+        && let Ok(certs) = reqwest::Certificate::from_pem_bundle(roots)
     {
         builder = builder.tls_certs_merge(certs);
     }
+    Ok(builder)
+}
+
+/// A client that connects only to the checked `ips` on `port` for `url`'s host (see [`pinned_builder`]).
+pub(crate) fn client_for(
+    url: &Url,
+    ips: &[IpAddr],
+    port: u16,
+    ua: &str,
+    test: Option<&TestDns>,
+) -> Result<reqwest::Client, Refusal> {
+    let builder = pinned_builder(
+        url,
+        ips,
+        port,
+        ua,
+        test.map(|t| &*t.dial),
+        test.map_or(&[][..], |t| &t.root_pem),
+    )?;
+    let host = url.host_str().unwrap_or_default().to_owned();
+    hae_provider::build_client(builder).map_err(|_| Refusal::Unresolved(host))
+}
+
+/// The client of one configured host (the forge host rule, 0.3.1 GT0): [`check_host_url`], then the name
+/// resolved once with every address [`allowed`] (an empty answer or one refused address refuses the host),
+/// the client pinned to those addresses, `policy.roots_pem` merged into this client only, no redirect, no
+/// proxy, no idle connection kept, 10 s to connect and 30 s per request.
+pub async fn host_client(
+    url: &Url,
+    ua: &str,
+    policy: &HostPolicy,
+) -> Result<reqwest::Client, Refusal> {
+    host_client_inner(url, ua, policy, None, None).await
+}
+
+/// [`host_client`] with the name lookup and the dial replaced, nothing else (feature `test-support`
+/// only): `lookup` answers what DNS would, its answer passes the same checks, and only `dial`'s mapping
+/// of a checked address is connected to.
+#[cfg(feature = "test-support")]
+pub async fn host_client_with(
+    url: &Url,
+    ua: &str,
+    policy: &HostPolicy,
+    lookup: &(dyn Fn(&str) -> Vec<IpAddr> + Send + Sync),
+    dial: &(dyn Fn(IpAddr, u16) -> Option<SocketAddr> + Send + Sync),
+) -> Result<reqwest::Client, Refusal> {
+    let lookup = |name: &str| Ok(lookup(name));
+    host_client_inner(url, ua, policy, Some(&lookup), Some(dial)).await
+}
+
+async fn host_client_inner(
+    url: &Url,
+    ua: &str,
+    policy: &HostPolicy,
+    lookup: Option<LookupRef<'_>>,
+    dial: Option<&Dial<'_>>,
+) -> Result<reqwest::Client, Refusal> {
+    check_host_url(url, policy)?;
+    let ips = resolve_allowed(url, lookup, &|ip| allowed(ip, policy)).await?;
+    let port = url.port_or_known_default().ok_or(Refusal::NoHost)?;
+    let builder = pinned_builder(url, &ips, port, ua, dial, &policy.roots_pem)?
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(30));
+    let host = url.host_str().unwrap_or_default().to_owned();
     hae_provider::build_client(builder).map_err(|_| Refusal::Unresolved(host))
 }
 

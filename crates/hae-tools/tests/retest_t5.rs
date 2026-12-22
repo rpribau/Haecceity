@@ -27,6 +27,16 @@ fn exposes(pattern: &str, marker: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ')', '}']))
 }
 
+/// Whether `command` has a lone `&` (a background job), not `&&`, `>&` or `&>`.
+fn backgrounds(command: &str) -> bool {
+    let b = command.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i] == b'&'
+            && !(i > 0 && matches!(b[i - 1], b'&' | b'>' | b'\\'))
+            && !matches!(b.get(i + 1), Some(b'&' | b'>'))
+    })
+}
+
 /// Runs `command` (`{m}` replaced by a marker file name) with every ask allowed. Returns the
 /// patterns asked when the shell created the marker but no pattern is `touch <marker>`: the
 /// command ran hidden in another command's pattern, so an allow rule for that command let it
@@ -37,8 +47,14 @@ async fn hidden(command: &str) -> Option<Vec<String>> {
     let _ = fx
         .run(&BashTool, json!({ "command": command, "timeout": 10000 }))
         .await;
-    // `&` jobs may still be running when the call returns.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // `&` jobs may still be running when the call returns: wait for the marker, not for a fixed
+    // time (only a command with a `&` can create it late).
+    if backgrounds(&command) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !fx.path("marker").exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     if !fx.path("marker").exists() {
         return None;
     }
@@ -707,7 +723,8 @@ async fn background_stderr_after_return_is_drained_and_dropped() {
         .await
         .unwrap();
     assert_eq!(out.output.trim(), "started");
-    for _ in 0..40 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         if fx.path("drained").exists() {
             return;
         }

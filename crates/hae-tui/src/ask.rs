@@ -536,6 +536,14 @@ impl AppState {
                 }
                 what = true;
             }
+            // T54-016: a command that runs a file this session wrote with no ask says so.
+            if let Some(written) = text("written") {
+                region.extend(code(g, "note", &lines_visible(written)));
+            }
+            // T54-022: an ask says why it is asked, in the engine's words.
+            if let Some(because) = text("because") {
+                region.extend(code(g, "because", &lines_visible(because)));
+            }
             if !what {
                 region.extend(code(g, "for", &lines_visible(&request.patterns.join("\n"))));
             }

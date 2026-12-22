@@ -709,6 +709,7 @@ fn the_open_map_reads_its_page_again_when_the_store_changes() {
         building,
         rejected_items: 0,
         added: None,
+        capped: false,
     };
     let (mut s, _) = on_retry();
     s.apply(&updated(true));
@@ -730,4 +731,29 @@ fn the_open_map_reads_its_page_again_when_the_store_changes() {
     o["map"]["nodes"] = json!(9_999);
     reply(&mut s, o);
     assert!(draw(&mut s, 80, 24).contains("9,999 things"));
+}
+
+/// T51 (max_nodes): the terminal UI says once that `knowledge.max_nodes` cut a build.
+#[test]
+fn a_capped_knowledge_build_is_said_once() {
+    let updated = |capped| AgentEvent::KnowledgeUpdated {
+        nodes: 5,
+        edges: 0,
+        model_nodes: 0,
+        building: false,
+        rejected_items: 0,
+        added: None,
+        capped,
+    };
+    let (mut s, _) = on_retry();
+    let said = |s: &AppState| {
+        (s.entries.iter())
+            .filter(|e| matches!(&e.block, crate::app::Block::Notice { text, .. } if text.contains("knowledge.max_nodes")))
+            .count()
+    };
+    s.apply(&updated(false));
+    assert_eq!(said(&s), 0);
+    s.apply(&updated(true));
+    s.apply(&updated(true));
+    assert_eq!(said(&s), 1);
 }

@@ -18,6 +18,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
+use hae_config::mcp_write::{self, literal_secrets, secretish};
 use hae_config::{LoadedConfig, McpServerConfig};
 use hae_core::commands::{mcp as state, mcp_line, safe_url, scrub, secrets_of};
 use hae_protocol::{McpStatus, visible};
@@ -275,83 +276,11 @@ fn logout(loaded: &LoadedConfig, data_dir: Option<PathBuf>, name: &str) -> Resul
     Ok(ExitCode::SUCCESS)
 }
 
-/// Words in a name that say its value is a secret.
-const SECRET_WORDS: &[&str] = &[
-    "key", "token", "secret", "pass", "auth", "cred", "cookie", "session", "bearer", "private",
-];
-
-fn secretish(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    SECRET_WORDS.iter().any(|w| name.contains(w))
-}
-
-fn is_ref(value: &str) -> bool {
-    value.contains("{env:")
-}
-
 fn pair(text: &str, what: &str) -> Result<(String, String)> {
     match text.split_once('=') {
         Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_owned(), v.to_owned())),
         _ => bail!("--{what} {}: expected NAME=VALUE", visible(text)),
     }
-}
-
-/// Every value of the new entry that looks like a secret in clear, as `what` (never the value).
-fn literal_secrets(
-    target: &[String],
-    env: &[(String, String)],
-    headers: &[(String, String)],
-) -> Vec<String> {
-    let mut found = Vec::new();
-    for (name, value) in headers {
-        if !is_ref(value) {
-            found.push(format!("header {name}"));
-        }
-    }
-    for (name, value) in env {
-        if secretish(name) && !is_ref(value) {
-            found.push(format!("env {name}"));
-        }
-    }
-    if let [url] = target
-        && url.contains("://")
-    {
-        let after = &url[url.find("://").unwrap() + 3..];
-        let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.contains('@') && !is_ref(authority) {
-            found.push("the URL's user info".to_owned());
-        }
-        if let Some(query) = url.split_once('?').map(|(_, q)| q) {
-            for part in query.split(['&', '#']) {
-                let (k, v) = part.split_once('=').unwrap_or((part, ""));
-                if secretish(k) && !is_ref(v) {
-                    found.push(format!("URL parameter {k}"));
-                }
-            }
-        }
-        return found;
-    }
-    let mut words = target.iter().skip(1).peekable();
-    while let Some(word) = words.next() {
-        let Some(flag) = word.strip_prefix('-').map(|f| f.trim_start_matches('-')) else {
-            continue;
-        };
-        match flag.split_once('=') {
-            Some((name, value)) if secretish(name) && !is_ref(value) => {
-                found.push(format!("argument --{name}"))
-            }
-            None if secretish(flag) => {
-                if let Some(value) = words.peek()
-                    && !value.starts_with('-')
-                    && !is_ref(value)
-                {
-                    found.push(format!("argument --{flag}"));
-                }
-            }
-            _ => {}
-        }
-    }
-    found
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -409,7 +338,7 @@ fn add(
     }
     // The entry must be one the loader accepts.
     serde_json::from_value::<McpServerConfig>(entry.clone()).context("invalid server")?;
-    let secrets = literal_secrets(target, &env, &headers);
+    let secrets = literal_secrets(&entry);
     let file = match scope {
         Scope::User => {
             let dir = config_dir.context("cannot determine the config directory")?;
@@ -434,25 +363,13 @@ fn add(
             var = format!("{}_TOKEN", name.to_ascii_uppercase().replace('-', "_")),
         );
     }
-    let mut doc = read_json(&file)?;
-    if scope == Scope::Project && loaded.project_root.join("hae.jsonc").exists() {
-        bail!(
-            "the project has a hae.jsonc; add the server there by hand (its comments are kept \
-             only that way)"
-        );
-    }
-    let Some(root) = doc.as_object_mut() else {
-        bail!("{} is not a JSON object", file.display());
+    let file = match scope {
+        Scope::User => {
+            let dir = file.parent().unwrap_or(Path::new("."));
+            mcp_write::add_user_servers(dir, &[(name.to_owned(), entry.clone())], literal)?
+        }
+        Scope::Project => mcp_write::add_project_server(&loaded.project_root, name, &entry)?,
     };
-    let mcp = root.entry("mcp").or_insert_with(|| serde_json::json!({}));
-    let Some(mcp) = mcp.as_object_mut() else {
-        bail!("{}: mcp is not an object", file.display());
-    };
-    if mcp.contains_key(name) {
-        bail!("{name} is already in {}", file.display());
-    }
-    mcp.insert(name.to_owned(), entry.clone());
-    write_json(&file, &doc, scope == Scope::User)?;
     let shown = if secrets.is_empty() {
         entry.to_string()
     } else {
@@ -461,7 +378,11 @@ fn add(
     println!("{}: \"{name}\": {shown}", file.display());
     if scope == Scope::Project {
         println!("a project server: it stays pending until you approve it on /trust");
-    } else if !secrets.is_empty() {
+    } else {
+        // T54B: anything can write `mcp.json`, so only your approval starts what it holds.
+        println!("it starts once you approve it: the trust screen asks at the next start");
+    }
+    if scope != Scope::Project && !secrets.is_empty() {
         eprintln!(
             "warning: {} stored in clear in {} (mode 0600)",
             secrets.join(", "),
@@ -469,20 +390,6 @@ fn add(
         );
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// A plain JSON file to add servers to (missing → `{}`).
-fn read_json(file: &Path) -> Result<serde_json::Value> {
-    match std::fs::read_to_string(file) {
-        Ok(text) => serde_json::from_str::<serde_json::Value>(&text).with_context(|| {
-            format!(
-                "{} is not plain JSON; edit it by hand (hae never rewrites a file with comments)",
-                file.display()
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
-    }
 }
 
 /// `hae mcp import` (MC5): read other tools' files, list what would be added (escaped),
@@ -557,6 +464,7 @@ fn import(
         workspace: None,
         local,
     };
+    let (_, owned) = tool_owned(config_dir.as_deref());
     let mut plan: Vec<(String, serde_json::Value)> = Vec::new();
     for (tool, path) in files {
         println!("{} ({tool}):", visible(&path.display().to_string()));
@@ -579,8 +487,10 @@ fn import(
             // A name only a project layer defines does not block the user's own server (T45-008):
             // the user's definition wins over the project's anyway, and in a folder with no git root
             // (the home folder) `~/.cursor/mcp.json` itself is loaded as a pending project file.
-            if loaded.config.mcp.contains_key(&name) && !loaded.project_mcp_servers.contains(&name)
-            {
+            // One already in `mcp.json` is skipped too: the writer never replaces it.
+            let defined = loaded.config.mcp.contains_key(&name)
+                && !loaded.project_mcp_servers.contains(&name);
+            if defined || owned["mcp"].get(&name).is_some() {
                 skip("already defined (`hae mcp get` shows where); not imported");
                 continue;
             }
@@ -594,20 +504,7 @@ fn import(
             }
             let server: McpServerConfig =
                 serde_json::from_value(entry.clone()).context("invalid server")?;
-            let (target, env, headers) = match &server {
-                McpServerConfig::Local {
-                    command,
-                    environment,
-                    ..
-                } => (command.clone(), environment.clone(), Default::default()),
-                McpServerConfig::Remote { url, headers, .. } => {
-                    (vec![url.clone()], Default::default(), headers.clone())
-                }
-            };
-            let pairs = |m: std::collections::BTreeMap<String, String>| -> Vec<(String, String)> {
-                m.into_iter().collect()
-            };
-            let secrets = literal_secrets(&target, &pairs(env), &pairs(headers));
+            let secrets = literal_secrets(&entry);
             if !secrets.is_empty() {
                 let what = secrets.join(", ");
                 if !literal {
@@ -652,23 +549,10 @@ fn import(
             return Ok(ExitCode::SUCCESS);
         }
     }
-    let mut doc = read_json(&file)?;
-    let Some(mcp) = doc
-        .as_object_mut()
-        .context("mcp.json is not a JSON object")?
-        .entry("mcp")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
-        bail!("{}: mcp is not an object", file.display());
-    };
     let names: Vec<String> = plan.iter().map(|(n, _)| n.clone()).collect();
-    for (name, entry) in plan {
-        mcp.insert(name, entry);
-    }
-    write_json(&file, &doc, true)?;
+    mcp_write::add_user_servers(&dir, &plan, literal)?;
     println!(
-        "added {} to {}; they are yours: a session starts them without an approval (`/mcp` lists them)",
+        "added {} to {}; each starts once you approve it: the trust screen asks at the next start (`/mcp` lists them)",
         names.join(", "),
         file.display()
     );
@@ -710,25 +594,6 @@ fn literal_values(env: &[(String, String)], headers: &[(String, String)]) -> Vec
         .map(|(_, v)| v.clone())
         .filter(|v| !v.is_empty())
         .collect()
-}
-
-/// Write `doc` to `path` through a temporary file; `private` makes it 0600 (unix).
-fn write_json(path: &Path, doc: &serde_json::Value, private: bool) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let mut text = serde_json::to_string_pretty(doc)?;
-    text.push('\n');
-    std::fs::write(&tmp, text).with_context(|| format!("cannot write {}", tmp.display()))?;
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// The servers in `<config_dir>/mcp.json`.
@@ -988,10 +853,10 @@ fn print_probe(probe: &serde_json::Value) {
 }
 
 fn remove(loaded: &LoadedConfig, config_dir: Option<PathBuf>, name: &str) -> Result<ExitCode> {
-    let (file, mut owned) = tool_owned(config_dir.as_deref());
-    let removed = owned["mcp"]
-        .as_object_mut()
-        .is_some_and(|m| m.remove(name).is_some());
+    let removed = match config_dir.as_deref() {
+        Some(dir) => mcp_write::remove_user_server(dir, name)?,
+        None => false,
+    };
     if !removed {
         match loaded.config.mcp.get(name) {
             None => bail!("no MCP server {}", visible(name)),
@@ -1003,8 +868,9 @@ fn remove(loaded: &LoadedConfig, config_dir: Option<PathBuf>, name: &str) -> Res
             }
         }
     }
-    let file = file.context("cannot determine the config directory")?;
-    write_json(&file, &owned, true)?;
+    let file = config_dir
+        .map(|dir| hae_config::mcp_file(&dir))
+        .context("cannot determine the config directory")?;
     println!("{}: removed {name}", file.display());
     Ok(ExitCode::SUCCESS)
 }
@@ -1033,51 +899,6 @@ mod tests {
 
     fn s(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
-    }
-
-    #[test]
-    fn finds_literal_secrets_and_accepts_references() {
-        let none: Vec<(String, String)> = Vec::new();
-        let h = |k: &str, v: &str| vec![(k.to_owned(), v.to_owned())];
-        assert_eq!(
-            literal_secrets(
-                &s(&["https://x/mcp"]),
-                &none,
-                &h("Authorization", "Bearer abc")
-            ),
-            ["header Authorization"]
-        );
-        assert!(
-            literal_secrets(
-                &s(&["https://x/mcp"]),
-                &none,
-                &h("Authorization", "Bearer {env:T}")
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            literal_secrets(&s(&["https://u:p@x/mcp?api_key=1&q=2"]), &none, &none),
-            ["the URL's user info", "URL parameter api_key"]
-        );
-        assert_eq!(
-            literal_secrets(
-                &s(&["npx", "srv", "--token", "abc", "--port", "1"]),
-                &none,
-                &none
-            ),
-            ["argument --token"]
-        );
-        assert_eq!(
-            literal_secrets(
-                &s(&["srv", "--api-key=abc"]),
-                &h("GITHUB_TOKEN", "x"),
-                &none
-            ),
-            ["env GITHUB_TOKEN", "argument --api-key"]
-        );
-        assert!(
-            literal_secrets(&s(&["srv", "--api-key={env:K}"]), &h("DEBUG", "1"), &none).is_empty()
-        );
     }
 
     #[test]

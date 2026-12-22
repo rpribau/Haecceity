@@ -9,12 +9,14 @@ import { expect, pair, runBinary, send, Serve, test, transcript } from "./real-h
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "../../crates/hae-serve/web");
 
-test("no config and no API key: one stderr line naming the variable, exit 1, no port", async ({ provider }) => {
+// 0.3.1 FR4 (Q7): `hae serve` with no key now serves and opens the page on the set-up (real-setup.spec.ts); `--stdio`,
+// which no person reads as a page, keeps failing as 0.3.0's `hae serve` did.
+test("no config and no API key: --stdio says the variable on stderr, exit 1, no port", async ({ provider }) => {
   const serve = new Serve(provider);
   try {
     const env = { ...serve.env() };
     delete (env as Record<string, string | undefined>).HAE_CONFIG_CONTENT;
-    const run = await runBinary(["serve"], { cwd: serve.project, env });
+    const run = await runBinary(["serve", "--stdio"], { cwd: serve.project, env });
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("NVIDIA_API_KEY");
     expect(run.stderr).not.toContain("Serving on");

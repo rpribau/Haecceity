@@ -21,7 +21,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::gate::{self, ConnectionInfo, Listing};
+use crate::gate::{self, ConnectionInfo, Listing, Served};
 use crate::ring::{RING_BYTES, RING_EVENTS, Replay, Ring};
 use crate::snapshot::State;
 use crate::{Host, SpawnOptions};
@@ -141,7 +141,12 @@ struct Conn {
     control: mpsc::UnboundedSender<Control>,
     /// The last `trust/list` per slot.
     listings: HashMap<String, Listing>,
+    /// MC3: what `catalog/get` served on this connection, `(name, version)` → hash and time.
+    catalog: HashMap<(String, String), Served>,
 }
+
+/// Records of `catalog/get` a connection keeps; the oldest goes first.
+const CATALOG_MEMORY: usize = 64;
 
 struct Sub {
     conn: String,
@@ -250,6 +255,7 @@ impl Slots {
                 info,
                 control,
                 listings: HashMap::new(),
+                catalog: HashMap::new(),
             },
         );
         (id, rx)
@@ -272,12 +278,50 @@ impl Slots {
         }
     }
 
-    fn conn_info(&self, conn: &str) -> Result<ConnectionInfo, RpcError> {
+    pub(crate) fn conn_info(&self, conn: &str) -> Result<ConnectionInfo, RpcError> {
         lock(&self.table)
             .conns
             .get(conn)
             .map(|c| c.info.clone())
             .ok_or_else(|| error(codes::NOT_INITIALIZED, "unknown connection", None))
+    }
+
+    /// MC3, T54-007: takes what `catalog/get` served `conn` for this name and version: one add uses it, so
+    /// adds sent together with one get do not all pass the gate on it.
+    pub(crate) fn take_catalog(&self, conn: &str, name: &str, version: &str) -> Option<Served> {
+        lock(&self.table)
+            .conns
+            .get_mut(conn)
+            .and_then(|c| c.catalog.remove(&(name.to_owned(), version.to_owned())))
+    }
+
+    /// MC3, T54-007: puts back what an add took, when it was refused; a newer `catalog/get` wins.
+    pub(crate) fn restore_catalog(&self, conn: &str, name: &str, version: &str, served: Served) {
+        if let Some(c) = lock(&self.table).conns.get_mut(conn) {
+            c.catalog
+                .entry((name.to_owned(), version.to_owned()))
+                .or_insert(served);
+        }
+    }
+
+    /// MC3: remember what `catalog/get` served `conn`.
+    pub(crate) fn remember_catalog(&self, conn: &str, name: &str, version: &str, served: Served) {
+        let mut table = lock(&self.table);
+        let Some(c) = table.conns.get_mut(conn) else {
+            return;
+        };
+        let key = (name.to_owned(), version.to_owned());
+        if !c.catalog.contains_key(&key) && c.catalog.len() >= CATALOG_MEMORY {
+            let oldest = c
+                .catalog
+                .iter()
+                .min_by_key(|(_, s)| s.at)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                c.catalog.remove(&k);
+            }
+        }
+        c.catalog.insert(key, served);
     }
 
     fn slot(&self, id: &str) -> Option<Arc<Slot>> {

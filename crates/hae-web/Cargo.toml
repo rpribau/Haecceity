@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 hae-net.workspace = true
+hae-config.workspace = true
 hae-protocol.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

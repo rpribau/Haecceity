@@ -101,6 +101,12 @@
   overflow-wrap: anywhere;
 }
 
+.ask-written,
+.ask-because {
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
 .ask-error {
   margin: 10px 0 0;
   color: var(--fail);

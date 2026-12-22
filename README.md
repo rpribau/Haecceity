@@ -5,7 +5,7 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.0 · MIT · macOS and Linux
+Alpha · 0.3.0 (stable) · 0.3.1-prerelease-1 (preview) · MIT · macOS and Linux
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
@@ -42,6 +42,17 @@ newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
 picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
 
+**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-1 is a preview**,
+published as a GitHub pre-release: the script never picks it by itself, only when you name it:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-1 sh
+```
+
+Read its release notes first: they say what is new and, under "Before you use it", what it exposes you to. This page
+describes the preview (the guided set-up and the stored key are new in it); 0.3.0's own page is the README at the tag
+`v0.3.0`.
+
 ### Building from source
 
 It needs [rustup](https://rustup.rs) and a C compiler (Node is not needed):
@@ -54,13 +65,21 @@ cargo install --path crates/hae --locked      # installs `hae` to ~/.cargo/bin
 ## First five minutes
 
 ```sh
-export NVIDIA_API_KEY=<your key>     # the default provider; others are below
-hae doctor                           # checks config, folders, the key (by name), git and the web UI
-cd your-project && hae               # the terminal UI in this folder
+cd your-project && hae               # with no model yet, the set-up opens: follow it
 ```
 
-Without a key, `hae` shows the providers and the variable each one needs instead of starting. `hae doctor` needs no
-key (home folders shortened to `~` here):
+The set-up asks which provider to use (what already works, such as a key you exported, is listed first), takes its
+key without showing it and keeps it in `~/.local/share/hae/model-keys/keys.json` (readable by you only), checks it
+with the provider's model list once you say yes (no prompt is sent), and lets you pick a model; then the session
+opens. `hae setup` opens it again (to change the model, or replace or remove a saved key). An exported key works as
+before and wins over a saved one:
+
+```sh
+export NVIDIA_API_KEY=<your key>     # the default provider; others are below
+hae doctor                           # checks config, folders, the key (by name), git and the web UI
+```
+
+`hae doctor` needs no key (home folders shortened to `~` here):
 
 ```text
 $ hae doctor
@@ -92,8 +111,9 @@ hae --model openrouter/<model>                            # any provider/model
 | Ollama, LM Studio, vLLM, llama.cpp | none | `ollama/<model>`, `lmstudio/…`, `vllm/…`, `llamacpp/…` |
 | Any OpenAI-compatible endpoint | yours | a `providers` entry in `~/.config/hae/hae.jsonc` |
 
-Keys are read from the environment and never written to logs, sessions or the project, and no process `hae` starts
-inherits them. Settings live in `~/.config/hae/hae.jsonc`; there is no set-up wizard. Everything about providers,
+Keys are read from your config, the environment, then the key file the set-up and `hae key set` write; they are
+never written to logs, sessions or the project, and no process `hae` starts inherits them. Settings live in
+`~/.config/hae/hae.jsonc`. Everything about providers,
 local servers, thinking levels and timeouts: [`docs/PROVIDERS.md`](docs/PROVIDERS.md).
 
 ## See it work
@@ -197,7 +217,7 @@ repository's.<br><br>
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui-first-run-dark.svg">
-  <img alt="The terminal UI at first run: the name, a line on what hae does, and four providers to choose from." src="docs/assets/tui-first-run-light.svg" width="420">
+  <img alt="The terminal UI at first run: the name, a line on what hae does while it reads the project, and six ways to talk to a model, each with its state." src="docs/assets/tui-first-run-light.svg" width="420">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui-empty-dark.svg">
@@ -217,7 +237,8 @@ repository's.<br><br>
   your command after the turn and sets the exit code. It starts in auto mode, where only the harness's own guards
   ask (see Safety). Editors that speak the Agent Client Protocol use `hae acp`.
 - **Knowledge core**: modules, files, symbols, documents, config keys, dependencies, commits and your past sessions,
-  each fact with its evidence and where it came from. Secrets the harness knows of are scrubbed before anything is
+  each fact with its evidence and where it came from. Symbols come from Rust, TypeScript, JavaScript, Python, Go,
+  Bash, Swift, C, C++ and C#; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make and .NET projects. Secrets the harness knows of are scrubbed before anything is
   stored.
   [`docs/KNOWLEDGE.md`](docs/KNOWLEDGE.md).
 - **Web engine**: the model gets `web_search` and `webfetch`, answered by asking public sites' own search interfaces

@@ -353,6 +353,7 @@ fn one_of_each() -> Vec<AgentEvent> {
             origin: "det".into(),
             session: Some("ses_1".into()),
         }]),
+        capped: true,
     });
     events.push(AgentEvent::KnowledgeAttached {
         hits: 2,
@@ -849,6 +850,7 @@ fn knowledge_event_and_op_round_trip() {
         building: true,
         rejected_items: 2,
         added: None,
+        capped: false,
     };
     let value = serde_json::to_value(&event).unwrap();
     // Without added nodes the event is exactly protocol 5's first shape.
@@ -872,6 +874,7 @@ fn knowledge_event_and_op_round_trip() {
             origin: "model".into(),
             session: None,
         }]),
+        capped: false,
     };
     let value = serde_json::to_value(&event).unwrap();
     assert_eq!(

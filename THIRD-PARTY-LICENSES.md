@@ -5,7 +5,7 @@ hand, run the script again after changing `Cargo.lock` (`--check` fails when thi
 itself is MIT licensed (see `LICENSE`). This file lists facts taken from each crate's declared SPDX licence
 and its published licence files; it is not legal advice.
 
-672 third-party packages are in `Cargo.lock`. **Use** says how each reaches the build: `linked`
+675 third-party packages are in `Cargo.lock`. **Use** says how each reaches the build: `linked`
 means a normal (non-dev, non-build) dependency path from the `hae` binary on some target (`cargo tree
 -e normal --target all`, so a superset of what one platform links); `proc-macro` crates are on that path
 but only run inside the compiler; `build/dev only` crates are reached only through build scripts or tests;
@@ -13,13 +13,13 @@ but only run inside the compiler; `build/dev only` crates are reached only throu
 
 ## Licence check of the linked crates
 
-487 crates are linked into `hae`. Each must be usable under one of: MIT, MIT-0, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, 0BSD, ISC, Zlib, zlib-acknowledgement, Unicode-3.0, Unicode-DFS-2016, Unlicense, CC0-1.0, BSL-1.0, MPL-2.0, CDLA-Permissive-2.0 (the script fails otherwise). Their licence and NOTICE files are
+490 crates are linked into `hae`. Each must be usable under one of: MIT, MIT-0, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, 0BSD, ISC, Zlib, zlib-acknowledgement, Unicode-3.0, Unicode-DFS-2016, Unlicense, CC0-1.0, BSL-1.0, MPL-2.0, CDLA-Permissive-2.0 (the script fails otherwise). Their licence and NOTICE files are
 reproduced at the end of this file, as MIT, BSD, ISC and Apache-2.0 ask for binaries; MPL-2.0 crates
 are used unmodified, and their source is at the repository named in their row.
 
 Linked crates whose expression names a copyleft licence (used under the permissive alternative it offers): `r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later).
 Linked crates that fail the allow-list: none.
-Linked crates that ship no licence file (their declared SPDX licence applies): `adobe-cmap-parser 0.4.1` (MIT), `agent-client-protocol 5.9.0` (Apache-2.0), `agent-client-protocol-schema 1.25.0` (Apache-2.0), `alloc-stdlib 0.3.0` (BSD-3-Clause), `eventsource-stream 0.2.3` (MIT OR Apache-2.0), `htmlescape 0.3.1` (Apache-2.0 / MIT / MPL-2.0), `http-serde 2.1.1` (Apache-2.0 OR MIT), `jni 0.22.4` (MIT OR Apache-2.0), `jsonschema-regex 0.61.1` (MIT), `jsonschema-value 0.61.1` (MIT), `ownedbytes 0.9.0` (MIT), `pdf-extract 0.12.1` (MIT), `r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `rsqlite-vfs 0.2.0` (MIT), `rustls-platform-verifier-android 0.2.0` (MIT OR Apache-2.0), `selectors 0.41.0` (MPL-2.0), `tantivy-bitpacker 0.27.0` (MIT), `tantivy-columnar 0.27.0` (MIT), `tantivy-common 0.27.0` (MIT), `tantivy-query-grammar 0.27.0` (MIT), `tantivy-sstable 0.27.0` (MIT), `tantivy-stacker 0.27.0` (MIT), `tantivy-tokenizer-api 0.7.0` (MIT), `tree-sitter-typescript 0.23.2` (MIT), `type1-encoding-parser 0.1.1` (MIT), `uuid-simd 0.8.0` (MIT), `vsimd 0.8.0` (MIT), `winapi-i686-pc-windows-gnu 0.4.0` (MIT/Apache-2.0), `winapi-x86_64-pc-windows-gnu 0.4.0` (MIT/Apache-2.0).
+Linked crates that ship no licence file (their declared SPDX licence applies): `adobe-cmap-parser 0.4.1` (MIT), `agent-client-protocol 5.9.0` (Apache-2.0), `agent-client-protocol-schema 1.25.0` (Apache-2.0), `alloc-stdlib 0.3.0` (BSD-3-Clause), `eventsource-stream 0.2.3` (MIT OR Apache-2.0), `htmlescape 0.3.1` (Apache-2.0 / MIT / MPL-2.0), `http-serde 2.1.1` (Apache-2.0 OR MIT), `jni 0.22.4` (MIT OR Apache-2.0), `jsonschema-regex 0.61.1` (MIT), `jsonschema-value 0.61.1` (MIT), `ownedbytes 0.9.0` (MIT), `pdf-extract 0.12.1` (MIT), `r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `rsqlite-vfs 0.2.0` (MIT), `rustls-platform-verifier-android 0.2.0` (MIT OR Apache-2.0), `selectors 0.41.0` (MPL-2.0), `tantivy-bitpacker 0.27.0` (MIT), `tantivy-columnar 0.27.0` (MIT), `tantivy-common 0.27.0` (MIT), `tantivy-query-grammar 0.27.0` (MIT), `tantivy-sstable 0.27.0` (MIT), `tantivy-stacker 0.27.0` (MIT), `tantivy-tokenizer-api 0.7.0` (MIT), `tree-sitter-cpp 0.23.4` (MIT), `tree-sitter-typescript 0.23.2` (MIT), `type1-encoding-parser 0.1.1` (MIT), `uuid-simd 0.8.0` (MIT), `vsimd 0.8.0` (MIT), `winapi-i686-pc-windows-gnu 0.4.0` (MIT/Apache-2.0), `winapi-x86_64-pc-windows-gnu 0.4.0` (MIT/Apache-2.0).
 
 ## Source ported from other projects
 
@@ -400,7 +400,7 @@ offers a common licence through OR can be used under that one.
 | xml5ever | 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | linked |
 | yansi | 1.0.1 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/yansi | build/dev only |
 
-### MIT (171)
+### MIT (174)
 
 | Crate | Version | Licence | Repository | Use |
 |---|---|---|---|---|
@@ -550,6 +550,9 @@ offers a common licence through OR can be used under that one.
 | tracing-subscriber | 0.3.23 | MIT | https://github.com/tokio-rs/tracing | linked |
 | tree-sitter | 0.27.2 | MIT | https://github.com/tree-sitter/tree-sitter | linked |
 | tree-sitter-bash | 0.25.1 | MIT | https://github.com/tree-sitter/tree-sitter-bash | linked |
+| tree-sitter-c | 0.24.2 | MIT | https://github.com/tree-sitter/tree-sitter-c | linked |
+| tree-sitter-c-sharp | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-c-sharp | linked |
+| tree-sitter-cpp | 0.23.4 | MIT | https://github.com/tree-sitter/tree-sitter-cpp | linked |
 | tree-sitter-go | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-go | linked |
 | tree-sitter-javascript | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-javascript | linked |
 | tree-sitter-language | 0.1.9 | MIT | https://github.com/tree-sitter/tree-sitter | linked |
@@ -16774,12 +16777,38 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### tree-sitter-go 0.25.0 (LICENSE), tree-sitter-javascript 0.25.0 (LICENSE)
+### tree-sitter-c 0.24.2 (LICENSE), tree-sitter-go 0.25.0 (LICENSE), tree-sitter-javascript 0.25.0 (LICENSE)
 
 ```text
 The MIT License (MIT)
 
 Copyright (c) 2014 Max Brunsfeld
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### tree-sitter-c-sharp 0.25.0 (LICENSE)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2014-2023 Max Brunsfeld, Damien Guard, Amaan Qureshi, and contributors.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

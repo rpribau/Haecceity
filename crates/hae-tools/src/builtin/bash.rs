@@ -1,4 +1,5 @@
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -309,7 +310,9 @@ async fn run(
 ) -> Result<RunResult, ToolError> {
     let (shell, flag) = shell();
     let child_env = ctx.permissions.child_env();
-    let mut cmd = CommandWrap::with_new(&shell, |c| {
+    let mut cmd = CommandWrap::from(hae_config::child::command(&shell));
+    {
+        let c = cmd.command_mut();
         c.arg(flag)
             .arg(command)
             .current_dir(workdir)
@@ -325,9 +328,10 @@ async fn run(
                 None => c.env_remove(name),
             };
         }
-    });
+    }
+    // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
     #[cfg(unix)]
-    cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+    cmd.wrap(hae_config::child::OwnGroup);
     #[cfg(windows)]
     cmd.wrap(process_wrap::tokio::JobObject);
     cmd.wrap(KillOnDrop);
@@ -339,9 +343,16 @@ async fn run(
     // output limits). Taking it when the call returns seals it: a background job's later output is
     // still drained, but not kept.
     let buffer = Arc::new(Mutex::new(Some(Capture::new(&ctx.limits, &ctx.spill_dir))));
+    let progress = Arc::new(AtomicUsize::new(0));
     let readers = [
-        child.stdout().take().map(|s| pump(s, buffer.clone())),
-        child.stderr().take().map(|s| pump(s, buffer.clone())),
+        child
+            .stdout()
+            .take()
+            .map(|s| pump(s, buffer.clone(), progress.clone())),
+        child
+            .stderr()
+            .take()
+            .map(|s| pump(s, buffer.clone(), progress.clone())),
     ];
     let mut readers: Vec<_> = readers.into_iter().flatten().collect();
     // The shell's pid is the group id; it is gone from `child` once the shell is reaped.
@@ -352,9 +363,20 @@ async fn run(
         let finished = async {
             // The shell alone: `child.wait()` also waits for background jobs in the group.
             let status = child.inner_mut().wait().await;
-            // A background job (`server &`) can hold the pipes open, so give readers a grace period.
+            // A background job (`server &`) can hold the pipes open, so a reader is given a
+            // grace period: it ends at EOF, or after 250 ms in which no byte was read (a reader
+            // still draining what the shell wrote before it exited is not cut off under load).
             for reader in &mut readers {
-                let _ = tokio::time::timeout(Duration::from_millis(250), reader).await;
+                loop {
+                    let seen = progress.load(Ordering::Relaxed);
+                    if tokio::time::timeout(Duration::from_millis(250), &mut *reader)
+                        .await
+                        .is_ok()
+                        || progress.load(Ordering::Relaxed) == seen
+                    {
+                        break;
+                    }
+                }
             }
             if let Some(pgid) = pgid {
                 track_background(pgid);
@@ -461,11 +483,13 @@ fn track_background(_pgid: u32) {}
 fn pump(
     mut source: impl AsyncRead + Unpin + Send + 'static,
     buffer: Arc<Mutex<Option<Capture>>>,
+    progress: Arc<AtomicUsize>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut chunk = [0u8; 8192];
         // Reads to EOF even when sealed, so the job is not SIGPIPEd; sealed bytes are dropped.
         while let Ok(n @ 1..) = source.read(&mut chunk).await {
+            progress.fetch_add(n, Ordering::Relaxed);
             let mut sink = buffer.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(capture) = sink.as_mut() {
                 capture.push(&chunk[..n]);
@@ -502,7 +526,8 @@ async fn syntax_error(command: &str) -> Option<String> {
     if cfg!(windows) {
         return None;
     }
-    let mut check = tokio::process::Command::new(&shell);
+    // T54-017: the syntax check starts a program as well, so through the launcher.
+    let mut check = hae_config::child::command(&shell);
     for name in crate::hidden_from_children() {
         check.env_remove(name);
     }
@@ -571,14 +596,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let limits = crate::OutputLimits::default();
         let buffer = Arc::new(Mutex::new(Some(Capture::new(&limits, dir.path()))));
-        pump(std::io::Cursor::new(b"kept".to_vec()), buffer.clone())
-            .await
-            .unwrap();
+        pump(
+            std::io::Cursor::new(b"kept".to_vec()),
+            buffer.clone(),
+            Arc::default(),
+        )
+        .await
+        .unwrap();
         let output = buffer.lock().unwrap().take().unwrap().finish(10).unwrap();
         assert_eq!(output.text, "kept");
-        pump(std::io::Cursor::new(vec![b'x'; 1 << 20]), buffer.clone())
-            .await
-            .unwrap();
+        pump(
+            std::io::Cursor::new(vec![b'x'; 1 << 20]),
+            buffer.clone(),
+            Arc::default(),
+        )
+        .await
+        .unwrap();
         assert!(buffer.lock().unwrap().is_none());
     }
 

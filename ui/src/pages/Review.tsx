@@ -27,17 +27,18 @@ const STATE: Record<TrustStatus, { word: string; tone: string }> = {
   rejected: { word: "Won't run", tone: "off" },
 };
 
-/** An approve or forget button: disabled with the reason until the gate opens; acts on a real pointer click or an
+/** An approve or forget button (and the catalog's add, MC4): disabled with the reason until the gate opens (or while
+ * `blocked`); acts on a real pointer click or an
  * Enter/Space whose focus arrived by key; a script's `click()`, a key-made click or a hover never acts. */
-function Gated({ gate, onAct, className, describedBy, children }: { gate: TrustGate; onAct: () => void; className: string; describedBy: string; children: ReactNode }) {
-  const ready = gate.ready();
+export function Gated({ gate, onAct, className, describedBy, blocked, children }: { gate: TrustGate; onAct: () => void; className: string; describedBy: string; blocked?: boolean; children: ReactNode }) {
+  const ready = gate.ready() && !blocked;
   const click = (e: MouseEvent<HTMLButtonElement>) => {
-    if (pointerOk(e.nativeEvent) && gate.ready()) onAct();
+    if (pointerOk(e.nativeEvent) && gate.ready() && !blocked) onAct();
   };
   const key = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault(); // the browser's own key-made click is not used
-    if (keyArrival.keyOk(e.currentTarget, { key: e.key, repeat: e.repeat, isTrusted: e.nativeEvent.isTrusted }) && gate.ready()) onAct();
+    if (keyArrival.keyOk(e.currentTarget, { key: e.key, repeat: e.repeat, isTrusted: e.nativeEvent.isTrusted }) && gate.ready() && !blocked) onAct();
   };
   return (
     <button type="button" className={className} disabled={!ready} aria-describedby={describedBy} onClick={click} onKeyDown={key} onFocus={(e) => keyArrival.focused(e.currentTarget)}>

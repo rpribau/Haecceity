@@ -101,4 +101,9 @@ data?: JsonValue, } | { "type": "session_loaded", session_id: string, title?: st
  * The nodes a session's re-extraction or model pass just added (UID-W4, additive under
  * protocol 5; at most 50, absent after a build): what the page marks as new.
  */
-added?: Array<KnowledgeRef> | null, } | { "type": "knowledge_attached", hits: number, paths?: Array<string>, } | { "type": "team_updated", syncing: boolean, directives: number, new_directives: number, cards: number, withheld: number, pending_publish: boolean, } | { "type": "card_proposed", request_id: string, card: string, title: string, share: number, reasons: Array<string>, };
+added?: Array<KnowledgeRef> | null, 
+/**
+ * `knowledge.max_nodes` is reached: later nodes of a build are not stored (additive under
+ * protocol 5; absent when false).
+ */
+capped?: boolean, } | { "type": "knowledge_attached", hits: number, paths?: Array<string>, } | { "type": "team_updated", syncing: boolean, directives: number, new_directives: number, cards: number, withheld: number, pending_publish: boolean, } | { "type": "card_proposed", request_id: string, card: string, title: string, share: number, reasons: Array<string>, };

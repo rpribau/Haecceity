@@ -175,22 +175,22 @@ fn input(value: &Value) -> CstInputValue {
 }
 
 #[cfg(unix)]
-fn loose(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn loose(meta: &std::fs::Metadata) -> bool {
     std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o022 != 0
 }
 
 #[cfg(not(unix))]
-fn loose(_: &std::fs::Metadata) -> bool {
+pub(crate) fn loose(_: &std::fs::Metadata) -> bool {
     false
 }
 
 #[cfg(unix)]
-fn file_mode(meta: &std::fs::Metadata) -> u32 {
+pub(crate) fn file_mode(meta: &std::fs::Metadata) -> u32 {
     std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777
 }
 
 #[cfg(not(unix))]
-fn file_mode(_: &std::fs::Metadata) -> u32 {
+pub(crate) fn file_mode(_: &std::fs::Metadata) -> u32 {
     0o600
 }
 

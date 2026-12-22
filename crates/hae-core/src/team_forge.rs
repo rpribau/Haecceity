@@ -72,7 +72,10 @@ pub fn signing_keys(
 
 /// The logins of `logins` that `forge` names admin or maintainer (`ForgeRole::Lead`, §8.1) of
 /// the team repository `slug`, for `state.forge_leads`: with a forge-listed key, what anchors
-/// the first roster (T48-002). `None` when the forge did not answer for every login.
+/// the first roster (T48-002). `None` when the forge did not answer for every login. A role the
+/// forge will not tell this caller (`Forbidden`: a Gitea member asking about another person,
+/// GT4) is "the forge does not say": that login is not vouched by the forge, and the roster and
+/// the compared fingerprint decide, as for a key that is not on the account.
 pub fn leads(
     forge: &dyn Forge,
     rt: &tokio::runtime::Handle,
@@ -81,8 +84,16 @@ pub fn leads(
 ) -> Option<Vec<String>> {
     let mut out = Vec::new();
     for login in logins.iter().take(LOGINS_MAX) {
-        if block(rt, forge.role(slug, login))? == hae_forge::ForgeRole::Lead {
-            out.push(login.clone());
+        let role = rt
+            .block_on(tokio::time::timeout(
+                Duration::from_secs(CALL_SECS),
+                forge.role(slug, login),
+            ))
+            .ok()?;
+        match role {
+            Ok(hae_forge::ForgeRole::Lead) => out.push(login.clone()),
+            Ok(_) | Err(hae_forge::ForgeError::Forbidden) => {}
+            Err(_) => return None,
         }
     }
     Some(out)
@@ -102,7 +113,7 @@ pub fn organization_repositories(
         let Some((host, owner)) = org.split_once('/') else {
             continue;
         };
-        if !host.eq_ignore_ascii_case(forge.host()) || owner.is_empty() {
+        if !hae_forge::host::serves(forge.host(), host) || owner.is_empty() {
             continue;
         }
         let mut cursor = None;

@@ -115,7 +115,7 @@ pub trait TeamStore: Send + Sync {
         host: &str,
     ) -> Result<Option<Arc<dyn hae_forge::Forge>>, hae_forge::ForgeError> {
         match self.forge() {
-            Some(f) if f.host().eq_ignore_ascii_case(host) => Ok(Some(f)),
+            Some(f) if hae_forge::host::serves(f.host(), host) => Ok(Some(f)),
             Some(_) => Err(hae_forge::ForgeError::Unsupported),
             None => Ok(None),
         }
@@ -192,9 +192,10 @@ impl RepoTeam {
             });
         let host = hae_knowledge::normalize_remote(remote)
             .and_then(|id| id.split('/').next().map(str::to_owned));
+        // A repository's host has no port: its forge entry may (GT4, [A11]).
         let forge_adapter = forge.and_then(|config| {
             [host, scope_host].into_iter().flatten().find_map(|host| {
-                hae_forge::adapter(&host, config.forge.get(&host), Some(data_dir)).ok()
+                hae_forge::host::repo_adapter(&config.forge, &host, Some(data_dir)).ok()
             })
         });
         Some(Self {
@@ -274,7 +275,7 @@ impl RepoTeam {
         };
         let slug = hae_knowledge::normalize_remote(&self.paths.remote)
             .and_then(|id| hae_forge::RepoSlug::parse(&id))
-            .filter(|s| s.host == forge.host());
+            .filter(|s| hae_forge::host::serves(forge.host(), &s.host));
         let (None, Some(slug)) = (&state.roster, slug) else {
             return;
         };
@@ -499,9 +500,9 @@ impl TeamStore for RepoTeam {
         host: &str,
     ) -> Result<Option<Arc<dyn hae_forge::Forge>>, hae_forge::ForgeError> {
         match &self.forge {
-            Some(f) if f.host().eq_ignore_ascii_case(host) => Ok(Some(f.clone())),
+            Some(f) if hae_forge::host::serves(f.host(), host) => Ok(Some(f.clone())),
             // GitHub only for `github.com` or a host whose `forge.<host>.kind` says so.
-            _ => hae_forge::adapter(host, self.forges.get(host), Some(&self.data_dir)).map(Some),
+            _ => hae_forge::host::repo_adapter(&self.forges, host, Some(&self.data_dir)).map(Some),
         }
     }
 }

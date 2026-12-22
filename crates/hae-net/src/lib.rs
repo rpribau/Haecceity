@@ -507,6 +507,22 @@ impl Net {
             .map(|(r, _)| r.clone())
     }
 
+    /// The lexical check every request gets first (scheme, user info, a reserved name or private literal, the
+    /// port, the domain lists), with this `Net`'s rules: under `for_tests` the `*.fixture.test` names pass, as
+    /// they do for a request (MC1 \[A18\]). No DNS.
+    pub fn check(&self, url: &Url) -> Result<(), Refusal> {
+        ssrf::check_url_with(url, &self.inner.lists, self.inner.test.is_some())
+    }
+
+    /// `url`'s host resolves, with this `Net`'s resolver (the fixture's under `for_tests`, DNS otherwise), to
+    /// public addresses only: every answer is checked, an empty answer is `Unresolved`. The addresses are
+    /// dropped: a caller that connects later resolves again (MC1 \[A18\]).
+    pub async fn resolves_public(&self, url: &Url) -> Result<(), Refusal> {
+        ssrf::resolve_checked(url, self.inner.test.as_ref())
+            .await
+            .map(|_| ())
+    }
+
     /// Ring of recent requests, mirrored to `NetConfig::log_file`.
     pub fn log(&self) -> &RequestLog {
         &self.inner.log

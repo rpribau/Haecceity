@@ -86,7 +86,7 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         format!(
             "provider     {}, key {}, headers {}",
             safe_url(&c.provider.base_url),
-            key_source(&c.provider, &ctx.loaded.project_root)
+            loaded_key_source(&ctx.loaded, hae_config::DEFAULT_PROVIDER, &c.provider)
                 .map_or("not set".to_owned(), |s| format!("set ({s})")),
             list_or_none(c.provider.headers.keys().cloned())
         ),
@@ -131,7 +131,8 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         "fallback_models": c.fallback_models,
         "provider": {
             "base_url": safe_url(&c.provider.base_url),
-            "key": key_source(&c.provider, &ctx.loaded.project_root).is_some(),
+            "key": loaded_key_source(&ctx.loaded, hae_config::DEFAULT_PROVIDER, &c.provider)
+                .is_some(),
             "header_names": c.provider.headers.keys().collect::<Vec<_>>(),
         },
         "providers": providers.iter().map(|p| serde_json::json!({
@@ -209,7 +210,7 @@ pub(super) fn providers(ctx: &CommandCtx) -> Vec<ProviderView> {
                 } else {
                     origin_of(&safe_url(&p.base_url)).to_owned()
                 },
-                key: key_source(&p, &ctx.loaded.project_root).map(|k| match k.as_str() {
+                key: loaded_key_source(&ctx.loaded, &id, &p).map(|k| match k.as_str() {
                     "provider.api_key" if id != hae_config::DEFAULT_PROVIDER => {
                         format!("providers.{id}.api_key")
                     }
@@ -326,6 +327,26 @@ pub(super) fn key_source(provider: &ProviderConfig, root: &Path) -> Option<Strin
         .map(|_| file.display().to_string())
 }
 
+/// [`key_source`], then (FR5) the key file: `key file, saved <date>` when the stored key of
+/// `id` is the one `hae_provider::ApiKey::resolve_with` would use (bound to this `base_url`'s
+/// origin, which is `https` or this machine). Never the key.
+pub(super) fn loaded_key_source(
+    loaded: &hae_config::LoadedConfig,
+    id: &str,
+    provider: &ProviderConfig,
+) -> Option<String> {
+    key_source(provider, &loaded.project_root).or_else(|| {
+        let takes_key = !(provider.api_key_env.is_empty() && provider.env_file.is_none());
+        let (host, saved) = loaded.stored_keys.get(id)?;
+        let origin = hae_config::keys::origin(&provider.base_url)?;
+        (takes_key
+            && !provider.foreign_base_url
+            && *host == origin
+            && hae_config::keys::secure(&origin))
+        .then(|| format!("key file, saved {}", hae_config::keys::date(*saved)))
+    })
+}
+
 /// Every value that must never reach a reply: the key (from any source), the values of the
 /// hidden and key variables and of every name a project `{env:}` reads, header values, MCP and
 /// LSP env values. Longest first, so a secret that contains another is replaced whole.
@@ -345,6 +366,12 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     let mut out: Vec<String> = names.iter().filter_map(|n| std::env::var(n).ok()).collect();
     out.extend(c.provider.api_key.clone());
     out.extend(c.provider.headers.values().cloned());
+    // FR5: every stored key, used or not (the loader records them as `{keys.json:<id>}`).
+    out.extend(
+        (loaded.substitutions.iter())
+            .filter(|(_, placeholder)| placeholder.starts_with(hae_config::keys::MARK))
+            .map(|(value, _)| value.clone()),
+    );
     if let Ok(key) = hae_provider::ApiKey::resolve(&c.provider, &Default::default(), ctx_root) {
         out.push(key.expose().to_owned());
     }
@@ -605,6 +632,10 @@ pub(super) const NOT_SHOWN: &[(&str, &str)] = &[
         "web",
         "the web engine's settings (/web shows its state; the web UI's Web section their keys)",
     ),
+    (
+        "mcp_catalog",
+        "the catalog of Add a server (0.3.1; rows come with Connections)",
+    ),
 ];
 
 /// Keys a project layer cannot set or may only make stricter (`load.rs`, ARCHITECTURE.md §6
@@ -621,6 +652,7 @@ const PROJECT_RESTRICTED: &[&str] = &[
     "knowledge",
     "team",
     "forge",
+    "mcp_catalog",
     "verify.trace",
     "verify.report",
     "verify.remind",
@@ -747,17 +779,24 @@ fn settings(loaded: &LoadedConfig) -> Vec<Value> {
         }));
     };
     for (key, get) in SCALARS {
-        row((*key).to_owned(), get(c, root), get(&defaults, root));
+        let mut value = get(c, root);
+        if *key == "provider.api_key" {
+            stored_key_state(
+                &mut value,
+                loaded,
+                hae_config::DEFAULT_PROVIDER,
+                &c.provider,
+            );
+        }
+        row((*key).to_owned(), value, get(&defaults, root));
     }
     for id in c.provider_ids() {
         if let Some(p) = c.provider_config(&id) {
             let default = defaults.provider_config(&id);
             let default = default.map_or(Value::Null, |d| provider_value(&id, &d, root));
-            row(
-                format!("providers.{id}"),
-                provider_value(&id, &p, root),
-                default,
-            );
+            let mut value = provider_value(&id, &p, root);
+            stored_key_state(&mut value["api_key"], loaded, &id, &p);
+            row(format!("providers.{id}"), value, default);
         }
     }
     for (id, m) in &c.models {
@@ -876,6 +915,16 @@ fn provider_value(id: &str, p: &ProviderConfig, root: &Path) -> Value {
 
 /// `{set, variable}`: where the key comes from ([`key_source`]; `literal` names a key written in
 /// the config), or the first variable it would read; never the key.
+/// FR2 (left by FR5): a `{set: false}` key state becomes `{set: true, variable: "key file, saved
+/// <date>"}` when the key file's entry is the key that would be used ([`loaded_key_source`]).
+fn stored_key_state(state: &mut Value, loaded: &LoadedConfig, id: &str, p: &ProviderConfig) {
+    if state["set"] == json!(false)
+        && let Some(source) = loaded_key_source(loaded, id, p)
+    {
+        *state = json!({"set": true, "variable": source});
+    }
+}
+
 fn key_state(p: &ProviderConfig, root: &Path, literal: &str) -> Value {
     match key_source(p, root) {
         Some(source) if source == "provider.api_key" => json!({"set": true, "variable": literal}),
@@ -1026,6 +1075,48 @@ mod tests {
         );
         assert!(text.contains("warnings\n  - unknown key foo"), "{text}");
         assert!(text.contains("provider     https://integrate.api.nvidia.com/v1, key "));
+    }
+
+    /// FR2 (left by FR5): the settings page's key rows see the key file, by date only.
+    #[test]
+    fn settings_rows_name_the_key_file() {
+        let mut ctx = ctx();
+        ctx.loaded.config.providers.insert(
+            "openai".into(),
+            serde_json::from_value(json!({"api_key_env": ["HAE_FR2_TEST_UNSET_KEY"]})).unwrap(),
+        );
+        ctx.loaded.config.provider.api_key_env = vec!["HAE_FR2_TEST_UNSET_KEY".into()];
+        let row = |rows: &[Value], key: &str| {
+            rows.iter().find(|r| r["key"] == key).unwrap()["value"].clone()
+        };
+        let rows = settings(&ctx.loaded);
+        assert_eq!(
+            row(&rows, "providers.openai")["api_key"]["set"],
+            json!(false)
+        );
+        for id in ["openai", "nvidia"] {
+            let origin = if id == "nvidia" {
+                "https://integrate.api.nvidia.com"
+            } else {
+                "https://api.openai.com"
+            };
+            ctx.loaded
+                .stored_keys
+                .insert(id.into(), (origin.into(), 1_766_300_000));
+        }
+        let rows = settings(&ctx.loaded);
+        let want = json!({"set": true, "variable": "key file, saved 2025-12-21"});
+        assert_eq!(row(&rows, "providers.openai")["api_key"], want);
+        assert_eq!(row(&rows, "provider.api_key"), want);
+        // Bound to another origin: not the key that would be used.
+        ctx.loaded
+            .stored_keys
+            .insert("openai".into(), ("https://elsewhere.example".into(), 1));
+        let rows = settings(&ctx.loaded);
+        assert_eq!(
+            row(&rows, "providers.openai")["api_key"]["set"],
+            json!(false)
+        );
     }
 
     /// `(text, data)` of `/name args` against `ctx`.
@@ -1346,6 +1437,22 @@ mod tests {
                 "NOT_SHOWN lists {key}, not a key"
             );
         }
+        // The web page's mirror is checked against this list, read from a generated file
+        // (ui/tests/settings.test.tsx): a hand copy drifted three times.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ui/src/pages/settings/not-shown.gen.json");
+        let mut list: Vec<&str> = NOT_SHOWN.iter().map(|(k, _)| *k).collect();
+        list.sort_unstable();
+        let want = format!("{}\n", serde_json::to_string_pretty(&list).unwrap());
+        if std::env::var_os("HAE_UPDATE_SCHEMA").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_default(),
+            want,
+            "{} is stale: run `HAE_UPDATE_SCHEMA=1 cargo test -p hae-core --lib every_config_key_is_a_row_or_not_shown`",
+            path.display()
+        );
     }
 
     /// A person's context over a real load: your folder `<tmp>/user` (with a commented file

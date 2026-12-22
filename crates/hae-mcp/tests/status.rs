@@ -28,7 +28,7 @@ async fn settle(name: &str, config: McpServerConfig) -> McpStatus {
         vec![PathBuf::from("/tmp")],
         tx,
     );
-    let status = tokio::time::timeout(Duration::from_secs(10), async {
+    let status = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let (_, status) = rx.recv().await.unwrap();
             if status != McpStatus::Connecting {
@@ -278,7 +278,7 @@ async fn exit_after_connect_keeps_stderr() {
         tx,
     );
     let mut seen = Vec::new();
-    let status = tokio::time::timeout(Duration::from_secs(10), async {
+    let status = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let (_, status) = rx.recv().await.unwrap();
             seen.push(status.clone());

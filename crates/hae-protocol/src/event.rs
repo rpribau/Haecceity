@@ -228,6 +228,10 @@ pub enum AgentEvent {
         /// protocol 5; at most 50, absent after a build): what the page marks as new.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         added: Option<Vec<KnowledgeRef>>,
+        /// `knowledge.max_nodes` is reached: later nodes of a build are not stored (additive under
+        /// protocol 5; absent when false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        capped: bool,
     },
     /// RETR (additive under protocol 5): the engine attached `hits` entries of the project's
     /// knowledge map to the user message that starts this turn, right after `TurnStarted`;

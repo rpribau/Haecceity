@@ -10,9 +10,16 @@ publish = false
 # Declared by TK0 (docs/design/KNOWLEDGE-CORE-2.md §12 row Forge, §13.2); TK3 fills the handlers.
 [dependencies]
 axum = { workspace = true, default-features = false, features = ["http1", "tokio", "json", "query", "form"] }
-tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros", "io-std", "io-util"] }
+tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros", "io-std", "io-util", "process"] }
 serde.workspace = true
 serde_json.workspace = true
+# 0.3.1 B0 (GT1): the fake Gitea over TLS (an axum Router behind tokio-rustls, as hae-fixture-web
+# serves and hae-serve's manifest wires `TowerToHyperService`), git's CGI child, basic auth
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
+http-body-util = "0.1"
+tokio-rustls = "0.26"
+base64 = "0.22"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

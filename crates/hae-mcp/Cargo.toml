@@ -12,6 +12,9 @@ hae-protocol.workspace = true
 hae-config.workspace = true
 hae-tools.workspace = true
 hae-provider.workspace = true
+# 0.3.1 B0 (MC1): the registry client's URL checks and fetcher; `adapters::remote::loopback`
+hae-net.workspace = true
+hae-web.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "process", "io-util"] }
 tokio-util.workspace = true
@@ -32,6 +35,9 @@ rmcp = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# 0.3.1 MC1 (coordinator-approved): the catalog tests run on the fixture registry through `Net::for_tests`
+hae-fixture-web = { path = "../hae-fixture-web" }
+hae-net = { workspace = true, features = ["test-support"] }
 rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "net"] }
 hyper = { version = "1", features = ["server", "http1"] }

@@ -494,7 +494,7 @@ mod tests {
             "@",
             ":",
             "=",
-            "-----BEGIN PRIVATE KEY-----",
+            concat!("-----BEGIN PRIVATE ", "KEY-----"),
             "token=",
             "<system",
             "\n\n<project_knowledge>\n",

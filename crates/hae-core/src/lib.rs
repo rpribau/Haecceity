@@ -10,6 +10,7 @@ pub mod commands;
 mod compaction;
 mod engine;
 mod error;
+mod gate_words;
 mod hooks;
 // KC0b: the knowledge core's engine glue (KC4) and model tier adapter (KC3).
 pub mod knowledge;
@@ -36,6 +37,7 @@ mod trust_state;
 mod trust_store;
 mod verdict;
 pub mod web;
+mod written;
 
 pub use agent::{AgentProfile, builtin_agents, resolve_agents};
 pub use command::expand_command;
@@ -47,12 +49,18 @@ pub use engine::{EngineDeps, EngineHandle, spawn, spawn_with_mode};
 pub use error::CoreError;
 /// `hae mcp get --probe` and `test` (MC4): the binary reaches hae-mcp only through core.
 pub use hae_mcp::auth as mcp_auth;
+/// 0.3.1 MC3: the host's catalog verbs reach the registry client, the URL type and the S19 secret
+/// filter through core (hae-host has no manifest line for them).
+pub use hae_mcp::catalog as mcp_catalog;
 pub use hae_mcp::probe as mcp_probe;
 pub use hae_mcp::timeouts as mcp_timeouts;
+pub use hae_web::{Url, secrets as web_secrets};
 pub use learn::{LEARNED_CAP, LEARNED_FILE, read_learned};
 pub use ledger::{LEDGER_VERSION, Ledger, ModelReport, Report, TurnRecord, rotated, summarize};
 pub use lsp::lsp_statuses;
-pub use permission::{PermissionManager, default_ruleset, evaluate, wildcard_match};
+pub use permission::{
+    PERSON_VERBS, PermissionManager, default_ruleset, evaluate, person_verb, wildcard_match,
+};
 pub use prompt::{EnvInfo, MAX_STEPS_PROMPT, build_system_prompt, load_instructions};
 pub use responder::Responder;
 pub use retry::backoff_delay;
@@ -69,6 +77,6 @@ pub use trust_store::{
     ApprovalFields, StoredApproval, TRUST_STORE_VERSION, TrustContext, TrustStore, WrittenForm,
     content_not_bound, default_store_root, entry_key, entry_name, hashed_text, item_hash,
     plugin_item, skill_content_hash, skill_files, skill_item, store_root, team_key_item,
-    team_store_dir,
+    team_store_dir, user_store_dir,
 };
 pub use verdict::{judge, summary};

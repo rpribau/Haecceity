@@ -4,10 +4,45 @@
 # tls-fixture-web.key: *.fixture.test plus the registry hosts the hae-fixture-web mocks
 # serve; a new mock host is added to FIXTURE_HOSTS below). The root's key is discarded. macOS rejects a leaf
 # valid for more than 825 days, so the leaf expires; rerun this when the tests fail on expiry.
+#
+# 0.3.1 GT0 (the forge host rule): `make-tls.sh forge` regenerates only the forge files, so the
+# files above keep their bytes: a second root (tls-root2.pem) with its localhost leaf
+# (tls-localhost-root2.pem/.key), an expired localhost leaf under that root
+# (tls-localhost-expired.pem/.key; the first root's key is discarded, so it cannot sign one), and a
+# self-signed localhost certificate with CA:TRUE (tls-localhost-selfsigned.pem/.key: what a server's
+# own `openssl req -x509` makes, refused as a leaf by webpki). Needs OpenSSL 3.4 or newer
+# (`-not_before`).
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+leafext='basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n'
+
+forge() {
+  openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/ca2.key"
+  openssl req -x509 -new -key "$tmp/ca2.key" -sha256 -days 3650 -subj "/CN=hae second test root" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -out tls-root2.pem
+  printf "$leafext" > "$tmp/ext2"
+  for leaf in root2 expired; do
+    openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "tls-localhost-$leaf.key"
+    openssl req -new -key "tls-localhost-$leaf.key" -subj "/CN=localhost" -out "$tmp/$leaf.csr"
+  done
+  openssl x509 -req -in "$tmp/root2.csr" -CA tls-root2.pem -CAkey "$tmp/ca2.key" -CAserial "$tmp/serial2" \
+    -CAcreateserial -days 825 -sha256 -extfile "$tmp/ext2" -out tls-localhost-root2.pem
+  openssl x509 -req -in "$tmp/expired.csr" -CA tls-root2.pem -CAkey "$tmp/ca2.key" -CAserial "$tmp/serial2" \
+    -not_before 20200101000000Z -not_after 20200201000000Z -sha256 -extfile "$tmp/ext2" \
+    -out tls-localhost-expired.pem
+  openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out tls-localhost-selfsigned.key
+  openssl req -x509 -new -key tls-localhost-selfsigned.key -sha256 -days 825 -subj "/CN=localhost" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+    -out tls-localhost-selfsigned.pem
+}
+
+if [ "${1:-}" = forge ]; then
+  forge
+  exit 0
+fi
 openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/ca.key"
 openssl req -x509 -new -key "$tmp/ca.key" -sha256 -days 3650 -subj "/CN=hae test root" \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -33,3 +68,5 @@ openssl req -new -key tls-fixture-web.key -subj "/CN=fixture.test" -out "$tmp/we
 printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "${san%,}" > "$tmp/webext"
 openssl x509 -req -in "$tmp/web.csr" -CA tls-root.pem -CAkey "$tmp/ca.key" -CAserial "$tmp/serial" \
   -days 825 -sha256 -extfile "$tmp/webext" -out tls-fixture-web.pem
+
+forge

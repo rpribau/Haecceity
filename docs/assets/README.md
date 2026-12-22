@@ -20,7 +20,7 @@ shaped like this repository's, so its numbers (for example "18,800 in the store"
 | `tui-empty-{dark,light}.svg` | The terminal UI's empty screen in a project, 80×24 | `tools/snapshot_to_svg.py` on `hae_tui__tests__readme_empty_{dark,light}.snap` |
 | `tui-ask-{dark,light}.svg` | A turn at work and the edit it waits on, in place of its row, 80×24 | `tools/snapshot_to_svg.py` on `hae_tui__tests__readme_ask_{dark,light}.snap` |
 
-The terminal images are frames the real TUI draws in tests (`readme_first_run` in `first_run.rs`, `readme_images` in
+The terminal images are frames the real TUI draws in tests (`readme_first_run` in `first_run_tests.rs`, `readme_images` in
 `tests.rs`), in true colour, once with the dark and once with the light theme of TUI-DESIGN §3.3. Each is kept as a
 styled snapshot (`crates/hae-tui/src/snapshots/`, ratatui's `Buffer` as Debug prints it: the cells and every style
 change), and the converter draws the cells in their colours and weights (bold, dim, italic, reverse) on the web

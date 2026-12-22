@@ -6,7 +6,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { configData, settingsOptions } from "../e2e/settings-fixtures";
-import { loadSettings } from "../src/pages/settings/data";
+import { loadSettings, settingsData } from "../src/pages/settings/data";
 import { saveSetting, snippetOf, SAVE_KEYS } from "../src/pages/settings/save";
 import { findSettings } from "../src/pages/settings/search";
 import { NOT_SHOWN, SECTIONS } from "../src/pages/settings/sections";
@@ -26,8 +26,8 @@ const scalarBlock = source.slice(source.indexOf("const SCALARS"), source.indexOf
 const scalars = [...scalarBlock.matchAll(/\(\s*"([a-z_.]+)",/g)].map((m) => m[1]!);
 const settingsFn = source.slice(source.indexOf("fn settings(loaded"));
 const prefixes = [...new Set([...settingsFn.matchAll(/format!\("([a-z_.]+)\.\{/g)].map((m) => m[1]!))];
-const notShownBlock = source.slice(source.indexOf("const NOT_SHOWN"), source.indexOf("];", source.indexOf("const NOT_SHOWN")));
-const serverNotShown = [...notShownBlock.matchAll(/\(\s*"([a-z_.*]+)",/g)].map((m) => m[1]!);
+// The engine's NOT_SHOWN keys, written by its own test (`every_config_key_is_a_row_or_not_shown`), not copied by hand.
+const serverNotShown: string[] = JSON.parse(readFileSync(join(process.cwd(), "src/pages/settings/not-shown.gen.json"), "utf8"));
 
 const rows = SECTIONS.flatMap((s) => s.rows);
 const shown = rows.flatMap((r) => r.keys ?? []);
@@ -46,6 +46,11 @@ describe("the section table (Design §5.3.2)", () => {
       .filter((k) => !covers(k) && !(k in NOT_SHOWN))
       .filter((k) => !(k.endsWith(".*.permission") && covered.includes(k)));
     expect(missing).toEqual([]);
+  });
+
+  it("the page's NOT_SHOWN is exactly the engine's, less what a row covers", () => {
+    const engine = serverNotShown.filter((k) => !covers(k) && !(k.endsWith(".*.permission") && covered.includes(k))).sort();
+    expect(Object.keys(NOT_SHOWN).sort()).toEqual(engine);
   });
 
   it("no row names a key the engine does not serve", () => {
@@ -191,6 +196,20 @@ describe("Settings against the mock wire", () => {
     await act(async () => loadSettings(controller!));
     await settle(2);
     expect(row().querySelector(".this-chat")).toBeNull();
+  });
+
+  it("an open Settings loads again from the new chat after New chat (T53-002)", async () => {
+    await connect(settingsOptions);
+    act(() => openPage("settings", "overview"));
+    await mount(<Place />);
+    await settle();
+    const before = slot.getState().slot;
+    // What a load sent to the chat being left looks like (the host refuses a detached slot's ops).
+    act(() => settingsData.setState((s) => ({ ...s, errors: { config: "attach to the slot before sending it ops" } })));
+    await act(async () => controller!.newChat());
+    await settle();
+    expect(slot.getState().slot).not.toBe(before);
+    expect(settingsData.getState().errors).toEqual({});
   });
 
   it("a script's click on a control saves nothing", async () => {

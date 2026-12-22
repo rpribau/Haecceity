@@ -2,17 +2,20 @@
 // from `McpStatusChanged`), sign-in state, origin and file (S1), the failure's cause and stderr as text; Reconnect
 // (`McpRestart`); "Use it in this project" (`/mcp enable|disable`, remembered for this project and applied when the
 // next chat starts, never written to the config) on a trusted gesture; a project server waiting for approval links
-// to Review. Signing in happens in a terminal (`hae mcp login`): no token passes through the page.
+// to Review. Signing in happens in a terminal (`hae mcp login`): no token passes through the page. A server added from
+// the MCP Registry (MC4: `/mcp` data's `catalog`) says so, opens its recipe and has Remove (`catalog/remove`).
 import { useState } from "react";
 import type { McpFailure, McpStatus } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
 import { commandFor } from "../../state/app";
+import { catalogView } from "../../state/catalog";
 import { openPage, refusalText } from "../../state/dialogs";
 import { slot, useStore } from "../../state/store";
 import { trustView } from "../../state/trust";
 import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import type { McpRow } from "./data";
+import { removeAdded } from "./catalog/Catalog";
 import { How, OriginChip } from "./Row";
 
 const CAUSE: Record<McpFailure, string> = {
@@ -49,12 +52,40 @@ export function mcpWords(status: McpStatus | null, auth: McpRow["auth"]): [strin
 /** The live status of a server: the slot's last `McpStatusChanged`, else the listing's. */
 export const liveStatus = (live: Record<string, McpStatus>, r: McpRow) => live[r.server] ?? (r.status as McpStatus | null);
 
+/** "From the registry: <name> <version>": opens the recipe (where a changed record says so). */
+const RecipeLink = ({ name, version }: { name: string; version: string }) => (
+  <button type="button" className="link cat-link" onClick={() => catalogView.setState((s) => ({ ...s, screen: "recipe", open: { name, version, back: "connections" } }))}>
+    {visible(name)} {visible(version)}
+  </button>
+);
+
+/** Remove a server the catalog added (`catalog/remove`, a person's gesture); any other is removed in a terminal. */
+const RemoveButton = ({ local, onRemoved }: { local: string; onRemoved: () => void }) => (
+  <button type="button" className="btn btn-danger btn-sm" aria-label={`Remove ${visible(local)}`} onClick={(e) => void removeAdded(local, e).then(onRemoved)}>
+    Remove
+  </button>
+);
+
+/** The "Add a server" row's control: opens the catalog's search in place of this section's body. */
+export function AddServer() {
+  return (
+    <button type="button" className="btn btn-secondary btn-sm" onClick={() => catalogView.setState((s) => ({ ...s, screen: "search" }))}>
+      Add a server
+    </button>
+  );
+}
+
 export function Connections({ servers, onChanged }: { servers: McpRow[] | null; onChanged: () => void }) {
   const live = useStore(slot, (s) => s.mcp);
+  const changed = useStore(catalogView, (s) => s.changed);
+  // Added from this page since this chat started: its `/mcp` cannot list them yet (a new chat loads the config).
+  const added = useStore(catalogView, (s) => s.fresh);
+  const fresh = added.filter((a) => !(servers ?? []).some((r) => r.server === a.local_name));
+  const gone = useStore(catalogView, (s) => s.gone);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   if (servers === null) return null;
-  if (!servers.length) return <p className="fine2">No MCP servers configured. Add one with hae mcp add (https://github.com/rpribau/Haecceity/blob/main/docs/MCP.md).</p>;
+  if (!servers.length && !fresh.length) return <p className="fine2">No MCP servers configured. Add one from the MCP Registry below, or with hae mcp add in a terminal (https://github.com/rpribau/Haecceity/blob/main/docs/MCP.md).</p>;
   const restart = (server: string) => {
     setError(null);
     controller?.send({ type: "mcp_restart", server, enabled: null }).catch((e) => setError(refusalText(e)));
@@ -108,10 +139,20 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
                     {status.stderr.map((l) => visible(l)).join("\n")}
                   </pre>
                 )}
+                {r.catalog && (
+                  <p className="d">
+                    From the registry: <RecipeLink name={r.catalog.name} version={r.catalog.version} />
+                  </p>
+                )}
+                {r.catalog && changed.includes(r.server) && <p className="swarn">Changed in the registry since you added it.</p>}
                 {signIn && <How word="Sign in from a terminal, then Reconnect" text={`hae mcp login ${r.server}`} file={null} open />}
               </div>
               <div className="acts">
-                {status?.type === "pending" ? (
+                {gone.includes(r.server) ? (
+                  <span className="st">Removed: this chat keeps it until it ends</span>
+                ) : r.catalog ? (
+                  <RemoveButton local={r.server} onRemoved={onChanged} />
+                ) : status?.type === "pending" ? (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -143,6 +184,19 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
             </li>
           );
         })}
+        {fresh.map((a) => (
+          <li key={a.local_name} className="server2">
+            <div>
+              <b>{visible(a.local_name)}</b> <span className="st">Starts in your next chat</span> <OriginChip origin="mcp_list" path={a.file} />
+              <p className="d">
+                From the registry: <RecipeLink name={a.name} version={a.version} />
+              </p>
+            </div>
+            <div className="acts">
+              <RemoveButton local={a.local_name} onRemoved={onChanged} />
+            </div>
+          </li>
+        ))}
       </ul>
       <p className="fine2">
         The switch is remembered for this project and applied when the next chat starts; it never writes your config (<code>/mcp enable|disable</code>).

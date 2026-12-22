@@ -18,6 +18,20 @@ pub fn build_client(builder: ClientBuilder) -> Result<Client, String> {
     client_with(builder, platform_roots() > 0)
 }
 
+/// T56-007: a provider on this machine is dialled directly, never through `HTTP_PROXY` and kin
+/// (the proxy would get the key in clear across the network). Same parser as the request's.
+pub fn direct_if_local(builder: ClientBuilder, base_url: &str) -> ClientBuilder {
+    use reqwest::Url;
+    use std::net::IpAddr;
+    let local = Url::parse(base_url).is_ok_and(|u| match u.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
+        None => false,
+    });
+    if local { builder.no_proxy() } else { builder }
+}
+
 /// The certificates in `SSL_CERT_FILE`. A file that is set but unusable is an error, not a
 /// silent fallback to other roots.
 fn cert_file(path: &Path) -> Result<Vec<Certificate>, String> {

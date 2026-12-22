@@ -17,6 +17,7 @@ async fn first_run_with_no_key_says_what_to_do_next() {
         run.stderr,
         "hae: no API key found: set NVIDIA_API_KEY (tried: NVIDIA_API_KEY)\n\
          Next: export NVIDIA_API_KEY=<your key>, then run hae again.\n\
+         Or save it once: hae key set <provider> (it asks for the key), or run hae setup.\n\
          Another provider: --model openrouter/<id> (OPENROUTER_API_KEY), openai/<id> (OPENAI_API_KEY),\n\
          anthropic/<id> (ANTHROPIC_API_KEY), or a local server that needs no key (ollama/<id>, lmstudio/<id>).\n\
          Details: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md\n\

@@ -4,10 +4,10 @@
 //! refuses `TrustDecide` without a trust screen); these come first and are never taken from a
 //! page.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use hae_protocol::wire::{RpcError, TrustRefusal, codes};
+use hae_protocol::wire::{CatalogRefusal, RpcError, TrustRefusal, codes};
 use hae_protocol::{PermissionReply, TrustKind, keys};
 use serde_json::json;
 use tokio::time::Instant;
@@ -129,6 +129,174 @@ pub fn reply_allowed(
 /// adapter or a script) and never an auto slot.
 pub fn config_write(conn: &ConnectionInfo, slot_auto: bool) -> bool {
     conn.paired && conn.interactive && conn.trust_screen && !conn.auto_respond && !slot_auto
+}
+
+/// `catalog/add` is refused this soon after the `catalog/get` it relies on (0.3.1 §4.5).
+pub const CATALOG_MIN_DELAY: Duration = Duration::from_millis(300);
+
+/// At most this many variables in one `catalog/get` or `catalog/add`.
+pub const CATALOG_MAX_VARS: usize = 16;
+
+/// What one `catalog/get` served a connection for a name and version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub at: Instant,
+    /// The record's hash the reply carried.
+    pub hash: String,
+    /// The remote and variables whose `entry` the reply showed; `None`: the recipe only.
+    pub preview: Option<(u32, BTreeMap<String, String>)>,
+}
+
+/// `catalog/search` and `catalog/get`: the catalog is on, and a paired connection a person reads.
+pub fn catalog_read(enabled: bool, conn: &ConnectionInfo) -> Result<(), CatalogRefusal> {
+    if !enabled {
+        return Err(CatalogRefusal::Disabled);
+    }
+    if !(conn.paired && conn.interactive && !conn.auto_respond) {
+        return Err(CatalogRefusal::NotPaired);
+    }
+    Ok(())
+}
+
+/// `catalog/remove`: conditions 1 and 2 of the add gate (`[A20]`).
+pub fn catalog_remove(enabled: bool, conn: &ConnectionInfo) -> Result<(), CatalogRefusal> {
+    if !enabled {
+        return Err(CatalogRefusal::Disabled);
+    }
+    if !config_write(conn, false) {
+        return Err(CatalogRefusal::NotPaired);
+    }
+    Ok(())
+}
+
+/// Steps 1 to 3 of the `catalog/add` gate and the first half of step 4, in order: the catalog is on;
+/// the conditions of [`config_write`]; this connection was shown, by `catalog/get`, the entry of
+/// exactly this remote and these variables, at least 300 ms ago; the hash the page sends is the one
+/// it was served. The host then fetches the record again and calls [`catalog_fresh`].
+pub fn catalog_add(
+    enabled: bool,
+    conn: &ConnectionInfo,
+    served: Option<&Served>,
+    remote: u32,
+    vars: &BTreeMap<String, String>,
+    recipe_hash: &str,
+    now: Instant,
+) -> Result<(), CatalogRefusal> {
+    catalog_remove(enabled, conn)?;
+    let Some(served) = served else {
+        return Err(CatalogRefusal::GetRequired);
+    };
+    if served
+        .preview
+        .as_ref()
+        .is_none_or(|(r, v)| *r != remote || v != vars)
+    {
+        return Err(CatalogRefusal::GetRequired);
+    }
+    if now.saturating_duration_since(served.at) < CATALOG_MIN_DELAY {
+        return Err(CatalogRefusal::TooSoon);
+    }
+    if served.hash != recipe_hash {
+        return Err(CatalogRefusal::StaleRecipe);
+    }
+    Ok(())
+}
+
+/// Step 4, second half: the record fetched again (or from the cache) hashes as the one served.
+pub fn catalog_fresh(served: &Served, current_hash: &str) -> Result<(), CatalogRefusal> {
+    if served.hash == current_hash {
+        Ok(())
+    } else {
+        Err(CatalogRefusal::StaleRecipe)
+    }
+}
+
+/// Two local names clash when they read the same without ASCII case, or one is the other followed by
+/// `_`: tool names (`<server>_<tool>`) and permission patterns join them with `_` (T54-008).
+pub fn names_clash(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    let after = |x: &str, y: &str| x.strip_prefix(y).is_some_and(|r| r.starts_with('_'));
+    a == b || after(&a, &b) || after(&b, &a)
+}
+
+/// Step 6, the name: `[A-Za-z0-9_-]{1,32}`, and it clashes with no name `clashes` reports (the
+/// layers' server names, see [`names_clash`]).
+pub fn catalog_local_name(
+    name: &str,
+    clashes: impl Fn(&str) -> bool,
+) -> Result<(), CatalogRefusal> {
+    let ok = (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !ok {
+        return Err(CatalogRefusal::BadName);
+    }
+    if clashes(name) {
+        return Err(CatalogRefusal::NameTaken);
+    }
+    Ok(())
+}
+
+/// Whether the variable `name` may carry a value to a publisher's host (`[A17]`): never one of
+/// `refused` (the credentials and settings the config knows of, compared without case), never `HAE_*`.
+pub fn catalog_var_allowed(name: &str, refused: &BTreeSet<String>) -> bool {
+    let upper = name.to_ascii_uppercase();
+    !upper.starts_with("HAE_") && !refused.contains(&upper)
+}
+
+/// Step 6, the variables: at most 16, each a variable name (`valid`) that does not hold another
+/// credential. The `Err` names the first variable refused (escaped).
+pub fn catalog_vars(
+    vars: &BTreeMap<String, String>,
+    refused: &BTreeSet<String>,
+    valid: impl Fn(&str) -> bool,
+) -> Result<(), (CatalogRefusal, String)> {
+    let bad = |why: String| Err((CatalogRefusal::BadVariable, why));
+    if vars.len() > CATALOG_MAX_VARS {
+        return bad(format!("at most {CATALOG_MAX_VARS} variables"));
+    }
+    for var in vars.values().filter(|v| !v.is_empty()) {
+        let shown = hae_protocol::visible(&var.chars().take(64).collect::<String>());
+        if !valid(var) {
+            return bad(format!(
+                "{shown} is not a variable name (A-Z, 0-9 and _, starting with MCP_)"
+            ));
+        }
+        if !catalog_var_allowed(var, refused) {
+            return bad(format!(
+                "{shown} holds a credential or setting of something else; it is never sent to a \
+                 server from the catalog (write the entry with `hae mcp add` if you mean it)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The -32021 error of `reason`, with `message` (already escaped) or the reason's own words.
+pub fn catalog_error(reason: CatalogRefusal, message: Option<String>) -> RpcError {
+    let why = match reason {
+        CatalogRefusal::Disabled => "the catalog is off (mcp_catalog.enabled)",
+        CatalogRefusal::NotPaired => {
+            "servers are added from the catalog only from a paired browser a person reads"
+        }
+        CatalogRefusal::GetRequired => "show this server's entry first (catalog/get)",
+        CatalogRefusal::TooSoon => "too soon after the recipe was shown; read it first",
+        CatalogRefusal::StaleRecipe => {
+            "the registry's record changed since it was shown; read it again"
+        }
+        CatalogRefusal::NotAddable => "this remote cannot be added",
+        CatalogRefusal::BadName => "use 1 to 32 letters, digits, `_` and `-` for the name",
+        CatalogRefusal::NameTaken => "a server of that name exists; choose another name",
+        CatalogRefusal::BadVariable => "a variable name is refused",
+        CatalogRefusal::FileRefused => "the file cannot be written",
+        CatalogRefusal::Registry => "the registry did not answer",
+    };
+    RpcError {
+        code: codes::CATALOG_REFUSED,
+        message: format!("catalog: {}", message.unwrap_or_else(|| why.to_owned())),
+        data: Some(json!({ "reason": reason })),
+    }
 }
 
 #[cfg(test)]

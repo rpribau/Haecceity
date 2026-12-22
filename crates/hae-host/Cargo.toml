@@ -25,6 +25,8 @@ hae-fixture-web = { path = "../hae-fixture-web" }
 hae-net = { workspace = true, features = ["test-support"] }
 hae-web.workspace = true
 tempfile.workspace = true
+# 0.3.1 B0 (FR2): a provider that answers 401
+wiremock.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "test-util"] }
 
 [lints]

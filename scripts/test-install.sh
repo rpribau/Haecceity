@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests install.sh against a fake release served over HTTPS from a temp directory (loopback only, a
 # throwaway self-signed certificate trusted through CURL_CA_BUNDLE). Needs python3, openssl, curl, tar.
-# Cases: good checksum (latest and HAE_VERSION), bad checksum, missing checksum line, unsupported
+# Cases: good checksum (latest, HAE_VERSION and a named pre-release), bad checksum, missing checksum line, unsupported
 # platforms, uninstall, help, a truncated script. Run from anywhere: sh scripts/test-install.sh
 set -eu
 
@@ -52,6 +52,7 @@ make_release() { # version, mode (good|bad|noline)
 make_release 9.9.9 good
 make_release 9.9.8 bad
 make_release 9.9.7 noline
+make_release 9.9.10-prerelease-1 good
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
     -addext subjectAltName=IP:127.0.0.1 -keyout "$W/key.pem" -out "$W/cert.pem" >/dev/null 2>&1
@@ -133,6 +134,15 @@ else fail "bad checksum: status $st: $(cat "$W/out")"; fi
 HAE_VERSION=9.9.7 run Darwin arm64
 if [ "$st" = 1 ] && has 'has no line' && ! leftover; then pass "missing checksum line refused"
 else fail "missing checksum line: status $st: $(cat "$W/out")"; fi
+
+# 3b. A pre-release is never "latest": it installs only when named, hyphens in the archive and SHA256SUMS names.
+HAE_VERSION=v9.9.10-prerelease-1 run Darwin arm64
+if [ "$st" = 0 ] && [ "$("$BIN")" = "hae 9.9.10-prerelease-1 (fake)" ] && has 'checksum ok' && ! leftover; then
+    pass "a named pre-release installs, checksum verified"
+else fail "pre-release: status $st: $(cat "$W/out")"; fi
+HAE_VERSION= run Darwin arm64 # (sh keeps an assignment before a function call: clear it)
+if [ "$st" = 0 ] && [ "$("$BIN")" = "hae 9.9.9 (fake)" ]; then pass "without HAE_VERSION the latest release, not the pre-release"
+else fail "latest after a pre-release: status $st: $(cat "$W/out")"; fi
 
 # 4. Unsupported platforms, and a platform with no release.
 run FreeBSD amd64

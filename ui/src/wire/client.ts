@@ -1,7 +1,30 @@
 // The wire client (WIRE-V1.md): JSON-RPC 2.0 over one WebSocket, one message per text frame, client-chosen ids,
 // `initialize` first with the paired token, and the per-slot `seq` bookkeeping a reconnect needs (§6). Reconnect with
 // backoff arrives with UI7c.
-import type { InitializeParams, JsonValue, InitializeResult, Notification, RpcError as RpcErrorBody, SessionEventParams } from "../gen";
+import type {
+  CatalogAddParams,
+  CatalogAddResult,
+  CatalogGetParams,
+  CatalogGetResult,
+  CatalogRemoveParams,
+  CatalogRemoveResult,
+  CatalogSearchParams,
+  CatalogSearchResult,
+  InitializeParams,
+  InitializeResult,
+  JsonValue,
+  Notification,
+  RpcError as RpcErrorBody,
+  SessionEventParams,
+  SetupLocalResult,
+  SetupModelsParams,
+  SetupKeyRemoveParams,
+  SetupKeyRemoveResult,
+  SetupKeySetParams,
+  SetupKeySetResult,
+  SetupModelsResult,
+  SetupStatusResult,
+} from "../gen";
 import { WIRE_VERSION } from "../gen/methods";
 
 /** The codes of WIRE-V1 §7 the client acts on (the generated types carry no constants). */
@@ -10,6 +33,10 @@ export const ErrorCode = {
   IncompatibleWire: -32002,
   Unauthorized: -32003,
   MethodNotFound: -32601,
+  /** `catalog/*` refused; `data.reason` is a `CatalogRefusal` (0.3.1 §2.1). */
+  CatalogRefused: -32021,
+  /** `setup/key_set` or `setup/key_remove` refused; `data.reason` is a `SetupRefusal` (0.3.1 §2.2). */
+  SetupRefused: -32022,
 } as const;
 
 export type RpcNotification = Notification;
@@ -153,7 +180,7 @@ export class WireClient {
   }
 }
 
-export const CLIENT_INFO = { name: "hae-web", version: "0.3.0" };
+export const CLIENT_INFO = { name: "hae-web", version: "0.3.1-prerelease-1" };
 
 /** Open the socket and send `initialize` with the token (WIRE §3). A refused token is `RpcError(-32003)`. */
 export async function connect(
@@ -187,3 +214,23 @@ export function backoff(attempt: number): number {
 export function socketUrl(location: { host: string }): string {
   return `ws://${location.host}/ws`;
 }
+
+// 0.3.1 (B0, §2.2): the catalog and set-up verbs, typed once here so the pages (MC4, FR4) only call them.
+/** Anything that sends a request: a `WireClient`, or a test double. */
+export type Requester = Pick<WireClient, "request">;
+
+export const catalogSearch = (c: Requester, params: CatalogSearchParams) =>
+  c.request<CatalogSearchResult>("catalog/search", params);
+export const catalogGet = (c: Requester, params: CatalogGetParams) => c.request<CatalogGetResult>("catalog/get", params);
+export const catalogAdd = (c: Requester, params: CatalogAddParams) => c.request<CatalogAddResult>("catalog/add", params);
+export const catalogRemove = (c: Requester, params: CatalogRemoveParams) =>
+  c.request<CatalogRemoveResult>("catalog/remove", params);
+export const setupStatus = (c: Requester) => c.request<SetupStatusResult>("setup/status", {});
+export const setupLocal = (c: Requester) => c.request<SetupLocalResult>("setup/local", {});
+export const setupModels = (c: Requester, params: SetupModelsParams) =>
+  c.request<SetupModelsResult>("setup/models", params);
+/** The one call that sends a key (R11): the page clears its field once this settles. */
+export const setupKeySet = (c: Requester, params: SetupKeySetParams) =>
+  c.request<SetupKeySetResult>("setup/key_set", params);
+export const setupKeyRemove = (c: Requester, params: SetupKeyRemoveParams) =>
+  c.request<SetupKeyRemoveResult>("setup/key_remove", params);

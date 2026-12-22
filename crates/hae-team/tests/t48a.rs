@@ -30,7 +30,7 @@ fn member(tmp: &Path, lead: &Machine, login: &str) -> Machine {
         &lead.team.remote,
         &format!("acct:github.com/{login}"),
     );
-    repo::join(&m.team, &m.account, login, NOW).unwrap();
+    repo::join(&m.team, &m.account, login, NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     m.edit_state(|s| s.anchors.push(lead_fp));
     lead.verb(
@@ -241,7 +241,7 @@ fn a_fresh_reader_dates_a_retirement_by_the_history() {
         NOW + DAY + 120,
     );
     let bob = Machine::new(tmp.path(), "bob", &lead.team.remote, "acct:github.com/bob");
-    repo::join(&bob.team, &bob.account, "Bob", NOW).unwrap();
+    repo::join(&bob.team, &bob.account, "Bob", NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     bob.edit_state(|s| s.anchors.push(lead_fp));
     let report = bob.sync(NOW + 2 * DAY);
@@ -321,7 +321,7 @@ fn fresh(tmp: &Path, lead: &Machine, login: &str) -> Machine {
         &lead.team.remote,
         &format!("acct:github.com/{login}"),
     );
-    repo::join(&m.team, &m.account, login, NOW).unwrap();
+    repo::join(&m.team, &m.account, login, NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     m.edit_state(|s| s.anchors.push(lead_fp));
     m

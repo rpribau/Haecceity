@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(Ember VERSION 0.1 LANGUAGES C)
+add_library(ember src/ember.c)
+add_executable(ember_cli tools/main.c)
+add_executable(ember_tests tests/test_ember.c)
+enable_testing()
+add_test(NAME burns COMMAND ember_tests)

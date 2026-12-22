@@ -429,11 +429,16 @@ fn t49_held_fts_operators_in_find_are_words() {
         // question may still match `alpha` or `beta`).
         assert!(matches!(find(&store, text), Answer::Found(_)), "{text}");
     }
-    // A prefix operator is a word, not a prefix: `alph*` finds nothing.
-    let Answer::Found(found) = find(&store, "alph*") else {
-        panic!("not found");
+    // A prefix operator is a word, not a prefix: `al*` finds nothing (as an operator it would
+    // find `alpha`); `alph*` finds what `alph` does, through the word-prefix pass of three or
+    // more characters (FIND.md), not through the `*`.
+    let hits = |text: &str| match find(&store, text) {
+        Answer::Found(found) => found.hits.into_iter().map(|h| h.key).collect::<Vec<_>>(),
+        a => panic!("{a:?}"),
     };
-    assert!(found.hits.is_empty(), "{:?}", found.hits);
+    assert!(hits("al*").is_empty(), "{:?}", hits("al*"));
+    assert_eq!(hits("alph*"), hits("alph"));
+    assert_eq!(hits("alph"), ["doc:a.md"]);
 }
 
 /// The walk and `accepts` refuse symlinks (a file and a folder pointing out of the project).

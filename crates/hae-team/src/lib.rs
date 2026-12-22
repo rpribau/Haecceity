@@ -51,6 +51,10 @@ pub enum TeamError {
     /// A `git` command failed (its first line of stderr, scrubbed).
     #[error("git: {0}")]
     Git(String),
+    /// A network `git` command failed for a reason the person must fix. The text is the product's
+    /// sentence for that kind, never the forge's words (T58-010).
+    #[error("git {git}: {why}")]
+    Network { git: &'static str, why: repo::Why },
     /// A file or packet is malformed or above a cap.
     #[error("{0}")]
     Invalid(String),
@@ -638,6 +642,8 @@ pub struct SyncReport {
     pub withheld: Vec<Withheld>,
     /// The fetch could not reach the remote: the clone's state was applied.
     pub offline: bool,
+    /// Why the fetch failed when the person must fix it (certificate, sign-in, not found).
+    pub offline_reason: Option<String>,
     /// Directives that became live for this person in this sync.
     pub new_directives: u64,
 }
@@ -670,12 +676,16 @@ pub fn sync_within(
         return Err(TeamError::NoTeam);
     }
     let _one = repo::clone_lock();
-    let offline = repo::run(Some(&clone), &repo::Git::Fetch, repo::FETCH_DEADLINE_SECS).is_err();
+    let fetched = repo::run(Some(&clone), &repo::Git::Fetch, repo::FETCH_DEADLINE_SECS);
+    let offline = fetched.is_err();
+    let reason = fetched.err().as_ref().and_then(repo::fetch_reason);
     if !offline {
         repo::fast_forward(&clone, &repo::default_branch(&clone)?)?;
     }
     let mut state = state::State::load(team)?;
-    apply_head(team, store, &mut state, false, offline, now, Some(deadline))
+    let mut report = apply_head(team, store, &mut state, false, offline, now, Some(deadline))?;
+    report.offline_reason = reason;
+    Ok(report)
 }
 
 /// Apply the clone's head to `store` (`full`: every file).

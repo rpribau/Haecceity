@@ -23,6 +23,7 @@ import type {
 import { allowedWhileBusy, classify, type Action } from "../commands";
 import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, RpcError, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
 import { clearToken } from "../wire/pair";
+import { openPage, pages } from "./dialogs";
 import { fromSnapshot, prompt, reduce, startupLine, userInput } from "./slot";
 import { connection, createStore, slot } from "./store";
 
@@ -118,6 +119,8 @@ export interface ControllerDeps {
   now?: () => number;
 }
 
+let setupShown = false;
+
 /** The live connection; reconnects by itself. */
 export class Controller {
   client: WireClient | null = null;
@@ -159,6 +162,11 @@ export class Controller {
     try {
       await this.resume(client);
       connection.setState({ status: "ready", project: info.project, server: info.server, message: undefined, retry: undefined });
+      // 0.3.1 FR4: no usable model yet, so the page opens on the set-up (once per page load; a reconnect never moves it)
+      if (info.setup_needed && !setupShown) {
+        setupShown = true;
+        if (pages.getState().page === "chat") openPage("setup");
+      }
       await this.loadCatalogs(client);
     } catch (error) {
       if (!(error instanceof ClosedError)) toast(errorText(error), "error");
@@ -241,7 +249,13 @@ export class Controller {
           return waiter ? { ...next, blocks: s.blocks } : next;
         });
         if (waiter && e.type === "command_reply") waiter(e);
-        if (e.type === "knowledge_updated") knowledgeUpdates.setState({ last: e });
+        if (e.type === "knowledge_updated") {
+          knowledgeUpdates.setState({ last: e });
+          if (e.capped && !cappedSaid) {
+            cappedSaid = true;
+            toast("knowledge.max_nodes is reached: later nodes of a build are not stored (raise it or add knowledge.exclude).");
+          }
+        }
         if (e.type === "team_updated") teamUpdates.setState({ last: e });
         // TKL: the proposer's question (§6.3) is a card at the work line (slot.card, dialogs/Cards.tsx `CardQuestion`);
         // a turn that starts with it unanswered leaves the typed command as the fallback, the title as text.
@@ -402,6 +416,8 @@ export type KnowledgeUpdatedEvent = Extract<AgentEvent, { type: "knowledge_updat
 /** The last `knowledge_updated` of this tab's slot (KC5): the Knowledge page reloads when it changes. `slot.ts` ignores
  * the event (it is not part of a turn), so the controller hands it here. */
 export const knowledgeUpdates = createStore<{ last: KnowledgeUpdatedEvent | null }>({ last: null });
+
+let cappedSaid = false; // the `knowledge.max_nodes` toast is shown once per page load
 
 export type TeamUpdatedEvent = Extract<AgentEvent, { type: "team_updated" }>;
 

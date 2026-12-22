@@ -62,7 +62,7 @@ impl PdfRunner {
             .acquire()
             .await
             .map_err(|e| PdfError::Failed(e.to_string()))?;
-        let mut child = tokio::process::Command::new(&self.program)
+        let mut child = hae_config::child::command(&self.program)
             .args(&self.args)
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))

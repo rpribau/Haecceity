@@ -1,7 +1,7 @@
 //! Deterministic project extractors (§3.1, §3.3). Owner: KC2. `ExtractConfig`, `Language` and the
 //! three function signatures are the contract (FROZEN SHAPE during the wave); every body here and
 //! the submodules (`walk.rs`, `code.rs`, `lang.rs`, `markdown.rs`, `manifest.rs`, `config.rs`,
-//! `git.rs`, `memory.rs`, `swiftpm.rs`) are KC2's. Adding a grammar later is one package: a workspace and a
+//! `git.rs`, `memory.rs`, `swiftpm.rs`, `buildfiles.rs`) are KC2's. Adding a grammar later is one package: a workspace and a
 //! crate `Cargo.toml` line, one `Language` variant, its arm in `lang.rs`, and the config default.
 //!
 //! Evidence rules that make incremental batches correct against `Store::apply`:
@@ -16,6 +16,7 @@
 //! - `Commit` nodes and `touches` edges carry only the commit, so a file's re-extraction never
 //!   expires its history.
 
+mod buildfiles;
 mod code;
 mod config;
 pub mod git;
@@ -32,8 +33,10 @@ use crate::types::{
 };
 use hae_protocol::text::scrub;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// At most this many nodes come out of one file (F13); the rest are dropped and counted in the
@@ -56,6 +59,9 @@ pub enum Language {
     Go,
     Bash,
     Swift,
+    C,
+    Cpp,
+    CSharp,
     Markdown,
 }
 
@@ -70,12 +76,17 @@ impl Language {
             Self::Go => "go",
             Self::Bash => "bash",
             Self::Swift => "swift",
+            Self::C => "c",
+            Self::Cpp => "cpp",
+            Self::CSharp => "csharp",
             Self::Markdown => "markdown",
         }
     }
 
     /// By file extension (`rs`, `ts`/`mts`/`cts`, `tsx`, `js`/`mjs`/`cjs`/`jsx`, `py`, `go`,
-    /// `sh`/`bash`, `swift`, `md`/`markdown`).
+    /// `sh`/`bash`, `swift`, `c`/`h`, `cc`/`cpp`/`cxx`/`c++`/`hpp`/`hh`/`hxx`/`h++`/`ipp`, `cs`,
+    /// `md`/`markdown`). A `.h` is C here; the walk reads it as C++ when C++ includes it
+    /// ([`Context::language`]).
     pub fn from_path(path: &Path) -> Option<Language> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
@@ -87,6 +98,9 @@ impl Language {
             "go" => Self::Go,
             "sh" | "bash" => Self::Bash,
             "swift" => Self::Swift,
+            "c" | "h" => Self::C,
+            "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" => Self::Cpp,
+            "cs" => Self::CSharp,
             "md" | "markdown" => Self::Markdown,
             _ => return None,
         })
@@ -138,6 +152,19 @@ impl ExtractConfig {
 /// The whole project: changed files re-extracted (`replaces_files`), unchanged ones in
 /// `seen_files`, vanished ones in `gone_files`, git commits when `cfg.git`. Sorted.
 pub fn extract_project(cfg: &ExtractConfig, known: &[FileSeen]) -> Result<Batch, KnowledgeError> {
+    extract_project_with(cfg, known, &|_, _| {})
+}
+
+/// [`extract_project`], reporting the files it reads (V0.3.1 §5.3, FR1): `(0, total)` after the
+/// walk and the changed-file filter, then `(done, total)` after each of those files (parsed,
+/// skipped for size or failed), so `done` ends at `total`. `total` counts the files whose size
+/// or mtime changed (or that are new, or read with another language); an unchanged manifest is
+/// re-read without being counted, so a build with nothing changed reports `(0, 0)` only.
+pub fn extract_project_with(
+    cfg: &ExtractConfig,
+    known: &[FileSeen],
+    progress: &dyn Fn(u64, u64),
+) -> Result<Batch, KnowledgeError> {
     if !cfg.root.is_dir() {
         return Err(KnowledgeError::Invalid(format!(
             "project root {} is not a directory",
@@ -145,7 +172,7 @@ pub fn extract_project(cfg: &ExtractConfig, known: &[FileSeen]) -> Result<Batch,
         )));
     }
     let files = walk::walk(cfg);
-    let mut batch = project(cfg, &files, known);
+    let mut batch = project(cfg, &files, known, progress);
     if cfg.git {
         let walked: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         git::commits(cfg, &walked, &mut batch);
@@ -184,7 +211,7 @@ pub fn extract_files(cfg: &ExtractConfig, paths: &[String], known: &[FileSeen]) 
             mtime: walk::mtime(&meta),
         });
     }
-    let ctx = Context::nearby(cfg, &todo);
+    let ctx = Context::nearby(cfg, &todo, known);
     for f in &todo {
         file_with_hierarchy(cfg, &ctx, f, &known_map, &mut batch);
     }
@@ -199,7 +226,7 @@ pub fn extract_memory(dir: &Path, learned: Option<&Path>, secrets: &[String], no
 
 fn extract_project_inner(cfg: &ExtractConfig, known: &[FileSeen]) -> Batch {
     let files = walk::walk(cfg);
-    finish(project(cfg, &files, known))
+    finish(project(cfg, &files, known, &|_, _| {}))
 }
 
 /// What every file extraction can look up: packages by directory, the set of paths that exist as
@@ -209,11 +236,146 @@ pub(crate) struct Context {
     manifests: BTreeMap<String, manifest::Manifest>,
     /// Paths that are (or will be) live `File` nodes; `None`: ask the disk and `accepts`.
     walked: Option<HashSet<String>>,
+    /// How `.h` files are read (C unless C++ includes them, [`Context::language`]).
+    headers: Headers,
+    /// The symbol keys of each header a C/C++ definition looked at (read once per extraction).
+    decls: RefCell<HashMap<String, Rc<HashSet<String>>>>,
+}
+
+/// Which `.h` files are C++: all of them when the project has C++ sources and no C source;
+/// those a C++ file includes when it has both; none otherwise.
+#[derive(Default)]
+struct Headers {
+    all_cpp: bool,
+    cpp: HashSet<String>,
+}
+
+fn is_header(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("h"))
+}
+
+impl Headers {
+    /// From the walk: in a project with both C and C++ sources, the `#include` lines of the C++
+    /// files are read (text only, no parse) to find the headers they include.
+    fn of_walk(cfg: &ExtractConfig, files: &[walk::Walked], walked: &HashSet<String>) -> Self {
+        let lang = |p: &str| Language::from_path(Path::new(p));
+        let has_c =
+            (files.iter()).any(|f| lang(&f.path) == Some(Language::C) && !is_header(&f.path));
+        let has_cpp = files.iter().any(|f| lang(&f.path) == Some(Language::Cpp));
+        let mut out = Headers {
+            all_cpp: has_cpp && !has_c,
+            cpp: HashSet::new(),
+        };
+        if !(has_c && has_cpp && files.iter().any(|f| is_header(&f.path))) {
+            return out;
+        }
+        for f in files
+            .iter()
+            .filter(|f| lang(&f.path) == Some(Language::Cpp))
+        {
+            let Some(text) = read_text(cfg, &f.path) else {
+                continue;
+            };
+            let dir = parent(&f.path);
+            for spec in include_lines(&text) {
+                let found = include_candidates(&dir, &spec)
+                    .into_iter()
+                    .find(|c| walked.contains(c));
+                if let Some(h) = found.filter(|h| is_header(h)) {
+                    out.cpp.insert(h);
+                }
+            }
+        }
+        out
+    }
+
+    /// For a few files: what the store recorded (a header read as C++ stays C++).
+    fn of_known(known: &[FileSeen]) -> Self {
+        let lang = |l: &str| {
+            known
+                .iter()
+                .any(|f| f.language.as_deref() == Some(l) && !is_header(&f.path))
+        };
+        Headers {
+            all_cpp: lang("cpp") && !lang("c"),
+            cpp: (known.iter())
+                .filter(|f| is_header(&f.path) && f.language.as_deref() == Some("cpp"))
+                .map(|f| f.path.clone())
+                .collect(),
+        }
+    }
+}
+
+/// The `#include` specs of a C/C++ text, by its lines (quotes and brackets removed).
+fn include_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let rest = l.trim_start().strip_prefix('#')?.trim_start();
+            let rest = rest.strip_prefix("include")?.trim();
+            let close = match rest.chars().next()? {
+                '"' => '"',
+                '<' => '>',
+                _ => return None,
+            };
+            let spec = rest[1..].split(close).next()?.trim();
+            (!spec.is_empty()).then(|| spec.to_owned())
+        })
+        .collect()
+}
+
+/// Where `#include "spec"` (or `<spec>`) may be in the project: beside the file, then in each
+/// ancestor folder and its `include/` folder, nearest first.
+pub(crate) fn include_candidates(dir: &str, spec: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut at = dir.to_owned();
+    loop {
+        out.extend(resolve_rel(&at, spec));
+        out.extend(resolve_rel(&join(&at, "include"), spec));
+        if at == "." {
+            break;
+        }
+        at = parent(&at);
+    }
+    let mut seen = HashSet::new();
+    out.retain(|c| seen.insert(c.clone()));
+    out
 }
 
 impl Context {
+    pub(crate) fn new(
+        manifests: BTreeMap<String, manifest::Manifest>,
+        walked: Option<HashSet<String>>,
+    ) -> Self {
+        Self {
+            manifests,
+            walked,
+            headers: Headers::default(),
+            decls: RefCell::default(),
+        }
+    }
+
+    /// The language `path` is read with: [`ExtractConfig`]'s, except that a `.h` is C++ when
+    /// [`Headers`] says so, and a header whose language is turned off is read as the other one.
+    pub(crate) fn language(&self, cfg: &ExtractConfig, path: &str) -> Option<Language> {
+        let l = Language::from_path(Path::new(path))?;
+        if l != Language::C || !is_header(path) {
+            return cfg.languages.contains(&l).then_some(l);
+        }
+        let cpp = self.headers.all_cpp || self.headers.cpp.contains(path);
+        let (want, other) = if cpp {
+            (Language::Cpp, Language::C)
+        } else {
+            (Language::C, Language::Cpp)
+        };
+        [want, other]
+            .into_iter()
+            .find(|l| cfg.languages.contains(l))
+    }
+
     /// For a few files: the manifests on their ancestor directories, read from disk.
-    fn nearby(cfg: &ExtractConfig, files: &[walk::Walked]) -> Self {
+    fn nearby(cfg: &ExtractConfig, files: &[walk::Walked], known: &[FileSeen]) -> Self {
         let mut manifests = BTreeMap::new();
         let mut dirs: BTreeSet<String> = BTreeSet::new();
         for f in files {
@@ -227,8 +389,16 @@ impl Context {
             }
         }
         for dir in dirs {
-            for name in manifest::NAMES {
-                let rel = join(&dir, name);
+            let Ok(entries) = std::fs::read_dir(cfg.root.join(&dir)) else {
+                continue;
+            };
+            let mut names: Vec<String> = (entries.flatten())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .map(|n| join(&dir, &n))
+                .filter(|rel| manifest::is_manifest(rel))
+                .collect();
+            names.sort();
+            for rel in names {
                 if !cfg.accepts(&rel) {
                     continue;
                 }
@@ -240,10 +410,9 @@ impl Context {
             }
         }
         root_package(cfg, &mut manifests, files);
-        Self {
-            manifests,
-            walked: None,
-        }
+        let mut ctx = Self::new(manifests, None);
+        ctx.headers = Headers::of_known(known);
+        ctx
     }
 
     /// Whether `rel` is a `File` node (in this walk, or on disk and accepted).
@@ -342,7 +511,12 @@ fn insert_manifest(map: &mut BTreeMap<String, manifest::Manifest>, mut m: manife
 }
 
 /// The project walk without git: compare, extract, restate the hierarchy, expire empty dirs.
-fn project(cfg: &ExtractConfig, files: &[walk::Walked], known: &[FileSeen]) -> Batch {
+fn project(
+    cfg: &ExtractConfig,
+    files: &[walk::Walked],
+    known: &[FileSeen],
+    progress: &dyn Fn(u64, u64),
+) -> Batch {
     let known_map: HashMap<&str, &FileSeen> = known.iter().map(|f| (f.path.as_str(), f)).collect();
     let mut batch = Batch::default();
     let mut manifests: BTreeMap<String, manifest::Manifest> = BTreeMap::new();
@@ -357,10 +531,10 @@ fn project(cfg: &ExtractConfig, files: &[walk::Walked], known: &[FileSeen]) -> B
     if !manifests.contains_key(".") {
         batch.expire.push("pkg:.".to_owned());
     }
-    let ctx = Context {
-        manifests,
-        walked: Some(files.iter().map(|f| f.path.clone()).collect()),
-    };
+    let walked: HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
+    let headers = Headers::of_walk(cfg, files, &walked);
+    let mut ctx = Context::new(manifests, Some(walked));
+    ctx.headers = headers;
     // Directories and their earliest mtime: the `Module`s and `DocArea`s of this walk.
     let mut modules: BTreeMap<String, u64> = BTreeMap::new();
     let mut doc_areas: BTreeMap<String, u64> = BTreeMap::new();
@@ -373,9 +547,19 @@ fn project(cfg: &ExtractConfig, files: &[walk::Walked], known: &[FileSeen]) -> B
             *d = (*d).min(f.mtime);
         }
     }
-    for f in files {
+    let counted: Vec<bool> = (files.iter())
+        .map(|f| unchanged(cfg, &ctx, f, &known_map).is_none())
+        .collect();
+    let total = counted.iter().filter(|c| **c).count() as u64;
+    progress(0, total);
+    let mut done = 0;
+    for (f, counted) in files.iter().zip(counted) {
         let is_manifest = manifest::is_manifest(&f.path);
         file_extract(cfg, &ctx, f, &known_map, is_manifest, &mut batch);
+        if counted {
+            done += 1;
+            progress(done, total);
+        }
     }
     for (dir, mtime) in &modules {
         module_nodes(cfg, &ctx, dir, *mtime, &mut batch);
@@ -384,7 +568,7 @@ fn project(cfg: &ExtractConfig, files: &[walk::Walked], known: &[FileSeen]) -> B
         batch.nodes.push(doc_area_node(cfg, dir, *mtime));
     }
     for m in ctx.manifests.values() {
-        manifest_nodes(cfg, m, &mut batch);
+        manifest_nodes(cfg, m, &ctx.manifests, &mut batch);
     }
     // The fixture and example projects under one level-0 node (A-K1): the packages here (their
     // edge restated with the manifest, like the package), the document areas by the derive.
@@ -529,18 +713,12 @@ fn file_extract(
     force: bool,
     batch: &mut Batch,
 ) {
-    let language = cfg.language(&f.path);
-    // A file read with another language before (one added since, or turned on or off) is
-    // extracted again even when unchanged.
+    let language = ctx.language(cfg, &f.path);
     let old = known
         .get(f.path.as_str())
         .filter(|o| o.language.as_deref() == language.map(language_name));
-    if !force
-        && let Some(old) = old
-        && old.bytes == f.bytes
-        && old.mtime == f.mtime
-    {
-        batch.seen_files.push((*old).clone());
+    if !force && let Some(old) = unchanged(cfg, ctx, f, known) {
+        batch.seen_files.push(old.clone());
         return;
     }
     let Ok(bytes) = std::fs::read(cfg.root.join(&f.path)) else {
@@ -582,6 +760,23 @@ fn file_extract(
     }
     out.finish(language, batch);
     batch.replaces_files.push(seen);
+}
+
+/// What the store already has of `f` when its size and mtime are unchanged, read with the same
+/// language (a file read with another language before, one added since or turned on or off, is
+/// extracted again even when unchanged).
+fn unchanged<'a>(
+    cfg: &ExtractConfig,
+    ctx: &Context,
+    f: &walk::Walked,
+    known: &HashMap<&str, &'a FileSeen>,
+) -> Option<&'a FileSeen> {
+    let language = ctx.language(cfg, &f.path);
+    known
+        .get(f.path.as_str())
+        .copied()
+        .filter(|o| o.language.as_deref() == language.map(language_name))
+        .filter(|o| o.bytes == f.bytes && o.mtime == f.mtime)
 }
 
 /// The `Module` of `dir` and its `Package contains Module` edge.
@@ -648,7 +843,12 @@ fn package_node(cfg: &ExtractConfig, m: &manifest::Manifest) -> NewNode {
 }
 
 /// A manifest's `Package`, its `Dependency` nodes and `Package contains` edges (project walk).
-fn manifest_nodes(cfg: &ExtractConfig, m: &manifest::Manifest, batch: &mut Batch) {
+fn manifest_nodes(
+    cfg: &ExtractConfig,
+    m: &manifest::Manifest,
+    all: &BTreeMap<String, manifest::Manifest>,
+    batch: &mut Batch,
+) {
     for d in &m.deps {
         batch.nodes.push(dep_node(cfg, m, d));
     }
@@ -666,7 +866,12 @@ fn manifest_nodes(cfg: &ExtractConfig, m: &manifest::Manifest, batch: &mut Batch
             m.mtime,
         ));
     }
-    for (relation, key) in &m.links {
+    // A link to a package this walk does not have (a `.sln` entry or `ProjectReference` to a
+    // missing project) is left out rather than pointing at nothing.
+    let exists = |key: &str| {
+        (key.strip_prefix("pkg:")).is_some_and(|d| all.get(d).is_some_and(|t| t.package.is_some()))
+    };
+    for (relation, key) in m.links.iter().filter(|(_, k)| *k != m.key() && exists(k)) {
         batch.edges.push(det_edge(
             &m.key(),
             key,
@@ -714,10 +919,12 @@ pub(crate) struct FileOut<'a> {
     binary: bool,
     /// A lock file, a bundle, a snapshot, generated code (A-K5; see [`is_generated`]).
     generated: bool,
+    /// The `#include` specs of a C/C++ file (its definitions are linked to their declarations).
+    pub(crate) includes: Vec<String>,
 }
 
 impl<'a> FileOut<'a> {
-    fn new(cfg: &'a ExtractConfig, path: &str, mtime: u64) -> Self {
+    pub(crate) fn new(cfg: &'a ExtractConfig, path: &str, mtime: u64) -> Self {
         Self {
             cfg,
             path: path.to_owned(),
@@ -730,7 +937,16 @@ impl<'a> FileOut<'a> {
             timeout: false,
             binary: false,
             generated: false,
+            includes: Vec::new(),
         }
+    }
+
+    /// The keys of the symbols made so far.
+    pub(crate) fn symbol_keys(&self) -> HashSet<String> {
+        (self.nodes.iter())
+            .filter(|n| n.kind == NodeKind::Symbol)
+            .map(|n| n.key.clone())
+            .collect()
     }
 
     pub(crate) fn file_key(&self) -> String {

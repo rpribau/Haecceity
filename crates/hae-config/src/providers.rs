@@ -156,6 +156,7 @@ impl Config {
                 config.requests_per_minute = Some(n);
             }
         }
+        config.foreign_base_url = self.foreign_base_urls.contains(id);
         Some(config)
     }
 

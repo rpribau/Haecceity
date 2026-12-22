@@ -388,14 +388,21 @@ fn find_with_fts5_operators_and_an_unbalanced_quote() {
         )),
         ["sym:crates/core/src/store.rs::open"]
     );
-    // `AND` is a word, not an operator: no node holds all three words, so (KC6) the any-term
-    // fallback answers, and its best match is the plain words' best match.
+    // `AND` is a word, not an operator: only the node that holds the word `and` ("How the store
+    // opens and applies batches."; `open` its prefix, FIND.md) holds all three, so it alone is
+    // found, while the plain words rank the symbol `open` first. As an operator, `AND` would
+    // have answered as the plain words do.
     let with_and = keys(&ask(
         &s,
         json!({"action": "find", "text": "store AND open"}),
     ));
     let plain = keys(&ask(&s, json!({"action": "find", "text": "store open"})));
-    assert_eq!(with_and.first(), plain.first(), "{with_and:?} {plain:?}");
+    assert_eq!(with_and, ["doc:docs/guide.md"], "{with_and:?}");
+    assert_eq!(
+        plain.first().map(String::as_str),
+        Some("sym:crates/core/src/store.rs::open"),
+        "{plain:?}"
+    );
     // A question whose words no single node holds still finds (KC6), best matches first.
     assert!(
         !keys(&ask(

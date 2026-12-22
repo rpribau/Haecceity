@@ -98,7 +98,7 @@ fn run(n: usize, detail: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let (bare, url) = bare(tmp.path());
     let lead = Machine::new(tmp.path(), "lead", &url, "acct:github.com/lead");
-    repo::init(&lead.team, &lead.account, NOW).unwrap();
+    repo::init(&lead.team, &lead.account, NOW, None).unwrap();
     let members: Vec<Machine> = (0..MEMBERS)
         .map(|i| {
             let m = Machine::new(
@@ -107,7 +107,7 @@ fn run(n: usize, detail: bool) {
                 &url,
                 &format!("acct:github.com/m{i}"),
             );
-            repo::join(&m.team, &m.account, &format!("M{i}"), NOW).unwrap();
+            repo::join(&m.team, &m.account, &format!("M{i}"), NOW, None).unwrap();
             lead.verb(
                 Verb::Roster(roster::RosterVerb::Add {
                     login: format!("m{i}"),
@@ -130,7 +130,7 @@ fn run(n: usize, detail: bool) {
     push_signed(&bare, tmp.path(), files);
     let pushed = t.elapsed();
     let reader = Machine::new(tmp.path(), "reader", &url, "acct:github.com/reader");
-    repo::join(&reader.team, &reader.account, "R", NOW).unwrap();
+    repo::join(&reader.team, &reader.account, "R", NOW, None).unwrap();
     reader.edit_state(|s| {
         s.anchors.push(lead.fingerprint());
         s.detail_days = Some(if detail { 100_000 } else { 0 });

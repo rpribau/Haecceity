@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 /// Format 3: `trust`, `author`, `packet` on nodes and edges, `extra` on edges
 /// (docs/design/KNOWLEDGE-CORE-2.md §3.4; TK0). A format-2 file is migrated on open, in one
 /// transaction; a format-1 file goes through 1 → 2 → 3 in the same transaction.
-pub const KC_FORMAT_VERSION: u32 = 3;
+/// Format 4 (0.3.1, docs/design/notes/FIND.md): `nodes.parts` (the label's name parts) indexed in
+/// `nodes_fts`; an older file gets the column and a rebuilt FTS index on open, and its Rust files
+/// are read again on the next build (calls inside macros).
+pub const KC_FORMAT_VERSION: u32 = 4;
 
 /// What a row is worth (KNOWLEDGE-CORE-2.md §3.4): `Structural` (read from a system of record:
 /// files, git, the forge, the roster), `Confirmed` (a named person said so; always has an
@@ -637,6 +640,15 @@ pub enum KnowledgeError {
     },
     #[error("{0}")]
     Invalid(String),
+}
+
+impl KnowledgeError {
+    /// The store file is damaged (not a database, or corrupt): `hae knowledge build` replaces it.
+    pub fn is_damaged(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        matches!(self, Self::Db { source, .. }
+            if matches!(source.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+    }
 }
 
 /// What [`crate::Store::apply`] did.

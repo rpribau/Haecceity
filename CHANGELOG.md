@@ -5,6 +5,477 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-prerelease-1] - 2026-12-22
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-1`). It is a preview of 0.3.1 for people who want to try what is new on purpose;
+read "Before you use it" first.
+
+### What is new
+
+- **A team on your own Gitea** (1.23 or newer), not only on github.com: `forge."<host>".kind = "gitea"` in your
+  config, `hae forge login <host>` through the browser (or a personal access token), `hae forge check <host>` to see
+  what is wrong, `allow_private` and `ca_file` for a Gitea on your own network with your own certificate authority.
+  The guide is `docs/TEAM.md`, "On your own Gitea".
+- **Add an MCP server from a catalog** in the web UI: Settings › Connections › Add a server searches the official MCP
+  Registry when you submit, shows who published each server, where your requests will go and the exact entry it
+  writes, and adds it only on your click. Remote servers only.
+- **A guided first run.** With no key for your model, `hae` opens a set-up in the terminal (and `hae serve` in the
+  page): choose a provider, type or paste its key (never shown), say yes to one check with the provider's model list,
+  choose a model, and the session opens. The key can be saved once instead of exported: `hae key set`, `hae key list`,
+  `hae key remove`; `hae setup` opens the set-up again.
+- **`knowledge find` finds what you type**: a part of a name (`host` finds `HostService`, `export` finds `export_csv`)
+  and a word prefix of three or more letters (`pars` finds `parser`). In Rust, calls inside macro arguments are on the
+  map.
+- **C, C++ and C# on the knowledge map**, with CMake, Meson, a root `Makefile`, `.csproj` and `.sln` read as manifests.
+- **Three security rounds' fixes**: a server in your `mcp.json` starts only once you approved it on the trust screen,
+  whoever wrote the file; the `hae` commands that act for you (`key`, `team`, `forge`, `mcp add`, …) are refused or
+  asked when the model runs them (with the limits below); the programs Haecceity starts for the model can no longer type into your terminal; an
+  edit of a git file that runs code (`.git/config`, a hook, `.gitattributes`, `.gitmodules`) is always asked; in
+  `accept-edits` the ask before a build or test names the files the model wrote and shows their first lines.
+- Smaller: the status line says what the knowledge build is reading; the terminal and web UIs say when
+  `knowledge.max_nodes` cut a build; several 0.3.0 known limits are fixed (a `.git/HEAD` that hung the terminal UI, the
+  `[error]` label on warnings in `hae run`, `--continue` naming a session it could not read, a damaged knowledge store
+  set aside without a word).
+- Changes that can affect you: an MCP server already in your `mcp.json` asks for approval once on the trust screen
+  (scripts and CI approve with `"permission": {"mcp_project_server": {"<name>": "allow"}}` in your own config); `hae
+  serve` without a key now starts and opens the set-up instead of exiting 1 (use `hae doctor` to test for a key);
+  the knowledge store moves to format 4 on first use, which 0.3.0 cannot read; a `knowledge.languages` list in your
+  config must gain `"c"`, `"cpp"`, `"csharp"` to read those languages.
+
+### Before you use it
+
+What you are exposed to depends on the permission mode. Your shell history class means: a command the model runs as
+you can read what you can read.
+
+- **manual**: every command and every edit is an ask that shows what runs; nothing runs unasked.
+- **plan**: only read-only commands run (`git` with its program settings pinned); the rest is refused or asked as in
+  `manual`, and nothing can edit.
+- **accept-edits**: edits inside the project run without an ask, so a script, `Makefile` or similar file the model
+  wrote can run when you approve a build or test command. That ask names the files the model wrote, shows their first
+  lines and says what it cannot show; a command that names a person-only `hae` verb is a forced ask (a verb built at
+  run time is not found). An edit of Haecceity's config, your trust store or a git file that runs code is asked; every command is
+  asked, and one that names a key file is refused.
+- **auto**: the model's commands run as you with no ask, as in 0.3.0. A command that names a Haecceity key, token or
+  store file is refused, but this check reads the command's text only: a command that builds the path itself (a
+  script, `python3 -c`, an unknown variable before a glob, a symlink to your home folder followed by an archiver)
+  still reads your stored model key, your forge and MCP sign-ins and a team's publishing key. Such a model can also
+  replace or delete the stored key, approve an MCP server in your trust store by writing it, drive a terminal UI it
+  starts, write your `hae.jsonc` or your `~/.zshrc`, read your clipboard, and read a paired browser's stored token to
+  act as the page. A member's model can publish a work record your teammates' agents read; a lead's model can sign
+  and push a directive or a roster change. The same class as your shell history and your other tools' token files.
+- **yolo** (terminal UI only): what `auto` has, and no ask of the rest except the asks the engine keeps (the repeated
+  call guard, an edit of your config, trust store or those git files, the memory, knowledge and team folders, a
+  person-only `hae` command).
+
+If you save a model key with the guided set-up or `hae key set`, it is stored in a file,
+`~/.local/share/hae/model-keys/keys.json` (readable by you only, never in a git work tree), and used only for the
+address it was saved for; 0.3.0 wrote no key file. In `manual`, `plan` and `accept-edits` every command that could
+read it is asked or refused. In `auto` and `yolo` a prompt-injected model can read or replace it as described above,
+and a backup of your home folder holds it in clear. A key in your environment, or written in your config file, is
+readable to such a model too, as it was in 0.3.0, contrary to what 0.3.0's notes implied: the commands the agent
+starts do not inherit it, but a command can read it from the environment of the `hae` process (`ps eww -p $PPID`), and
+a `{file:}` key by reading its file. A `hae` that the model's commands start uses no key you wrote down, unless the command removes the variable that
+marks it (`env -u HAE_UNDER_SESSION`). Keep `bash`
+on `ask` (`"permission": {"bash": "ask"}`) in a repository you do not trust.
+
+An isolation of the model's commands enforced by the operating system is planned for the next pre-release; it is not
+in this one.
+
+### Known limits
+
+- Pre-release and alpha: commands, settings and on-disk formats may change before 1.0.
+- Gitea support was tested against a simulated Gitea server only, never a real Gitea.
+- Forgejo, and Gitea before 1.23, are refused for the browser sign-in; a personal access token (`--pat-env`) works
+  there, and Forgejo is otherwise untested.
+- GitHub Enterprise is not supported, and a GitHub Enterprise host whose name resolves to a private address is now
+  refused; GitLab and other forges are not supported.
+- A Gitea under a sub-path, a Gitea reached by an IPv6 literal address, and a server's own self-signed certificate as
+  `ca_file` are not supported; nor Gitea's device sign-in, board writes or signed team commits.
+- On a network with DNS64, an opted-in Gitea's private address comes back as `64:ff9b::…` and is refused.
+- The team clone's git resolves the forge's name itself: its address is not checked or pinned, and git uses your
+  proxy settings unless the host has `allow_private`.
+- With a proxy variable set, a public forge host's address is checked but the connection is not pinned.
+- A Gitea sign-in can write every repository the account can (Gitea has no narrower scope that can push): use a
+  dedicated account to limit it.
+- The sign-in address is printed and is on the browser's command line, so another user of the machine with an
+  account on the same Gitea could race you to sign you in as that account.
+- A `ca_file` other users can write is only a warning in `hae forge check`; the sync and the team clone use it.
+- After changing a forge's `token_env` to another account, the old login is used for up to an hour and its view of a
+  repository for a day; `hae forge logout <host>` clears both.
+- A forge's error text that holds your token in another encoding (base64, hex, reversed) can be shown when short;
+  `hae team init`, `join` and `push` show git's own error line, which can hold the forge's words.
+- A team's signing keys are read for each login without a deadline, so a slow forge can hold a sync.
+- A server added from the MCP catalog is checked for a public address once, when it is added, not on each later
+  connection.
+- The catalog offers remote servers only: no local servers (npm, PyPI, containers), no other catalogs, no sign-in to a
+  server from the page.
+- An `MCP_…` variable you use on a local MCP server's command line or as a plain `env` value can still be chosen for
+  a catalog server's header.
+- A refused `mcp_catalog.url` is offered Try again on the catalog page, though nothing is sent and asking again does
+  not help.
+- The key file is not the system keychain, a key is not wiped from the memory of `hae` or of the browser tab, and two
+  saved keys are told apart by provider and date only.
+- A key typed into the web set-up crosses from the browser to `hae serve` unencrypted, on this machine only; a page
+  that was taken over can replace or remove a saved key, never read it.
+- A key you pasted into the set-up stays on the clipboard until you copy something else.
+- A home folder that is a git repository cannot hold the key file: set `XDG_DATA_HOME` to a folder outside any
+  repository; a `.git` above the key folder makes Haecceity ignore the stored key.
+- The cut of a provider's echo of your key does not recognise base32, rot13, HTML entities, full-width letters, a key
+  in stream pieces shorter than 8 characters, or a `\u`-escaped key in a tool call's arguments.
+- A command that removes the session mark (`env -u HAE_UNDER_SESSION`) and sets `HTTPS_PROXY` and `SSL_CERT_FILE` can send a key to a proxy it
+  controls, and in `auto` and `yolo` the model can write the shell file that sets them for your next run.
+- A recursive read is refused when the project is your home folder or above the data folder: search a subfolder.
+- A `bash` call's `workdir` is not read by the credential check.
+- A program the model starts can open your terminal by its name and draw on it or read its input (it cannot type
+  into it).
+- In `auto`, `yolo` and `manual` the model's own `git status` runs your git with the repository's config.
+- C, C++ and C#: no preprocessor (every `#if` branch is read, macros are not expanded), no overload, template or
+  generic resolution, no calls resolved into another package, and no Objective-C, `compile_commands.json` or
+  `Directory.Packages.props`.
+- `knowledge find` splits only a name, not its text, and does not split the words you type (`host_service` does not
+  find `HostService`); `open` and the other name lookups still match whole words only.
+- The reading commands refuse a 0.3.0 knowledge store until a session or `hae knowledge build` updates it.
+- `claude-subscription` is experimental and was tested against a fake Claude Code CLI only.
+- The built-in prompt and tuning were measured on NVIDIA Nemotron only; every other provider was tested against mock
+  servers, not live.
+- When the trust screen is open, an ask that arrives waits behind it: answer the trust screen first.
+- The web UI has been tested in Chrome on macOS only, and no screen reader pass has been made over the terminal UI or
+  the web UI.
+- The release binaries are not signed: a macOS archive downloaded with a browser is quarantined (install with the
+  script, or run `xattr -d com.apple.quarantine hae` once).
+- The tests of this pre-release ran on macOS before the tag; on Linux they run in the public CI on the tagged commit
+  (0.3.0's passed on both).
+- No Windows build.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Added
+
+- B0 (0.3.1 contract base, no behaviour change): wire 1 gains the seven methods `catalog/search`, `catalog/get`,
+  `catalog/add`, `catalog/remove`, `setup/status`, `setup/local`, `setup/models`, and (§2.2) `setup/key_set` and
+  `setup/key_remove` (each answers "not in this build" until its package lands), the optional
+  `InitializeResult.setup_needed`, optional key-step fields on the set-up types, and the errors -32021
+  `CATALOG_REFUSED` and -32022 `SETUP_REFUSED`;
+  schema and `ui/src/gen/` regenerated, the web bundle rebuilt. Config schema 1 gains `forge.<host>.allow_private`,
+  `forge.<host>.ca_file` and the top-level `mcp_catalog` (`enabled`, `url`); a project config cannot set any of them.
+  A `forge` host key in another case is read in lower case, with a warning; a `ca_file` that is not absolute after
+  `~` is expanded is ignored, with a warning. `HAE_FORGE_TEST_URL` is ignored in release builds. `hae-forge` gains a
+  `Gitea` stub (not yet reachable).
+- GT0 (0.3.1, the forge host rule; T48-017 closed): every forge host, public ones included, is resolved before a
+  connection, every address it answers must be allowed, and the client is pinned to those addresses (rebuilt and
+  re-checked after 60 s). A public name that resolves to a private, loopback, link-local or metadata address is
+  refused before any request, so no token goes there. `forge.<host>.allow_private: true` in your own config lets a
+  `kind: "gitea"` host be a private name, resolve to `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `127/8`, `::1`
+  or `fc00::/7` and use any port; link-local, multicast, reserved ranges and the cloud metadata addresses
+  (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`) are never allowed, and for any other kind the key has no
+  effect (one warning). `forge.<host>.ca_file` names an authority's root certificate (PEM, at most 1 MiB, a regular
+  file, no private key) trusted for that host's client only. A refusal says which key to add; an untrusted
+  certificate says to set `ca_file`. With `HTTPS_PROXY` or `ALL_PROXY` set, a host without the opt-in goes through the
+  proxy as before after its name was checked (narrowed, not closed: the proxy connects by itself). A cached answer
+  of a host that is no longer opted in is deleted. New `hae_net::ssrf::{HostPolicy, lan, check_host_url,
+  resolve_host, host_client}` and `hae_forge::host`.
+- GT1 (0.3.1, dev-only, no behaviour change): the fake forge of the tests gains a Gitea flavour
+  (`FakeForge::start_gitea`, `start_tls` on the test root's `localhost` leaf): OAuth with PKCE required for a
+  public client, Gitea's loopback redirect rule, single-use codes, refresh with `invalidate_refresh_tokens`, scopes
+  enforced per route (an empty or unparsable scope is full access, as on Gitea), the `/api/v1` routes the adapter
+  will read and write in Gitea's shapes, and git over HTTPS through `git http-backend` with Gitea's Basic rules
+  (docs/design/notes/GT1.md). `hae-fake-forge --gitea` serves it as a process.
+- GT2 (0.3.1, the Gitea adapter): `forge.<host>.kind: "gitea"` (any case; never guessed from the host) now gives
+  a working adapter (`hae_forge::gitea::Gitea`) under the host's own rule (`allow_private`, `ca_file`): who you
+  are, the repository, roles (your own from the repository's permissions; the owner of a personal repository is its
+  lead; anyone else from the permission endpoint, whose refusal for a plain member means "the forge does not say"),
+  SSH keys (every page, a token required), issues and pull requests with times in any zone and page-number cursors
+  (Gitea's `Link` header is never followed), closing an issue and commenting. Every request carries the token: none
+  is sent anonymously. A token without a scope says which scope it lacks. An expired sign-in is refreshed through
+  the Gitea's own rule, so a private Gitea still answers an hour after sign-in (`Gitea::current_token`, for the
+  askpass of GT4). The GitHub adapter now shares its cache, gate, backoff and helpers with it (no change for
+  GitHub except that a repository key without a port matches a forge host configured with one)
+  (docs/design/notes/GT2.md). `hae forge login` for a Gitea comes with GT3.
+- Signing in to your own Gitea (GT3, docs/design/notes/GT3.md): `hae forge login <host>` for a host with
+  `forge."<host>".kind = "gitea"` and the client id of a "Haecceity" application its admin registered (public client,
+  redirect URI `http://127.0.0.1/callback`). It is the authorization code with PKCE: a listener on `127.0.0.1` on a
+  port the system picks takes one answer, `--no-browser` prints the address and takes the address the browser ended
+  on, pasted; the `state` must match, the address is built from fixed paths on the configured host (never from the
+  instance's discovery document), and everything goes through the forge host rule (`allow_private`, `ca_file`). It
+  asks for `read:user read:organization read:issue write:issue read:repository write:repository` and says so after
+  signing in. A Forgejo and a Gitea older than 1.23 are refused for this sign-in (their OAuth tokens reach the whole
+  account), before the browser opens when the instance answers its version without a token, else after the exchange
+  with a sentence to revoke the grant; a personal access token (`--pat-env VAR`) still works there. The token is
+  stored as forge tokens are (0600); `hae forge status` shows, for a Gitea, the kind, how it signs in, the opt-in, a
+  root and the expiry, and for any host whether a proxy checks its address.
+- A refresh of a forge sign-in takes an exclusive lock on `forge-auth/<host>/<login>.lock` (a 0600 file, never
+  followed through a link; 30 s at most) and reads the file again once it has the lock, so two `hae` processes never
+  spend the same refresh token, for GitHub and Gitea alike.
+- The team on your own Gitea (GT4, docs/design/notes/GT4.md). `hae forge check <host> [--repo <owner>/<name>]
+  [--json]` says what is wrong, one line per check (`ok`, `warn`, `fail`; exit 1 on a `fail`): the config entry and
+  the layer `allow_private` and `ca_file` came from, a `ca_file` other users can write, the addresses the name
+  resolves to and their class, TLS with the roots in effect, the Gitea's version (a Forgejo is a warning, a sub-path
+  install a failure), the sign-in, and with `--repo` your role there and whether `git ls-remote` reaches it over
+  HTTPS with the same sign-in. It prints no token, key or certificate. The team clone's git gets the host's
+  `ca_file` as `GIT_SSL_CAINFO` (for that one host's git process, never a global setting), and a certificate git
+  does not trust is reported with the `ca_file` advice (never `http.sslVerify=false`); a push refused for a missing
+  scope names it. `hae team init` and `join` on a `kind: "gitea"` host print Gitea's branch protection recipe and
+  its key advice (vouch in the roster; an account key there is also an SSH login key); GitHub's lines are unchanged.
+- The guide to a team on your own Gitea (GT5, docs/design/notes/GT5.md): `docs/TEAM.md` "On your own Gitea" (the
+  application to register, the config entry, `allow_private`, `ca_file` and your own authority, the sign-in and
+  what it can reach, a dedicated account to limit it, vouching keys without the Gitea account, what is not
+  supported) and its "Limits" for 0.3.1. The whole team layer is proved end to end on the fake Gitea over HTTPS
+  before anyone tries it: PKCE sign-in for two people, a personal team repository, join with the compared lead key,
+  a record published and verified, the board moving from Doing to Review to Done, closing an issue with a comment,
+  a directive in the member's prompt, a hand-made edit withheld, a revoked grant, the Gitea down, sign-out
+  (`crates/hae/tests/team_gitea_e2e.rs`), and the web UI's Team place on the fake Gitea
+  (`ui/e2e/real-team.spec.ts`). Known limit found there: when git's fetch is refused (an untrusted certificate, a
+  revoked grant), `hae team sync` still says only `offline: the clone as it is`; `hae forge check` names the cause
+  (docs/bugs/T57-001.md).
+- `hae team sync` says why the fetch failed when the person must fix it (`offline: needs sign-in …`, `…ca_file…`, `not found`) instead of only "the clone as it is"; `--json` gains `offline_reason` (T57-001).
+- MC1 (0.3.1, the MCP registry client, no user-visible change yet): `hae_mcp::catalog` reads the official MCP
+  Registry's `v0.1` API (`search`, one version) through the process's fetcher as a person's request (declared user
+  agent, SSRF guard, cache, request log, no redirect followed) and turns a record into a checked recipe: remote
+  servers only, `https`, no user info, URL variable or secret query parameter, no identity or client-set header, no
+  fixed header value, every field capped and escaped at the wire edge; the `mcp.json` entry it builds writes
+  `{env:NAME}` and never names a variable that holds another credential. `Net::check` and `Net::resolves_public`
+  run the address checks with the fetcher's own resolver. The fixture web gains a registry mock
+  (`mcp-registry.fixture.test`, and `--example serve -- --registry` on plain loopback).
+- MC3 (0.3.1, docs/design/notes/MC3-031.md): `hae serve` answers the catalog verbs `catalog/search`, `get`, `add`
+  and `remove` (the page that uses them is MC4). Only a paired browser a person reads gets them; `add` writes one
+  remote MCP server from the registry into `<config_dir>/mcp.json` with the writer of `hae mcp add`, and only when
+  that connection was shown exactly that entry at least 300 ms before and the record, fetched again, is unchanged;
+  the address must resolve to public addresses at that moment. A variable that already holds another credential (a
+  provider key, a forge token, a web key, `HAE_*`, the TLS and proxy variables) is refused; replies say whether a
+  variable is set, never its value. Where each such server came from is `<data_dir>/mcp-catalog.json` (0600), and
+  `remove` removes only a server listed there whose entry is still a remote on that host. `hae run`, ACP and
+  `serve --stdio` cannot reach them; `"mcp_catalog": {"enabled": false}` turns them off.
+- MC4 (0.3.1, docs/design/notes/MC4-031.md): the web UI adds an MCP server from the MCP Registry: **Settings ›
+  Connections › Add a server**. A search asks nothing until it is submitted; each result reads who published it
+  first; a recipe shows where your requests go, the publisher's words as escaped plain text behind a rule, a
+  variable's name (never a value) for each header with "The value of $NAME is sent to <host> with every request",
+  and the exact entry; **Add this server** is at the end, gated as Review's approve (end seen, 300 ms, a person's
+  click or key). After an add: **Undo**, **New chat**, and `hae mcp login` with Copy for a server without a header.
+  Connections lists a server added this way with "From the registry: <name> <version>" and **Remove**: `/mcp` data
+  gains `catalog: {name, version}` for a server `<data_dir>/mcp-catalog.json` lists whose entry is still a remote on
+  the same host. Docs: `docs/MCP.md` "From the web page", `docs/WEB-UI.md` Connections.
+- The set-up state without an engine (FR2, docs/design/notes/FR2.md), the library the terminal and web set-ups of
+  0.3.1 use: `setup/status` (each provider's key by source only: config, environment or key file with its date; the
+  address its requests go to and a note when a built-in provider's address was changed, naming the layer; whether
+  `claude` is on `PATH`, found without starting it; the reading of the project; the checks of `hae doctor` that make
+  no request; the key file's path), `setup/local` (the four local servers, asked only at the person's request, at
+  the loopback address, one second each, no proxy, no key), `setup/models` and `setup/key_set` / `setup/key_remove`.
+  A key is checked in memory before it is saved, by the provider's model list only (never a prompt), at the
+  provider's configured address and nowhere else (no redirect is followed); the same list is then asked once with
+  no credential, and when it answers too the result says the list does not prove the key. A refused key is never
+  written; a saved key is used by the running `hae serve` at once. A failure is named (`wrong_key`, `no_credit`,
+  `rate_limited`, `proxy`, `tls`, `no_network`) and the provider's own text is shown with the key cut out of it
+  (dropped whole when part of the key remains). The key methods answer only a paired browser a person reads with
+  the trust screen; stdio answers `OP_NOT_ALLOWED` to every set-up method; a parameter error never quotes the key.
+  Wire 1, additive: `SetupProvider` gains the optional `host` and `host_note`.
+- The guided set-up in the terminal (FR3, docs/design/notes/FR3.md): with no key for the main model, `hae` on a
+  terminal opens it instead of printing what to export, and `hae setup` opens it at any time. Five steps: choose a
+  provider (what already works is listed first under "Ready now": a key in the environment, a saved key, `claude` on
+  `PATH`; the Claude plan row is last, marked experimental, never lit first); type or paste its key into a field that
+  shows only how many characters it holds (bracketed paste is on for that step only; a paste with a line break is
+  refused); answer the question that names the host before anything is sent ("Check this key with api.openai.com?",
+  chosen with the arrows and Enter only, keys ignored for 300 ms so a pasted line break cannot answer it); a refused
+  key is never saved, a network failure or 429 may be saved anyway; choose a model from the provider's list (measured
+  first, filter by typing, any id taken); the session then opens in the same process. A local server is asked for only
+  after "look". Esc goes back one step; at the first it leaves with nothing written. `hae setup` also replaces or
+  removes a saved key. Not on a terminal, `hae setup` exits 2 and names `hae key set`. On this machine's first
+  session the empty screen adds one example question.
+- The set-up in the web page (FR4, docs/design/notes/FR4.md; docs/WEB-UI.md "The set-up"): the terminal's five steps.
+  Choose a provider (what is usable now first under "Ready now", each row's key source in words, the Claude plan last
+  and marked experimental, a local server only after **Look**); type or paste its key into a field that draws no
+  character, only a count; answer **Check this key with <host>?** (the host the one model-list request goes to; a
+  key that starts like another provider's is pointed out first); choose a model from the provider's own list, the
+  measured ones first, any id typed; **Start the first chat**, with no restart. A failed check says why in the
+  provider's words, escaped, and saves nothing (**Save anyway** for network failures and 429 only). The page opens on
+  it by itself when the main model's provider has no key (`initialize` answers `setup_needed`), and from **Settings ›
+  Providers and keys › Set up a model**, where a saved key shows its date and path with **Replace** and **Remove**.
+  The key is held in that one field only, crosses the paired connection once (`setup/key_set`, from a person's own
+  click or key) and is never sent back, stored by the page or written to the console; the field is outside any form,
+  has no name and tells password managers to stay away. The missing-key block of a failed turn gains **Set it up
+  here**.
+- A model provider's key can be saved once instead of exported (FR5, docs/design/notes/FR5.md): `hae key set
+  <provider>` asks for it without showing it (or reads one line of stdin: `printf %s "$KEY" | hae key set openai`),
+  `hae key list` says where each provider's key comes from (never a value), `hae key remove <provider>` removes it.
+  The key file is `<data_dir>/model-keys/keys.json` (`~/.local/share/hae/model-keys/keys.json`, folder 0700, file
+  0600). It is read last, after the config, the environment and `env_file`, so it never shadows an exported key; a
+  stored key is used only for the address (scheme, host, port) it was saved for and never sent over plain `http` to
+  another machine. A key is never a command-line argument. The model's tools cannot reach the folder (the
+  credential gate, in every mode), the knowledge walk skips it, and `/config`, `hae doctor` and the scrubbers know
+  the stored value as a secret. A file that others can read, a link, or a key folder inside the project is not
+  used, with a warning. `hae doctor` and `/config` name the source (`key file, saved <date>`).
+- Knowledge core: C, C++ and C# are code languages (`"c"`, `"cpp"`, `"csharp"` in `knowledge.languages`, on by
+  default), through `tree-sitter-c` 0.24.2, `tree-sitter-cpp` 0.23.4 and `tree-sitter-c-sharp` 0.25.0 (MIT each).
+  C and C++: functions and prototypes, structs, classes, unions, enums, typedefs and `using` aliases, namespaces,
+  methods (an out-of-class definition references its declaration in the header it includes), function-like macros,
+  GoogleTest tests, calls, type references and `#include` edges to project files; a `.h` is C++ when C++ includes
+  it. C#: namespaces, classes, structs, records, interfaces, enums, methods, constructors, properties, calls, type
+  references and `using` edges to a project or a NuGet package.
+- Knowledge core: `CMakeLists.txt`, `meson.build`, a root `Makefile`, `*.csproj` and `*.sln` are manifests: packages
+  named by the project or target, NuGet dependencies with their versions, project references, the projects of a
+  solution, and test targets and test projects marked as such. Nothing is run; build files are read as text.
+- A store built before picks the new languages up on a plain build (`hae knowledge build` or the next session); a
+  `knowledge.languages` list in your own config must gain `"c"`, `"cpp"`, `"csharp"`.
+
+### Changed
+
+- `hae forge login <host>` for a host with no `kind` no longer says "GitHub only": it names `kind = "gitea"` for
+  your own Gitea, `hae forge check <host>`, and `"github"` for GitHub Enterprise Server (GT5).
+- A team repository's key keeps no port, and its forge entry may have one (GT4): `forge."git.home.arpa:3000"` is
+  found for the remote `https://git.home.arpa:3000/…` and for an SSH clone of the same repository; two entries for
+  the same name with different ports give neither, with a warning.
+- On a Gitea a member may not read another person's role on the team repository: that answer (403) now means "the
+  forge does not say", so that person's key is decided by the roster and the compared fingerprint, and the other
+  roles the forge does tell still count (it made the whole forge answer count as missing before).
+- The team clone's askpass refreshes an expired sign-in through the host's own adapter and rule: a push to a private
+  Gitea more than an hour after signing in works (it failed with no credential), and an expired stored sign-in no
+  longer leaves git without the askpass.
+- `hae serve` with no key for the main model no longer exits 1 (FR4, the owner's Q7): it prints `No key for
+  <provider>: the page opens on the set-up.` before its banner and serves; the page opens on the set-up. A script
+  that used the exit code to learn "no key" should use `hae doctor`. `hae serve --stdio`, `hae run` and `hae acp`
+  still stop without a key. The page's rule changes with it: it takes one kind of secret, in one place, a model
+  provider's key in the set-up, sent once to `hae serve` on this machine (not encrypted: it does not leave the
+  machine) and never sent back; every other secret stays in the terminal.
+- `knowledge find` finds what people type (docs/design/notes/FIND.md). A part of a name finds the whole name
+  (camelCase, PascalCase, snake_case, kebab-case, digits and acronym runs: `host` finds `HostService`, `export` finds
+  `export_csv`, `http` finds `HTTPServer`), and a word prefix of three or more characters finds the word (`pars` finds
+  `parser` and `parse`). An exact whole-word match still ranks first, then a part, then a prefix. `open` and the
+  other name lookups still match whole words only. The harness's own lookup at the start of a turn uses the same
+  ranking; measured on the 14 000-node store it stays well inside its 200 ms limit.
+- In Rust code, calls inside macro arguments (`println!`, `format!`, `assert!`, `vec!` and any macro whose arguments
+  parse as expressions) are linked on the knowledge map, so `open` shows those callers.
+- The knowledge store's format is now 4. A store of 0.3.0 (format 3) is updated the first time a session or
+  `hae knowledge build` opens it: its search index is rebuilt, its Rust files are read again on that build, and one
+  line says why. The reading commands (`hae knowledge find`, `open`, …) refuse the older store until then, as before.
+- MC2 (0.3.1, docs/design/notes/MC2.md): `hae mcp add`, `import` and `remove` now write `mcp.json` (and `--scope
+  project` the project's `hae.json`) through one shared writer in `hae-config` (`mcp_write`), which the web host's
+  catalog verbs will use too. Deliberate tightenings: `mcp.json` is refused when it is a symbolic link, not a regular
+  file or writable by other users (the project's `hae.json` when it is a link or not a file), and the file is left as
+  it was; two commands writing at once both land (a lock on the folder); the temporary file has a fresh name and is
+  never written through a link (before, a link planted at `mcp.json.tmp` or `hae.json.tmp` was followed);
+  `import` skips a name already in `mcp.json` instead of replacing it. Names and the secret rule are as before;
+  `hae-config` re-exports `McpCatalogConfig`.
+- The status line says what the knowledge build is reading (docs/design/notes/FR1.md): `reading <project> 41%`
+  while changed files are read (files done out of the files this build reads, counted before the first), then
+  `· history`, `· memory` and `· sessions 12 of 38`, then nothing. A build with no changed file shows nothing. No
+  event is added. `hae knowledge build` on a terminal shows the same words on one stderr line, cleared at the end;
+  off a terminal its output is unchanged.
+- `hae doctor`'s checks are rows of `hae_host::doctor`, shared with `setup/status`; its output and exit code are
+  unchanged. The settings page's key rows (`/config`'s `settings`) name the key file (`key file, saved <date>`)
+  when the stored key is the one used.
+- A provider's model list is read up to 2 MiB (a larger answer is an error, not held in memory); a transport error
+  names its cause (a refused connection, an untrusted certificate, a failed proxy tunnel).
+
+### Fixed
+
+- The certificate and sign-in advice names the remote's host for a team host with no forge entry, never a literal `<host>` (T58-013).
+- The set-up's reading of a project and the engine's start build, run at the same time in one process (start the
+  session while the set-up still reads), both walked every file and the reading in the status line went back
+  (`41%`, then `1%`). Builds of one project now take turns: the second finds the files known and reads nothing.
+- `knowledge find` never returned an ordinary file (only binary and generated ones were meant to be left out): the
+  SQL test for those two flags was `NULL` for every file that had neither.
+- 0.3.0 known limits that were plain bugs (T50-002, T51-007, 009, 010, 011): a `.git/HEAD` that is not a regular file
+  no longer hangs the terminal UI at start (no branch is shown); `hae run` prints configuration warnings and the web
+  engine's first-use notice as `[warning]`, not `[error]`; the old-`.sentinel/` notice names `.` for the current
+  folder; `--continue` names a newer session file it could not read before using an older one; `hae knowledge build`
+  says it set a damaged store aside, and the reading commands say `hae knowledge build` rebuilds it.
+- When `knowledge.max_nodes` cuts a build, the terminal UI and the web UI say so once (new optional `capped` field of
+  `knowledge_updated`, additive under protocol 5; the web bundle is rebuilt).
+- The `bash` tool's wait for output after the shell exits no longer cuts a reader that is still draining it (the
+  250 ms is now 250 ms without a byte read); tests that failed only on a busy host (bash background jobs, LSP,
+  MCP, the status line of a subagent, `hae` run limits) wait for their conditions instead of fixed times.
+
+### Security
+
+- First-run security retest, T56-010 to T56-016: a `hae` a session started never uses a key you wrote down (the key
+  file's, an `api_key` of a config layer whether literal, `{file:}` or `{env:}`, an `env_file`) and sends none of a
+  config's headers (a proxy and extra roots set on the model's command line could receive them), and `hae doctor` and
+  `hae models` are person-only verbs; a key is never saved in a git work tree (set `XDG_DATA_HOME` outside a
+  repository; a `.git` above the key folder makes Haecceity ignore the stored key), and `git add`/`diff`/`show` over a
+  tree holding it are refused by the credential gate; the key cut also covers other case, URL-encoding, hex and base64
+  and a key in a streamed answer; the key file's `.lock` follows no link and waits at most 5 s; `hae key set` no longer
+  says "saved" before it refuses. Known limits: the cut does not recognise base32, rot13, HTML entities, full-width
+  letters, a key in stream pieces shorter than 8 characters or a `\u`-escaped key in a tool call; in `auto` and `yolo`
+  a symlink to your home folder followed by an archiver that follows links (`zip -r`) reads the stored key; a command
+  that drops the session mark and sets `HTTPS_PROXY` and `SSL_CERT_FILE` can send a key to a proxy, and the model can
+  write the shell file (`~/.zshrc`) that sets them for your next run. The isolation of the model's commands planned for
+  the next pre-release is the answer to the last two, not a longer gate.
+- Gitea security round, T58-001 to T58-005: a token a forge's error text repeats is cut out of it; forge answers are
+  read up to a cap (1 MiB errors, 8 MiB pages) with a clear error; the team clone's git follows no redirect, gets the
+  host's root with or without a sign-in, and an opted-in host's git bypasses proxy variables (git's resolved address
+  is still not pinned: a Known limit).
+- A forge's error text is shown only when short and free of the token in every spelling tried (JSON, percent, numeric entities, split by punctuation); otherwise the product's own sentence with the status (T58-009).
+- `hae team sync`'s offline reason is one of Haecceity's fixed sentences chosen by the kind of failure, never the forge's words (T58-010).
+- A sign-in saved while another process refreshes the same file waits for that refresh and is kept, for GitHub and Gitea (T58-011).
+- A forge's key list is read up to 1 MiB a page, 100 keys and 16 KiB a key; the forge cache is pruned by age (30 days) and size (32 MiB a host) on every write (T58-012).
+- T54B (T54-001, T54-002, T54-004, T54-011, T54-014, T56-002, T56-003; docs/design/notes/T54B.md): the first round
+  read only what a command looks like. Now a server of your `mcp.json` starts only once you approved its definition
+  on the trust screen (the terminal's or the page's), whatever wrote the file: `hae mcp add`, `import`, a copy, a
+  script, the model's `bash` in any spelling. The approval is yours for every project (`<state_dir>/trust/user/`);
+  a changed entry asks again; the catalog's add on the page records it as it writes; scripts and CI approve with
+  `"permission": {"mcp_project_server": {"<name>": "allow"}}` in a layer you control. The children a session starts
+  (`bash`, hooks, MCP and LSP servers) have no controlling terminal: they can no longer type into the terminal UI.
+  One table of the `hae` verbs that act for you (`key set|remove`, `team init|join|…`, `forge login|logout`, `mcp
+  add|…`, `knowledge …`) is both the forced `bash` ask and the refusal under a session; the engine's commands that
+  write team, config, key or forge state (`/directive new`, `/team publish`, `/memory approve`, …) refuse in a `hae`
+  a session started, and the terminal UI, `hae serve` and `hae setup` do not start there. The catalog's provenance
+  line is an HMAC under a key in the data folder. The `bash` credential gate expands globs and refuses a recursive
+  read of a folder that holds the data folder. Known limits: in `auto` and `yolo` the model's `bash` still runs as
+  you: it can forge an approval, drive a terminal UI it starts, write your `hae.jsonc`, drop the session mark, or
+  read a key through a path it builds at run time.
+- T54C (T54-015 to T54-018, docs/design/notes/T54B.md §8, §9): the `bash` credential gate reads `~`, `$HOME` and the XDG
+  variables as the shell does, so `cat ~/d*/hae/m*/k*` no longer reads the model key, the catalog key or a forge token
+  (an unknown variable before two globs that could name one is refused too); in `accept-edits` a command that runs a
+  file the model wrote without asking says so in its ask, with the file's first lines (terminal and page), and a line of
+  it that names a person-only `hae` verb is the forced ask; every child the engine starts (the Claude Code probe, the PDF
+  extractor, `git`, the browser opener) has no controlling terminal. Known limits: in `auto` and `yolo` a prompt-injected
+  member's model can publish a work record that teammates' agents read, and a lead's model can push a directive their
+  `manual` and `accept-edits` sessions follow.
+- T54D (T54-019 to T54-024, docs/design/notes/T54B.md §5, §9, §10): the last contained fixes on the `bash` boundary. The
+  credential gate also reads `$'…'`, `[a]` classes, zsh `**`, a bare or chained `cd` and a quoted `sh -c`/`eval` string,
+  and no longer refuses an unknown variable beside a glob (`ls $DIR/*/*` ran refused for everyone; 6 of 13 ordinary
+  commands, now 0); it stays depth, not a boundary. An edit of `.git/config`, `.git/hooks/*`, `.git/info/attributes`,
+  `.gitattributes` or `.gitmodules` is asked in every mode, as config is, and every ask says why in the terminal and on
+  the page; the note on a script the session wrote reads every such file (also an earlier session's), shows a
+  `Makefile`'s recipe, and says in words what it cannot show (a cut line, more lines, a file over 64 KiB, sourced
+  files); no child the engine starts (a relative MCP or LSP command with a `cwd`, the `bash` syntax check) starts without the launcher, so none keeps the terminal. Corrected: a key kept in your
+  environment is hidden from the commands the agent starts, but a command can read it from Haecceity's own environment
+  (`ps eww -p $PPID`), in 0.3.0 too. Known limits: in `auto` and `yolo` a command that builds a path itself, or puts an
+  unknown variable before a glob, still reads the stored model key, as it reads your shell history; while a browser is paired with `hae serve` a command can read its stored token; and what you copied is readable by a command (a key pasted into the set-up stays on the clipboard until you copy something else).
+- T54-001, T54-002: the model could add an MCP server (a program that starts, a header that carries `{env:KEY}`)
+  by running `hae mcp add` in its own `bash`, or by editing `mcp.json`, with no ask in `auto` and `yolo` and approved
+  by `--auto`. `hae mcp add|import|remove` now refuse under a session and ask in every mode (refused under `--auto`),
+  and the user's `mcp.json` and the catalog's `mcp-catalog.json` are guarded files like `hae.jsonc`.
+- T54-003: the catalog names only variables of its own namespace (`MCP_…`), so no credential the machine or the
+  config already uses (`GITHUB_TOKEN`, `AWS_*`, a `{env:}` on a command line) can be named or probed.
+- T54-004: Remove through the catalog deletes only the entry the catalog wrote (the provenance line keeps its hash),
+  not a hand-added server behind a forged line.
+- T54-005: a registry version must be in the registry's grammar, the repository is shown as a parsed https address
+  inside the publisher's box, and a refusal reason carries no parameter name from the record.
+- T54-006: a `mcp_catalog.url` Haecceity does not read is refused (with `hae doctor` and the page saying so) instead
+  of sending the search words to the official registry.
+- T54-007: adds sent together with one `catalog/get` no longer each write the server: the first add takes the get's
+  memory, and a refused add gives it back.
+- T54-008: a catalog local name that reads as an existing one without case, or starts with it and `_` (`GitHub` beside
+  `github`, `github_tools` under `github`), is refused by the host and the page, as tool names and permission patterns
+  join them with `_`.
+- T54-009: the provenance file is written under the `mcp.json` folder lock, never overwritten when it is unreadable,
+  read at 64 KiB at most, and `/mcp` reads it without following a link.
+- T54-010: not fixed in 0.3.1; `docs/MCP.md` says the catalog checks a server's address once, when it is added.
+- Security round T56 on the key file (FR6): a `base_url` the HTTP client could read differently (a backslash,
+  userinfo, a control character) is no origin, and one `url` parser serves the binding, the host shown and the request
+  (T56-001); a stored key is used only for an address your own config file gave, never one from `HAE_CONFIG`,
+  `HAE_CONFIG_CONTENT` or `--config` (T56-001); a provider's error text is cut of the key the request carried (T56-004);
+  only the default key folder is exempt from "inside the project", whatever `HOME` says (T56-005); the log never holds
+  a frame of `tungstenite`, `hyper`, `h2`, `reqwest` below `info`, however `HAE_LOG` names them (T56-006); a provider
+  on this machine is dialled without a proxy (T56-007).
+- T56-008: a FIFO (or any non-regular file) at the model key file is refused without being opened, so no `hae` command hangs on it.
+- T56-009: `hae key remove` also deletes a crashed first save's stale temporary key file, and the knowledge walk skips a `model-keys` folder that holds only one.
+- T53-001: at `HAE_LOG=trace` the log file held every WebSocket frame whole, so the pairing token (and from 0.3.1 a
+  key typed into the web set-up) could be in `hae.log`. The WebSocket, HTTP/2 and HTTP crates now never log below
+  `info`, whatever `HAE_LOG` says.
+- T58-006 to T58-008 (0.3.1, the Gitea security round): an IPv4-translated address (`::ffff:0:a.b.c.d`) and an ISATAP one are judged by the IPv4 they carry, so a private one is refused; a relative `HAE_CONFIG`, or one inside the project, is refused with one warning; a 401 marks a sign-in refused only while the file still holds that token, under the sign-in lock.
+
 ## [0.3.0] - 2026-12-21
 
 Haecceity 0.3.0 is the first public release, and it is alpha. Haecceity (the command `hae`) is an agent harness for

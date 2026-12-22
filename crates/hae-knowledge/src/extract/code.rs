@@ -8,7 +8,7 @@
 use super::lang::{self, Act, At, Import};
 use super::{Context, ExtractConfig, FileOut, Language, cap, join, parent, resolve_rel};
 use crate::types::{NodeKind, Relation};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 use tree_sitter::{ParseOptions, ParseState, Parser, Tree};
@@ -48,9 +48,82 @@ pub(crate) fn extract(
     deadline: Duration,
     out: &mut FileOut,
 ) {
+    let defs = walk_tree(cfg, ctx, l, src, deadline, out);
+    if !defs.is_empty() {
+        link_declarations(cfg, ctx, &defs, out);
+    }
+}
+
+/// Most headers a C/C++ file's definitions are linked into (each is parsed once per extraction).
+const MAX_LINKED_HEADERS: usize = 16;
+
+/// A C/C++ definition `sym:<file>::<qual>` gets a `references` edge to the declaration
+/// `sym:<header>::<qual>` of each project header the file includes that declares the same
+/// qualified name (`void Flame::burn() {}` in `flame.cpp` and `void burn();` in `class Flame` of
+/// `flame.h`; a C function and its prototype).
+fn link_declarations(
+    cfg: &ExtractConfig,
+    ctx: &Context,
+    defs: &[(String, String, u32)],
+    out: &mut FileOut,
+) {
+    let dir = parent(&out.path);
+    let mut headers: Vec<String> = Vec::new();
+    for spec in &out.includes {
+        let found = super::include_candidates(&dir, spec)
+            .into_iter()
+            .find(|c| ctx.exists(cfg, c));
+        if let Some(h) = found
+            && h != out.path
+            && !headers.contains(&h)
+        {
+            headers.push(h);
+        }
+    }
+    for h in headers.into_iter().take(MAX_LINKED_HEADERS) {
+        let keys = header_keys(cfg, ctx, &h);
+        for (key, qual, line) in defs {
+            let decl = format!("sym:{h}::{qual}");
+            if keys.contains(&decl) {
+                out.edge(key, &decl, Relation::References, "tree-sitter", Some(*line));
+            }
+        }
+    }
+}
+
+/// The symbol keys a header yields, as its own extraction makes them (cached per walk).
+fn header_keys(cfg: &ExtractConfig, ctx: &Context, header: &str) -> std::rc::Rc<HashSet<String>> {
+    if let Some(k) = ctx.decls.borrow().get(header) {
+        return k.clone();
+    }
+    let mut keys = HashSet::new();
+    if let (Some(l), Some(text)) = (ctx.language(cfg, header), super::read_text(cfg, header))
+        && matches!(l, Language::C | Language::Cpp)
+    {
+        let mut out = FileOut::new(cfg, header, 0);
+        walk_tree(cfg, ctx, l, &text, super::PARSE_DEADLINE, &mut out);
+        keys = out.symbol_keys();
+    }
+    let keys = std::rc::Rc::new(keys);
+    ctx.decls
+        .borrow_mut()
+        .insert(header.to_owned(), keys.clone());
+    keys
+}
+
+/// The walk of one file; returns its C/C++ function definitions as (key, qualified name, line).
+fn walk_tree(
+    cfg: &ExtractConfig,
+    ctx: &Context,
+    l: Language,
+    src: &str,
+    deadline: Duration,
+    out: &mut FileOut,
+) -> Vec<(String, String, u32)> {
+    let mut defs = Vec::new();
     let Some(tree) = parse(l, src, deadline) else {
         out.timed_out();
-        return;
+        return defs;
     };
     let language = super::language_name(l);
     let file = out.file_key();
@@ -76,6 +149,7 @@ pub(crate) fn extract(
                 prefix,
             } => {
                 let qual = match (prefix, sc) {
+                    (Some(p), Some(s)) if !s.qual.is_empty() => format!("{}::{p}::{name}", s.qual),
                     (Some(p), _) => format!("{p}::{name}"),
                     (None, Some(s)) if !s.qual.is_empty() => format!("{}::{name}", s.qual),
                     _ => name.clone(),
@@ -101,6 +175,11 @@ pub(crate) fn extract(
                 );
                 if made {
                     out.edge(&file, &key, Relation::Defines, "tree-sitter", Some(line));
+                    if matches!(l, Language::C | Language::Cpp)
+                        && node.kind() == "function_definition"
+                    {
+                        defs.push((key.clone(), qual.clone(), line));
+                    }
                 }
                 scopes.push(Scope {
                     qual,
@@ -126,6 +205,13 @@ pub(crate) fn extract(
                     out.reference(&k, &name, Relation::Calls, line);
                 }
             }
+            Act::MacroCalls(calls) => {
+                if let Some(k) = sc.and_then(|s| s.key.clone()) {
+                    for (name, offset) in calls {
+                        out.reference(&k, &name, Relation::Calls, line + offset);
+                    }
+                }
+            }
             Act::TypeRef(name) => {
                 if let Some(k) = sc.and_then(|s| s.key.clone())
                     && lang::identifier(&name)
@@ -133,7 +219,14 @@ pub(crate) fn extract(
                     out.reference(&k, &name, Relation::References, line);
                 }
             }
-            Act::Import(list) => imports.extend(list.into_iter().map(|i| (i, line))),
+            Act::Import(list) => {
+                for i in &list {
+                    if let Import::Include(spec) = i {
+                        out.includes.push(spec.clone());
+                    }
+                }
+                imports.extend(list.into_iter().map(|i| (i, line)));
+            }
         }
         let children: Vec<_> = node.named_children(&mut cursor).collect();
         stack.extend(children.into_iter().rev().map(|c| (c, inner)));
@@ -143,6 +236,7 @@ pub(crate) fn extract(
             out.edge(&file, &dst, Relation::Imports, "tree-sitter", Some(line));
         }
     }
+    defs
 }
 
 /// The key an import points at: a project `File` or a declared `Dependency`; `None` otherwise.
@@ -284,6 +378,35 @@ fn resolve_import(
                 .find(|d| norm(&d.name) == m || norm(&d.name) == format!("swift{m}"))
                 .map(|d| d.key())
         }
+        Import::Include(spec) => {
+            // Only a project file: `<stdio.h>` and other system headers are not in the walk.
+            let found = super::include_candidates(&dir, spec)
+                .into_iter()
+                .find(|c| ctx.exists(cfg, c))?;
+            (found != path).then(|| format!("file:{found}"))
+        }
+        Import::CSharp(name) => {
+            // The project (`.csproj`) whose root namespace is the namespace or holds it, then a
+            // NuGet package of the file's own projects named so (`Newtonsoft.Json`).
+            let lower = name.to_lowercase();
+            let under = |ns: &str| {
+                let ns = ns.to_lowercase();
+                lower == ns || lower.starts_with(&format!("{ns}."))
+            };
+            let own = ctx.package_of(path).map(|m| m.key());
+            let project = (ctx.manifests.values())
+                .filter(|m| m.ecosystem == "nuget" && m.package.is_some())
+                .filter(|m| m.go_module.as_deref().is_some_and(under))
+                .max_by_key(|m| m.go_module.as_ref().map_or(0, String::len));
+            if let Some(p) = project {
+                return (Some(p.key()) != own).then(|| p.key());
+            }
+            ctx.deps_of(path, "nuget")
+                .into_iter()
+                .filter(|d| under(&d.name))
+                .max_by_key(|d| d.name.len())
+                .map(|d| d.key())
+        }
     }
 }
 
@@ -312,10 +435,7 @@ mod tests {
             git: false,
             secrets: Vec::new(),
         };
-        let ctx = Context {
-            manifests: Default::default(),
-            walked: Some(Default::default()),
-        };
+        let ctx = Context::new(Default::default(), Some(Default::default()));
         let src: String = (0..20_000).map(|i| format!("fn f{i}() {{}}\n")).collect();
         let mut out = FileOut::new(&cfg, "big.rs", 0);
         extract(&cfg, &ctx, Language::Rust, &src, Duration::ZERO, &mut out);
@@ -325,5 +445,72 @@ mod tests {
         assert_eq!(batch.nodes[0].key, "file:big.rs");
         assert_eq!(batch.nodes[0].extra["timeout"], true);
         assert!(batch.refs.is_empty());
+    }
+
+    /// Calls inside Rust macro arguments are calls of the enclosing symbol, on their own line;
+    /// a macro whose arguments are not expressions gives none, and nesting is bounded.
+    #[test]
+    fn calls_inside_rust_macros() {
+        let cfg = ExtractConfig {
+            root: std::env::temp_dir(),
+            languages: vec![Language::Rust],
+            exclude: Vec::new(),
+            max_files: 10,
+            max_file_bytes: 1 << 20,
+            git: false,
+            secrets: Vec::new(),
+        };
+        let ctx = Context::new(Default::default(), Some(Default::default()));
+        let src = r#"fn main() {
+    println!("{}", open(1));
+    let v = vec![parse(2); 3];
+    assert_eq!(
+        format!("{:?}", store.load()),
+        dbg!(Thing::new(überall()))
+    );
+    my_dsl!(a => b, c ~ d(e));
+}
+"#;
+        let mut out = FileOut::new(&cfg, "src/main.rs", 0);
+        extract(
+            &cfg,
+            &ctx,
+            Language::Rust,
+            src,
+            Duration::from_secs(30),
+            &mut out,
+        );
+        let mut batch = crate::types::Batch::default();
+        out.finish(Some(Language::Rust), &mut batch);
+        let mut calls: Vec<(String, u32)> = (batch.refs.iter())
+            .filter(|r| r.relation == Relation::Calls)
+            .map(|r| (r.name.clone(), r.start))
+            .collect();
+        calls.sort();
+        assert_eq!(
+            calls,
+            [
+                ("load".to_owned(), 5),
+                ("new".to_owned(), 6),
+                ("open".to_owned(), 2),
+                ("parse".to_owned(), 3),
+                ("überall".to_owned(), 6),
+            ]
+        );
+        // Deeply nested macros: bounded, no overflow, the outer levels still read.
+        let deep = format!(
+            "fn g() {{ {}h(){} }}\n",
+            "m!(".repeat(5_000),
+            ")".repeat(5_000)
+        );
+        let mut out = FileOut::new(&cfg, "src/deep.rs", 0);
+        extract(
+            &cfg,
+            &ctx,
+            Language::Rust,
+            &deep,
+            Duration::from_secs(30),
+            &mut out,
+        );
     }
 }

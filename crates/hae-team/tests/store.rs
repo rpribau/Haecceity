@@ -44,7 +44,7 @@ fn a_key_nobody_vouches_for_is_withheld() {
         &lead.team.remote,
         "acct:github.com/mallory",
     );
-    repo::join(&mallory.team, &mallory.account, "Mallory", NOW).unwrap();
+    repo::join(&mallory.team, &mallory.account, "Mallory", NOW, None).unwrap();
     let p = mallory.packet("poison", NOW + 3_600);
     publish(&mallory.team, &p, NOW + 3_600).unwrap();
     let report = lead.sync(NOW + 4_000);
@@ -82,7 +82,7 @@ fn the_first_roster_needs_an_anchor() {
     let (_, lead, _) = team(tmp.path());
     // A member with no anchor: the roster and everything under team/ are withheld.
     let bob = Machine::new(tmp.path(), "bob", &lead.team.remote, "acct:github.com/bob");
-    repo::join(&bob.team, &bob.account, "Bob", NOW).unwrap();
+    repo::join(&bob.team, &bob.account, "Bob", NOW, None).unwrap();
     let report = bob.sync(NOW + 10);
     let roster = reasons(&report)
         .into_iter()
@@ -128,7 +128,7 @@ fn the_first_roster_needs_an_anchor() {
         &lead.team.remote,
         "acct:github.com/carol",
     );
-    repo::join(&carol.team, &carol.account, "Carol", NOW).unwrap();
+    repo::join(&carol.team, &carol.account, "Carol", NOW, None).unwrap();
     carol.edit_state(|s| s.anchors.push(lead_fp));
     let report = carol.sync(NOW + 30);
     assert!(!reasons(&report).iter().any(|(f, _)| f.starts_with("team/")));
@@ -337,7 +337,7 @@ fn packets_apply_in_id_order_across_authors() {
     publish(&alice.team, &second, NOW + 3_600).unwrap();
     publish(&lead.team, &first, NOW + 3_600).unwrap();
     let bob = Machine::new(tmp.path(), "bob", &lead.team.remote, "acct:github.com/bob");
-    repo::join(&bob.team, &bob.account, "Bob", NOW).unwrap();
+    repo::join(&bob.team, &bob.account, "Bob", NOW, None).unwrap();
     let lead_fp = lead.fingerprint();
     bob.edit_state(|s| s.anchors.push(lead_fp));
     bob.sync(NOW + 4_000);
@@ -551,7 +551,7 @@ fn card_lines_from_two_keys_of_one_person_are_merged() {
         &lead.team.remote,
         &alice.account,
     );
-    repo::join(&laptop.team, &laptop.account, "Alice", NOW + 100).unwrap();
+    repo::join(&laptop.team, &laptop.account, "Alice", NOW + 100, None).unwrap();
     let card = "card:github.com/acme/billing#7";
     let line = |at, kind, lane: Option<&str>| CardLine {
         v: 1,

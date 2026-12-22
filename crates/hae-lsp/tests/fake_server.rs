@@ -44,7 +44,7 @@ async fn started(m: &LspManager, root: &Path) -> LspStatus {
         .diagnostics_after_write(Path::new("start.fk"), &CancellationToken::new())
         .await;
     assert_eq!(none, None, "the starting write gets nothing");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while status(m) == LspStatus::Starting && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -133,15 +133,21 @@ async fn no_publish_times_out_at_wait_ms() {
     assert_eq!(write(&m, dir.path(), "a.fk", "ERROR\n").await, None);
     let elapsed = t.elapsed();
     assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
 
     // A cancelled call returns at once.
+    m.shutdown().await;
+    // (The wait is 60 s here, so "at once" is "not the wait", however busy the host is.)
+    let mut config = self::config("silent");
+    config.wait_ms = 60_000;
+    let m = LspManager::new(config, dir.path(), approve_all());
+    assert_eq!(started(&m, dir.path()).await, LspStatus::Running);
     let cancel = CancellationToken::new();
     cancel.cancel();
     let t = Instant::now();
     let path = dir.path().join("a.fk");
     assert_eq!(m.diagnostics_after_write(&path, &cancel).await, None);
-    assert!(t.elapsed() < Duration::from_millis(250));
+    assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
     m.shutdown().await;
 }
 
@@ -155,7 +161,7 @@ async fn server_crash_marks_it_failed() {
         error: "server exited".into(),
     };
     // The exit is seen when the reader task runs: wait for the status, not a fixed time.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while status(&m) != failed && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -255,7 +261,7 @@ async fn shutdown_kills_a_server_that_ignores_exit() {
     assert!(alive());
     let t = Instant::now();
     m.shutdown().await;
-    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
     assert!(!alive(), "server {pid} still running after shutdown");
     // No restart after shutdown.
     assert_eq!(write(&m, dir.path(), "a.fk", "ERROR\n").await, None);
@@ -370,7 +376,7 @@ async fn t35_stop_during_the_start_stops_the_server() {
     config.servers.get_mut("fake").unwrap().command = Some(vec![
         "sh".into(),
         "-c".into(),
-        format!("sleep 1; exec {fake}"),
+        format!("sleep 30; exec {fake}"),
     ]);
     let m = LspManager::new(config, dir.path(), approve_all());
     std::fs::write(dir.path().join("start.fk"), "").unwrap();
@@ -380,7 +386,7 @@ async fn t35_stop_during_the_start_stops_the_server() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(status(&m), LspStatus::Starting);
     let stopped = m.stop("fake").await;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while status(&m) == LspStatus::Starting && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

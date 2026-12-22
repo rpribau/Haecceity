@@ -251,6 +251,7 @@ fn error_for(status: u16, body: &str, model: &str, retry_after: Option<Duration>
             ProviderError::ContextOverflow { message }
         }
         400 => ProviderError::BadRequest { message },
+        402 | 407 => ProviderError::Refused { status, message },
         _ => ProviderError::BadRequest {
             message: format!("HTTP {status}: {message}"),
         },
@@ -553,6 +554,8 @@ pub struct AnthropicProvider {
     first_byte: Duration,
     idle: Duration,
     turns: Turns,
+    /// For `ProviderError::without_key` only.
+    key: ApiKey,
 }
 
 impl AnthropicProvider {
@@ -581,13 +584,14 @@ impl AnthropicProvider {
             let value = HeaderValue::from_str(v).map_err(|e| invalid(k, &e))?;
             headers.insert(name, value);
         }
-        let http = crate::build_client(
+        let http = crate::build_client(crate::direct_if_local(
             reqwest::Client::builder()
                 .connect_timeout(Duration::from_millis(config.connect_timeout_ms))
                 // No redirect is followed: the next hop would get the key headers (T43-002).
                 .redirect(reqwest::redirect::Policy::none())
                 .default_headers(headers),
-        )
+            &config.base_url,
+        ))
         .map_err(|e| ProviderError::Transport(format!("cannot build the HTTP client: {e}")))?;
         let base_url = match config.base_url.trim_end_matches('/') {
             "" => DEFAULT_BASE_URL.to_owned(),
@@ -599,6 +603,7 @@ impl AnthropicProvider {
             first_byte: Duration::from_millis(config.first_byte_timeout_ms),
             idle: Duration::from_millis(config.stream_idle_timeout_ms),
             turns: Turns::default(),
+            key: api_key,
         })
     }
 
@@ -620,7 +625,7 @@ impl AnthropicProvider {
             .map_err(|_| ProviderError::FirstByteTimeout {
                 ms: first_byte.as_millis() as u64,
             })?
-            .map_err(|e| ProviderError::Transport(e.without_url().to_string()))?;
+            .map_err(crate::error::transport)?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -657,8 +662,15 @@ impl Provider for AnthropicProvider {
                     &request.model,
                     request.first_byte_timeout_ms.map(Duration::from_millis),
                 )
-                .await?;
-            Ok(event_stream(response, self.idle, self.turns.clone()))
+                .await
+                .map_err(|e| e.without_key(self.key.expose()))?;
+            let key = self.key.clone();
+            Ok(event_stream(response, self.idle, self.turns.clone())
+                .map(move |r| match r {
+                    Ok(event) => Ok(event.without_key(key.expose())),
+                    Err(e) => Err(e.without_key(key.expose())),
+                })
+                .boxed())
         }
         .boxed()
     }
@@ -669,11 +681,13 @@ impl Provider for AnthropicProvider {
     fn list_models(&self) -> BoxFuture<'_, Result<Vec<String>, ProviderError>> {
         async move {
             let url = format!("{}/models?limit=1000", self.base_url);
-            let response = self.send(self.http.get(url), "", None).await?;
-            let page: Value = response
-                .json()
+            let response = self
+                .send(self.http.get(url), "", None)
                 .await
-                .map_err(|e| ProviderError::Decode(e.to_string()))?;
+                .map_err(|e| e.without_key(self.key.expose()))?;
+            let body = crate::error::capped_body(response, crate::error::MODEL_LIST_CAP).await?;
+            let page: Value =
+                serde_json::from_slice(&body).map_err(|e| ProviderError::Decode(e.to_string()))?;
             Ok(page["data"]
                 .as_array()
                 .into_iter()

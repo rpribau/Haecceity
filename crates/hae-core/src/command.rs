@@ -67,22 +67,28 @@ pub(crate) fn outside_refs(command: &CommandConfig, arguments: &str, root: &Path
 
 async fn run_shell(command: &str, dir: &Path) -> Result<String, CoreError> {
     // shortcut: POSIX `sh` only; add `cmd /C` when Windows is supported.
-    let mut cmd = tokio::process::Command::new("sh");
+    let mut cmd = hae_config::child::command("sh");
     for name in hae_tools::hidden_from_children() {
         cmd.env_remove(name);
     }
     cmd.env(hae_protocol::UNDER_SESSION, "1");
-    let output = cmd
-        .arg("-c")
+    cmd.arg("-c")
         .arg(command)
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut wrap = process_wrap::tokio::CommandWrap::from(cmd);
+    // T54B: no controlling terminal (`hae_config::child`).
+    #[cfg(unix)]
+    wrap.wrap(hae_config::child::OwnGroup);
+    let io = |source| CoreError::Io {
+        path: dir.to_path_buf(),
+        source,
+    };
+    let output = Box::into_pin(wrap.spawn().map_err(io)?.wait_with_output())
         .await
-        .map_err(|source| CoreError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        .map_err(io)?;
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim_end()
         .to_owned())

@@ -37,6 +37,10 @@ pub mod catalog {
     pub use crate::hosts::sites::{BLOG_POSTS, DUP_COPIES, NEWS_ARTICLES, NEWS_BRIEFS};
     pub use crate::hosts::traps::{BOMB, HUGE};
     pub use crate::mocks::REGISTRY_HOSTS;
+    /// The MCP registry mock's host and the hostile text planted in `test.fixture/bidi` (MC1).
+    pub use crate::mocks::mcp_registry::{
+        HOST as MCP_REGISTRY_HOST, HOSTILE_TEXT as MCP_HOSTILE_TEXT,
+    };
     /// The host that refuses TLS (plain `http` only).
     pub const PLAIN_ONLY: &str = crate::server::PLAIN_ONLY;
 }
@@ -56,6 +60,21 @@ impl FixtureWeb {
         let (addr, tasks) = server::start(log.clone()).await;
         let names = Self::hosts().into_iter().map(str::to_string);
         let resolver = FixtureResolver::new(names, addr, addr, server::ROOT_PEM);
+        FixtureWeb {
+            addr,
+            log,
+            resolver,
+            _tasks: tasks,
+        }
+    }
+
+    /// The MCP registry mock alone (MC1), on its own loopback listener: every request is answered as
+    /// `mcp-registry.fixture.test`, so `http://127.0.0.1:<port>` reaches it (for `mcp_catalog.url` in a real
+    /// `hae serve` run). Its resolver is unused: a loopback base is dialled directly.
+    pub async fn start_registry() -> FixtureWeb {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (addr, tasks) = server::start_as(log.clone(), Some(mocks::mcp_registry::HOST)).await;
+        let resolver = FixtureResolver::new(Vec::new(), addr, addr, server::ROOT_PEM);
         FixtureWeb {
             addr,
             log,

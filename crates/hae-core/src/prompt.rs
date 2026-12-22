@@ -99,6 +99,9 @@ pub fn symbol_languages(languages: &[String]) -> Option<String> {
             "go" => Some("Go"),
             "bash" => Some("Bash"),
             "swift" => Some("Swift"),
+            "c" => Some("C"),
+            "cpp" => Some("C++"),
+            "csharp" => Some("C#"),
             _ => None,
         })
         .collect();

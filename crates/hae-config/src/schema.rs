@@ -21,6 +21,10 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// T56-001: provider ids whose `base_url` a non-user layer set (filled by `load`, never read
+    /// from a file); `provider_config` copies it into `ProviderConfig::foreign_base_url`.
+    #[serde(skip)]
+    pub foreign_base_urls: std::collections::BTreeSet<String>,
     /// Schema version the file was written for; `None` means [`CONFIG_SCHEMA_VERSION`].
     pub version: Option<u32>,
     /// Main model id; `None` means [`DEFAULT_MODEL`]. Any id the provider serves.
@@ -73,6 +77,28 @@ pub struct Config {
     pub forge: BTreeMap<String, ForgeConfig>,
     /// The web engine (docs/design/WEB-ENGINE.md §1.4); a project layer may only restrict it.
     pub web: crate::web::WebConfig,
+    /// Adding MCP servers from the registry's catalog (0.3.1 §4). Top-level, not under `mcp`,
+    /// because every key of `mcp` is a server name. Never read from a project layer.
+    pub mcp_catalog: McpCatalogConfig,
+}
+
+/// `mcp_catalog`: the web UI's "Add a server" (docs/design/V0.3.1.md §4).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct McpCatalogConfig {
+    /// `false` hides the catalog and refuses its verbs (`disabled`).
+    pub enabled: bool,
+    /// The registry's base URL; `None`: the official registry.
+    pub url: Option<String>,
+}
+
+impl Default for McpCatalogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: None,
+        }
+    }
 }
 
 /// The API a provider speaks.
@@ -120,6 +146,11 @@ pub struct ProviderConfig {
     /// Dialect-specific settings, read by that dialect only (`claude_code`: `claude_config_dir`,
     /// `max_concurrent`, `extra_usage`, … see docs/PROVIDERS.md).
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// T56-001: `base_url` was set by a layer a child process or an environment variable can
+    /// supply (`HAE_CONFIG`, `HAE_CONFIG_CONTENT`, `--config`): a stored key is never sent there.
+    /// Only your own config files (and the built-in address) may point a stored key somewhere.
+    #[serde(skip)]
+    pub foreign_base_url: bool,
 }
 
 impl Default for ProviderConfig {
@@ -137,6 +168,7 @@ impl Default for ProviderConfig {
             max_retries: 5,
             requests_per_minute: Some(30),
             settings: serde_json::Map::new(),
+            foreign_base_url: false,
         }
     }
 }
@@ -418,7 +450,8 @@ pub fn default_rules() -> Vec<PermissionRule> {
 }
 
 /// Project-relative `edit` patterns of the config and extension files hae loads at the next
-/// start: written unasked, the model could persist its own rules or instructions.
+/// start (written unasked, the model could persist its own rules or instructions), and of the
+/// git files that make a later `git` command run code.
 pub const CONFIG_FILES: &[&str] = &[
     "hae.json",
     "hae.jsonc",
@@ -433,6 +466,20 @@ pub const CONFIG_FILES: &[&str] = &[
     "*/sentinel.json",
     "*/sentinel.jsonc",
     "*/.sentinel/*",
+    // T54-021: files a later ordinary command runs code from, without naming them: `git status`
+    // runs `core.fsmonitor`, an alias, a hook or a filter these set (T54B §10).
+    ".git/config",
+    ".git/config.worktree",
+    ".git/hooks/*",
+    ".git/info/attributes",
+    ".gitattributes",
+    ".gitmodules",
+    "*/.git/config",
+    "*/.git/config.worktree",
+    "*/.git/hooks/*",
+    "*/.git/info/attributes",
+    "*/.gitattributes",
+    "*/.gitmodules",
 ];
 
 /// `{"bash": {"*": "ask", "git *": "allow"}}` → one rule per pattern **in file order**.
@@ -640,7 +687,7 @@ pub struct KnowledgeConfig {
     /// The longest `knowledge` tool answer, in characters.
     pub tool_max_chars: usize,
     /// Languages whose symbols are extracted (`rust`, `typescript`, `javascript`, `python`, `go`,
-    /// `bash`, `swift`, `markdown`); other files are `File` nodes only.
+    /// `bash`, `swift`, `c`, `cpp`, `csharp`, `markdown`); other files are `File` nodes only.
     pub languages: Vec<String>,
     /// Extra project-relative globs the walk skips.
     pub exclude: Vec<String>,
@@ -672,6 +719,9 @@ impl Default for KnowledgeConfig {
                 "go",
                 "bash",
                 "swift",
+                "c",
+                "cpp",
+                "csharp",
                 "markdown",
             ]
             .map(String::from)
@@ -793,6 +843,12 @@ pub struct ForgeConfig {
     pub client_id: Option<String>,
     /// The Entra tenant (Azure DevOps).
     pub tenant: Option<String>,
+    /// 0.3.1 (GT0): this host may resolve to a private address (a forge on the person's own
+    /// network). Never read from a project layer.
+    pub allow_private: bool,
+    /// 0.3.1 (GT0): a PEM file of the authority that signed this host's certificate, trusted for
+    /// this host only. The loader expands `~` and drops a path that is not then absolute.
+    pub ca_file: Option<String>,
 }
 
 /// Extension discovery settings (docs/design/V0.1-EXTENSIONS.md §B0).

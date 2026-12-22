@@ -1,0 +1,436 @@
+/* Settings › Connections › Add a server (0.3.1 §4.6, MC4): ported as it is from the approved mock's cat-* rules
+   (docs/design/ui-mock-3/mock.css; tokens only). Publisher text always stands behind a rule (.cat-quote). */
+/* ── Shared: publisher text stands behind a rule (as model text does in the ask, .ask-quote) ── */
+.cat-quote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-2);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.cat-back {
+  margin: 0 0 var(--space-2) calc(-1 * var(--space-2));
+}
+
+.cat-link {
+  color: inherit;
+  font: inherit;
+}
+
+/* ── Search ── */
+.cat-search {
+  display: flex;
+  gap: var(--space-2);
+  max-width: 560px;
+}
+
+.cat-q {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-lg);
+  background: var(--raised);
+  font-size: var(--t-body);
+}
+
+.cat-search .btn {
+  height: var(--control-lg);
+}
+
+.cat-standing {
+  margin-top: var(--space-2);
+}
+
+.cat-results {
+  margin-top: var(--space-6);
+}
+
+.cat-working {
+  margin: 0 0 var(--space-3);
+}
+
+.cat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+
+.cat-head h3,
+.sbody h3.cat-sub {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-ui);
+  font-weight: 600;
+}
+
+.sbody h3.cat-sub {
+  margin-top: var(--space-6);
+}
+
+.cat-meta {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.cat-caption {
+  margin: var(--space-1) 0 var(--space-3);
+}
+
+.cat-list {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+}
+
+/* A result: the owner first, then the registry name, then the publisher's words behind the rule. No box around
+   the list; a row is a button with the row states of the system. */
+.cat-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3);
+  border-radius: var(--r-m);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.cat-row:hover {
+  background: var(--hover);
+  transition: none;
+}
+
+.cat-list > li + li .cat-row {
+  box-shadow: 0 -1px 0 var(--line);
+}
+
+.cat-list > li + li .cat-row:hover,
+.cat-list > li:hover + li .cat-row {
+  box-shadow: none;
+}
+
+.cat-tile {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.cat-row-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cat-row-top {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.cat-owner {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.cat-kind {
+  flex: none;
+  white-space: pre;
+  color: var(--ink-3);
+}
+
+.cat-age {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.cat-name,
+.cat-host-s {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cat-host-s {
+  color: var(--ink-3);
+}
+
+.cat-row .cat-quote {
+  margin-top: var(--space-1);
+  font-size: var(--t-ui);
+}
+
+.cat-clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.cat-title {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.cat-why {
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+.cat-row-no .cat-owner,
+.cat-row-no .cat-quote {
+  color: var(--ink-3);
+}
+
+.cat-none {
+  padding: 0;
+}
+
+.cat-skel {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-3) 56px;
+}
+
+.cat-bar {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-xs);
+  background: var(--press);
+  animation: pulse 1.4s var(--ease-standard) infinite;
+}
+
+.cat-bar.w80 {
+  width: 80%;
+}
+
+.cat-bar.w72 {
+  width: 72%;
+}
+
+.cat-bar.w64 {
+  width: 64%;
+}
+
+.cat-bar.w40 {
+  width: 40%;
+}
+
+/* ── The recipe ── */
+.cat-lede {
+  margin-bottom: var(--space-5);
+}
+
+/* Where the requests go: the one important thing of the screen, in large type. */
+.cat-dest {
+  margin: 0 0 var(--space-5);
+}
+
+.cat-dest-k {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.cat-host {
+  margin: 2px 0 0;
+  font-size: var(--t-hero);
+  font-weight: 600;
+  letter-spacing: var(--tracking-hero);
+  line-height: var(--lh-hero);
+  overflow-wrap: anywhere;
+}
+
+.cat-url {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  overflow-wrap: anywhere;
+}
+
+.cat-dest-s {
+  margin: var(--space-3) 0 0;
+  max-width: 62ch;
+}
+
+.cat-remotes {
+  flex-wrap: wrap;
+  margin: 0 0 var(--space-4);
+}
+
+/* A neutral statement (not a warning, not a failure): why the page will not add it. */
+.cat-callout {
+  margin: var(--space-4) 0;
+  padding: 10px var(--space-3);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.cat-callout b {
+  font-weight: 600;
+}
+
+.cat-pub {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 68ch;
+}
+
+.cat-pub p {
+  margin: 0;
+}
+
+.cat-facts {
+  margin-top: var(--space-5);
+}
+
+.cat-facts dd {
+  font-family: var(--font-sans);
+  font-size: var(--t-ui);
+}
+
+.cat-input {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.cat-input:first-of-type {
+  padding-top: 0;
+}
+
+.cat-input-head {
+  margin: 0;
+  color: var(--ink-3);
+}
+
+.cat-input-head code {
+  color: var(--ink);
+  font-size: var(--t-mono);
+  font-weight: 600;
+}
+
+.cat-input .cat-quote {
+  font-size: var(--t-ui);
+}
+
+.cat-var-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.cat-var-row label {
+  min-width: 150px;
+  color: var(--ink-2);
+}
+
+.cat-var,
+.cat-local {
+  width: 240px;
+  max-width: 100%;
+  background: var(--raised);
+  font-size: var(--t-mono);
+}
+
+.cat-state {
+  color: var(--ink-3);
+}
+
+.cat-state.st {
+  margin: 0;
+}
+
+.cat-state.swarn {
+  margin: 0;
+}
+
+.cat-bad {
+  display: block;
+  max-width: 62ch;
+  color: var(--fail);
+}
+
+.cat-consequence {
+  margin: 0;
+}
+
+.cat-consequence code {
+  font-size: var(--t-mono);
+}
+
+.cat-noinputs {
+  margin-top: var(--space-5);
+}
+
+.cat-entry {
+  margin-top: var(--space-2);
+}
+
+.cat-json {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow-x: auto;
+  color: var(--ink);
+  font: var(--t-mono) / 1.6 var(--font-mono);
+}
+
+.cat-reason {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-align: right;
+}
+
+@media (max-width: 860px) {
+  .cat-search {
+    flex-direction: column;
+  }
+  .cat-q {
+    flex: none;
+  }
+  .cat-var-row label {
+    min-width: 0;
+    width: 100%;
+  }
+  .cat-var,
+  .cat-local {
+    width: 100%;
+  }
+  .cat-row-top {
+    flex-wrap: wrap;
+  }
+  .cat-age {
+    width: 100%;
+    margin-left: 0;
+    padding-left: 0;
+  }
+  .cat-reason {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-bar {
+    animation: none;
+  }
+}

@@ -265,7 +265,7 @@ fn report(r: &SyncReport, json: bool) {
             "{}",
             serde_json::json!({
                 "head": r.head, "applied": r.applied, "withheld": r.withheld,
-                "offline": r.offline, "new_directives": r.new_directives,
+                "offline": r.offline, "offline_reason": r.offline_reason, "new_directives": r.new_directives,
             })
         );
         return;
@@ -274,10 +274,10 @@ fn report(r: &SyncReport, json: bool) {
         .head
         .as_deref()
         .map_or("nothing yet", |h| &h[..h.len().min(12)]);
-    let offline = if r.offline {
-        " (offline: the clone as it is)"
-    } else {
-        ""
+    let offline = match (r.offline, &r.offline_reason) {
+        (true, Some(why)) => format!(" (offline: {})", visible(why)),
+        (true, None) => " (offline: the clone as it is)".to_owned(),
+        _ => String::new(),
     };
     println!("synced {head}: {} files applied{offline}", r.applied);
     if r.new_directives > 0 {
@@ -336,16 +336,24 @@ fn before_clone(team: &TeamPaths, remote: &str, loaded: &LoadedConfig) -> Result
     Ok(())
 }
 
+/// `forge.<host>.kind` of the remote's host (its entry found with or without a port, GT4): the
+/// wording `init` and `join` print.
+fn forge_kind<'a>(remote: &str, loaded: &'a LoadedConfig) -> Option<&'a str> {
+    let id = hae_knowledge::normalize_remote(remote)?;
+    let host = id.split('/').next()?;
+    hae_forge::host::for_repo_host(&loaded.config.forge, host)?
+        .1
+        .kind
+        .as_deref()
+}
+
 /// The forge's size of the team repository in KiB, when it answers in 5 s.
 fn clone_size_kib(remote: &str, loaded: &LoadedConfig) -> Option<u64> {
     let id = hae_knowledge::normalize_remote(remote)?;
     let slug = hae_forge::RepoSlug::parse(&format!("repo:{id}"))?;
-    let forge = hae_forge::adapter(
-        &slug.host,
-        loaded.config.forge.get(&slug.host),
-        data_dir().ok().as_deref(),
-    )
-    .ok()?;
+    let forge =
+        hae_forge::host::repo_adapter(&loaded.config.forge, &slug.host, data_dir().ok().as_deref())
+            .ok()?;
     let handle = tokio::runtime::Handle::try_current().ok()?;
     let info = tokio::task::block_in_place(|| {
         handle.block_on(tokio::time::timeout(
@@ -366,7 +374,7 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
         } => {
             let team = TeamPaths::new(&data_dir()?, &remote);
             before_clone(&team, &remote, loaded)?;
-            let out = repo::init(&team, &account(&who), now)?;
+            let out = repo::init(&team, &account(&who), now, forge_kind(&remote, loaded))?;
             lines(&out, json);
             hint(loaded, &remote, json);
         }
@@ -393,7 +401,13 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 }
                 state.save(&team)?;
             }
-            let out = repo::join(&team, &who, name.as_deref().unwrap_or(&login), now)?;
+            let out = repo::join(
+                &team,
+                &who,
+                name.as_deref().unwrap_or(&login),
+                now,
+                forge_kind(&remote, loaded),
+            )?;
             lines(&out, json);
             hint(loaded, &remote, json);
         }
@@ -440,9 +454,6 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
             view,
             json,
         } => {
-            if yes {
-                crate::knowledge_cmd::refuse_under_session("team publish --yes")?;
-            }
             return publish_session(loaded, &session, yes, view, json, now);
         }
         TeamCommand::Withdraw { packet, json } => {

@@ -10,6 +10,7 @@ publish.workspace = true
 # Every dependency the five packages need is declared here by KC0b (docs/design/KNOWLEDGE-CORE.md §13.1):
 # nobody edits this file or Cargo.lock during the wave.
 [dependencies]
+hae-config.workspace = true
 hae-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,6 +35,9 @@ tree-sitter-javascript.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-go.workspace = true
 tree-sitter-swift.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-c-sharp.workspace = true
 pulldown-cmark.workspace = true
 jsonc-parser.workspace = true
 toml_edit.workspace = true

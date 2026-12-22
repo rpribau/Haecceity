@@ -12,4 +12,9 @@ protocol: number, server: PeerInfo, connection_id: string, transport: Transport,
 /**
  * The token was accepted; always false on stdio.
  */
-paired: boolean, project: ProjectInfo, yolo_allowed: boolean, limits: Limits, };
+paired: boolean, project: ProjectInfo, yolo_allowed: boolean, limits: Limits, 
+/**
+ * 0.3.1: no provider is usable yet; the page opens the guided set-up (`setup/status`).
+ * Absent: not known (a 0.3.0 server, or a host that does not say).
+ */
+setup_needed?: boolean | null, };

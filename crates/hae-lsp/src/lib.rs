@@ -341,7 +341,17 @@ impl Server {
     async fn start(spec: &ServerSpec, root: &Path, hidden_env: &[String]) -> Result<Self, String> {
         let (program, args) = spec.command.split_first().ok_or("empty command")?;
         let root_uri = path_to_uri(root).ok_or("project root is not an absolute UTF-8 path")?;
-        let mut cmd = tokio::process::Command::new(program);
+        if let Some(kind) = hae_config::child::missing(
+            program,
+            Some(root),
+            spec.env.get("PATH").map(std::ffi::OsStr::new),
+        ) {
+            return Err(format!(
+                "failed to start {program}: {}",
+                std::io::Error::from(kind)
+            ));
+        }
+        let mut cmd = hae_config::child::command_in(program, Some(root));
         cmd.args(args)
             .current_dir(root)
             .stdin(std::process::Stdio::piped())
@@ -355,8 +365,9 @@ impl Server {
         let mut wrap = CommandWrap::from(cmd);
         wrap.wrap(KillOnDrop);
         // Own process group so wrapper scripts die with their children.
+        // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
         #[cfg(unix)]
-        wrap.wrap(process_wrap::tokio::ProcessGroup::leader());
+        wrap.wrap(hae_config::child::OwnGroup);
         let mut child = wrap
             .spawn()
             .map_err(|e| format!("failed to start {program}: {e}"))?;

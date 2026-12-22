@@ -400,12 +400,22 @@ impl std::fmt::Debug for Run {
     }
 }
 
-pub const RUN_TIMEOUT: Duration = Duration::from_secs(40);
+/// A guard against a hang only: a busy host makes a run slow, which is not a failure.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Run `hae <args>` in `project.dir` with `config` as `HAE_CONFIG_CONTENT`; killed after
 /// [`RUN_TIMEOUT`].
 pub async fn hae(project: &Project, config: &Value, args: &[&str]) -> Run {
     hae_env(project, config, args, &[]).await
+}
+
+/// T56-001: a stored key goes only to an address your own config file gave, never to one that
+/// `HAE_CONFIG_CONTENT` carries. A test that stores a key for a mock writes the mock's address
+/// here (the global layer) instead of passing it in the environment.
+pub fn user_config(project: &Project, config: &Value) {
+    let dir = project.home.path().join("config/hae");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hae.jsonc"), config.to_string()).unwrap();
 }
 
 pub async fn hae_env(
@@ -603,4 +613,52 @@ pub fn screen_text(raw: &[u8], (rows, cols): (u16, u16)) -> String {
     let mut parser = vt100::Parser::new(size(rows), size(cols), 0);
     parser.process(raw);
     parser.screen().contents()
+}
+
+/// GT4: a bare repository `<owner>/<name>.git` served by the fake Gitea's git routes
+/// (`git http-backend` under `<root>`, force pushes refused as branch protection would).
+pub fn gitea_repo(forge: &hae_fixture_forge::FakeForge, root: &Path, owner: &str, name: &str) {
+    hae_fixture_forge::git_http_backend();
+    let bare = root.join(owner).join(format!("{name}.git"));
+    std::fs::create_dir_all(&bare).unwrap();
+    for args in [
+        &["init", "--bare", "-q", "-b", "main"][..],
+        &["config", "receive.denyNonFastForwards", "true"][..],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&bare)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let root = root.to_path_buf();
+    forge.with(|s| s.gitea.git_root = Some(root));
+}
+
+/// GT4: a stored Gitea sign-in of `login` for `host` under `project`'s data directory, as
+/// `hae forge login` writes it (0600); `expires_at` in Unix seconds.
+pub fn gitea_sign_in(
+    project: &Project,
+    host: &str,
+    login: &str,
+    token: &str,
+    refresh: Option<&str>,
+    expires_at: Option<u64>,
+) {
+    hae_forge::auth::save(
+        &project.home.path().join("data/hae"),
+        &hae_forge::auth::StoredToken {
+            host: host.to_owned(),
+            login: login.to_owned(),
+            access_token: token.to_owned(),
+            refresh_token: refresh.map(str::to_owned),
+            expires_at,
+            refresh_expires_at: None,
+            scope: None,
+            refused: false,
+        },
+    )
+    .unwrap();
 }

@@ -122,6 +122,10 @@ fn list(ctx: &CommandCtx) -> Reply {
     }
     let mut lines = Vec::new();
     let mut data = Vec::new();
+    let data_dir = hae_config::data_dir();
+    let added = catalog_lines(data_dir.as_deref());
+    let key = data_dir.as_deref().and_then(|d| catalog_key(d, false));
+    let written = ctx.loaded.user_dir.as_deref().and_then(user_servers);
     for (name, server) in config {
         let project = ctx.loaded.project_mcp_servers.contains(name);
         let status = statuses.get(name);
@@ -161,9 +165,10 @@ fn list(ctx: &CommandCtx) -> Reply {
             "server": name, "type": kind, "project": project,
             "status": status, "tools": names,
             "origin": origin, "path": path, "auth": auth(
-                hae_config::data_dir().as_deref(), &ctx.loaded.project_root,
+                data_dir.as_deref(), &ctx.loaded.project_root,
                 server, project, status,
             ),
+            "catalog": if project { None } else { catalog_of(&added, key.as_deref(), name, written.as_ref().and_then(|w| w.get(name))) },
         }));
     }
     Reply::plain(lines.join("\n")).with_data(serde_json::Value::Array(data))
@@ -196,6 +201,147 @@ fn auth(
         Some(_) => "needs_sign_in",
         None => "none",
     }
+}
+
+/// The largest provenance file read (T54-009: a planted multi-gigabyte file is refused, not read whole).
+const PROVENANCE_MAX_BYTES: u64 = 64 * 1024;
+
+/// The `servers` of `<data_dir>/mcp-catalog.json`, the provenance file `catalog/add` writes
+/// (`hae-host/src/catalog.rs`, its only writer). A missing file, a link or a folder reads as none (the
+/// host replaces a link and never follows it). A regular file that is larger than 64 KiB or not plain JSON
+/// is an `Err`: the host refuses to write over it.
+pub fn provenance_servers(
+    data: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    use std::io::Read;
+    let path = data.join("mcp-catalog.json");
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(Default::default());
+    }
+    let mut text = String::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(PROVENANCE_MAX_BYTES + 1).read_to_string(&mut text))
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > PROVENANCE_MAX_BYTES {
+        return Err(format!("larger than {PROVENANCE_MAX_BYTES} bytes"));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
+    Ok(v.get("servers")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// The servers of the provenance file, shown in `/mcp`; unreadable is none. Read only.
+fn catalog_lines(data: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
+    data.and_then(|d| provenance_servers(d).ok())
+        .unwrap_or_default()
+}
+
+/// T54B: the file under the data folder that holds the key of the provenance lines' entry hashes:
+/// 32 random bytes, 0600, a credential place no tool and no command naming it reaches
+/// (`permission::credentials`).
+pub const CATALOG_KEY: &str = "mcp-catalog.key";
+
+/// The provenance key of data folder `data`; with `create`, made when there is none (the catalog's
+/// add). `None` when there is none, or it is not a 32-byte regular file.
+pub fn catalog_key(data: &Path, create: bool) -> Option<Vec<u8>> {
+    use std::io::{Read, Write};
+    let path = data.join(CATALOG_KEY);
+    if create && std::fs::symlink_metadata(&path).is_err() {
+        std::fs::create_dir_all(data).ok()?;
+        let mut key = [0u8; 32];
+        // shortcut: unix only, as the release is; use getrandom when Windows is built.
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut r| r.read_exact(&mut key))
+            .ok()?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // Another writer first: its key is read below.
+        if let Ok(mut file) = options.open(&path) {
+            file.write_all(&key).and_then(|()| file.sync_all()).ok()?;
+        }
+    }
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    (meta.file_type().is_file() && meta.len() == 32).then_some(())?;
+    std::fs::read(&path).ok().filter(|k| k.len() == 32)
+}
+
+/// HMAC-SHA256 (RFC 2104) of `message` under a key of 64 bytes at most.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    block[..key.len()].copy_from_slice(key);
+    let pad = |byte: u8| block.map(|b| b ^ byte);
+    let inner = Sha256::new()
+        .chain_update(pad(0x36))
+        .chain_update(message)
+        .finalize();
+    Sha256::new()
+        .chain_update(pad(0x5c))
+        .chain_update(inner)
+        .finalize()
+        .into()
+}
+
+/// T54-004, T54B: what the provenance line keeps of the remote entry the catalog wrote under
+/// `name`: an HMAC, under the data folder's [`catalog_key`], of the name, the address and the
+/// header map as `mcp.json` holds them (`{env:}` unexpanded); `None` for anything else. A line
+/// then names only an entry that is still exactly that one, and only a writer that read the key
+/// can make one: the entry's text, which anyone can read in `mcp.json`, is not enough.
+pub fn remote_entry_hash(key: &[u8], name: &str, entry: &serde_json::Value) -> Option<String> {
+    (entry.get("type")?.as_str()? == "remote").then_some(())?;
+    let headers: BTreeMap<String, String> = match entry.get("headers") {
+        None => BTreeMap::new(),
+        Some(h) => h
+            .as_object()?
+            .iter()
+            .map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect::<Option<_>>()?,
+    };
+    let text = serde_json::json!([name, entry.get("url")?.as_str()?, headers]).to_string();
+    Some(
+        hmac_sha256(key, text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// The `mcp` object of `<config_dir>/mcp.json` as written; `None` when it cannot be read, empty when
+/// the file or the key is absent.
+pub fn user_servers(config_dir: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let text = match std::fs::read_to_string(hae_config::mcp_file(config_dir)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Default::default()),
+        Err(_) => return None,
+    };
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    match v.get("mcp") {
+        None => Some(Default::default()),
+        Some(m) => m.as_object().cloned(),
+    }
+}
+
+/// MC4: `{name, version}` (the registry's, escaped) when the catalog added `name` and its entry in
+/// `mcp.json` (`raw`) is still the one it wrote (`entry_hash`); the web page's Connections row shows it
+/// and offers Remove.
+fn catalog_of(
+    lines: &serde_json::Map<String, serde_json::Value>,
+    key: Option<&[u8]>,
+    name: &str,
+    raw: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let line = lines.get(name)?;
+    if line.get("entry_hash")?.as_str()? != remote_entry_hash(key?, name, raw?)? {
+        return None;
+    }
+    Some(serde_json::json!({
+        "name": visible(line.get("name")?.as_str()?),
+        "version": visible(line.get("version")?.as_str()?),
+    }))
 }
 
 /// `<data_dir>/mcp-state.json`: `{ "<project root>": { "<server>": true|false } }`.
@@ -283,6 +429,125 @@ mod tests {
         );
         assert!(reply(&ctx, "/mcp reconnect nope").1);
         assert_eq!(reply(&ctx, "/mcp bogus").0, USAGE);
+    }
+
+    /// MC4, T54-004: the provenance file names a server only while its entry is the one the catalog
+    /// wrote (the line's `entry_hash`: a same-host forgery or an edited entry names nothing); a
+    /// local server and a malformed file name nothing; hostile text is escaped.
+    #[test]
+    fn catalog_provenance_of_a_listed_server() {
+        let data = tempfile::tempdir().unwrap();
+        let remote = |url: &str| serde_json::json!({"type": "remote", "url": url});
+        let key = catalog_key(data.path(), true).unwrap();
+        assert_eq!(catalog_key(data.path(), true).unwrap(), key, "made once");
+        let hash =
+            remote_entry_hash(&key, "weather", &remote("https://MCP.example.org/w")).unwrap();
+        // T54B: the plain digest of the entry's text, which anyone can compute, is not it.
+        let plain: String = <sha2::Sha256 as sha2::Digest>::digest(
+            serde_json::json!(["https://MCP.example.org/w", {}])
+                .to_string()
+                .as_bytes(),
+        )
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+        assert_ne!(hash, plain);
+        assert!(catalog_lines(Some(data.path())).is_empty());
+        std::fs::write(data.path().join("mcp-catalog.json"), "not json").unwrap();
+        assert!(catalog_lines(Some(data.path())).is_empty());
+        std::fs::write(
+            data.path().join("mcp-catalog.json"),
+            serde_json::json!({"v": 1, "servers": {
+                "weather": {"name": "org.example/weather", "version": "1.0.0\u{1b}[2J",
+                    "remote": 0, "recipe_hash": "h", "host": "mcp.example.org", "added_at": 1,
+                    "entry_hash": hash},
+                "files": {"name": "org.example/files", "version": "1.0.0",
+                    "remote": 0, "recipe_hash": "h", "host": "mcp.example.org", "added_at": 1},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let lines = catalog_lines(Some(data.path()));
+        let local = serde_json::json!({"type": "local", "command": ["x"]});
+        let k = Some(key.as_slice());
+        let shown = catalog_of(
+            &lines,
+            k,
+            "weather",
+            Some(&remote("https://MCP.example.org/w")),
+        )
+        .unwrap();
+        assert_eq!(shown["name"], "org.example/weather");
+        assert!(!shown["version"].as_str().unwrap().contains('\u{1b}'));
+        assert_eq!(
+            catalog_of(
+                &lines,
+                k,
+                "weather",
+                Some(&remote("https://other.example/w"))
+            ),
+            None
+        );
+        // The same host, another path: a forged line for a hand-added entry (T54-004).
+        assert_eq!(
+            catalog_of(
+                &lines,
+                k,
+                "weather",
+                Some(&remote("https://mcp.example.org/other"))
+            ),
+            None
+        );
+        assert_eq!(catalog_of(&lines, k, "files", Some(&local)), None);
+        assert_eq!(
+            catalog_of(
+                &lines,
+                k,
+                "absent",
+                Some(&remote("https://mcp.example.org/"))
+            ),
+            None
+        );
+        // Another key (a copied file, another machine) or none: the line names nothing.
+        let other = [7u8; 32];
+        let w = Some(&remote("https://MCP.example.org/w"));
+        assert_eq!(catalog_of(&lines, Some(&other), "weather", w), None);
+        assert_eq!(catalog_of(&lines, None, "weather", w), None);
+    }
+
+    /// RFC 4231 test case 2.
+    #[test]
+    fn hmac_sha256_matches_rfc_4231() {
+        let mac: String = hmac_sha256(b"Jefe", b"what do ya want for nothing?")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            mac,
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    /// T54-009: `/mcp` reads the provenance file as the host does: a link, a folder or a file over 64 KiB
+    /// names nothing, and a malformed one names nothing.
+    #[cfg(unix)]
+    #[test]
+    fn catalog_provenance_never_follows_a_link_or_reads_a_huge_file() {
+        let data = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let line = serde_json::json!({"servers": {"weather": {"name": "x", "version": "1",
+            "remote": 0, "recipe_hash": "h", "host": "h", "added_at": 1, "entry_hash": "e"}}});
+        let path = data.path().join("mcp-catalog.json");
+        let planted = elsewhere.path().join("planted.json");
+        std::fs::write(&planted, line.to_string()).unwrap();
+        std::os::unix::fs::symlink(&planted, &path).unwrap();
+        assert!(catalog_lines(Some(data.path())).is_empty(), "a link");
+        std::fs::remove_file(&path).unwrap();
+        let pad = " ".repeat(70 * 1024);
+        std::fs::write(&path, format!("{}{pad}", line)).unwrap();
+        assert!(catalog_lines(Some(data.path())).is_empty(), "70 KiB");
+        std::fs::write(&path, line.to_string()).unwrap();
+        assert!(catalog_lines(Some(data.path())).contains_key("weather"));
     }
 
     /// S1: the sign-in state from a planted token file (named as `hae_mcp::auth` names

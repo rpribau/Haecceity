@@ -316,8 +316,69 @@ pub(crate) fn saved_session(ctx: &CommandCtx) -> Result<Session, String> {
     store.load(&ctx.live.session_id).map_err(|e| e.to_string())
 }
 
+/// T54-014: the engine commands that write team, config, key or forge state, or act for the
+/// person: `(command, verbs)`, a verb being the start of the arguments. An engine whose process
+/// carries [`hae_protocol::UNDER_SESSION`] (a `hae run`, `hae acp` or `hae serve --stdio` that a
+/// session's child started) refuses them, as the CLI refuses `hae_core::PERSON_VERBS`. Like the
+/// CLI's, this is the first layer only (docs/design/notes/T54B.md).
+pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
+    ("directive", &["new"]),
+    ("card", &["close", "comment", "pin"]),
+    (
+        "team",
+        &[
+            "publish",
+            "withdraw",
+            "mute",
+            "unmute",
+            "allow",
+            "distrust",
+            "trust",
+            "triage confirm",
+            "triage none",
+        ],
+    ),
+    (
+        "ontology",
+        &[
+            "approve", "new", "rename", "merge", "retire", "lock", "unlock", "propose", "accept",
+            "reject",
+        ],
+    ),
+    ("mcp", &["enable", "disable", "login"]),
+    ("memory", &["approve"]),
+    ("knowledge", &["purge"]),
+    ("config", &["set"]),
+];
+
+/// `/<name> <args>` is one of [`PERSON_COMMANDS`].
+pub fn person_command(name: &str, args: &str) -> bool {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    PERSON_COMMANDS.iter().any(|(command, verbs)| {
+        *command == name
+            && verbs.iter().any(|verb| {
+                let verb: Vec<&str> = verb.split(' ').collect();
+                words.starts_with(&verb)
+            })
+    })
+}
+
 /// The one reply to `Op::Command { name, args }`, and the ops it asks the engine to run next.
 pub(crate) fn answer(ctx: &CommandCtx, name: &str, args: &str) -> (AgentEvent, Vec<Op>) {
+    let canonical = builtin(name).map(|b| b.def.name);
+    if let Some(command) = canonical
+        && person_command(command, args)
+        && std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
+    {
+        return event(
+            command.to_owned(),
+            Err(format!(
+                "/{command} {} acts for you, and a Haecceity session started this engine; run \
+                 it in your own terminal or on your paired page",
+                args.split_whitespace().next().unwrap_or_default()
+            )),
+        );
+    }
     let (shown, result) = match builtin(name) {
         Some(Builtin {
             def,

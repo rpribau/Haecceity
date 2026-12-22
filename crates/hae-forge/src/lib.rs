@@ -7,11 +7,14 @@
 //! `<data_dir>/forge-cache/<host>/<sha256 of URL>.json` (0600), `role` and `public_keys` cached
 //! 24 h with one forced refresh when a signature fails against the cached list, `whoami` 1 h;
 //! backoff on 403/429 honouring `Retry-After` and the reset header; one request in flight per
-//! host; a `Failed` text passes `text::safe_url` before it is shown; `ssrf::check_url` on every
-//! URL; no redirects.
+//! host; a `Failed` text passes `text::safe_url` before it is shown; every URL passes the forge host
+//! rule (`host`, 0.3.1 GT0: resolved, checked and pinned); no redirects.
 
 pub mod auth;
+pub mod gitea;
 pub mod github;
+pub mod host;
+mod rest;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
@@ -186,12 +189,17 @@ pub const POLL_SECS: u64 = 300;
 
 /// Tests only: `HAE_FORGE_TEST_URL=http://127.0.0.1:<port>` points every host's API and
 /// OAuth endpoints at the fake forge (the config has no API-root key). Ignored unless it is
-/// plain HTTP to this machine, so it can never send a token elsewhere.
+/// plain HTTP to this machine, so it can never send a token elsewhere; ignored entirely in a
+/// release build (0.3.1, audit note 29: every test runs a debug build).
 pub const TEST_URL_ENV: &str = "HAE_FORGE_TEST_URL";
 
-/// The loopback URL of [`TEST_URL_ENV`], when set and loopback.
+/// The loopback URL of [`TEST_URL_ENV`], when set and loopback, in a debug build.
 pub fn test_url() -> Option<String> {
-    let url = std::env::var(TEST_URL_ENV).ok()?;
+    test_url_from(std::env::var(TEST_URL_ENV).ok(), cfg!(debug_assertions))
+}
+
+fn test_url_from(value: Option<String>, debug: bool) -> Option<String> {
+    let url = value.filter(|_| debug)?;
     (url.starts_with("http://") && github::check_url(&url).is_ok())
         .then(|| url.trim_end_matches('/').to_owned())
 }
@@ -200,13 +208,18 @@ pub fn test_url() -> Option<String> {
 /// `public_keys` asks the forge: the one forced refresh after a signature failed against the
 /// cached list (audit F4). A no-op for a forge without a cache entry.
 pub fn forget_keys(host: &str, data_dir: &std::path::Path, login: &str) {
+    // Both adapters' names: the kind is not known here, and a name of the other kind matches no file.
     github::GitHub::new(host, test_url())
+        .with_store(Some(data_dir), None, None)
+        .forget_keys(login);
+    gitea::Gitea::new(host, None)
         .with_store(Some(data_dir), None, None)
         .forget_keys(login);
 }
 
 /// The adapter for `host` as the config describes it (`forge.<host>`; GitHub for `github.com`
-/// without one). `Err(Unsupported)` for a kind not built yet. The token is the PAT of
+/// without one; Gitea for `kind: "gitea"`, compared without case and never inferred from the
+/// host, under the host rule of `forge.<host>`). `Err(Unsupported)` for a kind not built yet. The token is the PAT of
 /// `forge.<host>.token_env` when set, else the stored sign-in under `data_dir` (refreshed with
 /// `forge.<host>.client_id`, or Haecceity's own app for `github.com`); answers are cached under `data_dir`.
 pub fn adapter(
@@ -220,7 +233,18 @@ pub fn adapter(
             auth::shown(host)
         )));
     }
+    if let Some(dir) = data_dir {
+        host::drop_stale_cache(dir, host, config);
+    }
     let kind = config.and_then(|c| c.kind.as_deref());
+    let test = test_url();
+    if kind.is_some_and(|k| k.eq_ignore_ascii_case("gitea")) {
+        let forge = gitea::Gitea::new(host, test.as_ref().map(|t| format!("{t}/api/v1")))
+            .with_rule(host::rule(host, config)?)
+            .with_store(data_dir, test, config.and_then(|c| c.client_id.clone()))
+            .with_token(auth::pat(config));
+        return Ok(std::sync::Arc::new(forge));
+    }
     let github = match kind {
         Some(k) => k.eq_ignore_ascii_case("github"),
         None => host.eq_ignore_ascii_case("github.com"),
@@ -228,7 +252,6 @@ pub fn adapter(
     if !github {
         return Err(ForgeError::Unsupported);
     }
-    let test = test_url();
     let forge = github::GitHub::new(host, test.clone())
         .with_store(data_dir, test, github::client_id(host, config))
         .with_token(auth::pat(config));
@@ -238,6 +261,23 @@ pub fn adapter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.3.1: the test hook is loopback plain HTTP only, and nothing in a release build.
+    #[test]
+    fn the_test_url_is_ignored_in_release_builds() {
+        let url = || Some("http://127.0.0.1:4000/".to_owned());
+        assert_eq!(
+            test_url_from(url(), true).as_deref(),
+            Some("http://127.0.0.1:4000")
+        );
+        assert_eq!(test_url_from(url(), false), None);
+        assert_eq!(
+            test_url_from(Some("https://127.0.0.1:4000".into()), true),
+            None
+        );
+        assert_eq!(test_url_from(Some("http://example.org".into()), true), None);
+        assert_eq!(test_url_from(None, true), None);
+    }
 
     #[test]
     fn slugs_from_keys() {

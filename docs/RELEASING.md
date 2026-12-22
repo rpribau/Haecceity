@@ -48,12 +48,12 @@ sh scripts/test-install.sh
 sh scripts/test-public-tree.sh
 
 # 2. The version is stated once, in the workspace Cargo.toml; the binary agrees.
-grep -m1 '^version = ' Cargo.toml                    # version = "0.3.0"
+grep -m1 '^version = ' Cargo.toml                    # version = "0.3.1-prerelease-1"
 cargo build --release --locked -p hae && target/release/hae --version
 
-# 3. The changelog: rename "## [Unreleased]" to "## [0.3.0] - <today, UTC>". The text above the
+# 3. The changelog: rename "## [Unreleased]" to "## [<version>] - <today, UTC>". The text above the
 #    release-notes-end marker becomes the release notes, so it must read well for a user.
-grep -n '^## \[0.3.0\]' CHANGELOG.md
+grep -n '^## \[0.3.1-prerelease-1\]' CHANGELOG.md
 ```
 
 The tag must equal the workspace version or `release.yml` stops at its first step: the version bump and the
@@ -159,7 +159,9 @@ The workflow, on a pushed tag `v*`:
 
 1. checks that the tag equals the workspace version (`v` + `version` in `Cargo.toml`), or stops;
 2. creates a draft release titled `Haecceity <version>` whose notes are the changelog section's text above the
-   release-notes-end marker plus the install line;
+   release-notes-end marker plus the install line; a version with a pre-release part (a hyphen, as
+   `0.3.1-prerelease-1`) is created as a **pre-release**, which GitHub never makes "latest", and its install line
+   names the version (`HAE_VERSION=<version> sh`), since `install.sh` alone installs the latest release;
 3. builds `cargo build --release --locked -p hae` on `macos-15` (aarch64-apple-darwin), `macos-15-intel`
    (x86_64-apple-darwin), `ubuntu-22.04` (x86_64-unknown-linux-gnu) and `ubuntu-22.04-arm`
    (aarch64-unknown-linux-gnu), runs `hae --version` and `hae doctor` (in an empty home: no key, exit 1 is

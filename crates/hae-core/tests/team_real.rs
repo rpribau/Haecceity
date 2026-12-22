@@ -69,7 +69,7 @@ fn world() -> World {
     git(&bare, &["init", "--bare", "-q", "-b", "main"]);
     let url = format!("file://{}", bare.display());
     let lead = TeamPaths::new(&tmp.path().join("bob"), &url);
-    hae_team::repo::init(&lead, "acct:github.com/bob", now()).unwrap();
+    hae_team::repo::init(&lead, "acct:github.com/bob", now(), None).unwrap();
     hae_team::run_verb(
         &lead,
         "acct:github.com/bob",
@@ -82,7 +82,7 @@ fn world() -> World {
     .unwrap();
     let alice_data = tmp.path().join("alice");
     let alice = TeamPaths::new(&alice_data, &url);
-    hae_team::repo::join(&alice, "acct:github.com/alice", "Alice", now()).unwrap();
+    hae_team::repo::join(&alice, "acct:github.com/alice", "Alice", now(), None).unwrap();
     World {
         _tmp: tmp,
         url,
@@ -572,4 +572,110 @@ async fn the_forge_names_the_team_repositorys_leads() {
     .await
     .unwrap();
     assert_eq!(leads, Some(vec!["alice".to_owned(), "carol".to_owned()]));
+}
+
+/// GT4 (§3.7 item 1): a Gitea answers 403 when a member asks for another person's role. That is
+/// "the forge does not say": the login is not vouched by the forge, the other logins still are,
+/// and the roster and the compared fingerprint decide. Through the real Gitea adapter against the
+/// fake Gitea (plain loopback HTTP).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_a_gitea_will_not_tell_leaves_the_roster_to_decide() {
+    use hae_fixture_forge::{GITEA_ALICE_TOKEN, GITEA_BOB_TOKEN};
+    let f = FakeForge::start_gitea().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let gitea = |token: &str| -> Arc<dyn Forge> {
+        Arc::new(
+            hae_forge::gitea::Gitea::new("git.home.arpa", Some(format!("{}/api/v1", f.url())))
+                .with_store(Some(tmp.path()), Some(f.url()), None)
+                .with_token(Some(token.to_owned())),
+        )
+    };
+    let leads = |forge: Arc<dyn Forge>| async move {
+        let slug = hae_forge::RepoSlug::parse("git.home.arpa/acme/billing").unwrap();
+        let logins = ["alice", "bob"].map(str::to_owned).into();
+        tokio::task::spawn_blocking(move || {
+            let rt = tokio::runtime::Handle::current();
+            hae_core::team_forge::leads(&*forge, &rt, &slug, &logins)
+        })
+        .await
+        .unwrap()
+    };
+    // bob, a member, may not read alice's role: no lead from the forge, and still an answer.
+    assert_eq!(leads(gitea(GITEA_BOB_TOKEN)).await, Some(vec![]));
+    assert!(
+        f.seen()
+            .iter()
+            .any(|s| s.uri.contains("/collaborators/alice/permission") && s.status == 403),
+        "{:?}",
+        f.seen()
+    );
+    // alice, an admin, reads both.
+    assert_eq!(
+        leads(gitea(GITEA_ALICE_TOKEN)).await,
+        Some(vec!["alice".to_owned()])
+    );
+
+    // A sync with that forge: the lead key through the compared fingerprint, the member's key
+    // through the roster; a file signed by the lead's key under the member's folder is withheld.
+    let w = world();
+    let team = Arc::new(open(&w.alice_data, &w.url, gitea(GITEA_BOB_TOKEN)));
+    team.approve_key(&fingerprint(&w.lead));
+    let member_fp = fingerprint(&w.alice);
+    hae_team::run_verb(
+        &w.lead,
+        "acct:github.com/bob",
+        &Verb::Roster(roster::RosterVerb::Add {
+            login: "alice".into(),
+            key: member_fp,
+        }),
+        now(),
+    )
+    .unwrap();
+    let t = team.clone();
+    let report = tokio::task::spawn_blocking(move || t.sync(now()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(report.withheld, vec![], "{report:?}");
+    let state = hae_team::state::State::load(&w.alice).unwrap();
+    assert!(state.roster.is_some() && state.forge_leads.is_empty());
+
+    let bytes = b"{\"v\":1}\n".to_vec();
+    let lead_key = hae_team::sign::load_key(&w.lead.publish_key())
+        .unwrap()
+        .unwrap();
+    let sig = hae_team::sign::sign(&lead_key, &bytes).unwrap();
+    let scratch = w._tmp.path().join("scratch");
+    git(
+        w._tmp.path(),
+        &["clone", "-q", &w.url, scratch.to_str().unwrap()],
+    );
+    std::fs::create_dir_all(scratch.join("people/alice")).unwrap();
+    std::fs::write(scratch.join("people/alice/identity.json"), &bytes).unwrap();
+    std::fs::write(scratch.join("people/alice/identity.json.sig"), sig).unwrap();
+    git(&scratch, &["add", "-A"]);
+    git(
+        &scratch,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    );
+    git(&scratch, &["push", "-q", "origin", "HEAD:main"]);
+    let t = team.clone();
+    let report = tokio::task::spawn_blocking(move || t.sync(now()).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        report
+            .withheld
+            .iter()
+            .any(|w| w.file == "people/alice/identity.json"),
+        "bob's key under alice's folder: {report:?}"
+    );
 }

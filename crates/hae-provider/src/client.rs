@@ -2,22 +2,126 @@
 
 use std::time::{Duration, SystemTime};
 
-use futures::FutureExt;
 use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use hae_config::ProviderConfig;
 use tokio::time::Instant;
 
+#[cfg(test)]
+use crate::ProviderEvent;
 use crate::{ChatRequest, EventStream, Provider, ProviderError, looks_like_chat};
 
 /// The API key. `Debug` is redacted; never log [`ApiKey::expose`].
 #[derive(Clone)]
 pub struct ApiKey(String);
 
+/// Why a command a session started does not use the person's keys (T56-010, T56-014).
+const SESSION_STARTED: &str = "a Haecceity session started this command; run it in your own terminal, or put the key in the environment";
+
 impl ApiKey {
     /// Resolution order: `config.api_key` (already substituted), then each name in
     /// `config.api_key_env` from `env`, then the same names from `config.env_file`
     /// (resolved against `project_root`). Empty values are skipped.
     pub fn resolve(
+        config: &ProviderConfig,
+        env: &std::collections::BTreeMap<String, String>,
+        project_root: &std::path::Path,
+    ) -> Result<Self, ProviderError> {
+        Self::resolve_with(config, env, project_root, None)
+    }
+
+    /// [`ApiKey::resolve`], then (FR5) the key stored in the key file for this provider: only
+    /// when the provider takes a key, the stored origin is the origin of `config.base_url`
+    /// (`[P3]`: scheme, host and port), and that origin is `https` or this machine. Otherwise the
+    /// `tried` list of `MissingApiKey` ends with why the stored key was not used.
+    pub fn resolve_with(
+        config: &ProviderConfig,
+        env: &std::collections::BTreeMap<String, String>,
+        project_root: &std::path::Path,
+        stored: Option<&hae_config::keys::Stored>,
+    ) -> Result<Self, ProviderError> {
+        Self::resolve_stored(
+            config,
+            env,
+            project_root,
+            stored,
+            hae_config::keys::under_session(),
+        )
+    }
+
+    fn resolve_stored(
+        config: &ProviderConfig,
+        env: &std::collections::BTreeMap<String, String>,
+        project_root: &std::path::Path,
+        stored: Option<&hae_config::keys::Stored>,
+        under_session: bool,
+    ) -> Result<Self, ProviderError> {
+        // T56-014: a command a session started uses no key the person wrote down anywhere: not
+        // the key file's, not an `api_key` of a config layer (literal, `{file:}` or `{env:}`), not
+        // an `env_file`. A key in its own environment is what the command's author gave it.
+        let given = config.api_key.as_deref().is_some_and(|k| !k.is_empty());
+        let stripped;
+        let config = if under_session && (given || config.env_file.is_some()) {
+            stripped = ProviderConfig {
+                api_key: None,
+                env_file: None,
+                ..config.clone()
+            };
+            &stripped
+        } else {
+            config
+        };
+        match Self::resolve_first(config, env, project_root) {
+            Err(ProviderError::MissingApiKey { mut tried }) => {
+                if under_session && given {
+                    tried.push(format!(
+                        "api_key in your config (not used: {SESSION_STARTED})"
+                    ));
+                }
+                let Some(stored) = stored else {
+                    return Err(ProviderError::MissingApiKey { tried });
+                };
+                let now = hae_config::keys::origin(&config.base_url).unwrap_or_default();
+                // T56-010: TLS proves the server only while the proxy and the roots are the
+                // person's; a command a session started may have set both. The stored key is the
+                // person's: a nested `hae` does not use it.
+                if under_session {
+                    tried.push(format!(
+                        "{} (not used: {SESSION_STARTED})",
+                        hae_config::keys::FILE
+                    ));
+                } else if now != stored.host {
+                    tried.push(format!(
+                        "{} (saved for {}; this provider's address is now {}: save the key again)",
+                        hae_config::keys::FILE,
+                        stored.host,
+                        if now.is_empty() { "not set" } else { &now }
+                    ));
+                } else if config.foreign_base_url {
+                    tried.push(format!(
+                        "{} (not used: this provider's address comes from the environment or --config; set it in your own config file)",
+                        hae_config::keys::FILE
+                    ));
+                } else if !hae_config::keys::secure(&now) {
+                    tried.push(format!(
+                        "{} (not used: {now} is plain http to another machine)",
+                        hae_config::keys::FILE
+                    ));
+                } else {
+                    return Ok(Self(stored.key.expose().to_owned()));
+                }
+                Err(ProviderError::MissingApiKey { tried })
+            }
+            other => other,
+        }
+    }
+
+    /// A key given directly (FR2's one-call provider for the check).
+    pub fn new(key: hae_config::keys::Secret) -> Self {
+        Self(key.expose().to_owned())
+    }
+
+    fn resolve_first(
         config: &ProviderConfig,
         env: &std::collections::BTreeMap<String, String>,
         project_root: &std::path::Path,
@@ -63,6 +167,69 @@ impl std::fmt::Debug for ApiKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ApiKey(<redacted>)")
     }
+}
+
+/// The most of a local server's model list that is read (FR2).
+const LOCAL_LIST_CAP: usize = 1024 * 1024;
+
+/// FR2 `setup/local`: the model ids of the OpenAI-compatible server at `base_url`, which must be a
+/// loopback literal or `localhost` (else `Config`). The connection is dialled at the loopback
+/// address itself (never what `localhost` resolves to), with no proxy, no redirect, no key and
+/// `deadline` for the whole request; at most 1 MiB is read.
+pub async fn local_models(
+    base_url: &str,
+    deadline: Duration,
+) -> Result<Vec<String>, ProviderError> {
+    let refuse = |message: &str| ProviderError::Config {
+        provider: "local".into(),
+        message: message.into(),
+    };
+    let url = reqwest::Url::parse(&format!("{}/models", base_url.trim_end_matches('/')))
+        .map_err(|_| refuse("not an address"))?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| refuse("no port"))?;
+    let host = url.host_str().unwrap_or_default().to_owned();
+    let localhost = host.eq_ignore_ascii_case("localhost");
+    let ip: std::net::IpAddr = if localhost {
+        std::net::Ipv4Addr::LOCALHOST.into()
+    } else {
+        (host.trim_start_matches('[').trim_end_matches(']'))
+            .parse::<std::net::IpAddr>()
+            .ok()
+            .filter(|ip| ip.is_loopback())
+            .ok_or_else(|| refuse("not on this machine"))?
+    };
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(deadline);
+    if localhost {
+        builder = builder.resolve(&host, std::net::SocketAddr::new(ip, port));
+    }
+    let http = crate::build_client(builder).map_err(ProviderError::Transport)?;
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(crate::error::transport)?;
+    if !response.status().is_success() {
+        return Err(ProviderError::from_status(
+            response.status().as_u16(),
+            "",
+            "",
+            None,
+        ));
+    }
+    let body = crate::error::capped_body(response, LOCAL_LIST_CAP).await?;
+    let page: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| ProviderError::Decode(e.to_string()))?;
+    Ok(page["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect())
 }
 
 /// `KEY=value` lines; `#` comments, `export ` prefixes and surrounding quotes are handled.
@@ -171,20 +338,27 @@ impl NvidiaProvider {
     /// Build the HTTP client (rustls, `connect_timeout`, no total timeout) and rate limiter.
     pub fn new(config: &ProviderConfig, api_key: ApiKey) -> Result<Self, ProviderError> {
         let mut headers = reqwest::header::HeaderMap::new();
-        for (k, v) in &config.headers {
+        // T56-014: under a session's mark no header the person wrote goes out (one may be a key).
+        let written = if hae_config::keys::under_session() {
+            None
+        } else {
+            Some(&config.headers)
+        };
+        for (k, v) in written.into_iter().flatten() {
             let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
                 .map_err(|e| ProviderError::Transport(format!("invalid header {k}: {e}")))?;
             let value = reqwest::header::HeaderValue::from_str(v)
                 .map_err(|e| ProviderError::Transport(format!("invalid header {k}: {e}")))?;
             headers.insert(name, value);
         }
-        let http = crate::build_client(
+        let http = crate::build_client(crate::direct_if_local(
             reqwest::Client::builder()
                 .connect_timeout(Duration::from_millis(config.connect_timeout_ms))
                 // No redirect is followed: the next hop would get the key headers (T43-002).
                 .redirect(reqwest::redirect::Policy::none())
                 .default_headers(headers),
-        )
+            &config.base_url,
+        ))
         .map_err(|e| ProviderError::Transport(format!("cannot build the HTTP client: {e}")))?;
         Ok(Self {
             http,
@@ -222,7 +396,7 @@ impl NvidiaProvider {
             .map_err(|_| ProviderError::FirstByteTimeout {
                 ms: first_byte.as_millis() as u64,
             })?
-            .map_err(|e| ProviderError::Transport(e.without_url().to_string()))?;
+            .map_err(crate::error::transport)?;
         let status = response.status();
         if status.is_success() {
             if let Some(limiter) = &self.limiter {
@@ -274,13 +448,20 @@ impl Provider for NvidiaProvider {
                     &request.model,
                     request.first_byte_timeout_ms.map(Duration::from_millis),
                 )
-                .await?;
+                .await
+                .map_err(|e| e.without_key(self.api_key.expose()))?;
+            let key = self.api_key.clone();
             Ok(crate::sse::event_stream(
                 response,
                 self.idle,
                 &request.model,
                 request.reasoning.think_tags,
-            ))
+            )
+            .map(move |r| match r {
+                Ok(event) => Ok(event.without_key(key.expose())),
+                Err(e) => Err(e.without_key(key.expose())),
+            })
+            .boxed())
         }
         .boxed()
     }
@@ -296,11 +477,13 @@ impl Provider for NvidiaProvider {
                 id: String,
             }
             let url = format!("{}/models", self.base_url);
-            let response = self.send(self.http.get(url), "", None).await?;
-            let models: Models = response
-                .json()
+            let response = self
+                .send(self.http.get(url), "", None)
                 .await
-                .map_err(|e| ProviderError::Decode(e.to_string()))?;
+                .map_err(|e| e.without_key(self.api_key.expose()))?;
+            let body = crate::error::capped_body(response, crate::error::MODEL_LIST_CAP).await?;
+            let models: Models =
+                serde_json::from_slice(&body).map_err(|e| ProviderError::Decode(e.to_string()))?;
             Ok(models
                 .data
                 .into_iter()
@@ -315,6 +498,116 @@ impl Provider for NvidiaProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T56-010: a command a session started never uses the key file's key; one the person
+    /// started does; a key from the environment is the process's own and still works.
+    #[test]
+    fn the_stored_key_is_not_used_under_a_session() {
+        let stored = hae_config::keys::Stored {
+            key: hae_config::keys::Secret::new("planted-key-t56x0010abc".into()),
+            host: "https://integrate.api.nvidia.com".into(),
+            saved_at: 1,
+        };
+        let config = ProviderConfig {
+            base_url: "https://integrate.api.nvidia.com/v1".into(),
+            api_key_env: vec!["NVIDIA_API_KEY".into()],
+            ..ProviderConfig::default()
+        };
+        let root = std::path::Path::new(".");
+        let none = Default::default();
+        let own = ApiKey::resolve_stored(&config, &none, root, Some(&stored), false);
+        assert_eq!(own.unwrap().expose(), "planted-key-t56x0010abc");
+        let nested = ApiKey::resolve_stored(&config, &none, root, Some(&stored), true);
+        let Err(ProviderError::MissingApiKey { tried }) = nested else {
+            panic!("the stored key was used under a session");
+        };
+        assert!(
+            tried
+                .iter()
+                .any(|t| t.contains("a Haecceity session started"))
+        );
+        let env = [("NVIDIA_API_KEY".to_owned(), "from-environment".to_owned())].into();
+        let given = ApiKey::resolve_stored(&config, &env, root, Some(&stored), true);
+        assert_eq!(given.unwrap().expose(), "from-environment");
+    }
+
+    /// T56-014: a key the person wrote in a config layer (a literal, or a `{file:}` or `{env:}`
+    /// reference, all resolved into `api_key`) is not used by a command a session started either.
+    #[test]
+    fn a_config_key_is_not_used_under_a_session() {
+        let config = ProviderConfig {
+            base_url: "https://integrate.api.nvidia.com/v1".into(),
+            api_key: Some("planted-key-t56second0042stored".into()),
+            api_key_env: vec!["NVIDIA_API_KEY".into()],
+            ..ProviderConfig::default()
+        };
+        let root = std::path::Path::new(".");
+        let none = Default::default();
+        let own = ApiKey::resolve_stored(&config, &none, root, None, false);
+        assert_eq!(own.unwrap().expose(), "planted-key-t56second0042stored");
+        let nested = ApiKey::resolve_stored(&config, &none, root, None, true);
+        let Err(ProviderError::MissingApiKey { tried }) = nested else {
+            panic!("the config's key was used under a session");
+        };
+        assert!(
+            tried.iter().any(|t| t.contains("api_key in your config")
+                && t.contains("a Haecceity session started"))
+        );
+        // A key the command's own environment holds is still its own.
+        let env = [("NVIDIA_API_KEY".to_owned(), "from-environment".to_owned())].into();
+        let given = ApiKey::resolve_stored(&config, &env, root, None, true);
+        assert_eq!(given.unwrap().expose(), "from-environment");
+    }
+
+    /// T56-011: the key in other forms, and in a successful answer, is not shown.
+    #[test]
+    fn a_re_encoded_echo_of_the_key_is_cut_in_errors_and_answers() {
+        use base64::Engine;
+        let key = "planted-key-t56retest0042stored";
+        let b64 = |k: u8| {
+            let mut raw = vec![b'x'; k as usize];
+            raw.extend(key.bytes());
+            base64::engine::general_purpose::STANDARD.encode(raw)
+        };
+        let url: String = key.bytes().map(|b| format!("%{b:02x}")).collect();
+        let pieces = key
+            .as_bytes()
+            .chunks(7)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let forms = [
+            key.to_uppercase(),
+            url,
+            b64(0),
+            b64(1),
+            b64(2),
+            b64(0).replace('+', "-").replace('/', "_"),
+            pieces,
+        ];
+        for form in forms {
+            let error = ProviderError::Auth {
+                status: 401,
+                message: format!("bad: {form}"),
+            }
+            .without_key(key);
+            let text = error.to_string();
+            assert!(
+                text.contains("401") && text.contains(hae_config::keys::NOT_SHOWN),
+                "{text}"
+            );
+            for event in [
+                ProviderEvent::TextDelta(form.clone()),
+                ProviderEvent::ReasoningDelta(form.clone()),
+            ] {
+                assert_ne!(event.clone().without_key(key), event, "{form}");
+            }
+        }
+        let plain = ProviderEvent::TextDelta(format!("your key is {key}"));
+        assert_ne!(plain.clone().without_key(key), plain);
+        let fine = ProviderEvent::TextDelta("an ordinary answer, 8 words long".into());
+        assert_eq!(fine.clone().without_key(key), fine);
+    }
 
     #[tokio::test]
     async fn limiter_spaces_requests() {

@@ -25,6 +25,22 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub type L = Line<'static>;
 
+/// The 0.3.1 set-up (the `setup_mock` example): a child module, so it draws with this file's
+/// system without that system being made public.
+#[path = "setup_mock/steps.rs"]
+#[allow(dead_code)]
+pub mod setup;
+
+/// The 0.3.1 Team place before there is a team (the `team_mock` example, V0.3.1 §12): a child module, like `setup`.
+#[path = "team_mock/steps.rs"]
+#[allow(dead_code)]
+pub mod team;
+
+/// Chats in the knowledge core (the `chat_mock` example, CHATS-IN-ONTOLOGY.md CH0): a child module, like `setup`.
+#[path = "chat_mock/steps.rs"]
+#[allow(dead_code)]
+pub mod chat;
+
 // ---------------------------------------------------------------------------------------------
 // The system: themes, colour depths, roles, glyphs
 // ---------------------------------------------------------------------------------------------
@@ -781,6 +797,8 @@ struct St {
     model: &'static str,
     think: &'static str,
     busy: Option<&'static str>,
+    /// 0.3.1 (FR1): the project being read; it leaves before the model does.
+    reading: Option<&'static str>,
     ctx: Option<&'static str>,
     waits: usize,
     verdict: Option<Verdict>,
@@ -793,6 +811,7 @@ const ST: St = St {
     model: "nemotron-3-ultra",
     think: "high",
     busy: None,
+    reading: None,
     ctx: None,
     waits: 0,
     verdict: None,
@@ -814,6 +833,9 @@ fn status(p: &P, g: G, st: St) -> L {
     let mut left: Vec<(u8, Vec<Span<'static>>)> = vec![(0, vec![p.s(mword, mrole)])];
     if let Some(b) = st.busy {
         left.push((1, vec![p.s(b, R::Ink)]));
+    }
+    if let Some(r) = st.reading {
+        left.push((4, vec![p.s(r, R::Ink)]));
     }
     left.push((3, vec![p.s(st.model, R::Quiet)]));
     if !st.think.is_empty() {

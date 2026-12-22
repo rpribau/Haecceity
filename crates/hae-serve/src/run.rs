@@ -124,13 +124,13 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
 /// trust design's limit 1 (UI.md §3.2).
 fn open_browser(link: &str) {
     let mut command = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
+        hae_config::child::std_command("open")
     } else if cfg!(target_os = "windows") {
-        let mut c = std::process::Command::new("cmd");
+        let mut c = hae_config::child::std_command("cmd");
         c.args(["/c", "start", ""]);
         c
     } else {
-        std::process::Command::new("xdg-open")
+        hae_config::child::std_command("xdg-open")
     };
     command
         .arg(link)

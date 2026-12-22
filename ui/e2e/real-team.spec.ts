@@ -25,13 +25,13 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-/** The fake GitHub: its URL, and one command at a time on its stdin. */
+/** The fake GitHub (or, with `--gitea`, the fake Gitea): its URL, and one command at a time on its stdin. */
 class FakeForge {
   url = "";
   private proc: ChildProcess | null = null;
   private lines: AsyncIterator<string> | null = null;
-  async start(): Promise<this> {
-    this.proc = spawn(FORGE_BIN, [], { stdio: ["pipe", "pipe", "inherit"] });
+  async start(...args: string[]): Promise<this> {
+    this.proc = spawn(FORGE_BIN, args, { stdio: ["pipe", "pipe", "inherit"] });
     this.lines = createInterface({ input: this.proc.stdout! })[Symbol.asyncIterator]();
     this.url = (await this.lines.next()).value as string;
     return this;
@@ -170,5 +170,71 @@ test("a team for real: the lead's directive in the next request, a record publis
     rmSync(root, { recursive: true, force: true });
     rmSync(bob.home, { recursive: true, force: true });
     rmSync(alice.home, { recursive: true, force: true });
+  }
+});
+
+// GT5 (docs/design/V0.3.1.md §3.8): the same place on the fake Gitea (`hae-fake-forge --gitea`, plain loopback HTTP
+// through `HAE_FORGE_TEST_URL`; the TLS path is `crates/hae/tests/team_gitea_e2e.rs`'s). The board and the Team head
+// only: the lead `alice` (the CLI), the member `bob` (this page) with a scoped personal access token.
+const GITEA_ALICE_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.fake-gitea-alice";
+const GITEA_BOB_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJib2IifQ.fake-gitea-bob";
+const GITEA_CARD4 = "card:localhost/acme/billing#4";
+
+test("a team on a Gitea: the Team head and the board mirror the fake Gitea", async ({ page, provider }) => {
+  test.setTimeout(120_000);
+  const root = mkdtempSync(join(tmpdir(), "hae-team-gitea-e2e-"));
+  const forge = await new FakeForge().start("--gitea");
+  const bare = join(root, "team.git");
+  mkdirSync(bare);
+  git(bare, "init", "--bare", "-q", "-b", "main");
+  const url = `file://${bare}`;
+  const entry = { kind: "gitea", allow_private: true, token_env: "E2E_GITEA_PAT" };
+  const team = { team: { repository: url }, forge: { localhost: entry } };
+  const project = join(root, "billing");
+  mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  git(project, "remote", "add", "origin", "https://localhost/acme/billing.git");
+  writeFileSync(join(project, "README.md"), "billing\n");
+  git(project, "add", ".");
+  git(project, "commit", "-q", "-m", "start");
+
+  const alice = new Serve(provider, { noGit: true, config: team, env: { HAE_FORGE_TEST_URL: forge.url, E2E_GITEA_PAT: GITEA_ALICE_TOKEN } });
+  const bob = new Serve(provider, { cwd: project, config: team, env: { HAE_FORGE_TEST_URL: forge.url, E2E_GITEA_PAT: GITEA_BOB_TOKEN } });
+  const as = async (who: Serve, ...args: string[]) => {
+    const run = await runBinary(["team", ...args], { cwd: who.project, env: who.env() });
+    expect(run.code, `${args.join(" ")}: ${run.stdout}${run.stderr}`).toBe(0);
+    for (const t of [GITEA_ALICE_TOKEN, GITEA_BOB_TOKEN]) expect(run.stdout + run.stderr).not.toContain(t);
+    return run.stdout;
+  };
+  try {
+    const init = await as(alice, "init", url, "--as", "localhost/alice");
+    await as(alice, "roster", "scope", "add", "repo:localhost/acme/billing");
+    const leadKey = /your lead key: (SHA256:\S+)/.exec(init);
+    expect(leadKey, init).not.toBeNull();
+    const joined = await as(bob, "join", url, "--as", "localhost/bob", "--name", "Bob", "--lead-key", leadKey![1]!);
+    const fp = /your publishing key \((SHA256:[^)]+)\)/.exec(joined)![1]!;
+    await as(alice, "roster", "add", "bob", "--key", fp);
+
+    await bob.start();
+    await pair(page, bob);
+    await send(page, "/team");
+    await expect(page.getByRole("main", { name: "Team" })).toBeVisible();
+    await expect(page.locator(".team-name")).toHaveText("team");
+    await expect(page.locator(".team-meta").first()).toContainText("bob");
+    await expect(page.locator(".team-meta").nth(1)).toContainText("Synced", { timeout: 30_000 });
+
+    // the board mirrors the Gitea: #4 has an open pull request (#5 resolves it); the fake merges #5: Done
+    await tab(page, "Board").click();
+    await expect(lane(page, "Review").locator(`.tcard[data-key="${GITEA_CARD4}"]`)).toBeVisible({ timeout: 30_000 });
+    await forge.say("merge 5");
+    await page.getByRole("button", { name: "Sync now" }).click();
+    await expect(lane(page, "Done").locator(`.tcard[data-key="${GITEA_CARD4}"]`)).toBeVisible({ timeout: 30_000 });
+    for (const t of [GITEA_ALICE_TOKEN, GITEA_BOB_TOKEN]) expect(await page.content()).not.toContain(t);
+  } finally {
+    await bob.stop();
+    forge.stop();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(alice.home, { recursive: true, force: true });
+    rmSync(bob.home, { recursive: true, force: true });
   }
 });
