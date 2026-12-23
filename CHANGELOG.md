@@ -12,7 +12,7 @@ All notable changes to Haecceity are recorded here. The format follows
   data and state folders and the running `hae` are read-only and the stored keys, sign-ins, publishing keys,
   sessions, chats and knowledge store are empty and unreadable, and in a Landlock domain that keeps it from reading
   any other process's environment or memory (Haecceity's included). On by default where the kernel allows it (Linux
-  5.13 or later with Landlock, unprivileged user namespaces allowed); `partly on` (the process rule only) in a default
+  5.19 or later with Landlock, unprivileged user namespaces allowed); `partly on` (the process rule only) in a default
   container and on Ubuntu 24.04 and later, where `hae doctor` names the administrator's step; `off` without Landlock
   or as root. The same start line, doctor row, `HAE_ISOLATION=off` and `isolation.outside` as on macOS.
 - Known limits on Linux: a config, data or state folder that is a link can be re-pointed by a command (Haecceity then
@@ -22,12 +22,65 @@ All notable changes to Haecceity are recorded here. The format follows
   D-Bus services and X11 input stay open.
 - CI also runs the gate on pushes to `dev/**` branches, with a Linux step that prints the kernel's isolation facts.
 
+### Fixed (fix-RES)
+
+- The catalog refuses every `{env:NAME}` the person's own config uses (a command line, a plain `env` value), not only
+  header and secret-shaped ones, for a catalog server (T54-013).
+- The web page words a refused `mcp_catalog.url` as written and no longer offers Try again (T54-012).
+- Bug files T58-004 (`<host>` line, fixed by T58-013), T59-005, T59-006 and T59-007 now record their verification:
+  the fixes were already in the code.
+
+### Added
+
+- **`/skills reload`** (0.3.0 scope row SK5, never built until now): a skill installed with `hae skills install`,
+  removed, or edited on disk is seen by the running chat without a restart, in the terminal UI, `hae run`,
+  `hae serve --stdio`, ACP and the web page (Settings › Skills, **Reload skills**). The reply names what was added or
+  removed and the installed skills that still wait for approval: a reload approves nothing. It is a person's command:
+  refused where a Haecceity session started the engine. New op `reload_skills` (additive under protocol 5). Notes
+  `docs/design/notes/SKR.md`.
+
+### Settings (0.3.2, ST1)
+
+- The writer of your settings file can now change several settings in one step (all of them or none), remove a
+  setting so it goes back to the default (from `hae.json` and `hae.jsonc` both, when both hold it), and refuse a
+  change when the file was edited by hand at that setting since it was read, so a hand edit is never lost. Writers
+  take a lock on the config folder, so the terminal, `hae serve` and `hae setup` cannot write over each other.
+  Comments, key order, trailing commas and unknown keys are kept. A setting is named by its parts, so a forge host
+  or a model id with dots or slashes is one name.
+- A log of settings changes, `<state folder>/settings-log.jsonl` (private to you), with what Undo needs. It never
+  holds a secret's text; a change that loosens a protection stays in it until a terminal has shown it. Editing it
+  with the agent's tools always asks. Nothing writes to it yet: the page and `/config` do in later packages.
+
+- T65 (fix of the chat retest): `/search` follows the one reader rule: a reader that is not a person (`hae run`, a
+  stdio or ACP slot, anything under the session mark) gets the framed, capped form, and `hae run "/search --all …"`
+  is a forced ask (T65-001); the same share confirm sent twice is one piece, and a withdrawal clears it (T65-002);
+  sharing an excerpt of a chat (level 3) is on in this build, off until `team.chats.share: "excerpts"` is in your own
+  config and each piece has its own gesture. Known limits: forget withdraws a piece only when the chat's work record
+  was published (otherwise `/team withdraw <id>`); where the isolation is off, a `/search --all` built at run time
+  is not an ask.
+
+### Fixed
+
+- **Any model, from the page.** The set-up's model step saves any model id a provider offers, also one Haecceity
+  has not measured; it no longer answers "put this line in the file". `/config set model` (and
+  `fallback_models`, `knowledge.model.model`) takes any well-formed id of a provider that exists (ST-A).
+- **Security (T67-001):** a value saved from the page, the TUI's `/config set` or `hae setup` can no longer name a
+  file or a variable. One that holds `{file:` or `{env:` is refused before the file is touched, for every key;
+  before, `["{file:<path>}"]` saved as a favourite model came back with the file's content in the model picker's
+  list. Open in 0.3.1 too.
+
 ### Documents
 
 - The documents say what the code does. `ARCHITECTURE.md` "Not implemented" no longer lists what is built (namespaced
   command directories, remote skill URLs, built-in subagents, automatic MCP reconnect, the Anthropic dialect, Gitea,
   the release workflow, a catalog server and a key from the page) and says that CI runs on pushes to `main`; it no
   longer points at files that are not published. `CODEBASE-MAP.md` lists the files it missed.
+- The working mock of subagents in the chat (SA7a of `docs/design/SUBAGENTS.md`), for the owner to approve before the
+  terminal and the page are built: `docs/design/ui-mock-3/subagents.html` (opens from disk on an index of every
+  state, light, dark and 390 px) and `cargo run -p hae-tui --example subagent_mock` (frames in
+  `docs/design/tui-mock/subagent-*.txt`); one child or three, waiting its turn, what came back, every way a child
+  ends, an ask that names its child, after a reload, `/task` and `@agent`, `/usage`. Proposed words and questions:
+  `docs/design/notes/SA7a.md`.
 
 ## [0.3.1-prerelease-2] - 2026-12-23
 

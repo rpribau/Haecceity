@@ -1,8 +1,15 @@
 // Settings › Skills and plugins, Language servers and hooks: the skills `/skills` lists (ready, or what it still
 // needs: S1 `needs`), installed skills waiting for approval (trust items: decided in Review), and the hooks, language
 // servers and plugins the loader saw (`/config` data `extensions`, with origin and trust state).
+// SK5: "Reload skills" runs `/skills reload`: a skill installed in a terminal or edited on disk is seen by this chat
+// without a restart (the page cannot see those happen, so it does not reload by itself); it approves nothing.
+import { useState } from "react";
 import type { TrustEntry } from "../../gen";
-import { openPage } from "../../state/dialogs";
+import { trustedOk } from "../../dialogs/gesture";
+import { commandFor } from "../../state/app";
+import { openPage, refusalText } from "../../state/dialogs";
+import { controller } from "../../start";
+import { visibleLines } from "../../text/visible";
 import { keyOf, trustView } from "../../state/trust";
 import { visible } from "../../text/visible";
 import type { ExtensionItem, SkillRow } from "./data";
@@ -18,7 +25,33 @@ function skillWord(s: SkillRow): [string, string] {
   return ["attn", s.needs ? `Not ready: needs ${s.needs}` : s.status];
 }
 
-export function Skills({ skills, waiting }: { skills: SkillRow[] | null; waiting: TrustEntry[] }) {
+function Reload({ onChanged }: { onChanged: () => void }) {
+  const [reply, setReply] = useState<{ text: string; error: boolean } | null>(null);
+  const run = () => {
+    if (!controller) return;
+    commandFor(controller, "skills", "reload").then(
+      (r) => {
+        setReply({ text: r.text, error: r.is_error });
+        if (!r.is_error) onChanged();
+      },
+      (e) => setReply({ text: refusalText(e), error: true }),
+    );
+  };
+  return (
+    <div className="ext-reload">
+      <button type="button" className="btn btn-secondary btn-sm" onClick={(e) => trustedOk(e.nativeEvent) && run()}>
+        Reload skills
+      </button>
+      {reply && (
+        <pre className={`row-pre run-reply${reply.error ? " swarn" : ""}`} role="status">
+          {visibleLines(reply.text)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+export function Skills({ skills, waiting, onChanged }: { skills: SkillRow[] | null; waiting: TrustEntry[]; onChanged: () => void }) {
   return (
     <>
       {waiting.length > 0 && (
@@ -53,6 +86,7 @@ export function Skills({ skills, waiting }: { skills: SkillRow[] | null; waiting
           })}
         </ul>
       )}
+      <Reload onChanged={onChanged} />
     </>
   );
 }

@@ -205,6 +205,8 @@ pub(crate) struct Live {
     /// Installed skill id → approved for its files now; set by the engine just before it
     /// answers `/skills` (no event carries it).
     pub(crate) installed_approved: BTreeMap<String, bool>,
+    /// SK5: what the engine's reload just before `/skills reload` did (`Err`: nothing changed).
+    pub(crate) skills_reload: Option<Result<String, String>>,
 }
 
 impl Live {
@@ -362,6 +364,9 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
     // T61-002: a past turn in full, as the CLI's `PERSON_VERBS` row `knowledge show turn:`.
     ("knowledge", &["purge", "forget", "show turn:"]),
     ("config", &["set"]),
+    // SK5: a model must not make the session take a skill it just wrote; not an `ACTS_FOR_PERSON`
+    // row, so `hae run`, `--stdio` and ACP a person started may reload.
+    ("skills", &["reload"]),
 ];
 
 /// The reading forms of a command whose [`PERSON_COMMANDS`] row is `*`: `/note` alone lists,
@@ -417,12 +422,17 @@ pub fn person_command(name: &str, args: &str) -> bool {
     in_table(PERSON_COMMANDS, name, args)
 }
 
+/// `/<name> <args>` is a [`PERSON_COMMANDS`] row and a session's child runs this engine: refused.
+pub(crate) fn refused_under_session(name: &str, args: &str) -> bool {
+    builtin(name).is_some_and(|b| person_command(b.def.name, args))
+        && std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
+}
+
 /// The one reply to `Op::Command { name, args }`, and the ops it asks the engine to run next.
 pub(crate) fn answer(ctx: &CommandCtx, name: &str, args: &str) -> (AgentEvent, Vec<Op>) {
     let canonical = builtin(name).map(|b| b.def.name);
     if let Some(command) = canonical
-        && person_command(command, args)
-        && std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
+        && refused_under_session(command, args)
     {
         return event(
             command.to_owned(),
@@ -650,6 +660,20 @@ mod tests {
                 "{line}: {text}"
             );
         }
+    }
+
+    /// SK5: `/skills reload` is a person's command (refused under a session's mark) but not an
+    /// `ACTS_FOR_PERSON` one (`hae run`, `--stdio` and ACP a person started may reload); the
+    /// reading forms are neither. Without an engine's reload the handler says so.
+    #[test]
+    fn skills_reload_is_a_person_command_only() {
+        assert!(person_command("skills", "reload"));
+        assert!(!acts_for_person("skills", "reload"));
+        for args in ["", "list", "info reload"] {
+            assert!(!person_command("skills", args), "/skills {args}");
+        }
+        let (text, error) = reply(&ctx(), "/skills reload");
+        assert!(error && text.contains("needs a running engine"), "{text}");
     }
 
     #[test]

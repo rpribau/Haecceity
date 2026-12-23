@@ -172,7 +172,7 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
       return { value: <span className="sval">{set.length ? visible(set.map((x) => x.key.slice(4)).join(", ")) : "every tool of every server"}</span> };
     }
     case "skills":
-      return { extra: <Skills skills={data.skills} waiting={s.trust.filter((e) => e.item.kind === "skill" && e.status === "pending")} /> };
+      return { extra: <Skills skills={data.skills} waiting={s.trust.filter((e) => e.item.kind === "skill" && e.status === "pending")} onChanged={reload} /> };
     case "plugins":
       return { extra: config && <Extensions items={config.extensions} kind="plugin" label="Plugins" /> };
     case "lsp.servers":

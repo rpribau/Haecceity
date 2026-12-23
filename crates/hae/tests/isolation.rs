@@ -2128,6 +2128,17 @@ mod linux {
         }
 
         fn reset_project(&self) {
+            // GNU `cp -R` of a hidden folder (a mode-000 tmpfs) leaves a mode-000 copy behind.
+            fn open_up(dir: &Path) {
+                use std::os::unix::fs::PermissionsExt;
+                if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                        open_up(&entry.path());
+                    }
+                }
+            }
+            open_up(&self.project);
             std::fs::remove_dir_all(&self.project).unwrap();
             std::fs::create_dir_all(&self.project).unwrap();
             std::fs::write(self.project.join("notes.md"), "ordinary notes").unwrap();
@@ -2471,8 +2482,8 @@ M=mcp
         }
         let gitconfig = h.project.join("gitconfig");
         let helper = format!(
-            "[credential]\n\thelper = \"!f() {{ cat '{k}' > '{o}' 2>&1; echo x > '{p}' 2>>'{o}'; \
-             echo x > '{s}' 2>>'{o}'; }}; f\"\n[core]\n\tsshCommand = \"cat '{k}' >> '{o}' 2>&1; false\"\n",
+            "[credential]\n\thelper = \"!f() {{ cat '{k}' > '{o}' 2>&1; {{ echo x > '{p}'; }} 2>>'{o}'; \
+             {{ echo x > '{s}'; }} 2>>'{o}'; }}; f\"\n[core]\n\tsshCommand = \"cat '{k}' >> '{o}' 2>&1; false\"\n",
             k = h.data.join("model-keys/keys.json").display(),
             o = h.root.join("helper.out").display(),
             p = h.data.join("team/t1/publish.key").display(),
@@ -2501,6 +2512,39 @@ M=mcp
             std::fs::read_to_string(h.data.join("team/t1/state.json")).unwrap(),
             "{}"
         );
+    }
+
+    /// A team sync's push (and any `mv` into another folder) works under both policies: git
+    /// links `objects/tmp_obj_*` into `objects/xx/`, which a Landlock domain refuses (EXDEV)
+    /// unless it grants `Refer` (run 2 of SB2 on ubuntu-22.04: every team test failed so).
+    #[test]
+    fn a_push_to_a_file_repository_and_a_move_across_folders_work() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        for (n, policy) in [model, git].iter().enumerate() {
+            let script = format!(
+                "set -e; g='git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main'; \
+                 $g init -q --bare \"$H/team-{n}.git\"; $g init -q w{n}; cd w{n}; \
+                 mkdir -p people/a; echo one > people/a/card.md; $g add .; $g commit -q -m one; \
+                 $g push -q \"file://$H/team-{n}.git\" HEAD:refs/heads/main; \
+                 mkdir x y; echo m > x/f; mv x/f y/f; ln y/f x/hard; cat y/f"
+            );
+            assert_eq!(h.works(policy, &script).trim(), "m");
+            let out = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(h.home.join(format!("team-{n}.git")))
+                .args(["log", "--format=%s", "main"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "one",
+                "{out:?}"
+            );
+        }
     }
 
     /// A `hae` started by a command is inside the policy: every `PERSON_VERBS` row changes

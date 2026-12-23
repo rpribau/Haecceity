@@ -272,7 +272,7 @@ Each project's past chats are on its map, on by default, kept on your machine on
 
 What the model gets of a past chat is a quote: at most 300 characters of a turn, framed as a record of what was said
 and not instructions, with credential shapes hidden. Sharing a chat with a team is off unless you set
-`team.chats.share` in your own config (`"notes"`: a note, one gesture each); excerpts of a turn are not in this build.
+`team.chats.share` in your own config (`"notes"`: a note; `"excerpts"`: also a passage of one turn; one gesture each piece).
 
 ## Settings
 

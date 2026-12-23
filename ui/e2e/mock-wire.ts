@@ -446,6 +446,12 @@ export function createMockWire(options: MockWireOptions = {}) {
           emit(slot, { type: "command_reply", name: op.name, format: "plain", text: op.name, is_error: false, data: data as never });
           return {};
         }
+        // SK5: a skill written since the chat opened is seen after `/skills reload`.
+        if (op.name === "skills" && op.args === "reload") {
+          o.skills = [...(o.skills ?? []), { name: "fresh", path: ".hae/skills/fresh/SKILL.md", status: "ready" }];
+          emit(slot, { type: "command_reply", name: "skills", format: "plain", text: "skills reloaded: 2\nadded: fresh", is_error: false, data: { skills: o.skills ?? [] } as never });
+          return {};
+        }
         if (op.name === "skills" && !op.args) {
           emit(slot, { type: "command_reply", name: "skills", format: "plain", text: "skills", is_error: false, data: { skills: o.skills ?? [] } as never });
           return {};

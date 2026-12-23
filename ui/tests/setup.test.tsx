@@ -353,6 +353,11 @@ describe("the set-up against the mock wire", () => {
     });
     await settle();
     expect(root.querySelector('[aria-checked="true"]')!.textContent).toBe("Use “nemotron-3.5-bolt”not in the list");
+    // ST-A: the step names no file; the typed id is saved as it is.
+    expect(root.querySelector(".lede")!.textContent).toBe("Any model id is accepted. Settings › Models changes it later.");
+    await click(button(root, "Use for new chats"));
+    await settle(12);
+    expect(heading(root)).toBe("Ready");
   });
 
   it("a long list draws 60 and counts the rest; the filter narrows it", async () => {
@@ -451,7 +456,7 @@ describe("the set-up against the mock wire", () => {
     expect(root.querySelector(".setup-label")!.textContent).toBe("Keyempty");
   });
 
-  it("a config file that is a link: the model is not saved, the line to write is shown", async () => {
+  it("a config file that is a link: the model is not saved, the refusal is shown and no line for a file (ST-A)", async () => {
     await connect({ ready: "all", save: "link" });
     const root = await mount(<Setup />);
     await settle();
@@ -462,7 +467,10 @@ describe("the set-up against the mock wire", () => {
     await click(button(root, "Use for new chats"));
     await settle(12);
     expect(root.querySelector('[role="alert"]')!.textContent).toContain("is a link");
-    expect(root.querySelector(".turn-error-cmd pre")!.textContent).toBe('"model": "nvidia/nemotron-3-ultra"');
+    expect(heading(root)).toBe("Choose a model · NVIDIA");
+    expect(root.querySelector(".turn-error-cmd")).toBeNull();
+    expect(root.textContent).not.toContain("Put this line");
+    expect(root.textContent).not.toContain('"model":');
   });
 });
 

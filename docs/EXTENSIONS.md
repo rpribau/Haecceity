@@ -417,6 +417,10 @@ AAPL
 - **`/skills`** lists every skill with its status (`ready`, `needs: …`, `installed, approved`, `installed: approve
   it with /trust`, `shadowed …`), the rows of `hae extensions`; `/skills info <name>` shows one (escaped). In the
   TUI, `/skills` without arguments also opens the trust screen filtered to installed skills.
+- **`/skills reload`** makes the running chat see a skill you installed, removed or edited since it started, without
+  a restart (the web page: **Reload skills** in Settings › Skills). It says what was added or removed and which
+  installed skills still wait for your approval: a reload never approves one. A command a session's child runs
+  (`hae run` started by the model) cannot reload.
 
 ### What the model sees and costs
 

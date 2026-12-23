@@ -186,7 +186,7 @@ pub(crate) mod linux {
     /// The prefix of a refused namespace (steps 2 and 3): a container's seccomp profile, Ubuntu's
     /// AppArmor rule for unprivileged user namespaces, a kernel built without them.
     pub(crate) const NAMESPACE: &str = "namespace";
-    /// The prefix of a missing Landlock (before Linux 5.13, or not enabled at boot).
+    /// The prefix of a missing Landlock (before Linux 5.19, whose ABI 1 cannot grant `Refer`, or not enabled at boot).
     pub(crate) const LANDLOCK: &str = "landlock";
 
     /// Debug builds only: every step on stderr, for a test log read from CI alone.
@@ -423,7 +423,11 @@ pub(crate) mod linux {
     /// Step 6: a Landlock domain that handles one right nobody uses (making a block device) and
     /// grants it everywhere, enforced with `no_new_privs`. It restricts no file; it exists for
     /// the process rule of L2 and brings L3 (no `mount`, `umount`, `pivot_root`; setuid gains
-    /// nothing). Docs: https://docs.kernel.org/userspace-api/landlock.html.
+    /// nothing). `Refer` is granted everywhere too: every domain refuses a link or rename into
+    /// another folder (EXDEV) unless a rule grants it, and git stores each object that way
+    /// (`objects/tmp_obj_*` linked into `objects/xx/`). ABI 1 (Linux 5.13 to 5.18) cannot grant
+    /// it, so there the domain is not fully enforced and the answer is `NoLandlock`.
+    /// Docs: https://docs.kernel.org/userspace-api/landlock.html (`LANDLOCK_ACCESS_FS_REFER`).
     fn domain() -> Result<(), String> {
         use landlock::{
             AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
@@ -431,11 +435,14 @@ pub(crate) mod linux {
         let fail = |e: &dyn std::fmt::Display| format!("{LANDLOCK}: {e}");
         let root = PathFd::new("/").map_err(|e| fail(&e))?;
         let status = Ruleset::default()
-            .handle_access(AccessFs::MakeBlock)
+            .handle_access(AccessFs::MakeBlock | AccessFs::Refer)
             .map_err(|e| fail(&e))?
             .create()
             .map_err(|e| fail(&e))?
-            .add_rule(PathBeneath::new(root, AccessFs::MakeBlock))
+            .add_rule(PathBeneath::new(
+                root,
+                AccessFs::MakeBlock | AccessFs::Refer,
+            ))
             .map_err(|e| fail(&e))?
             .restrict_self()
             .map_err(|e| fail(&e))?;

@@ -96,14 +96,16 @@ pub fn piece_path(login: &str, id: &str, built_at: u64) -> String {
     format!("people/{login}/{CHAT_DIR}/{}/{id}.json", at.format("%Y/%m"))
 }
 
-/// `[A14]`, cut 1 of §11.5: level 3 (excerpts) is built, and ships only when the security round
-/// (CH9) finds nothing on it. While this is `false`, `team.chats.share: "excerpts"` shares notes
-/// as level 2 does and sharing a turn answers [`EXCERPTS_OFF`]; a reader takes an excerpt a newer
-/// build signed either way (it is hostile text like every piece). The one switch: CH9 flips it.
-pub const EXCERPTS_IN_THIS_BUILD: bool = false;
-/// What sharing a turn answers while [`EXCERPTS_IN_THIS_BUILD`] is off.
-pub const EXCERPTS_OFF: &str = "sharing an excerpt of a chat is not in this build (level 3 waits \
-     for its security round); share a note instead: /team share note <id>";
+/// `[A14]`, cut 1 of §11.5: level 3 (excerpts) is on since 0.3.2 (T64's retest, T65-001/002
+/// fixed), still off for every person until `team.chats.share: "excerpts"` is in their own
+/// config and each piece has its own gesture. If this is `false`, `"excerpts"` shares notes as
+/// level 2 does and sharing a turn answers [`EXCERPTS_OFF`]; a reader takes an excerpt a newer
+/// build signed either way (it is hostile text like every piece). The one switch.
+pub const EXCERPTS_IN_THIS_BUILD: bool = true;
+/// What sharing a turn answers while [`EXCERPTS_IN_THIS_BUILD`] is off (a build that switches it
+/// off again).
+pub const EXCERPTS_OFF: &str = "sharing an excerpt of a chat is not in this build; share a note \
+     instead: /team share note <id>";
 /// What every share gesture answers with `team.chats.share: "off"` (the default).
 pub const SHARING_OFF: &str = "chat sharing is off: set team.chats.share in your own config";
 /// A piece's session title, in characters (a record's title cap).

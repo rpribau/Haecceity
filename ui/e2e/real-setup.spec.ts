@@ -101,3 +101,24 @@ test("no key: the page opens on the set-up; a key saved there serves the first c
   })();
   expect(left).not.toContain(KEY);
 });
+
+// ST-A (SETTINGS-UI-AUDIT.md §4.0): a model id Haecceity has no profile for, typed in the set-up's model step, is
+// saved by the real engine; the page shows no line to put in a file, and the person's config file holds it.
+test("a model with no measured profile, typed in the set-up, is saved with no file to edit", async ({ page, serve }) => {
+  await pair(page, serve);
+  const h2 = page.locator(".setup h2");
+  await expect(h2).toHaveText("Choose how to talk to a model");
+  await page.locator(".setup-row", { hasText: "NVIDIA" }).click();
+  await page.locator("#setup-key").fill(KEY);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(350);
+  await page.getByRole("button", { name: /^Check/ }).click();
+  await expect(h2).toHaveText("Choose a model · NVIDIA");
+  await expect(page.locator(".setup .lede")).toHaveText("Any model id is accepted. Settings › Models changes it later.");
+  await page.getByRole("searchbox").fill("someone/unmeasured-model-7b");
+  await expect(page.getByRole("radio", { checked: true })).toHaveText("Use “someone/unmeasured-model-7b”not in the list");
+  await page.getByRole("button", { name: /Use for new chats/ }).click();
+  await expect(h2).toHaveText("Ready");
+  await expect(page.locator(".turn-error-cmd")).toHaveCount(0);
+  expect(readFileSync(join(serve.home, "config/hae/hae.jsonc"), "utf8")).toContain('"someone/unmeasured-model-7b"');
+});

@@ -116,6 +116,9 @@ pub struct LoadedConfig {
     /// every `{env:}` name in their `api_key` (T27-004, PV1). A project `{env:}`
     /// never expands them; hooks and LSP servers do not get them.
     pub key_names: BTreeSet<String>,
+    /// T54-013: every `{env:}` name written in a non-project layer (not the catalog's own `mcp.json`), wherever (a command line, an
+    /// `env` value, a header). The catalog refuses all of them for a catalog server.
+    pub env_used: BTreeSet<String>,
     /// `(file, plugin)` of each project entry, with the keys of `project_env_reads`; the trust
     /// asks carry them as metadata `source` and `plugin` (T28-003).
     pub project_origins: BTreeMap<String, (String, Option<String>)>,
@@ -446,6 +449,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     // `provider.api_key`): a project layer's `{env:}` never expands them (T25-004, T27-004).
     // Every built-in provider's variables too, used or not (PV1).
     let mut key_names: BTreeSet<String> = crate::providers::builtin_key_names().collect();
+    let mut env_used = BTreeSet::new();
     let mut project_env_reads = BTreeMap::new();
     let mut project_origins = BTreeMap::new();
     let mut sources: Vec<ItemSource> = Vec::new();
@@ -466,14 +470,19 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             ));
         }
         for path in files {
-            let value = read_layer(&path, &options.env, &mut key_names)?;
+            let value = read_layer(&path, &options.env, &mut key_names, &mut env_used)?;
             steps.push(Step::Layer(ConfigOrigin::Global, Some(path), value));
         }
         // MC4: the servers `hae mcp add` writes, a user layer after your own files. Only
         // read from the config dir, never from a project directory.
         let tool_owned = mcp_file(&dir);
         if tool_owned.is_file() {
-            let mut value = read_layer(&tool_owned, &options.env, &mut key_names)?;
+            let mut value = read_layer(
+                &tool_owned,
+                &options.env,
+                &mut key_names,
+                &mut BTreeSet::new(),
+            )?;
             if let Some(object) = value.as_object_mut() {
                 let other: Vec<String> = object.keys().filter(|k| *k != "mcp").cloned().collect();
                 for key in other {
@@ -506,7 +515,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 path.display()
             ));
         } else {
-            let value = read_layer(&path, &options.env, &mut key_names)?;
+            let value = read_layer(&path, &options.env, &mut key_names, &mut env_used)?;
             steps.push(Step::Layer(ConfigOrigin::EnvFile, Some(path), value));
         }
     }
@@ -522,6 +531,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 "HAE_CONFIG_CONTENT",
             )?;
             key_names.extend(key_vars(&value));
+            env_names(&value, &mut env_used);
             substitute(&mut value, &options.env, cwd)?;
             Some(value)
         }
@@ -1340,6 +1350,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         trusted_agent_permission,
         project_env_reads,
         key_names,
+        env_used,
         project_origins,
         skills,
         installed_skills,
@@ -1886,9 +1897,11 @@ fn read_layer(
     path: &Path,
     env: &BTreeMap<String, String>,
     key_names: &mut BTreeSet<String>,
+    env_used: &mut BTreeSet<String>,
 ) -> Result<serde_json::Value, ConfigError> {
     let mut value = parse_file(path)?;
     key_names.extend(key_vars(&value));
+    env_names(&value, env_used);
     substitute(&mut value, env, path.parent().unwrap_or(Path::new(".")))?;
     Ok(value)
 }

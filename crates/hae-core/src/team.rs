@@ -572,6 +572,10 @@ struct Local {
     // shortcut: never pruned (one short id per `n` pressed); prune with `pending` if it grows.
     #[serde(default)]
     no_card: BTreeSet<String>,
+    /// T65-002: piece hash → the id of the piece this person shared with it, so the same confirm
+    /// sent twice answers the first id and pushes nothing. Cleared by `/team withdraw <id>`.
+    #[serde(default)]
+    shared: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -1571,8 +1575,37 @@ impl TeamCore {
                 "the piece changed since it was shown; run /team share again and read it".into(),
             );
         }
+        // One gesture, one piece: the hash names the bytes, so a repeat names the first id.
+        let first = crate::run::lock(&self.local).shared.get(hash).cloned();
+        if let Some(first) = first.filter(|id| !self.withdrawn_in_clone(id)) {
+            return Ok((first, "already shared; nothing pushed again".into()));
+        }
         let done = self.run_verb(&Verb::ChatPiece(view.piece))?;
+        self.change(|l| l.shared.insert(hash.to_owned(), id.clone()));
         Ok((id, done))
+    }
+
+    /// A withdrawal of `id` is in the clone (one made by `hae team withdraw` leaves no trace in
+    /// `engine.json`).
+    fn withdrawn_in_clone(&self, id: &str) -> bool {
+        let Ok(people) = std::fs::read_dir(self.team.paths().clone_dir().join("people")) else {
+            return false;
+        };
+        let needle = format!("\"{id}\"");
+        people.flatten().any(|p| {
+            std::fs::read_to_string(p.path().join(hae_team::cards::WITHDRAWN_FILE))
+                .is_ok_and(|t| t.contains(&needle))
+        })
+    }
+
+    /// `/team withdraw <id>`: the withdrawal is pushed, and the piece this person shared under
+    /// that id can be shared again (T65-002).
+    pub fn withdraw(&self, id: &str) -> Result<String, String> {
+        let done = self.run_verb(&Verb::Withdraw {
+            packet: id.to_owned(),
+        })?;
+        self.change(|l| l.shared.retain(|_, v| v != id));
+        Ok(done)
     }
 
     /// Engine shutdown: the current session ends (the caller waited for the knowledge core).

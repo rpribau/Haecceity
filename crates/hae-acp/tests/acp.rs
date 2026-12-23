@@ -148,14 +148,17 @@ impl Env {
         self.dir.path().join("project").canonicalize().unwrap()
     }
 
-    fn loaded(&self) -> hae_config::LoadedConfig {
-        hae_config::load(&hae_config::LoadOptions {
+    fn options(&self) -> hae_config::LoadOptions {
+        hae_config::LoadOptions {
             cwd: self.project(),
             global_dir: Some(self.dir.path().join("global")),
             env: self.vars.clone(),
             ..hae_config::LoadOptions::default()
-        })
-        .unwrap()
+        }
+    }
+
+    fn loaded(&self) -> hae_config::LoadedConfig {
+        hae_config::load(&self.options()).unwrap()
     }
 
     fn script(&self, replies: Vec<Reply>) {
@@ -172,7 +175,9 @@ impl Env {
             self.dir.path().join("data"),
             Some(self.dir.path().join("state")),
         )
-        .unwrap();
+        .unwrap()
+        // As `hae acp` (main.rs): `/skills reload` loads the config files again.
+        .with_reload(self.options());
         let (client, server) = tokio::io::duplex(1 << 20);
         let (read, write) = tokio::io::split(server);
         let task = tokio::spawn(hae_acp::serve(host, read, write));
@@ -722,6 +727,46 @@ async fn sessions_beyond_the_limit_are_closed_and_resumed() {
 }
 
 /// The row's test: whatever the editor answers, a pending trust item stays pending.
+/// SK5: `/skills reload` from the editor: a project skill written after the session started is
+/// offered to the next request; one deleted is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_reload_takes_a_new_project_skill() {
+    let env = Env::new(None);
+    env.script(vec![text(&["hi"]), text(&["hi"])]);
+    let mut acp = env.start();
+    acp.initialize().await;
+    let (session, _) = acp.new_session(&env.project()).await;
+    let dir = env.project().join(".hae/skills/fresh");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: fresh\ndescription: Use when fresh.\n---\nBody.\n",
+    )
+    .unwrap();
+    let answer = acp.prompt(&session, "/skills reload").await;
+    assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
+    let said = acp.said("agent_message_chunk");
+    assert!(
+        said.contains("skills reloaded: 1") && said.contains("added: fresh"),
+        "{said}"
+    );
+    acp.prompt(&session, "hello").await;
+    let offered = |request: &ChatRequest| {
+        (request.tools.iter()).any(|t| t.name == "skill" && t.description.contains("fresh"))
+    };
+    assert!(offered(
+        env.provider.requests.lock().unwrap().last().unwrap()
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+    acp.prompt(&session, "/skills reload").await;
+    assert!(acp.said("agent_message_chunk").contains("removed: fresh"));
+    acp.prompt(&session, "hello").await;
+    assert!(!offered(
+        env.provider.requests.lock().unwrap().last().unwrap()
+    ));
+    acp.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pending_trust_item_is_never_approved_through_acp() {
     let env = Env::new(Some(json!({

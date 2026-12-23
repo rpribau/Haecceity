@@ -80,9 +80,7 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             team.publish_now(&session).map(Reply::plain)
         }
         ["withdraw", packet] => team
-            .run_verb(&Verb::Withdraw {
-                packet: (*packet).to_owned(),
-            })
+            .withdraw(packet)
             .map(|done| Reply::plain(format!("withdrawn {packet}: {done}"))),
         ["show", id] => show(team, id),
         [
@@ -306,7 +304,9 @@ fn share_line(level: &str) -> String {
         "excerpts" if hae_team::chat::EXCERPTS_IN_THIS_BUILD => "chat sharing: EXCERPTS (a \
              note or a passage of a chat can leave, one gesture each, read in full first)"
             .into(),
-        "excerpts" => "chat sharing: excerpts (notes only: excerpts are not in this build)".into(),
+        "excerpts" => {
+            "chat sharing: excerpts (notes only: this build does not share excerpts)".into()
+        }
         "notes" => {
             "chat sharing: notes (a note can leave, one gesture each, read in full first)".into()
         }

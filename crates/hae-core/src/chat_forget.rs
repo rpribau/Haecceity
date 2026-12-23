@@ -19,7 +19,6 @@
 use std::path::{Path, PathBuf};
 
 use hae_knowledge::journal;
-use hae_team::Verb;
 use serde::Serialize;
 
 use crate::knowledge::KnowledgeCore;
@@ -273,9 +272,7 @@ pub fn forget(
     // 1. Shared copies.
     if let Some(team) = team {
         for packet in shared_of(team, &chat.id) {
-            match team.run_verb(&Verb::Withdraw {
-                packet: packet.clone(),
-            }) {
+            match team.withdraw(&packet) {
                 Ok(out) => {
                     r.queued |= out.starts_with("queued");
                     r.withdrawn.push(packet.clone());

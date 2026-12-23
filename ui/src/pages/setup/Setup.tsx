@@ -15,7 +15,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import type { SetupModelsResult, SetupProvider, SetupStatusResult } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
 import { Icon } from "../../icons/Icon";
-import { CopyButton } from "../../render/Code";
 import { app, commandFor } from "../../state/app";
 import { openPage, refusalText } from "../../state/dialogs";
 import { connection, useStore } from "../../state/store";
@@ -671,7 +670,7 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
   const [filter, setFilter] = useState("");
   const [chosen, setChosen] = useState<string | null>(() => list.models.map((m) => refOf(p.id, m, ids)).find((r) => r === status.model) ?? null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<{ text: string; line: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const { shown, more, total, typed } = filtered(list, filter);
   const host = visible(hostOf(p));
@@ -682,7 +681,7 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
     const r = await saveSetting("model", chosen, e, status.config_file || undefined);
     setSaving(false);
     if (r.saved) go({ s: "ready", ref: chosen });
-    else setError({ text: r.text, line: `"model": ${JSON.stringify(chosen)}` });
+    else setError(r.text);
   };
   const radios = () => [...(box.current?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])];
   const onArrow = (e: KeyboardEvent) => {
@@ -756,18 +755,8 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
       {back}
       <h2 tabIndex={-1}>Choose a model · {label}</h2>
       {note && NOTES[note]}
-      <p className="lede">
-        Any model id is accepted. It is saved as "model" in {visible(status.config_file || "your config")}; /model changes it later.
-      </p>
-      {error && (
-        <>
-          <Err>{visible(error.text)} Put this line in the file it points to:</Err>
-          <div className="turn-error-cmd">
-            <pre>{visible(error.line)}</pre>
-            <CopyButton text={error.line} label="Copy the line" />
-          </div>
-        </>
-      )}
+      <p className="lede">Any model id is accepted. Settings › Models changes it later.</p>
+      {error && <Err>{visible(error)}</Err>}
       <input
         className="field setup-filter"
         type="search"

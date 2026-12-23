@@ -72,8 +72,8 @@ const COMMANDS: &[CommandDef] = &[
     },
     CommandDef {
         name: "skills",
-        summary: "skills: their approval, the list, info <name>",
-        args: "[list|info <name>]",
+        summary: "skills: their approval, the list, info <name>, reload",
+        args: "[list|info <name>|reload]",
         group: Group::Extensions,
         busy: Busy::Now,
         hidden: true,

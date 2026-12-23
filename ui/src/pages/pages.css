@@ -743,6 +743,12 @@ table.prov-t {
   border-bottom: 1px solid var(--line);
 }
 
+/* SK5: "Reload skills" and its reply, under the skill list, across the row. */
+.ext-reload {
+  grid-column: 1 / -1;
+  padding-top: var(--space-3);
+}
+
 .server2 b,
 .store b,
 .ext-list b {

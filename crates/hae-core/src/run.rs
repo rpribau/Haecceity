@@ -2685,6 +2685,61 @@ impl Engine {
         approved
     }
 
+    /// SK5 `/skills reload`: load the config files again (the front end's `config_reload`) and
+    /// take their skills, yours, the project's and the installed ones; nothing else changes. An
+    /// installed skill is checked against the trust store as at the start: approved for its files
+    /// as they are now, or pending (announced, never approved here).
+    async fn reload_skills(&mut self) -> Result<String, String> {
+        let options = (self.commands.as_ref())
+            .and_then(|c| lock(c).reload.clone())
+            .ok_or("this front end cannot load the config again; restart hae to see new skills")?;
+        let fresh = hae_config::load(&options)
+            .map_err(|e| format!("the config did not load ({e}); the skills stay as they were"))?;
+        let names = |skills: &[SkillInfo], installed: &[InstalledSkill]| -> BTreeSet<String> {
+            (skills.iter().chain(installed.iter().map(|i| &i.skill)))
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let before = names(&self.skills, &self.installed);
+        let after = names(&fresh.skills, &fresh.installed_skills);
+        self.skills = Arc::new(fresh.skills.clone());
+        self.installed = Arc::new(fresh.installed_skills.clone());
+        if let Some(commands) = &self.commands {
+            let loaded = &mut lock(commands).loaded;
+            loaded.skills = fresh.skills;
+            loaded.installed_skills = fresh.installed_skills;
+            loaded.sources.retain(|s| s.kind != "skill");
+            (loaded.sources).extend(fresh.sources.into_iter().filter(|s| s.kind == "skill"));
+        }
+        let mut pending = Vec::new();
+        for installed in self.installed.iter() {
+            if !self.check_installed(installed).await {
+                pending.push(hae_protocol::visible(&installed.skill.name));
+            }
+        }
+        let list = |label: &str, names: Vec<&String>| match names.is_empty() {
+            true => None,
+            false => Some(format!(
+                "{label}: {}",
+                names
+                    .iter()
+                    .map(|n| hae_protocol::visible(n))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        };
+        let mut lines = vec![format!("skills reloaded: {}", after.len())];
+        lines.extend(list("added", after.difference(&before).collect()));
+        lines.extend(list("removed", before.difference(&after).collect()));
+        if !pending.is_empty() {
+            lines.push(format!(
+                "waiting for your approval (/trust): {}",
+                pending.join(", ")
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
     /// Installed skill `installed` as it is on disk now (TR4): approved for this content, or
     /// not (pending, rejected, or its files cannot be read: never offered).
     async fn check_installed(&self, installed: &InstalledSkill) -> bool {
@@ -2767,12 +2822,25 @@ impl Engine {
                 },
                 None => Op::Command { name, args },
             },
+            Op::ReloadSkills {} => Op::Command {
+                name: "skills".into(),
+                args: "reload".into(),
+            },
             op => op,
         };
         match op {
             Op::Command { name, args } => {
                 // `/skills` reports each installed skill's approval as the next step would see it.
                 if crate::commands::skills::COMMAND.def.answers_to(&name) {
+                    // SK5: reload first, so the answer and the approvals below see the new list.
+                    if args.split_whitespace().eq(["reload"])
+                        && !crate::commands::refused_under_session(&name, &args)
+                    {
+                        let outcome = self.reload_skills().await;
+                        if let Some(commands) = &self.commands {
+                            lock(commands).live.skills_reload = Some(outcome);
+                        }
+                    }
                     let mut approved = BTreeMap::new();
                     for installed in self.installed.iter() {
                         let ok = self.check_installed(installed).await;
@@ -3035,6 +3103,8 @@ impl Engine {
             },
             // TK4 (docs/design/KNOWLEDGE-CORE-2.md §10.4): `/team sync` waits for its sync.
             // TK6: the last web tab left this chat: the session ends for the team (§5.3).
+            // Rewritten to `/skills reload` above.
+            Op::ReloadSkills {} => {}
             Op::SessionLeft {} => {
                 if let Some(team) = &self.team {
                     team.session_ended_after(&self.session.id, self.kc.clone());

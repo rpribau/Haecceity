@@ -498,4 +498,10 @@ pub enum Op {
     /// work record is built. Sent by the host, not typed; the engine keeps running. Ignored
     /// without a team or a turn.
     SessionLeft {},
+    /// `/skills reload` (HAE-SCOPE SK5, additive under protocol 5): load the skill folders again
+    /// so this session sees a skill installed, removed or edited since it started. Answered like
+    /// `Op::Command { name: "skills", args: "reload" }`, by one `CommandReply` named `skills`, and
+    /// refused the same way under a session's mark. It approves nothing: an installed skill that
+    /// is not approved stays pending (`TrustPending`).
+    ReloadSkills {},
 }

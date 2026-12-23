@@ -19,6 +19,7 @@ mod plugins;
 mod providers;
 mod readiness;
 mod schema;
+pub mod settings_log;
 mod skills;
 pub mod web;
 pub mod write;

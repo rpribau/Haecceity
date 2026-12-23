@@ -617,13 +617,14 @@ async fn a_registry_that_misbehaves_is_named_and_nothing_is_written() {
 #[tokio::test]
 async fn t54_003_only_the_catalogs_own_variables() {
     let w = world(json!({"mcp": {
-        "db": {"type": "local", "command": ["db-mcp", "--token", "{env:DB_TOKEN}"], "env": {"DSN": "{env:PROD_DSN}"}},
+        "db": {"type": "local", "command": ["db-mcp", "--token", "{env:DB_TOKEN}", "{env:MCP_DB_TOKEN}"], "env": {"DSN": "{env:MCP_PG_DSN}"}},
     }}))
     .await;
     let c = connect(&w.slots, browser());
     for var in [
         "DB_TOKEN",
-        "PROD_DSN",
+        "MCP_DB_TOKEN",
+        "MCP_PG_DSN",
         "GITHUB_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "HOME",

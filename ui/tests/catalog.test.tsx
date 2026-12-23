@@ -37,6 +37,12 @@ describe("the words (refusalText of §4.6)", () => {
     expect(refusalWords(new RpcError(-32602, "that looks like a key or a token"))).toBe("that looks like a key or a token");
   });
 
+  it("T54-012: a refused mcp_catalog.url is worded as written (the host's `catalog: ` prefix) and is not retried", () => {
+    const e = refusal("registry", "catalog: mcp_catalog.url is refused (not a registry address Haecceity reads: http://localhost:8080); no registry was asked. Fix it in your config");
+    expect(refusalWords(e)).toBe("mcp_catalog.url is refused (not a registry address Haecceity reads: http://localhost:8080); no registry was asked. Fix it in your config.");
+    expect(retryable(e)).toBe(false);
+  });
+
   it("only a registry that did not answer is worth asking again", () => {
     expect(REASONS.filter((r) => retryable(refusal(r)))).toEqual(["registry"]);
     expect(retryable(new RpcError(-32602, "bad query"))).toBe(false);

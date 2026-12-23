@@ -4850,6 +4850,17 @@ fn skills_command_joins_the_screen_and_the_engine() {
         })
     );
     assert!(s.trust_screen.is_none());
+    // SK5: `/skills reload` is the engine's alone; the trust screen stays closed.
+    typed(&mut s, "/skills reload");
+    let op = s.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        op,
+        Some(Op::Command {
+            name: "skills".into(),
+            args: "reload".into()
+        })
+    );
+    assert!(s.trust_screen.is_none());
 }
 
 /// T42-009: a project row that looks like a built-in (`trust_`, `Mcp-`, `skills` + an invisible

@@ -77,8 +77,12 @@ export async function search(c: Requester, query: string): Promise<void> {
 /** Asking again may help: the registry did not answer or answered something unreadable. A bad query (a token, the
  * length) and a refusal of this page do not change by asking again. */
 export function retryable(e: unknown): boolean {
-  return e instanceof RpcError && e.code === -32021 && (e.data as { reason?: string } | undefined)?.reason === "registry";
+  return e instanceof RpcError && e.code === -32021 && (e.data as { reason?: string } | undefined)?.reason === "registry" && !urlRefused(e);
 }
+
+/** The host refused `mcp_catalog.url` itself and asked no registry (T54-012): its message comes as `catalog: …`. */
+const URL_REFUSED = "mcp_catalog.url is refused";
+const urlRefused = (e: unknown) => said(e).includes(URL_REFUSED);
 
 /** The `data.reason` of a -32021 refusal, else null. */
 export function reasonOf(e: unknown): CatalogRefusal | null {
@@ -114,7 +118,7 @@ export function refusalWords(e: unknown): string {
     case "file_refused":
       return `Nothing was written: ${message}. Fix the file, or add the server with hae mcp add in a terminal.`;
     case "registry":
-      if (message.startsWith("mcp_catalog.url")) return `${message}.`;
+      if (urlRefused(e)) return `${message.slice(message.indexOf("mcp_catalog.url"))}.`;
       return `The registry did not answer as expected: ${message}.`;
     default:
       return message;

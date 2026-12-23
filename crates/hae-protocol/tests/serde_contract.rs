@@ -774,6 +774,7 @@ fn session_control_ops_round_trip() {
         ),
         (Op::TeamSync {}, json!({"type": "team_sync"})),
         (Op::SessionLeft {}, json!({"type": "session_left"})),
+        (Op::ReloadSkills {}, json!({"type": "reload_skills"})),
         (
             Op::CardLink {
                 request_id: Some("card-1".into()),

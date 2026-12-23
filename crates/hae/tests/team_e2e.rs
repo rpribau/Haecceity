@@ -1365,11 +1365,19 @@ async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
         .await;
     assert!(!error && said.contains("shared piece"), "{said}");
     let piece_id = data["id"].as_str().unwrap().to_owned();
+    // T65-002: the same confirm sent again is the same piece, pushed once
+    let (said, error, data) = web
+        .command("team", &format!("share note {id} --yes {hash}"))
+        .await;
+    assert!(!error, "{said}");
+    assert_eq!(data["id"], piece_id.as_str(), "{said}");
     web.child.kill().await.unwrap();
 
     // ---- bob's map: alice's confirmed words, nothing withheld
     let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
     assert_eq!(reasons(&sync), vec![], "{sync}");
+    let pieces = count_files(&bob.team(&url).clone_dir().join("people/alice/chat"));
+    assert_eq!(pieces, 1, "the repeated confirm pushed no second piece");
     let key = hae_team::build::piece_key(&piece_id);
     let node = bob.store(&url).node(&key).unwrap().expect("the piece");
     assert_eq!(node.text, "Retry three times before failing the export");
@@ -1399,6 +1407,21 @@ async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
     assert_eq!(reasons(&sync), vec![], "{sync}");
     let gone = bob.store(&url).node(&key).unwrap();
     assert!(gone.is_none_or(|n| !n.live()), "withdrawn");
+}
+
+/// `.json` files under `dir`, at any depth.
+fn count_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .fold(0, |n, e| {
+            n + if e.file_type().unwrap().is_dir() {
+                count_files(&e.path())
+            } else {
+                usize::from(e.path().extension().is_some_and(|x| x == "json"))
+            }
+        })
 }
 
 // ------------------------------------------------------------- CH6: forget a shared chat, two homes

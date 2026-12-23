@@ -1295,3 +1295,118 @@ async fn stdio_reads_a_past_chat_in_the_framed_form() {
         }
     }
 }
+
+/// SK5 through `hae serve --stdio` (the web page's path): a skill installed with `hae skills
+/// install` and a project skill written after the chat opened are seen after `/skills reload`
+/// (or the `reload_skills` op) without a restart. The installed one stays pending: announced,
+/// listed as waiting for approval, never approved by the reload. Under a session's mark (a model
+/// running `hae serve --stdio`) the reload is refused and nothing is loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_reload_sees_new_skills_and_approves_nothing() {
+    const SKILL: &str = "---\nname: NAME\ndescription: Use when testing NAME.\n---\nBody.\n";
+    let p = Project::new();
+    let server = MockNvidia::start(Vec::new()).await;
+    let cfg = config(&server, json!({}));
+    let open = async |c: &mut Stdio2| -> Value {
+        c.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"wire": 1, "client": {"name": "t", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}})).await;
+        c.until(|v| v["id"] == 1).await;
+        c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "session/open", "params": {}}))
+            .await;
+        c.until(|v| v["id"] == 2).await["result"]["slot"].clone()
+    };
+    let reload = async |c: &mut Stdio2, slot: &Value, id: u64, op: Value| -> Value {
+        c.send(&json!({"jsonrpc": "2.0", "id": id, "method": "session/op", "params": {"slot": slot, "op": op}}))
+            .await;
+        c.until(|v| event_type(v) == "command_reply" && v["params"]["event"]["name"] == "skills")
+            .await["params"]["event"]
+            .clone()
+    };
+    let command = json!({"type": "command", "name": "skills", "args": "reload"});
+
+    let mut c = Stdio2::new(serve(&p, &cfg, &["--stdio"], &[]));
+    let slot = open(&mut c).await;
+    p.write(".hae/skills/fresh/SKILL.md", SKILL.replace("NAME", "fresh"));
+    p.write("src/quotes/SKILL.md", SKILL.replace("NAME", "quotes"));
+    let run = hae(&p, &json!({}), &["skills", "install", "./src/quotes"]).await;
+    assert!(run.success, "{run:?}");
+    let reply = reload(&mut c, &slot, 3, command.clone()).await;
+    let text = reply["text"].as_str().unwrap();
+    assert_eq!(reply["is_error"], false, "{reply}");
+    assert!(
+        text.contains("skills reloaded: 2")
+            && text.contains("added: fresh, quotes")
+            && text.contains("waiting for your approval (/trust): quotes"),
+        "{text}"
+    );
+    let rows = reply["data"]["skills"].as_array().unwrap();
+    let status = |name: &str| {
+        rows.iter()
+            .find(|r| r["name"] == name)
+            .map(|r| r["status"].clone())
+    };
+    assert_eq!(status("fresh"), Some(json!("ready")), "{rows:?}");
+    assert_eq!(
+        status("quotes"),
+        Some(json!("installed: approve it with /trust"))
+    );
+    assert!(
+        c.received
+            .iter()
+            .any(|v| event_type(v) == "trust_pending"
+                && v["params"]["event"]["item"]["id"] == "quotes"),
+        "the installed skill is announced as pending"
+    );
+    // The op itself; nothing new, still pending, nothing remembered.
+    let reply = reload(&mut c, &slot, 4, json!({"type": "reload_skills"})).await;
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("skills reloaded: 2\nwaiting for your approval (/trust): quotes"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(p.path(".hae/skills/fresh")).unwrap();
+    let reply = reload(&mut c, &slot, 5, command.clone()).await;
+    assert!(
+        reply["text"].as_str().unwrap().contains("removed: fresh"),
+        "{reply}"
+    );
+    drop(c);
+    let trust = p.home.path().join("state/hae/trust");
+    let remembered = walk(&trust);
+    assert!(
+        !remembered.iter().any(|f| f.contains("quotes")),
+        "{remembered:?}"
+    );
+
+    // A session's child: refused, before anything is loaded.
+    p.write(".hae/skills/later/SKILL.md", SKILL.replace("NAME", "later"));
+    let mut c = Stdio2::new(serve(
+        &p,
+        &cfg,
+        &["--stdio"],
+        &[("HAE_UNDER_SESSION", "1"), ("NVIDIA_API_KEY", "test-key")],
+    ));
+    let slot = open(&mut c).await;
+    for (id, op) in [(3, command), (4, json!({"type": "reload_skills"}))] {
+        let reply = reload(&mut c, &slot, id, op).await;
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            reply["is_error"] == true && text.contains("acts for you"),
+            "{text}"
+        );
+    }
+}
+
+/// Every file under `dir` with its content, as `path: content`.
+fn walk(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            out.push(format!("{}: {content}", path.display()));
+        }
+    }
+    out
+}

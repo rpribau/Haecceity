@@ -281,7 +281,8 @@ test("a failing check and a config that is a link", async ({ page }) => {
   await page.getByRole("radio", { name: "gpt-5", exact: true }).click();
   await page.getByRole("button", { name: /Use for new chats/ }).click();
   await expect(page.locator(".setup .page-error")).toContainText("is a link");
-  await expect(page.locator(".turn-error-cmd pre")).toHaveText('"model": "openai/gpt-5"');
+  // ST-A: the refusal is said; no line to put in a file.
+  await expect(page.locator(".turn-error-cmd")).toHaveCount(0);
   await shot(page, "20-config-link");
 });
 

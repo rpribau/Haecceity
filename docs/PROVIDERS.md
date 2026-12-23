@@ -114,7 +114,7 @@ toward Haecceity's own keys and settings*: every process Haecceity starts for th
 `claude-subscription`) runs under a policy the kernel enforces, applied before the program starts. On macOS it is a
 Seatbelt profile, applied through `/usr/bin/sandbox-exec`. On Linux it is a mount namespace of the command's own, in
 which Haecceity's folders are read-only and its secret folders empty and unreadable, and a Landlock domain that keeps
-the command from reaching any process outside it (Linux 5.13 or later, with unprivileged user namespaces allowed).
+the command from reaching any process outside it (Linux 5.19 or later, with unprivileged user namespaces allowed).
 It is on by default, needs nothing from you, and costs a few milliseconds per command.
 
 Under it, a command, however it spells the path (a variable, a glob, a script it wrote, a link, a copy, another
@@ -158,7 +158,7 @@ fix.
 | The reason | When |
 |---|---|
 | `not built for this system` | Windows and other systems: this release has no isolation there |
-| `the kernel has no Landlock` | Linux before 5.13, or a kernel that does not enable Landlock at boot (`landlock` missing from `/sys/kernel/security/lsm`) |
+| `the kernel has no Landlock` | Linux before 5.19 (Landlock ABI 1 cannot allow a move into another folder, which git and `mv` need), or a kernel that does not enable Landlock at boot (`landlock` missing from `/sys/kernel/security/lsm`) |
 | `turned off in your config (isolation.children)` | `"isolation": {"children": "off"}` in your own config |
 | `turned off for this process (HAE_ISOLATION=off)` | that variable in the environment `hae` started with |
 | `Haecceity already runs inside a sandbox` | `hae` was started inside another sandbox, which cannot be stacked |
@@ -264,7 +264,7 @@ keys. Do not list those.
 - On macOS, a key in the environment of `hae` itself is readable by the commands the agent runs (`ps`), as before.
   Store it with `hae key set` instead; `hae doctor` says when it finds one. On Linux the commands cannot read it
   while the isolation is on or partly on.
-- On Linux the isolation needs user namespaces and Landlock (Linux 5.13 or later). In a default container and on
+- On Linux the isolation needs user namespaces and Landlock ABI 2 (Linux 5.19 or later). In a default container and on
   Ubuntu 24.04 and later without an administrator's step it is partly on; without Landlock, and as root, it is off;
   either way Haecceity says so at start and protects your files as 0.3.1-prerelease-1 did. Windows has none.
 - On macOS it rests on `sandbox-exec`, a system tool Apple has marked deprecated since 2017 and still ships and uses

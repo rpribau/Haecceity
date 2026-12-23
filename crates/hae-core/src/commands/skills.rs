@@ -3,6 +3,9 @@
 //! just before answering (`run.rs`, `Live::installed_approved`). In the TUI, `/skills` without
 //! arguments also opens the trust screen filtered to skills (TR4); see `docs/design/notes/SK4.md`.
 //! Readiness is checked against the built-in tools (MCP tools count when a skill is used).
+//! `/skills reload` (SK5): the engine loads the config files again and swaps its skills before it
+//! answers (`run.rs`, `Engine::reload_skills`); a reload approves nothing, see
+//! `docs/design/notes/SKR.md`.
 
 use hae_config::{BUILTIN_TOOLS, INSTALLED_STATUS, SkillInfo, display_path, readiness};
 use hae_protocol::commands::{CommandDef, Group, normalize};
@@ -13,21 +16,26 @@ use super::{Builtin, CommandCtx, Reply};
 pub(crate) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "skills",
-        summary: "list the skills with their status; info <name> for one",
+        summary: "list the skills with their status; info <name> for one; reload",
         group: Group::Extensions,
-        args: "[list|info <name>]",
+        args: "[list|info <name>|reload]",
         ..CommandDef::DEFAULT
     },
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /skills [list|info <name>]";
+const USAGE: &str = "usage: /skills [list|info <name>|reload]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let words: Vec<&str> = args.split_whitespace().collect();
     match words.as_slice() {
         [] | ["list"] => Ok(list(ctx)),
         ["info", name] => info(ctx, name),
+        ["reload"] => match &ctx.live.skills_reload {
+            Some(Ok(text)) => Ok(Reply::plain(text.clone()).with_data(list(ctx).data)),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("/skills reload needs a running engine".to_owned()),
+        },
         _ => Err(USAGE.to_owned()),
     }
 }

@@ -715,7 +715,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(Command::Acp) = cli.command {
         // The TUI's key check before the editor gets an answer; no front-end commands.
         let providers = hae_host::providers(&loaded, &options);
-        let host = hae_host::Host::new(loaded, providers, cwd, Vec::new())?;
+        // SK5: `/skills reload` loads the config files again.
+        let host =
+            hae_host::Host::new(loaded, providers, cwd, Vec::new())?.with_reload(options.clone());
         say_isolation();
         return Ok(ExitCode::from(hae_acp::run_stdio(host).await));
     }
@@ -796,7 +798,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         .model
         .clone()
         .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-    let host = hae_host::Host::new(loaded, providers, cwd, hae_tui::builtin_commands())?;
+    let host = hae_host::Host::new(loaded, providers, cwd, hae_tui::builtin_commands())?
+        .with_reload(options.clone());
     let resume = host.resolve_resume(cli.continue_session, cli.session)?;
     // The resumed transcript, shown by the TUI before the first prompt (T29-002).
     let history = host.history(resume.as_deref())?;

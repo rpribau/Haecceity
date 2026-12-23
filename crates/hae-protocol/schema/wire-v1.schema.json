@@ -3068,6 +3068,19 @@
             "type"
           ],
           "description": "TK6 (KNOWLEDGE-CORE-2.md §5.3, audit F6; additive under protocol 5): the person left this\nchat (the last web tab switched away or detached): the session ends for the team, so its\nwork record is built. Sent by the host, not typed; the engine keeps running. Ignored\nwithout a team or a turn."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "reload_skills"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "`/skills reload` (HAE-SCOPE SK5, additive under protocol 5): load the skill folders again\nso this session sees a skill installed, removed or edited since it started. Answered like\n`Op::Command { name: \"skills\", args: \"reload\" }`, by one `CommandReply` named `skills`, and\nrefused the same way under a session's mark. It approves nothing: an installed skill that\nis not approved stays pending (`TrustPending`)."
         }
       ],
       "description": "Commands from a front end to the engine."

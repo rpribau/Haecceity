@@ -120,6 +120,7 @@ fn file_error(e: McpFileError) -> RpcError {
 pub fn refused_vars(loaded: &LoadedConfig) -> BTreeSet<String> {
     let c = &loaded.config;
     let mut names: BTreeSet<String> = loaded.key_names.clone();
+    names.extend(loaded.env_used.iter().cloned());
     names.extend(c.provider_key_names());
     names.extend(hae_config::builtin_key_names());
     names.extend(c.forge.values().filter_map(|f| f.token_env.clone()));

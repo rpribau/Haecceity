@@ -147,6 +147,10 @@ test("Skills: readiness in Settings; an installed skill waits in Review with the
   await place(page, "/skills");
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toContainText("deploy <b>it</b>");
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toContainText("needs: bash");
+  // SK5: the reload control; the list shows what the engine loaded since.
+  await page.getByRole("button", { name: "Reload skills" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "skills reloaded" })).toContainText("added: fresh");
+  await expect(page.getByRole("list", { name: "Skills", exact: true })).toContainText("fresh");
   const installed = page.getByRole("list", { name: "Installed skills" });
   await installed.getByRole("button", { name: "Review" }).first().click();
   await expect(capabilitiesPage(page)).toHaveAccessibleName("Review");

@@ -515,6 +515,10 @@ fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     };
     let value: Value =
         serde_json::from_str(json).map_err(|_| format!("{key}: {json:?} is not a JSON value"))?;
+    // T67-001 `[A2]`: before the kind, so every key answers the same; `set_key` refuses it too.
+    if hae_config::write::names_a_reference(&value) {
+        return Err(hae_config::write::WriteError::Reference(key.to_owned()).to_string());
+    }
     check_value(ctx, key, check, &value)?;
     let old = SCALARS
         .iter()
@@ -601,25 +605,17 @@ fn check_value(ctx: &CommandCtx, key: &str, check: Check, value: &Value) -> Resu
     }
 }
 
-/// A model reference that exists: a known provider, and a model of the built-in table, one
-/// your config names (`models`, `model`, `fallback_models`, an agent's or the tier's), as the
-/// model picker lists them.
+/// ST-A (SETTINGS-UI-AUDIT.md §4.0, SETTINGS-UI.md §9.1): a well-formed model reference of a
+/// provider that exists. Any id that provider offers is taken; one with no measured profile runs
+/// on general settings, so nothing asks the person to name it in a file first.
 fn check_model(c: &Config, reference: &str) -> Result<(), String> {
-    let shown = hae_protocol::visible(reference);
     well_formed(reference)?;
-    let (provider, id) = c.parse_model_ref(reference);
-    let named = |m: &Option<String>| m.as_deref() == Some(reference);
-    let known = hae_provider::profile::builtin(&provider, &id).is_some()
-        || c.models.contains_key(reference)
-        || c.models.contains_key(&id)
-        || named(&c.model)
-        || c.fallback_models.iter().any(|m| m == reference)
-        || c.agent.values().any(|a| named(&a.model))
-        || named(&c.knowledge.model.model);
-    if c.provider_config(&provider).is_none() || !known {
+    let (provider, _) = c.parse_model_ref(reference);
+    if c.provider_config(&provider).is_none() {
         return Err(format!(
-            "no model {shown}: choose one the model picker lists, or add it under models in your \
-             config"
+            "no model {}: there is no provider {}; choose one the model picker lists",
+            hae_protocol::visible(reference),
+            hae_protocol::visible(&provider)
         ));
     }
     Ok(())
@@ -1687,10 +1683,15 @@ mod tests {
                 "takes true or false",
             ),
             ("/config set knowledge.model.mode \"always\"", "takes"),
-            ("/config set model \"nvidia/no-such-model\"", "no model"),
-            ("/config set model \"evil/x\"", "no model"),
+            // ST-A: any well-formed id of a provider is taken (`config_set_takes_a_model_…`).
+            ("/config set model \"a b\"", "not a model id"),
+            ("/config set model \"\"", "not a model id"),
             ("/config set model 5", "takes"),
-            ("/config set fallback_models [\"nvidia/nope\"]", "no model"),
+            ("/config set fallback_models [\"a b\"]", "not a model id"),
+            (
+                "/config set knowledge.model.model \"a\\tb\"",
+                "not a model id",
+            ),
             ("/config set ui.favorite_models [\"a b\"]", "not a model id"),
             ("/config set ui.favorite_models [5]", "takes"),
             ("/config set ui.favorite_models \"nvidia/x\"", "takes"),
@@ -1715,6 +1716,117 @@ mod tests {
         let (text, error) = reply(&ctx, "/config set compaction.auto false");
         assert!(error && text.contains("only a person can use it"), "{text}");
         assert_eq!(snapshot(tmp.path()), before);
+    }
+
+    /// ST-A (SETTINGS-UI-AUDIT.md §4.0): a model the built-in table does not know and the config
+    /// does not name is saved, for each key that takes a model, on the provider it names; the
+    /// file keeps its comments.
+    #[test]
+    fn config_set_takes_a_model_the_table_does_not_know() {
+        let (tmp, ctx) = person(USER);
+        let user = tmp.path().join("user/hae.jsonc");
+        for (key, json) in [
+            ("model", "\"nvidia/no-such-model\""),
+            // An NVIDIA catalog id has its publisher in front.
+            ("model", "\"someone/new-model-9b\""),
+            ("model", "\"openrouter/vendor/new-model\""),
+            ("fallback_models", "[\"nvidia/nope\", \"openai/gpt-next\"]"),
+            ("knowledge.model.model", "\"anthropic/claude-new\""),
+        ] {
+            let (text, data) = answer(&ctx, "config", &format!("set {key} {json}"));
+            assert_eq!(data["key"], key, "{text}");
+            assert_eq!(data["new"], serde_json::from_str::<Value>(json).unwrap());
+            assert!(!text.contains("models in your config"), "{text}");
+        }
+        let written = std::fs::read_to_string(&user).unwrap();
+        assert!(written.contains("// mine"), "{written}");
+        let parsed = hae_config::parse_jsonc(&written, &user).unwrap();
+        assert_eq!(parsed["model"], "openrouter/vendor/new-model");
+        assert_eq!(
+            parsed["fallback_models"],
+            json!(["nvidia/nope", "openai/gpt-next"])
+        );
+        assert_eq!(
+            parsed["knowledge"]["model"]["model"],
+            "anthropic/claude-new"
+        );
+        // A new chat loads it.
+        let loaded = hae_config::load(&hae_config::LoadOptions {
+            cwd: tmp.path().join("repo"),
+            global_dir: Some(tmp.path().join("user")),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            loaded
+                .config
+                .parse_model_ref(loaded.config.model.as_deref().unwrap()),
+            ("openrouter".to_owned(), "vendor/new-model".to_owned())
+        );
+    }
+
+    /// T67-001 (SETTINGS-UI.md `[A2]`): a value `/config set` writes is literal. One that holds
+    /// `{file:` or `{env:` anywhere is refused for each of the 12 keys, before its kind, and the
+    /// file stays byte for byte; so the loader never expands it and `/config` never shows what
+    /// the file or the variable holds.
+    #[test]
+    fn a_value_that_names_a_file_or_a_variable_is_refused() {
+        let (tmp, ctx) = person(USER);
+        let planted = tmp.path().join("planted");
+        std::fs::write(&planted, "file-PLANTED-T66-0001\n").unwrap();
+        let file = format!("{{file:{}}}", planted.display());
+        let before = snapshot(tmp.path());
+        let keys = [
+            "model",
+            "fallback_models",
+            "ui.favorite_models",
+            "default_agent",
+            "tui.permission_mode",
+            "knowledge.model.mode",
+            "knowledge.model.model",
+            "knowledge.enabled",
+            "compaction.auto",
+            "learn.ledger",
+            "lsp.enabled",
+            "verify.remind",
+        ];
+        for key in keys {
+            for reference in [file.clone(), "{env:HOME}".to_owned()] {
+                let values = [
+                    json!(reference),
+                    json!(format!("nvidia/{reference}")),
+                    json!([reference]),
+                    json!([format!("nvidia/x{reference}")]),
+                ];
+                for value in values {
+                    let line = format!("/config set {key} {value}");
+                    let (text, error) = reply(&ctx, &line);
+                    assert!(error, "{line} was accepted: {text}");
+                    assert!(
+                        text.contains("names a file or a variable"),
+                        "{line}: {text}"
+                    );
+                    assert!(!text.contains("PLANTED"), "{text}");
+                }
+            }
+        }
+        assert_eq!(snapshot(tmp.path()), before, "a refused value was written");
+        // Read back as a new chat would: nothing of the planted file reaches `/config`.
+        let loaded = hae_config::load(&hae_config::LoadOptions {
+            cwd: tmp.path().join("repo"),
+            global_dir: Some(tmp.path().join("user")),
+            ..Default::default()
+        })
+        .unwrap();
+        // What `models/list` returns as the stars (it read the planted file before T67-001).
+        assert_eq!(loaded.config.ui.favorite_models, Vec::<String>::new());
+        let mut again = ctx;
+        again.loaded = loaded;
+        let (text, data) = answer(&again, "config", "");
+        assert!(
+            !text.contains("PLANTED-T66") && !data.to_string().contains("PLANTED-T66"),
+            "/config shows the planted file: {data}"
+        );
     }
 
     /// S2: each allowed key lands in your file only, comments kept; the reply names the old and

@@ -74,7 +74,7 @@ a tool's output or reasoning anywhere. With `team.chats.share` on, you may share
 |---|---|---|
 | `"off"` (the default) | nothing said in any chat | the share commands answer `chat sharing is off: set team.chats.share in your own config` |
 | `"notes"` | a note you saved (`/note`), up to 600 characters | `/team share note <id>` |
-| `"excerpts"` | also a passage of one turn's prompt and final answer, up to 2 000 characters | `/team share turn <n> [--from <a> --to <b>]` (**not in this build**: excerpts wait for their security round, and the command says so; `"excerpts"` shares notes meanwhile) |
+| `"excerpts"` | also a passage of one turn's prompt and final answer, up to 2 000 characters | `/team share turn <n> [--from <a> --to <b>]` (one gesture per piece: the view, then `--yes <hash>`; the same confirm sent twice is one piece, and `/team withdraw <id>` takes it back) |
 
 `team.chats.share` counts **only in your own config file** (`~/.config/hae/hae.jsonc`): a project's config, a
 plugin, `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, `--config` and anything run under a Haecceity session cannot turn it on.
@@ -502,7 +502,7 @@ A person's name anywhere opens their page in place (Esc goes back).
   dedicated account to limit it.
 - Board fields are not written to the forge; cards mirror the forge one way.
 - The proposer uses no model; its accuracy is the line in Triage.
-- Sharing an excerpt of a chat (`team.chats.share: "excerpts"`, level 3) is not in this build; notes can be shared.
+- An excerpt of a chat (level 3) is off until `team.chats.share: "excerpts"` is in your own config; `/knowledge forget` withdraws a piece only when the chat's work record was published (a piece shared from a chat whose record you did not publish names no chat: `/team withdraw <id>`).
 - A withdrawn piece, like a withdrawn record, stays in the team repository's git history and in every clone already
   made. A teammate on an older Haecceity does not see pieces.
 - `/team share --about` names files of the project folder; in a project that is a sub-folder of its repository the

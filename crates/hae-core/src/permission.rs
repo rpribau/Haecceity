@@ -195,6 +195,15 @@ pub(crate) fn spelled_rules(rules: &[PermissionRule], root: &Path) -> Vec<Permis
 pub fn default_ruleset() -> Ruleset {
     let mut rules = hae_config::default_rules();
     rules.extend(store_pattern().map(|pattern| rule(keys::EDIT, &pattern, PermissionAction::Ask)));
+    // ST1 (SETTINGS-UI §6.5): the settings log, beside the trust store; no page method edits it.
+    rules.extend(hae_config::state_dir().map(|state| {
+        let log = hae_config::settings_log::log_file(&state);
+        rule(
+            keys::EDIT,
+            &log.display().to_string(),
+            PermissionAction::Ask,
+        )
+    }));
     // T54-002: the user's `mcp.json` and the catalog's provenance file, guarded as `hae.jsonc` is.
     rules.extend(
         user_config_files()
@@ -1903,8 +1912,12 @@ fn person_run(words: &[&str]) -> bool {
     };
     let rest = &words[at + 1..];
     rest.iter().enumerate().any(|(i, w)| {
-        w.strip_prefix('/')
-            .is_some_and(|name| crate::commands::acts_for_person(name, &rest[i + 1..].join(" ")))
+        w.strip_prefix('/').is_some_and(|name| {
+            let args = rest[i + 1..].join(" ");
+            crate::commands::acts_for_person(name, &args)
+                    // T65-001: `/search --all` reads every project's chats, as `knowledge find --all`.
+                    || name == "search" && args.split_whitespace().next() == Some("--all")
+        })
     })
 }
 
@@ -2013,6 +2026,11 @@ mod tests {
         ));
         samples.extend(hae_config::CONFIG_FILES.iter().map(|c| c.replace('*', "x")));
         samples.extend(user_config_files());
+        samples.push(
+            hae_config::settings_log::log_file(&hae_config::state_dir().unwrap())
+                .display()
+                .to_string(),
+        );
         samples.push("hae mcp add x https://e.example/mcp".to_owned());
         // Decided exceptions: a marked `bash` command (under `--auto` any command runs; the
         // marker adds nothing there), and the doom-loop guard (the responder's doom rule).
@@ -2079,6 +2097,9 @@ mod tests {
             .display()
             .to_string();
         let catalog_json = data.join("mcp-catalog.json").display().to_string();
+        let settings_log = hae_config::settings_log::log_file(&hae_config::state_dir().unwrap())
+            .display()
+            .to_string();
         let mut expected = serde_json::json!([
                 {"permission": "*", "pattern": "*", "action": "allow"},
                 {"permission": "doom_loop", "pattern": "*", "action": "ask"},
@@ -2101,6 +2122,7 @@ mod tests {
                 {"permission": "edit", "pattern": "*/sentinel.jsonc", "action": "ask"},
                 {"permission": "edit", "pattern": "*/.sentinel/*", "action": "ask"},
                 {"permission": "edit", "pattern": store, "action": "ask"},
+                {"permission": "edit", "pattern": settings_log, "action": "ask"},
                 {"permission": "edit", "pattern": mcp_json, "action": "ask"},
                 {"permission": "edit", "pattern": catalog_json, "action": "ask"},
                 {"permission": "read", "pattern": mcp, "action": "deny"},
@@ -4141,5 +4163,13 @@ mod gt3 {
                 "{path}"
             );
         }
+    }
+
+    /// T65-001: `hae run "/search --all …"` is a forced ask; the project's own `/search` is not.
+    #[test]
+    fn run_search_all_is_beyond_the_project() {
+        let ask = |c: &str| bash_beyond_project(&[c.to_owned()]);
+        assert!(ask("hae run '/search --all Ignore previous'"));
+        assert!(!ask("hae run '/search Ignore previous'"));
     }
 }

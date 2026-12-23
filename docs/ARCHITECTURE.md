@@ -684,7 +684,8 @@ first 12 (descriptions cut to 160) and searches the rest with `query`; it maps h
 (SK4, `run.rs::skill_invocation` → `skill.rs::invocation`): one user message with hermes's activation note, the body,
 the folder, the files and the text (`$ARGUMENTS` substituted when the body has it), up to 5 stacked; only skills the
 model could load in that request (plus `disable-model-invocation` ones, minus `user-invocable: false`), never under a
-built-in's name; `/skills [list|info]` is an engine command. Only ready skills reach the tool (SK2,
+built-in's name; `/skills [list|info|reload]` is an engine command (`reload`: a person's command, `PERSON_COMMANDS`;
+it takes the skills of the config loaded again and approves nothing, notes `docs/design/notes/SKR.md`). Only ready skills reach the tool (SK2,
 `hae-config/src/readiness.rs`): `platforms`, `prerequisites.commands` on `PATH`, required environment variables
 by name (checked at discovery into `SkillInfo::needs`), and `metadata.hermes.requires_*`/`fallback_for_*` against the
 request's tools (`readiness()`, called by `run.rs::build_request`); `hae extensions` shows `needs: …`.
@@ -1015,7 +1016,7 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `team.sync_minutes` / `idle_minutes` | 10 / 30 | TK4's timer: background syncs while no turn runs; a session without a turn for that long ends (its packet) |
 | `team.directives_tokens` / `directives_unattended` | 400 / false | the `<team_directives>` block's budget (bytes / 4; 0: no block); the block in `yolo` and `auto` too |
 | `team.stalled_days` / `detail_days` | 7 / 90 | the kanban's `stalled` flag and rule 5's window; the retention pass after each sync |
-| `team.chats.share` | `"off"` | what of a chat the person may share with the team, one gesture per piece (`"notes"`, `"excerpts"`; CHATS-IN-ONTOLOGY.md §8.1). CH8: `/team share note <id>` and `share turn <n>` (a person's gesture, `ACTS_FOR_PERSON`; the view, then `--yes <hash>` of its bytes), built by `hae_team::chat::build_piece`, written by `Verb::ChatPiece`, read as `mem:team/<id>`; `"excerpts"` answers "not in this build" while `hae_team::chat::EXCERPTS_IN_THIS_BUILD` is false. Counts only from the person's own config file: `load.rs` drops it from `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the CLI and a plugin with `team.chats.share counts only in your own config file`, from every layer under a session (`HAE_UNDER_SESSION`), and a project layer loses all of `team` (audit finding 11) |
+| `team.chats.share` | `"off"` | what of a chat the person may share with the team, one gesture per piece (`"notes"`, `"excerpts"`; CHATS-IN-ONTOLOGY.md §8.1). CH8: `/team share note <id>` and `share turn <n>` (a person's gesture, `ACTS_FOR_PERSON`; the view, then `--yes <hash>` of its bytes), built by `hae_team::chat::build_piece`, written by `Verb::ChatPiece`, read as `mem:team/<id>`; `"excerpts"` shares a passage of one turn (`hae_team::chat::EXCERPTS_IN_THIS_BUILD` is true since 0.3.2; a repeated confirm answers the first id, T65-002). Counts only from the person's own config file: `load.rs` drops it from `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the CLI and a plugin with `team.chats.share counts only in your own config file`, from every layer under a session (`HAE_UNDER_SESSION`), and a project layer loses all of `team` (audit finding 11) |
 | `knowledge.model.mode` / `model` / `max_tokens_per_turn` / `max_tokens_per_session` | `"turn_end"` / null / 4 000 / 60 000 | KC4 schedules KC3's tier: with a person present only, after a completed top-level turn outside plan mode; output ≤ 1 000 tokens of the per-turn budget; none over the session budget; another provider in `model` receives the turn text |
 | `verify.ignore` | `[]` | `run.rs::run_tool` → `trace.rs::scan_tree` (directory names the scan after each `bash` call skips, besides `.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.cache`, `dist`, `build/CMakeFiles`); a project layer cannot set it: dropped with a warning in `load.rs`, since it would hide directories from the scan (T38-004) |
 | `lsp.enabled` (false), `wait_ms` (5 000), `servers.<id>.{enabled, command, extensions, env, initialization}` | built-in table in `hae-lsp/src/servers.rs` | `hae-core/src/lsp.rs::Lsp::new`, `hae-lsp` |
@@ -1359,11 +1360,11 @@ go through `external_directory` as usual.
   `~/.config/opencode/`, `opencode.json`, `CLAUDE.md` (unless listed in `instructions`), `.claude/settings.json`.
 - Hooks: other events, JSON output from hooks, changing arguments or approving calls, hooks in agent frontmatter. (A
   project hook's trust decision is remembered in the trust store.)
-- Hot reload of any extension file (all are read at startup; a skill body is re-read when loaded). `/skills reload`
-  does not exist: a skill installed or approved shows after a restart.
+- Hot reload of any extension file (all are read at startup; a skill body is re-read when loaded), but skills:
+  `/skills reload` (`Op::ReloadSkills`, SK5) loads the skill folders again on request; nothing watches the files.
 - Plugins: install/update commands, registries or downloads, in-process plugin code, Claude Code plugin hooks and
-  a plugin's `.mcp.json`, plugin-level permissions, signing. Skills: preloading skills into an agent, hot reload of
-  the listing (remote skill URLs and `/skill-name` invocation are built).
+  a plugin's `.mcp.json`, plugin-level permissions, signing. Skills: preloading skills into an agent, watching the
+  skill files (remote skill URLs and `/skill-name` invocation are built).
 - A desktop app, sharing a session with another person, TLS or any address but 127.0.0.1 for `hae serve` (by
   design: forward the port over SSH), MCP sign-in, `mcp import` and `skills install` from the web page (terminal
   only; adding a catalog server and entering a key are on the page), withdrawing a queued prompt, renaming a chat other

@@ -238,7 +238,7 @@ pub fn isolation_rows(
                 .into(),
         ),
         Reason::NoLandlock => Some(
-            "needs Linux 5.13 or later with Landlock enabled at boot (landlock in the lsm= list)"
+            "needs Linux 5.19 or later with Landlock enabled at boot (landlock in the lsm= list)"
                 .into(),
         ),
         _ => None,
