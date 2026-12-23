@@ -1903,8 +1903,12 @@ fn person_run(words: &[&str]) -> bool {
     };
     let rest = &words[at + 1..];
     rest.iter().enumerate().any(|(i, w)| {
-        w.strip_prefix('/')
-            .is_some_and(|name| crate::commands::acts_for_person(name, &rest[i + 1..].join(" ")))
+        w.strip_prefix('/').is_some_and(|name| {
+            let args = rest[i + 1..].join(" ");
+            crate::commands::acts_for_person(name, &args)
+                    // T65-001: `/search --all` reads every project's chats, as `knowledge find --all`.
+                    || name == "search" && args.split_whitespace().next() == Some("--all")
+        })
     })
 }
 
@@ -4141,5 +4145,13 @@ mod gt3 {
                 "{path}"
             );
         }
+    }
+
+    /// T65-001: `hae run "/search --all …"` is a forced ask; the project's own `/search` is not.
+    #[test]
+    fn run_search_all_is_beyond_the_project() {
+        let ask = |c: &str| bash_beyond_project(&[c.to_owned()]);
+        assert!(ask("hae run '/search --all Ignore previous'"));
+        assert!(!ask("hae run '/search Ignore previous'"));
     }
 }

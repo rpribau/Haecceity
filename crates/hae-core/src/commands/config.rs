@@ -515,6 +515,10 @@ fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     };
     let value: Value =
         serde_json::from_str(json).map_err(|_| format!("{key}: {json:?} is not a JSON value"))?;
+    // T67-001 `[A2]`: before the kind, so every key answers the same; `set_key` refuses it too.
+    if hae_config::write::names_a_reference(&value) {
+        return Err(hae_config::write::WriteError::Reference(key.to_owned()).to_string());
+    }
     check_value(ctx, key, check, &value)?;
     let old = SCALARS
         .iter()
@@ -1715,6 +1719,70 @@ mod tests {
         let (text, error) = reply(&ctx, "/config set compaction.auto false");
         assert!(error && text.contains("only a person can use it"), "{text}");
         assert_eq!(snapshot(tmp.path()), before);
+    }
+
+    /// T67-001 (SETTINGS-UI.md `[A2]`): a value `/config set` writes is literal. One that holds
+    /// `{file:` or `{env:` anywhere is refused for each of the 12 keys, before its kind, and the
+    /// file stays byte for byte; so the loader never expands it and `/config` never shows what
+    /// the file or the variable holds.
+    #[test]
+    fn a_value_that_names_a_file_or_a_variable_is_refused() {
+        let (tmp, ctx) = person(USER);
+        let planted = tmp.path().join("planted");
+        std::fs::write(&planted, "file-PLANTED-T66-0001\n").unwrap();
+        let file = format!("{{file:{}}}", planted.display());
+        let before = snapshot(tmp.path());
+        let keys = [
+            "model",
+            "fallback_models",
+            "ui.favorite_models",
+            "default_agent",
+            "tui.permission_mode",
+            "knowledge.model.mode",
+            "knowledge.model.model",
+            "knowledge.enabled",
+            "compaction.auto",
+            "learn.ledger",
+            "lsp.enabled",
+            "verify.remind",
+        ];
+        for key in keys {
+            for reference in [file.clone(), "{env:HOME}".to_owned()] {
+                let values = [
+                    json!(reference),
+                    json!(format!("nvidia/{reference}")),
+                    json!([reference]),
+                    json!([format!("nvidia/x{reference}")]),
+                ];
+                for value in values {
+                    let line = format!("/config set {key} {value}");
+                    let (text, error) = reply(&ctx, &line);
+                    assert!(error, "{line} was accepted: {text}");
+                    assert!(
+                        text.contains("names a file or a variable"),
+                        "{line}: {text}"
+                    );
+                    assert!(!text.contains("PLANTED"), "{text}");
+                }
+            }
+        }
+        assert_eq!(snapshot(tmp.path()), before, "a refused value was written");
+        // Read back as a new chat would: nothing of the planted file reaches `/config`.
+        let loaded = hae_config::load(&hae_config::LoadOptions {
+            cwd: tmp.path().join("repo"),
+            global_dir: Some(tmp.path().join("user")),
+            ..Default::default()
+        })
+        .unwrap();
+        // What `models/list` returns as the stars (it read the planted file before T67-001).
+        assert_eq!(loaded.config.ui.favorite_models, Vec::<String>::new());
+        let mut again = ctx;
+        again.loaded = loaded;
+        let (text, data) = answer(&again, "config", "");
+        assert!(
+            !text.contains("PLANTED-T66") && !data.to_string().contains("PLANTED-T66"),
+            "/config shows the planted file: {data}"
+        );
     }
 
     /// S2: each allowed key lands in your file only, comments kept; the reply names the old and

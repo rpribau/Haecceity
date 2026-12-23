@@ -24,6 +24,11 @@ pub enum WriteError {
     Parse { path: PathBuf, message: String },
     #[error("{path}: {at} is not an object; edit it yourself")]
     NotAnObject { path: PathBuf, at: String },
+    #[error(
+        "{0}: the value names a file or a variable ({{file:…}} or {{env:…}}), which would be read in \
+         its place; it is not written"
+    )]
+    Reference(String),
     #[error("cannot write {path}: {source}")]
     Io {
         path: PathBuf,
@@ -46,7 +51,12 @@ pub fn user_file(dir: &Path) -> PathBuf {
 /// Sets `key` (its dotted path, as segments) to `value` in the JSONC file `path`, creating the
 /// file (mode 0600, and its folder) when absent. Returns the value the file held there before.
 /// Refuses a symbolic link, anything but a regular file, and a file other users may write.
+/// T67-001 (SETTINGS-UI.md `[A2]`): a value written here is literal, so one that
+/// [`names_a_reference`] is refused before the file is touched, for every key and every caller.
 pub fn set_key(path: &Path, key: &[&str], value: &Value) -> Result<Option<Value>, WriteError> {
+    if names_a_reference(value) {
+        return Err(WriteError::Reference(key.join(".")));
+    }
     let io = |source| WriteError::Io {
         path: path.to_owned(),
         source,
@@ -111,6 +121,18 @@ pub fn set_key(path: &Path, key: &[&str], value: &Value) -> Result<Option<Value>
         return Err(io(e));
     }
     Ok(old)
+}
+
+/// Whether any string in `value` (an object's names too) holds `{env:` or `{file:`: the loader
+/// would replace it by a variable or a file's content (`load.rs` `substitute`).
+pub fn names_a_reference(value: &Value) -> bool {
+    let named = |s: &str| s.contains("{env:") || s.contains("{file:");
+    match value {
+        Value::String(s) => named(s),
+        Value::Array(items) => items.iter().any(names_a_reference),
+        Value::Object(map) => map.iter().any(|(k, v)| named(k) || names_a_reference(v)),
+        _ => false,
+    }
 }
 
 #[derive(Debug)]
@@ -209,6 +231,37 @@ mod tests {
   "fallback_models": ["x",],
 }
 "#;
+
+    /// T67-001: the writer itself refuses a value the loader would expand, wherever it hides,
+    /// for any key, and leaves the file (or its absence) as it was.
+    #[test]
+    fn a_value_that_names_a_file_or_a_variable_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hae.jsonc");
+        std::fs::write(&file, COMMENTED).unwrap();
+        let absent = dir.path().join("new/hae.jsonc");
+        for value in [
+            json!("{file:/etc/hosts}"),
+            json!("a{env:HOME}b"),
+            json!(["ok", "{file:~/.ssh/id_rsa}"]),
+            json!({"x": {"y": ["{env:PATH}"]}}),
+            json!({"{file:k}": 1}),
+        ] {
+            for key in [&["model"][..], &["team", "repository"], &["web", "lang"]] {
+                let e = set_key(&file, key, &value).unwrap_err();
+                assert!(matches!(e, WriteError::Reference(_)), "{value}: {e}");
+                assert!(e.to_string().contains("names a file or a variable"), "{e}");
+                assert!(set_key(&absent, key, &value).is_err());
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), COMMENTED);
+        assert!(!absent.parent().unwrap().exists());
+        // A brace that is not a reference stays writable.
+        set_key(&file, &["model"], &json!("nvidia/{x}")).unwrap();
+        assert!(!names_a_reference(&json!([
+            "{env", "file:", "{envx:A}", 3, null
+        ])));
+    }
 
     #[test]
     fn edits_keep_comments_order_and_trailing_commas() {

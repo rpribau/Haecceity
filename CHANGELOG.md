@@ -5,6 +5,31 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-prerelease-3] - 2026-12-23
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-3`). It replaces 0.3.1-prerelease-2 with two security fixes.
+
+### What changed
+
+- **Settings values are stored and read literally.** A value written from the web page's settings or with
+  `/config set` (for example `ui.favorite_models`) can no longer hold `{file:...}` or `{env:...}`: those are refused
+  there, so a text setting can no longer be used to read a file or a variable of yours.
+- **`/search` frames past chat text for a reader that is not you.** `hae run`, a stdio or ACP client and anything the
+  model starts get the capped, framed form; `hae run "/search --all ..."` asks first, as `--all` reads every project.
+
+Everything else is as in 0.3.1-prerelease-2: see its section below for what is new and for the known limits.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T67-001 (high): `set_key` (the one path of the web settings page and `/config set`) refuses a value that holds
+  `{file:...}` or `{env:...}`, for every key and every caller; the loader expands such text on the next load and
+  `models/list` returned it.
+- T65-001 (medium): `/search` gives past chat text in the framed, capped form to a reader that is not a person (the
+  one predicate `query::guard` uses), and `hae run "/search --all ..."` is a forced ask.
+
 ## [0.3.1-prerelease-2] - 2026-12-23
 
 **This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this

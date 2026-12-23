@@ -718,8 +718,13 @@ pub fn for_model(answer: &Answer, max_chars: usize) -> String {
 /// T64-001: `person` is what the caller's gate says (a paired page, the terminal), and no process
 /// under the session mark is ever one, whatever flag its client sent.
 pub fn guard(answer: &Answer, person: bool) -> Option<String> {
-    let person = person && std::env::var_os(hae_protocol::UNDER_SESSION).is_none();
-    (!person && holds_said(answer)).then(|| for_model(answer, READER_MAX_CHARS))
+    (!reader_is_person(person) && holds_said(answer)).then(|| for_model(answer, READER_MAX_CHARS))
+}
+
+/// T65-001: the one predicate of [`guard`], for a verb that is not a knowledge answer (`/search`):
+/// the caller's gate says `person`, and no process under the session mark is one.
+pub fn reader_is_person(person: bool) -> bool {
+    person && std::env::var_os(hae_protocol::UNDER_SESSION).is_none()
 }
 
 /// The size of [`guard`]'s text (the `knowledge` tool's default).
