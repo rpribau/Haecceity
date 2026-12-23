@@ -55,6 +55,7 @@ fn ask(permission: &str, patterns: &[&str], always: &[&str], metadata: Value) ->
             patterns: patterns.iter().map(|p| p.to_string()).collect(),
             always: always.iter().map(|p| p.to_string()).collect(),
             metadata,
+            child: None,
         },
     });
     s

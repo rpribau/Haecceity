@@ -131,6 +131,128 @@ pub fn config_write(conn: &ConnectionInfo, slot_auto: bool) -> bool {
     conn.paired && conn.interactive && conn.trust_screen && !conn.auto_respond && !slot_auto
 }
 
+/// 0.3.2 ST2: a `settings/confirm` is refused this soon after the confirmation was drawn (R3).
+pub const SETTINGS_MIN_DELAY: Duration = Duration::from_millis(300);
+
+/// A confirmation dies this long after it was drawn (R3).
+pub const SETTINGS_TTL: Duration = Duration::from_secs(120);
+
+/// Direct writes one connection may make in a minute (`[A8]` (c)), then `too_many`.
+pub const SETTINGS_DIRECT_PER_MINUTE: usize = 30;
+
+/// Confirmations one connection may be drawn in a minute (R3), then `too_many`.
+pub const SETTINGS_CONFIRMS_PER_MINUTE: usize = 6;
+
+/// Why a connection may not use a settings verb: stdio (never paired, so ACP, `--stdio` and a
+/// script) answers `OP_NOT_ALLOWED`; a paired connection that is not a person's (no trust screen,
+/// auto-responding) answers `not_paired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsGate {
+    Stdio,
+    NotPerson,
+}
+
+/// R1, `settings/get`: a paired connection a person reads.
+pub fn settings_read(conn: &ConnectionInfo) -> Result<(), SettingsGate> {
+    if !conn.paired {
+        return Err(SettingsGate::Stdio);
+    }
+    if !conn.interactive || conn.auto_respond {
+        return Err(SettingsGate::NotPerson);
+    }
+    Ok(())
+}
+
+/// R1, every verb that writes (`set`, `confirm`, `undo`, `seen`, `file`): [`config_write`]
+/// (`[A3]`: holding the pairing token is the bar; nothing else is asked of the connection).
+pub fn settings_write(conn: &ConnectionInfo) -> Result<(), SettingsGate> {
+    if !conn.paired {
+        return Err(SettingsGate::Stdio);
+    }
+    if !config_write(conn, false) {
+        return Err(SettingsGate::NotPerson);
+    }
+    Ok(())
+}
+
+/// What `settings/confirm` checks against the one confirmation pending on its connection (R3):
+/// the id and the hash it carries, its age (300 ms to 120 s), and the file still at the revision
+/// it was drawn from. The connection is the key the pending one is kept under, so another
+/// connection never finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmCheck {
+    Ok,
+    /// Not drawn on this connection, already used, or another id.
+    Unknown,
+    /// Same id, another hash: the page shows another view than the host drew.
+    OtherHash,
+    TooSoon,
+    Expired,
+    /// The file changed since it was drawn.
+    Changed,
+}
+
+/// [`ConfirmCheck`] of one confirm, in that order.
+pub fn settings_confirm(
+    pending: Option<(&str, &str, Instant, &str)>,
+    id: &str,
+    hash: &str,
+    rev_now: &str,
+    now: Instant,
+) -> ConfirmCheck {
+    let Some((p_id, p_hash, at, rev)) = pending else {
+        return ConfirmCheck::Unknown;
+    };
+    if p_id != id {
+        return ConfirmCheck::Unknown;
+    }
+    if p_hash != hash {
+        return ConfirmCheck::OtherHash;
+    }
+    let age = now.saturating_duration_since(at);
+    if age < SETTINGS_MIN_DELAY {
+        return ConfirmCheck::TooSoon;
+    }
+    if age > SETTINGS_TTL {
+        return ConfirmCheck::Expired;
+    }
+    if rev != rev_now {
+        return ConfirmCheck::Changed;
+    }
+    ConfirmCheck::Ok
+}
+
+/// Keeps the times of the last minute and says whether one more fits under `max`.
+pub fn settings_rate(
+    times: &mut std::collections::VecDeque<Instant>,
+    max: usize,
+    now: Instant,
+) -> bool {
+    while times
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(60))
+    {
+        times.pop_front();
+    }
+    times.len() < max
+}
+
+/// The error of a gate refusal: `OP_NOT_ALLOWED` on stdio (R1), else -32023 `not_paired`.
+pub fn settings_error(gate: SettingsGate) -> RpcError {
+    match gate {
+        SettingsGate::Stdio => RpcError {
+            code: codes::OP_NOT_ALLOWED,
+            message: "settings are changed only from a paired browser window".into(),
+            data: Some(json!({ "reason": "not_paired" })),
+        },
+        SettingsGate::NotPerson => crate::settings::refusal(
+            hae_protocol::wire::SettingsRefusal::NotPaired,
+            "this window cannot change settings: only a browser window you paired can",
+            None,
+        ),
+    }
+}
+
 /// `catalog/add` is refused this soon after the `catalog/get` it relies on (0.3.1 §4.5).
 pub const CATALOG_MIN_DELAY: Duration = Duration::from_millis(300);
 
@@ -462,5 +584,77 @@ mod tests {
             reply_allowed(&browser(), keys::PROJECT_CODE, &PermissionReply::Once),
             Ok(())
         );
+    }
+
+    #[test]
+    fn settings_gate_and_confirm() {
+        assert_eq!(settings_write(&browser()), Ok(()));
+        assert_eq!(
+            settings_write(&ConnectionInfo::default()),
+            Err(SettingsGate::Stdio)
+        );
+        let no_screen = ConnectionInfo {
+            trust_screen: false,
+            ..browser()
+        };
+        assert_eq!(settings_write(&no_screen), Err(SettingsGate::NotPerson));
+        assert_eq!(
+            settings_read(&no_screen),
+            Ok(()),
+            "reading needs no trust screen"
+        );
+        let auto = ConnectionInfo {
+            auto_respond: true,
+            ..browser()
+        };
+        assert_eq!(settings_read(&auto), Err(SettingsGate::NotPerson));
+        assert_eq!(
+            settings_error(SettingsGate::Stdio).code,
+            codes::OP_NOT_ALLOWED
+        );
+        assert_eq!(
+            settings_error(SettingsGate::NotPerson).code,
+            codes::SETTINGS_REFUSED
+        );
+
+        let t0 = Instant::now();
+        let p = Some(("id1", "h1", t0, "r1"));
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r1", at(300)),
+            ConfirmCheck::Ok
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r1", at(299)),
+            ConfirmCheck::TooSoon
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r1", at(120_001)),
+            ConfirmCheck::Expired
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r2", at(400)),
+            ConfirmCheck::Changed
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h2", "r1", at(400)),
+            ConfirmCheck::OtherHash
+        );
+        assert_eq!(
+            settings_confirm(p, "id2", "h1", "r1", at(400)),
+            ConfirmCheck::Unknown
+        );
+        assert_eq!(
+            settings_confirm(None, "id1", "h1", "r1", at(400)),
+            ConfirmCheck::Unknown
+        );
+
+        let mut times = std::collections::VecDeque::new();
+        for i in 0..3 {
+            assert!(settings_rate(&mut times, 3, at(i)));
+            times.push_back(at(i));
+        }
+        assert!(!settings_rate(&mut times, 3, at(10)));
+        assert!(settings_rate(&mut times, 3, at(60_001)), "a minute later");
     }
 }

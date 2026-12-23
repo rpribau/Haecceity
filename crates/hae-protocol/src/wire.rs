@@ -108,6 +108,9 @@ pub mod codes {
     /// `setup/key_set` or `setup/key_remove` refused; `data.reason` is a
     /// [`SetupRefusal`](super::SetupRefusal) (0.3.1 §2.2).
     pub const SETUP_REFUSED: i64 = -32022;
+    /// A `settings/*`, `secrets/*`, `signin/*` or `skills/install` call refused; `data.reason` is
+    /// a [`SettingsRefusal`](super::SettingsRefusal) (SETTINGS-UI.md §8.1).
+    pub const SETTINGS_REFUSED: i64 = -32023;
 }
 
 /// `data.reason` of a -32020 error (WIRE §4.2).
@@ -176,6 +179,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "SetupKeyRemoveParams",
         "SetupKeyRemoveResult",
     ),
+    // 0.3.2 ST0 (SETTINGS-UI.md §8): the whole settings wire, so later packages add no contract.
+    ("settings/get", "SettingsGetParams", "SettingsGetResult"),
+    ("settings/set", "SettingsSetParams", "SettingsSetResult"),
+    (
+        "settings/confirm",
+        "SettingsConfirmParams",
+        "SettingsSetResult",
+    ),
+    ("settings/undo", "SettingsUndoParams", "SettingsSetResult"),
+    ("settings/seen", "SettingsSeenParams", "Empty"),
+    ("settings/file", "SettingsFileParams", "SettingsSetResult"),
+    ("secrets/set", "SecretSetParams", "SecretSetResult"),
+    ("secrets/remove", "SecretRemoveParams", "SecretSetResult"),
+    ("signin/start", "SignInStartParams", "SignInStartResult"),
+    ("signin/status", "SignInStatusParams", "SignInStatusResult"),
+    ("signin/cancel", "SignInStatusParams", "Empty"),
+    ("skills/install", "SkillInstallParams", "SkillInstallResult"),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -185,6 +205,7 @@ pub const NOTIFICATIONS: &[(&str, &str)] = &[
     ("session/closed", "ClosedParams"),
     ("host/sessions_changed", "Empty"),
     ("session/prompt", "SessionPromptParams"),
+    ("settings/changed", "SettingsChangedParams"),
 ];
 
 fn is_false(b: &bool) -> bool {
@@ -274,6 +295,10 @@ pub struct InitializeResult {
     /// Absent: fully on, or not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation_warning: Option<String>,
+    /// 0.3.2 (SETTINGS-UI.md §8.1): the host answers `settings/*`. Absent or false: the page
+    /// keeps the `/config set` path (an older host, or one whose verbs are still stubs).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub settings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -890,4 +915,585 @@ pub struct LocalServer {
     pub provider: String,
     pub base_url: String,
     pub models: Vec<String>,
+}
+
+// ---- 0.3.2 ST0: settings (SETTINGS-UI.md §8, with the audit's [A1], [A7], [A8]) ----------------
+//
+// A setting is named by its segments (`path`, [A1]): a forge host and a model id hold dots.
+// `key` beside it is the text shown in Details and in the log; the host never parses it.
+
+/// `settings/get`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsGetParams {
+    /// A slot: rows then carry `this_chat` where that chat started with another value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsGetResult {
+    pub file: SettingsFile,
+    /// One per key the config holds or the table names, entries of maps included, in the
+    /// table's order.
+    pub rows: Vec<SettingRow>,
+    /// The maps a person can add an entry to, with the fields of an entry.
+    pub maps: Vec<SettingMap>,
+    /// Newest first, at most 20.
+    pub recent: Vec<SettingsLogEntry>,
+    /// Weakenings not yet acknowledged on this surface (§6.5, `settings/seen`).
+    pub since: Vec<SettingsLogEntry>,
+    /// The loader's warnings, escaped (§10.4).
+    pub notes: Vec<String>,
+}
+
+/// The person's own settings file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsFile {
+    pub state: SettingsFileState,
+    /// The file as shown (`~/.config/hae/hae.jsonc`): for Details only.
+    pub shown: String,
+    pub rev: String,
+    /// Where and why it does not load: a position and a fixed reason, never the file's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// When the last-good copy was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_ms: Option<u64>,
+}
+
+/// §7.4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsFileState {
+    Ok,
+    Absent,
+    Invalid,
+    InvalidValue,
+    Loose,
+    Link,
+    NotAFile,
+    NoHome,
+}
+
+/// One setting as the page shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingRow {
+    /// The text shown in Details (`forge."git.example.com".allow_private`).
+    pub key: String,
+    /// The segments ([A1]): what a change names.
+    pub path: Vec<String>,
+    /// The table row it matched (`hooks.*.command`).
+    pub pattern: String,
+    pub kind: SettingKind,
+    /// The class of a change that does not tighten; the host decides each change's own (R2).
+    pub class: SettingClass,
+    pub applies: Applies,
+    /// The value in effect, redacted as `/config` data's `settings` rows.
+    pub value: serde_json::Value,
+    pub default: serde_json::Value,
+    /// What the person's own file holds; absent: it holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine: Option<serde_json::Value>,
+    /// The hash of `mine` a change must carry.
+    pub h: String,
+    pub origin: SettingOrigin,
+    /// The origin's file as shown: for Details only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_shown: Option<String>,
+    pub project: ProjectMay,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub this_chat: Option<serde_json::Value>,
+    /// The audit's §4.1: `false` answers `never` with "Not in this page yet." and the row keeps
+    /// today's text.
+    pub page: bool,
+    /// The fixed sentence of a `never` row, or of a row not in the page yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingClass {
+    Direct,
+    Confirmed,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Applies {
+    Now,
+    NextChat,
+    NextStart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingOrigin {
+    Default,
+    User,
+    McpList,
+    Project,
+    Imported,
+    Plugin,
+    HaeConfig,
+    HaeConfigContent,
+    CommandLine,
+}
+
+/// What a project layer may do with the key (§1, corrected by `[A6]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectMay {
+    /// Dropped with a warning.
+    No,
+    /// May only make it stricter (a list extends the person's, a switch only turns off).
+    Restrict,
+    Yes,
+    /// Yes, but it waits in Review as project code.
+    Trust,
+}
+
+/// What a `0` means for a number ([A9]): a page that compares numbers must not read it as the
+/// smallest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingZero {
+    NoLimit,
+    Off,
+}
+
+/// The control a setting takes (§8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SettingKind {
+    Bool,
+    Choice {
+        values: Vec<String>,
+    },
+    Int {
+        min: i64,
+        max: i64,
+        unit: SettingUnit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zero: Option<SettingZero>,
+    },
+    Float {
+        min: f64,
+        max: f64,
+    },
+    Text {
+        max: u32,
+    },
+    LongText {
+        max: u32,
+    },
+    /// A `provider/model` reference; `nullable`: no value means the chat's model.
+    Model {
+        nullable: bool,
+    },
+    Models {
+        max: u32,
+    },
+    Agent,
+    List {
+        max: u32,
+        item_max: u32,
+    },
+    /// Name to text, number or true/false.
+    Map {
+        max: u32,
+    },
+    /// Names are shown; values are written through `secrets/set`, never read.
+    SecretMap {
+        max: u32,
+    },
+    /// A program and its arguments.
+    Words {
+        max: u32,
+    },
+    Path,
+    /// Permission rules.
+    Rules,
+    /// A nested value this page does not edit (§12).
+    Opaque,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingUnit {
+    None,
+    Ms,
+    Seconds,
+    Minutes,
+    Days,
+    Bytes,
+    Kib,
+    Mib,
+    Gb,
+    Tokens,
+    Chars,
+    Lines,
+    Files,
+    Nodes,
+    Pages,
+    Requests,
+}
+
+/// A map a person can add an entry to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingMap {
+    /// The map's segments: `["hooks"]`, `["lsp", "servers"]`, `["web", "sources"]`.
+    pub path: Vec<String>,
+    /// The same, dotted, for Details.
+    pub key: String,
+    pub ids: Vec<String>,
+    /// The fields of an entry: the last segment of each pattern, its kind, class, and whether
+    /// a new entry needs it.
+    pub fields: Vec<SettingField>,
+    /// What an id may be.
+    pub id: SettingIdKind,
+    /// The class of adding an entry; removing one is decided by the host from the entry.
+    pub add: SettingClass,
+    pub page: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingField {
+    pub name: String,
+    pub kind: SettingKind,
+    pub class: SettingClass,
+    pub required: bool,
+}
+
+/// `Name`: `[A-Za-z0-9_-]{1,32}`; `Host`: a host name; `Model`: a model reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingIdKind {
+    Name,
+    Host,
+    Model,
+}
+
+/// One line of the settings log (§6.5), as served.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsLogEntry {
+    pub id: u64,
+    pub at_ms: u64,
+    pub surface: SettingsSurface,
+    pub class: SettingClass,
+    pub weakening: bool,
+    pub changes: Vec<SettingsLogChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<u64>,
+    /// Still undoable: every key holds this entry's new value, and no value was hidden.
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsLogChange {
+    pub key: String,
+    pub path: Vec<String>,
+    /// `null`: the file held none.
+    pub old: serde_json::Value,
+    pub new: serde_json::Value,
+    /// A secret (`{"set": true}`) or a scrubbed value: not what was written.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsSurface {
+    Web,
+    Tui,
+    Cli,
+}
+
+/// `settings/set`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsSetParams {
+    /// 1 to 16; written together or not at all.
+    pub changes: Vec<SettingChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingChange {
+    pub path: Vec<String>,
+    /// Absent: remove the key from the person's file (back to the default, D6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    /// The `h` of the row the page was served.
+    pub h: String,
+}
+
+/// Exactly one of `saved` and `confirm`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsSetResult {
+    /// Written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SettingsSaved>,
+    /// Not written: show this and call `settings/confirm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<SettingsConfirmation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsSaved {
+    /// The log entry: `settings/undo` takes it.
+    pub entry: u64,
+    pub rev: String,
+    /// The rows as they are now.
+    pub rows: Vec<SettingRow>,
+}
+
+/// The host-drawn confirmation (D4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsConfirmation {
+    /// 128 random bits, hex.
+    pub id: String,
+    /// SHA-256 of the view and the changes.
+    pub hash: String,
+    pub title: String,
+    pub lines: Vec<SettingsConfirmLine>,
+    /// What it means, from the table's fixed sentences.
+    pub means: Vec<String>,
+    pub weakening: bool,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsConfirmLine {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    pub after: String,
+    /// A command, an address, a path: drawn in mono.
+    pub mono: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsConfirmParams {
+    pub id: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsUndoParams {
+    pub entry: u64,
+}
+
+/// `settings/seen` ([A8]): "Keep it" for these weakenings, on this surface only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsSeenParams {
+    pub entries: Vec<u64>,
+}
+
+/// `settings/file`: a way out of a file state of §7.4 that is not a key. `private` is the
+/// mock's P7 (first step); `last_good` and `empty` are `[A13]`'s (second step, confirmed and
+/// weakenings always).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsFileParams {
+    pub fix: SettingsFileFix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsFileFix {
+    /// Make the file 0600 (state `loose`).
+    Private,
+    /// Use the last version that worked (state `invalid`).
+    LastGood,
+    /// Start with empty settings (state `invalid`).
+    Empty,
+}
+
+/// `settings/changed`, to every other paired connection after a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsChangedParams {
+    pub rev: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<u64>,
+    /// The keys changed, as shown.
+    pub keys: Vec<String>,
+}
+
+/// `data.reason` of a -32023 error (§8.3, §8.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRefusal {
+    NotPaired,
+    GetRequired,
+    UnknownKey,
+    Never,
+    BadValue,
+    Stale,
+    FileInvalid,
+    FileRefused,
+    TooSoon,
+    Expired,
+    Changed,
+    TooMany,
+    NothingToUndo,
+    /// The method exists in this wire but this host does not do it yet (a stub, ST0).
+    NotYet,
+}
+
+/// `secrets/set` (ST7a): a value a server or a provider needs, kept in Haecceity's own secret
+/// folder; the settings file holds only a reference. Its `Debug` never shows the secret (R5).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SecretSetParams {
+    /// The map that holds it: `["mcp", "docs", "headers"]`.
+    pub path: Vec<String>,
+    /// The header's or variable's name.
+    pub name: String,
+    pub secret: String,
+}
+
+impl std::fmt::Debug for SecretSetParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretSetParams")
+            .field("path", &self.path)
+            .field("name", &self.name)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SecretRemoveParams {
+    pub path: Vec<String>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SecretSetResult {
+    pub saved: bool,
+    /// The log entry of the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<u64>,
+}
+
+/// What a sign-in is for (ST7b, ST7c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SignInWhat {
+    Mcp,
+    Forge,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignInStartParams {
+    pub what: SignInWhat,
+    /// The server's name or the forge's host.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignInStartResult {
+    /// The flow, for `signin/status` and `signin/cancel`.
+    pub flow: String,
+    /// The address the page opens in a new tab on the person's click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
+    /// A device flow's code the person types there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignInStatusParams {
+    pub flow: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignInStatusResult {
+    pub state: SignInState,
+    /// A fixed sentence when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SignInState {
+    Waiting,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// `skills/install` (ST7d): without `hash`, the plan; with the plan's `hash`, the install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SkillInstallParams {
+    /// A name or an address.
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SkillInstallResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<SkillInstallPlan>,
+    /// Installed: the skill's name. It then waits in Review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SkillInstallPlan {
+    pub hash: String,
+    pub name: String,
+    /// Where it comes from, as shown.
+    pub from: String,
+    pub files: Vec<String>,
+    /// What the scan found, as fixed sentences.
+    pub findings: Vec<String>,
+    /// Refused as dangerous: no install takes this plan.
+    pub refused: bool,
 }

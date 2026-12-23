@@ -767,6 +767,7 @@ impl TrustState {
             patterns,
             always,
             metadata,
+            child: None,
         };
         Shown { item, request }
     }

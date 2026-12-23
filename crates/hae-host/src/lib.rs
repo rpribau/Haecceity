@@ -7,6 +7,7 @@
 pub mod auto_respond;
 pub mod catalog;
 pub mod doctor;
+pub mod settings;
 pub mod setup;
 
 use std::collections::BTreeMap;
@@ -136,6 +137,8 @@ pub struct Host {
     /// per-host bucket for every chat; a `web` change applies at the next start). `None` inside when
     /// it could not be built.
     web: std::sync::OnceLock<Option<Arc<hae_core::web::WebStack>>>,
+    /// ST0 (`[A7]`): what `settings/get` served each connection (ST2 fills it).
+    settings: settings::Memory,
 }
 
 /// How [`Host::spawn`] starts an engine.
@@ -286,7 +289,13 @@ impl Host {
             front_end,
             reload: None,
             web: std::sync::OnceLock::new(),
+            settings: settings::Memory::default(),
         })
+    }
+
+    /// What `settings/get` served each connection (`[A7]`).
+    pub fn settings(&self) -> &settings::Memory {
+        &self.settings
     }
 
     /// Use `web` as the process's web engine (tests: one over the fixture web) instead of building it.
@@ -317,6 +326,12 @@ impl Host {
     pub fn with_reload(mut self, options: LoadOptions) -> Self {
         self.reload = Some(options);
         self
+    }
+
+    /// 0.3.2 ST2: the options [`Host::current`] loads with; the settings verbs load an edit with
+    /// them before writing it. `None`: this host never reads its config again.
+    pub fn reload_options(&self) -> Option<&LoadOptions> {
+        self.reload.as_ref()
     }
 
     /// The config a new engine starts with: loaded again when [`Host::with_reload`] was given

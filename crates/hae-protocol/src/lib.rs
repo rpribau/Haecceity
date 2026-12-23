@@ -24,8 +24,8 @@ pub use message::{
     FinishReason, Message, Todo, TodoPriority, TodoStatus, ToolCall, ToolDefinition, Usage,
 };
 pub use permission::{
-    PermissionAction, PermissionMode, PermissionReply, PermissionRequest, PermissionRule, Ruleset,
-    WEBFETCH_UNSEEN, keys,
+    ChildRef, PermissionAction, PermissionMode, PermissionReply, PermissionRequest, PermissionRule,
+    Ruleset, WEBFETCH_UNSEEN, keys,
 };
 pub use text::visible;
 

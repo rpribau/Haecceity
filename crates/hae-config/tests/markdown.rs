@@ -216,6 +216,22 @@ fn redefining_a_builtin_or_global_agent_warns() {
     assert_eq!(build.status, "overrides built-in");
 }
 
+/// SUBAGENTS S14: `explore` is a built-in since 0.3.2, so a project file that redefines it is
+/// warned and listed as overriding it.
+#[test]
+fn a_project_explore_is_reported_as_overriding_the_builtin() {
+    let fx = Fixture::new();
+    fx.write("repo/.hae/agents/explore.md", &agent("project"));
+    let loaded = load(&fx.options).unwrap();
+    let w = &loaded.warnings;
+    assert!(
+        w.contains(&".hae/agents/explore.md: redefines agent 'explore' (built-in)".to_owned()),
+        "{w:?}"
+    );
+    let explore = loaded.sources.iter().find(|s| s.name == "explore").unwrap();
+    assert_eq!(explore.status, "overrides built-in");
+}
+
 #[test]
 fn opencode_v2_and_mode_directories() {
     let fx = Fixture::new();

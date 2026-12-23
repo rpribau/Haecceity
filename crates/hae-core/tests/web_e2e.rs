@@ -399,7 +399,7 @@ async fn subagent() {
     })
     .await;
     let search = r#"{"query": "q", "sources": ["crates"], "read": false}"#;
-    let task = json!({"description": "Look it up", "subagent_type": "explore", "prompt": "search"})
+    let task = json!({"description": "Look it up", "subagent_type": "scout", "prompt": "search"})
         .to_string();
     let script = vec![
         calls(&[("t", "task", &task)]),
@@ -408,7 +408,7 @@ async fn subagent() {
         calls(&[("ps", "web_search", search)]),
         text("done"),
     ];
-    let config = json!({"agent": {"explore": {"mode": "subagent", "description": "Searches."}}});
+    let config = json!({"agent": {"scout": {"mode": "subagent", "description": "Searches."}}});
     let mut h = harness(&w, script, config, PermissionMode::Auto).await;
     h.turn("go").await;
     let requests = h.provider.requests();

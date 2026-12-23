@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebConfig {
     /// Offer `web_search` and `webfetch` (`/web on|off` changes it for one session).
@@ -49,14 +49,14 @@ impl Default for WebConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebSourceConfig {
     pub enabled: Option<bool>,
     pub key_env: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebLimits {
     pub searches_per_turn: u32,
@@ -74,7 +74,7 @@ impl Default for WebLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebFetchConfig {
     /// `webfetch`'s default timeout, at most 120 s.
@@ -87,7 +87,7 @@ impl Default for WebFetchConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebCacheConfig {
     pub max_mb: u64,
@@ -99,7 +99,7 @@ impl Default for WebCacheConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebIndexConfig {
     /// Keep the pages sessions read in `<data_dir>/web/index`.
@@ -116,7 +116,7 @@ impl Default for WebIndexConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebCrawlConfig {
     pub background: bool,
@@ -134,7 +134,7 @@ impl Default for WebCrawlConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct WebServerConfig {
     pub url: Option<String>,

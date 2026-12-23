@@ -683,6 +683,7 @@ mod tests {
             patterns: vec!["x".into()],
             always: always.iter().map(|a| (*a).to_owned()).collect(),
             metadata,
+            child: None,
         }
     }
 

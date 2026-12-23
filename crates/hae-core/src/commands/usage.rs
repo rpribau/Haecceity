@@ -1,8 +1,9 @@
 //! `/usage` (also `/cost`): tokens of the session and of the last step. No money: there is no
 //! price table per provider yet.
 
-use hae_protocol::Usage;
 use hae_protocol::commands::{Busy, CommandDef, Group};
+use hae_protocol::text::visible;
+use hae_protocol::{Message, Usage};
 
 use super::{Builtin, CommandCtx, Reply, saved_session};
 
@@ -29,6 +30,11 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
         tokens(&session.total_usage),
         tokens(&session.last_usage)
     );
+    let subagents = subagents(&session.messages);
+    if let Some(lines) = &subagents.0 {
+        text.push('\n');
+        text.push_str(lines);
+    }
     // CS1: the Claude plan limits, asked of Claude Code itself (`get_usage`, no Messages request).
     let c = &ctx.loaded.config;
     if c.parse_model_ref(&super::config::model(ctx)).0 == hae_config::CLAUDE_SUBSCRIPTION
@@ -56,7 +62,82 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
         "session": session.total_usage,
         "last_step": session.last_usage,
         "cost": null,
+        "subagents": subagents.1,
     })))
+}
+
+/// Children shown by name (§8.5).
+const LAST_CHILDREN: usize = 5;
+
+/// SUBAGENTS SA2 (§8.5): the children's lines and the reply's `subagents` data, from every tool
+/// message's `metadata.children` (written cleaned by the `task` tool; cleaned again here, since
+/// a session file can be edited). `(None, null)` when the session ran no child.
+fn subagents(messages: &[Message]) -> (Option<String>, serde_json::Value) {
+    let children: Vec<&serde_json::Value> = messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tool { metadata, .. } => metadata["children"].as_array(),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if children.is_empty() {
+        return (None, serde_json::Value::Null);
+    }
+    let used = |c: &serde_json::Value| {
+        c["usage"]["prompt_tokens"].as_u64().unwrap_or(0)
+            + c["usage"]["completion_tokens"].as_u64().unwrap_or(0)
+    };
+    let total: u64 = children.iter().map(|c| used(c)).sum();
+    let runs = children.len();
+    let last = &children[runs.saturating_sub(LAST_CHILDREN)..];
+    let mut text = format!(
+        "subagents: {} tokens in {runs} {} (included above)",
+        commas(total),
+        if runs == 1 { "run" } else { "runs" }
+    );
+    let shown = |c: &serde_json::Value, key: &str| {
+        let text = c[key].as_str().unwrap_or_default();
+        visible(text).chars().take(60).collect::<String>()
+    };
+    for c in last {
+        text.push_str(&format!(
+            "\n  {} \"{}\": {} tokens, {} {}, {} s",
+            shown(c, "agent"),
+            shown(c, "label"),
+            commas(used(c)),
+            c["steps"].as_u64().unwrap_or(0),
+            if c["steps"] == 1 { "step" } else { "steps" },
+            c["seconds"].as_u64().unwrap_or(0),
+        ));
+    }
+    let last: Vec<serde_json::Value> = last
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "agent": shown(c, "agent"),
+                "label": shown(c, "label"),
+                "tokens": used(c),
+                "steps": c["steps"].as_u64().unwrap_or(0),
+                "seconds": c["seconds"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect();
+    let data = serde_json::json!({ "tokens": total, "runs": runs, "last": last });
+    (Some(text), data)
+}
+
+/// `31200` → `31,200`.
+fn commas(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn tokens(u: &Usage) -> String {
@@ -74,6 +155,13 @@ mod tests {
     use crate::session::{Session, SessionStore};
 
     #[test]
+    fn subagent_tokens_are_grouped_by_thousands() {
+        assert_eq!(super::commas(31_200), "31,200");
+        assert_eq!(super::commas(1_234_567), "1,234,567");
+        assert_eq!(super::commas(999), "999");
+    }
+
+    #[test]
     fn totals_from_the_saved_session_and_no_money() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore {
@@ -88,6 +176,7 @@ mod tests {
             completion_tokens: 20,
             reasoning_tokens: 5,
             total_tokens: 120,
+            cached_tokens: 0,
         };
         store.save(&session).unwrap();
         let mut ctx = ctx();

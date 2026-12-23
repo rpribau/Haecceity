@@ -75,6 +75,7 @@ pub use session_search::{
     Found, Hit, MAX_SESSIONS, hide_credentials as hide_session_credentials,
     search as search_sessions,
 };
+pub use task::{EXPLORE_BUDGET, EXPLORE_BUDGET_WITH_MAP, TASK_BUDGET};
 pub use trace::{
     CallClass, ExitStatus, LOOK_ONLY, MAX_TRACE_BYTES, TRACE_FORMAT_VERSION, Trace, TraceHeader,
     TraceRecord, TreeDelta, redact_command, scan_tree,

@@ -126,6 +126,14 @@ pub struct TreeDelta {
     pub capped: bool,
 }
 
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 /// One line after the header.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -199,6 +207,25 @@ pub enum TraceRecord {
         end: String,
         /// The child's verdict class; `None` when its turn got none (it did not complete).
         evidence: Option<Evidence>,
+        /// SUBAGENTS SA0 (§9.3, additive under trace 1): filled by SA2 to SA4; absent when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
+        /// `"person"` for `/task`; absent for the model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        steps: u32,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        prompt_tokens: u64,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        completion_tokens: u64,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        seconds: u64,
+        /// `"timeout"` or `"budget"`: a cap stopped the child.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<String>,
     },
     /// The declared check that ran at turn end (`hook:<id>` or `verify.command`).
     Check {
@@ -526,6 +553,22 @@ impl Replay {
             } => {
                 let (tool, args) = self.started.remove(call_id).unwrap_or_default();
                 self.seq += 1;
+                // The child's record came first (its `TurnFinished`); `read_only` is in the call's.
+                for child in metadata["children"].as_array().into_iter().flatten() {
+                    for r in self.turns.iter_mut().flatten() {
+                        if let TraceRecord::Subagent {
+                            call_id: id,
+                            session,
+                            read_only,
+                            ..
+                        } = r
+                            && id == call_id
+                            && child["session"] == session.as_str()
+                        {
+                            *read_only = child["read_only"] == true;
+                        }
+                    }
+                }
                 let record = replay_call(ReplayCall {
                     turn,
                     step,
@@ -600,6 +643,14 @@ impl Replay {
                         session: session.to_owned(),
                         end: crate::run::end_tag(reason),
                         evidence,
+                        agent: None,
+                        read_only: false,
+                        by: None,
+                        steps: 0,
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        seconds: 0,
+                        cut: None,
                     });
                 }
             }
@@ -722,7 +773,7 @@ fn replay_call(c: ReplayCall<'_>) -> TraceRecord {
 }
 
 /// A call whose effect Haecceity cannot see (VD1, T43-007). Never for a declined call (it never
-/// ran). Always for `task`. For a call that failed (`failed_mcp: Some(_)`): whether it went to an
+/// ran). For `task` unless every child was read-only (SUBAGENTS §4.5). For a call that failed (`failed_mcp: Some(_)`): whether it went to an
 /// MCP tool, as the caller knows it (an MCP tool may act and then report an error or time out);
 /// the `mcp` metadata, when a result carries it, also says so. For a call that returned: an MCP
 /// result (metadata `mcp`, as `hae-mcp` sets it) unless [`believably_read_only`]. `name` is
@@ -736,8 +787,11 @@ pub(crate) fn outside_effect(
     if declined {
         return false;
     }
+    // SUBAGENTS SA2 (§4.5, N3): not when every child was read-only, as the harness recorded it.
     if name == "task" {
-        return true;
+        let children = metadata["children"].as_array();
+        return !children
+            .is_some_and(|c| !c.is_empty() && c.iter().all(|c| c["read_only"] == true));
     }
     let mcp = &metadata["mcp"];
     match failed_mcp {
@@ -1490,6 +1544,49 @@ fn change_time(_: &std::fs::Metadata) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SUBAGENTS SA0 (§9.3, additive under trace 1): a `subagent` line of today reads and writes
+    /// byte-equal; the new fields round-trip when set.
+    #[test]
+    fn subagent_record_fields_are_optional() {
+        let old = r#"{"kind":"subagent","turn":1,"step":2,"call_id":"t","session":"ses_c","end":"completed","evidence":"no_change"}"#;
+        let record: TraceRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&record).unwrap(), old);
+        let TraceRecord::Subagent {
+            turn,
+            step,
+            call_id,
+            session,
+            end,
+            evidence,
+            ..
+        } = record
+        else {
+            panic!("{record:?}");
+        };
+        let full = TraceRecord::Subagent {
+            turn,
+            step,
+            call_id,
+            session,
+            end,
+            evidence,
+            agent: Some("explore".into()),
+            read_only: true,
+            by: Some("person".into()),
+            steps: 7,
+            prompt_tokens: 17_000,
+            completion_tokens: 1_400,
+            seconds: 41,
+            cut: Some("timeout".into()),
+        };
+        let text = serde_json::to_string(&full).unwrap();
+        assert!(
+            text.ends_with(r#""agent":"explore","read_only":true,"by":"person","steps":7,"prompt_tokens":17000,"completion_tokens":1400,"seconds":41,"cut":"timeout"}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<TraceRecord>(&text).unwrap(), full);
+    }
 
     /// T43-007: the live engine passes `Some(is_mcp)` for a failed call; hints never clear it.
     #[test]

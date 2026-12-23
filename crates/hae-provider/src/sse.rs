@@ -274,6 +274,7 @@ impl Accumulator {
                     .and_then(|d| d.reasoning_tokens)
                     .unwrap_or(0),
                 total_tokens: u.total_tokens.unwrap_or(0),
+                cached_tokens: 0,
             });
         }
         Ok(())

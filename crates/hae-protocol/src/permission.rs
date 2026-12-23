@@ -149,6 +149,22 @@ pub struct PermissionRequest {
     pub always: Vec<String>,
     /// Tool-specific display data, e.g. `{"filepath": ..., "diff": ...}` for edits.
     pub metadata: serde_json::Value,
+    /// SUBAGENTS SA0 (additive under protocol 5): set by the harness when a subagent asks:
+    /// which one. Absent for the top-level session. No tool can set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<ChildRef>,
+}
+
+/// The subagent behind a [`PermissionRequest`] (docs/design/SUBAGENTS.md §7.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ChildRef {
+    pub agent: String,
+    /// The `task` call that started it.
+    pub call_id: String,
+    /// The call's `description`, else the first 40 characters of its brief. Model text: show it
+    /// quoted, through [`crate::visible`].
+    pub label: String,
 }
 
 /// The user's answer to a [`PermissionRequest`].

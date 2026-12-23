@@ -46,6 +46,7 @@ fn t45_027_an_edit_diff_closes_its_own_fence_in_acp() {
         patterns: vec!["README.md".into()],
         always: vec!["*".into()],
         metadata: json!({ "diff": diff }),
+        child: None,
     };
     let ask = serde_json::to_value(hae_acp::map::ask("s", &request)).unwrap();
     let mut blocks = Vec::new();

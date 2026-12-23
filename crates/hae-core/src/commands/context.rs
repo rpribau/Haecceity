@@ -67,6 +67,7 @@ mod tests {
             completion_tokens: 50,
             reasoning_tokens: 0,
             total_tokens: 250,
+            cached_tokens: 0,
         };
         assert_eq!(
             reply(&ctx, "/context"),

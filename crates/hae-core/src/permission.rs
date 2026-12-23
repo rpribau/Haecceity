@@ -1686,6 +1686,7 @@ impl PermissionManager {
             patterns: patterns.clone(),
             always: Vec::new(),
             metadata: ask.metadata.clone(),
+            child: None,
         };
         if is_trust(&ask.permission) {
             let key = trust_key(&request);

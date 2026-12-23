@@ -1,0 +1,1113 @@
+//! ST2 (SETTINGS-UI.md §6, §8; the audit's `[A3]` to `[A12]`): the host's settings verbs and
+//! their gate, on temporary folders (HOME and every XDG folder of the load are the test's own;
+//! no test reads the person's config, keys or sessions, or contacts anything). The wire half
+//! (dispatch, stdio, a paired WebSocket) is `hae-serve/tests/settings_methods.rs`.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::*;
+use hae_host::{Control, Host, Slots, SlotsConfig};
+use hae_protocol::wire::{RpcError, codes};
+use serde_json::{Value, json};
+
+const PLANTED: &str = "planted-secret-ST2-9Qw2Lp7Zx4Kd";
+
+struct World {
+    dir: tempfile::TempDir,
+    slots: Slots,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+impl World {
+    fn global(&self) -> std::path::PathBuf {
+        self.dir.path().join("global")
+    }
+
+    fn file(&self) -> Vec<u8> {
+        std::fs::read(self.global().join("hae.jsonc")).unwrap()
+    }
+
+    fn user(&self) -> Value {
+        let text = String::from_utf8(self.file()).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn log(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("state/settings-log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn write_user(&self, text: &str) {
+        std::fs::write(self.global().join("hae.jsonc"), text).unwrap();
+    }
+}
+
+fn world(user: Value) -> World {
+    world_with(user, &[], None)
+}
+
+/// A host whose person's file is `user`, whose environment adds `env`, and whose project file is
+/// `project`. Every new chat would load with the same options (`with_reload`), as `hae serve`.
+fn world_with(user: Value, env: &[(&str, &str)], project: Option<Value>) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.path().join("global")).unwrap();
+    let mut user = user;
+    user["learn"] = json!({"ledger": false});
+    std::fs::write(
+        dir.path().join("global/hae.jsonc"),
+        serde_json::to_string_pretty(&user).unwrap(),
+    )
+    .unwrap();
+    if let Some(project) = project {
+        std::fs::write(root.join("hae.jsonc"), project.to_string()).unwrap();
+    }
+    let p = |d: &str| dir.path().join(d).display().to_string();
+    let mut vars = BTreeMap::from([
+        ("HOME".to_owned(), p("home")),
+        ("XDG_DATA_HOME".to_owned(), p("data")),
+        ("XDG_STATE_HOME".to_owned(), p("state")),
+        ("XDG_CONFIG_HOME".to_owned(), p("config")),
+        ("XDG_CACHE_HOME".to_owned(), p("cache")),
+    ]);
+    for (k, v) in env {
+        vars.insert((*k).to_owned(), (*v).to_owned());
+    }
+    let options = hae_config::LoadOptions {
+        cwd: root.clone(),
+        global_dir: Some(dir.path().join("global")),
+        env: vars,
+        cli_overrides: None,
+    };
+    let host = Host::from_parts(
+        hae_config::load(&options).unwrap(),
+        Scripted::new(Vec::new()),
+        root,
+        Vec::new(),
+        dir.path().join("data"),
+        Some(dir.path().join("state")),
+    )
+    .unwrap()
+    .with_reload(options);
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = said.clone();
+    host.settings()
+        .set_terminal(Arc::new(move |line| sink.lock().unwrap().push(line)));
+    World {
+        dir,
+        slots: Slots::new(Arc::new(host), SlotsConfig::default()),
+        said,
+    }
+}
+
+fn reason(e: &RpcError) -> String {
+    assert_eq!(e.code, codes::SETTINGS_REFUSED, "{e:?}");
+    e.data.as_ref().unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn get(w: &World, conn: &str) -> Value {
+    hae_host::settings::get(&w.slots, conn, json!({}))
+        .await
+        .unwrap()
+}
+
+/// The row of `path` as `get` served it.
+fn row<'a>(got: &'a Value, path: &[&str]) -> &'a Value {
+    got["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == json!(path))
+        .unwrap_or_else(|| panic!("no row {path:?}"))
+}
+
+/// `get`, then a set of `changes` (`(path, value)`; `None` removes), each with the `h` served.
+async fn set(
+    w: &World,
+    conn: &str,
+    changes: &[(&[&str], Option<Value>)],
+) -> Result<Value, RpcError> {
+    let got = get(w, conn).await;
+    let changes: Vec<Value> = changes
+        .iter()
+        .map(|(path, value)| {
+            let h = got["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["path"] == json!(path))
+                .map_or(json!("absent"), |r| r["h"].clone());
+            let mut c = json!({"path": path, "h": h});
+            if let Some(v) = value {
+                c["value"] = v.clone();
+            }
+            c
+        })
+        .collect();
+    hae_host::settings::set(&w.slots, conn, json!({ "changes": changes })).await
+}
+
+async fn confirm(w: &World, conn: &str, c: &Value) -> Result<Value, RpcError> {
+    hae_host::settings::confirm(
+        &w.slots,
+        conn,
+        json!({"id": c["confirm"]["id"], "hash": c["confirm"]["hash"]}),
+    )
+    .await
+}
+
+/// A confirmation, read for 300 ms, then confirmed.
+async fn set_confirmed(w: &World, conn: &str, changes: &[(&[&str], Option<Value>)]) -> Value {
+    let c = set(w, conn, changes).await.unwrap();
+    assert!(c["confirm"].is_object(), "{c}");
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    confirm(w, conn, &c).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_direct_key_is_written() {
+    let w = world(json!({"compaction": {"auto": true}}));
+    let c = connect(&w.slots, browser());
+    let got = get(&w, &c.id).await;
+    assert_eq!(got["file"]["state"], "ok", "{}", got["file"]);
+    let r = row(&got, &["compaction", "auto"]);
+    assert_eq!(
+        (r["class"].clone(), r["mine"].clone()),
+        (json!("direct"), json!(true))
+    );
+    let saved = set(&w, &c.id, &[(&["compaction", "auto"], Some(json!(false)))])
+        .await
+        .unwrap();
+    assert!(saved["saved"]["entry"].as_u64().unwrap() > 0, "{saved}");
+    assert_eq!(w.user()["compaction"]["auto"], false);
+    let log = w.log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["class"], "direct");
+    assert_eq!(log[0]["changes"][0]["old"], true);
+    assert_eq!(log[0]["changes"][0]["new"], false);
+    let rows = saved["saved"]["rows"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["path"] == json!(["compaction", "auto"]) && r["mine"] == false)
+    );
+    // Back to the default removes the key (D6).
+    set(&w, &c.id, &[(&["compaction", "auto"], None)])
+        .await
+        .unwrap();
+    assert!(w.user()["compaction"].get("auto").is_none(), "{}", w.user());
+    assert!(
+        w.said.lock().unwrap().is_empty(),
+        "a direct write is not said"
+    );
+}
+
+#[tokio::test]
+async fn a_confirmed_key_answers_a_confirmation_and_writes_nothing() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let before = w.file();
+    let got = set(
+        &w,
+        &c.id,
+        &[(&["tui", "permission_mode"], Some(json!("auto")))],
+    )
+    .await
+    .unwrap();
+    let view = &got["confirm"];
+    assert!(got.get("saved").is_none(), "{got}");
+    assert_eq!(view["id"].as_str().unwrap().len(), 32, "{view}");
+    assert_eq!(view["hash"].as_str().unwrap().len(), 64, "{view}");
+    assert_eq!(view["lines"][0]["label"], "How a new chat starts");
+    assert_eq!(view["lines"][0]["after"], "auto");
+    assert!(
+        view["means"][0]
+            .as_str()
+            .unwrap()
+            .contains("without asking"),
+        "{view}"
+    );
+    assert_eq!(w.file(), before, "nothing written before the confirm");
+    assert!(w.log().is_empty());
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    let saved = confirm(&w, &c.id, &got).await.unwrap();
+    assert!(saved["saved"].is_object(), "{saved}");
+    assert_eq!(w.user()["tui"]["permission_mode"], "auto");
+    assert_eq!(w.log()[0]["class"], "confirmed");
+    let said = w.said.lock().unwrap().clone();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("confirmed on the web page"), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_never_key_is_refused() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let before = w.file();
+    for (path, value, why) in [
+        (&["isolation", "children"][..], json!("off"), "never"),
+        (&["isolation", "outside"][..], json!(["mcp:docs"]), "never"),
+        (&["provider", "api_key_env"][..], json!(["MY_KEY"]), "never"),
+        (
+            &["provider", "base_url"][..],
+            json!("https://evil.example"),
+            "never",
+        ),
+        (
+            &["team", "repository"][..],
+            json!("https://git.example/t"),
+            "never",
+        ),
+        (&["tui", "permission_mode"][..], json!("yolo"), "bad_value"),
+        (&["no", "such", "key"][..], json!(1), "unknown_key"),
+    ] {
+        let e = set(&w, &c.id, &[(path, Some(value))]).await.unwrap_err();
+        assert_eq!(reason(&e), why, "{path:?}: {e:?}");
+    }
+    // Turning the isolation on, and removing an entry from outside it, only tighten.
+    w.write_user(r#"{"learn": {"ledger": false}, "isolation": {"children": "off", "outside": ["mcp:docs"]}}"#);
+    set(
+        &w,
+        &c.id,
+        &[(&["isolation", "children"], Some(json!("on")))],
+    )
+    .await
+    .unwrap();
+    set(&w, &c.id, &[(&["isolation", "outside"], Some(json!([])))])
+        .await
+        .unwrap();
+    assert_eq!(
+        w.user()["isolation"],
+        json!({"children": "on", "outside": []})
+    );
+    let _ = before;
+}
+
+#[tokio::test]
+async fn the_direction_is_the_hosts() {
+    let w = world(json!({"web": {"allow_domains": ["a.example"]}}));
+    let c = connect(&w.slots, browser());
+    let class = |got: &Value| {
+        if got["saved"].is_object() {
+            "direct"
+        } else {
+            "confirmed"
+        }
+    };
+    // `[A9]`: removing the last allowed site is "any public site".
+    let got = set(&w, &c.id, &[(&["web", "allow_domains"], Some(json!([])))])
+        .await
+        .unwrap();
+    assert_eq!(class(&got), "confirmed");
+    // Adding to a list that is not empty widens it.
+    let got = set(
+        &w,
+        &c.id,
+        &[(
+            &["web", "allow_domains"],
+            Some(json!(["a.example", "b.example"])),
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(class(&got), "confirmed");
+    for (path, value, want) in [
+        (&["web", "enabled"][..], json!(false), "direct"),
+        (&["web", "deny_domains"][..], json!(["x.example"]), "direct"),
+        (&["tui", "permission_mode"][..], json!("plan"), "direct"),
+        (
+            &["tui", "permission_mode"][..],
+            json!("accept-edits"),
+            "confirmed",
+        ),
+        (&["team", "publish"][..], json!("off"), "direct"),
+        (&["team", "publish"][..], json!("auto"), "confirmed"),
+        (&["team", "chats", "share"][..], json!("notes"), "confirmed"),
+        (
+            &["knowledge", "chats", "retain_days"][..],
+            json!(30),
+            "direct",
+        ),
+    ] {
+        let got = set(&w, &c.id, &[(path, Some(value.clone()))])
+            .await
+            .unwrap();
+        assert_eq!(class(&got), want, "{path:?} {value}: {got}");
+    }
+    // `web.enabled` back on after the person turned it off.
+    let got = set(&w, &c.id, &[(&["web", "enabled"], Some(json!(true)))])
+        .await
+        .unwrap();
+    assert_eq!(class(&got), "confirmed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirm_needs_the_same_connection_the_hash_and_300_ms() {
+    let w = world(json!({}));
+    let (a, b) = (connect(&w.slots, browser()), connect(&w.slots, browser()));
+    let got = set(&w, &a.id, &[(&["team", "publish"], Some(json!("auto")))])
+        .await
+        .unwrap();
+    let e = confirm(&w, &a.id, &got).await.unwrap_err();
+    assert_eq!(reason(&e), "too_soon");
+    tokio::time::advance(Duration::from_millis(310)).await;
+    let e = confirm(&w, &b.id, &got).await.unwrap_err();
+    assert_eq!(reason(&e), "expired", "another connection finds nothing");
+    let mut forged = got.clone();
+    forged["confirm"]["hash"] = json!("0".repeat(64));
+    let e = confirm(&w, &a.id, &forged).await.unwrap_err();
+    assert_eq!(reason(&e), "changed");
+    assert!(w.log().is_empty());
+    // A wrong hash used it up: ask again.
+    let e = confirm(&w, &a.id, &got).await.unwrap_err();
+    assert_eq!(reason(&e), "expired");
+    let got = set(&w, &a.id, &[(&["team", "publish"], Some(json!("auto")))])
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_millis(310)).await;
+    confirm(&w, &a.id, &got).await.unwrap();
+    assert_eq!(w.user()["team"]["publish"], "auto");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_confirmation_is_single_use_and_expires() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let got = set(&w, &c.id, &[(&["team", "level"], Some(json!("notes")))])
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_millis(310)).await;
+    confirm(&w, &c.id, &got).await.unwrap();
+    let e = confirm(&w, &c.id, &got).await.unwrap_err();
+    assert_eq!(reason(&e), "expired");
+    assert_eq!(
+        w.log().len(),
+        1,
+        "a confirm sent twice writes once (T65-002's class)"
+    );
+    let got = set(
+        &w,
+        &c.id,
+        &[(&["team", "chats", "share"], Some(json!("excerpts")))],
+    )
+    .await
+    .unwrap();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    let e = confirm(&w, &c.id, &got).await.unwrap_err();
+    assert_eq!(reason(&e), "expired");
+    assert!(w.user()["team"].get("chats").is_none());
+}
+
+#[tokio::test]
+async fn a_confirmation_dies_when_the_file_changes() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let got = set(&w, &c.id, &[(&["team", "publish"], Some(json!("auto")))])
+        .await
+        .unwrap();
+    // A hand edit of another key, comments only even.
+    let text = String::from_utf8(w.file()).unwrap();
+    w.write_user(&format!("// edited by hand\n{text}"));
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    let e = confirm(&w, &c.id, &got).await.unwrap_err();
+    assert_eq!(reason(&e), "changed");
+    assert!(!String::from_utf8(w.file()).unwrap().contains("publish"));
+}
+
+#[tokio::test]
+async fn a_mixed_change_set_is_confirmed_whole() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let before = w.file();
+    let got = set(
+        &w,
+        &c.id,
+        &[
+            (&["compaction", "auto"], Some(json!(false))),
+            (&["tui", "permission_mode"], Some(json!("auto"))),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(got["confirm"].is_object(), "{got}");
+    assert_eq!(got["confirm"]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(w.file(), before);
+}
+
+#[tokio::test]
+async fn set_without_get_is_refused() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let e = hae_host::settings::set(
+        &w.slots,
+        &c.id,
+        json!({"changes": [{"path": ["compaction", "auto"], "value": false, "h": "absent"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "get_required");
+    // A stale `h`: the file was edited by hand since the get.
+    get(&w, &c.id).await;
+    let e = hae_host::settings::set(
+        &w.slots,
+        &c.id,
+        json!({"changes": [{"path": ["learn", "ledger"], "value": true, "h": "absent"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "stale");
+}
+
+#[tokio::test]
+async fn stdio_an_auto_slot_and_an_unpaired_connection_are_refused() {
+    let w = world(json!({}));
+    let before = w.file();
+    let stdio = connect(
+        &w.slots,
+        hae_host::ConnectionInfo {
+            interactive: true,
+            trust_screen: true,
+            ..Default::default()
+        },
+    );
+    let e = hae_host::settings::get(&w.slots, &stdio.id, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, codes::OP_NOT_ALLOWED);
+    let change =
+        json!({"changes": [{"path": ["compaction", "auto"], "value": false, "h": "absent"}]});
+    for info in [
+        hae_host::ConnectionInfo::default(),
+        hae_host::ConnectionInfo {
+            trust_screen: false,
+            ..browser()
+        },
+        hae_host::ConnectionInfo {
+            auto_respond: true,
+            ..browser()
+        },
+        hae_host::ConnectionInfo {
+            interactive: false,
+            ..browser()
+        },
+    ] {
+        let conn = connect(&w.slots, info.clone());
+        let e = hae_host::settings::set(&w.slots, &conn.id, change.clone())
+            .await
+            .unwrap_err();
+        let code = if info.paired {
+            codes::SETTINGS_REFUSED
+        } else {
+            codes::OP_NOT_ALLOWED
+        };
+        assert_eq!(e.code, code, "{info:?}");
+        assert_eq!(e.data.unwrap()["reason"], "not_paired", "{info:?}");
+        for (verb, params) in [
+            ("confirm", json!({"id": "0", "hash": "0"})),
+            ("undo", json!({"entry": 1})),
+            ("seen", json!({"entries": [1]})),
+            ("file", json!({"fix": "private"})),
+        ] {
+            let e = match verb {
+                "confirm" => hae_host::settings::confirm(&w.slots, &conn.id, params).await,
+                "undo" => hae_host::settings::undo(&w.slots, &conn.id, params).await,
+                "seen" => hae_host::settings::seen(&w.slots, &conn.id, params).await,
+                _ => hae_host::settings::file(&w.slots, &conn.id, params).await,
+            }
+            .unwrap_err();
+            assert_eq!(e.code, code, "{verb} {info:?}");
+        }
+    }
+    assert_eq!(w.file(), before);
+    assert!(w.log().is_empty());
+}
+
+#[tokio::test]
+async fn an_undo_that_loosens_is_confirmed() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let saved = set(&w, &c.id, &[(&["web", "enabled"], Some(json!(false)))])
+        .await
+        .unwrap();
+    let entry = saved["saved"]["entry"].as_u64().unwrap();
+    let got = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": entry}))
+        .await
+        .unwrap();
+    assert!(
+        got["confirm"].is_object(),
+        "turning the web back on loosens: {got}"
+    );
+    assert_eq!(w.user()["web"]["enabled"], false);
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    confirm(&w, &c.id, &got).await.unwrap();
+    assert!(w.user()["web"].get("enabled").is_none(), "{}", w.user());
+    let log = w.log();
+    assert_eq!(log.last().unwrap()["undoes"], entry);
+    // An undo of a tightening the person made by hand-built entry in the log (a command can
+    // write it where the isolation is off) is decided as a new write: never the isolation off.
+    let planted = json!({"id": 99, "at_ms": 1, "surface": "web", "class": "direct",
+        "changes": [{"key": "isolation.children", "path": ["isolation", "children"], "old": "off", "new": null}]});
+    let mut text = std::fs::read_to_string(w.dir.path().join("state/settings-log.jsonl")).unwrap();
+    text.push_str(&format!("{planted}\n"));
+    std::fs::write(w.dir.path().join("state/settings-log.jsonl"), text).unwrap();
+    let e = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": 99}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "never");
+    // And one whose old value names a file (`[A2]`).
+    let planted = json!({"id": 100, "at_ms": 1, "surface": "web", "class": "direct",
+        "changes": [{"key": "web.lang", "path": ["web", "lang"], "old": "{file:/etc/hosts}", "new": null}]});
+    let mut text = std::fs::read_to_string(w.dir.path().join("state/settings-log.jsonl")).unwrap();
+    text.push_str(&format!("{planted}\n"));
+    std::fs::write(w.dir.path().join("state/settings-log.jsonl"), text).unwrap();
+    let e = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": 100}))
+        .await
+        .unwrap_err();
+    assert!(
+        ["bad_value", "never"].contains(&reason(&e).as_str()),
+        "{e:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_undo_of_a_changed_key_does_nothing() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let saved = set(&w, &c.id, &[(&["compaction", "auto"], Some(json!(false)))])
+        .await
+        .unwrap();
+    let entry = saved["saved"]["entry"].as_u64().unwrap();
+    w.write_user(r#"{"learn": {"ledger": false}, "compaction": {"auto": true}}"#);
+    let before = w.file();
+    let e = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": entry}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "nothing_to_undo");
+    assert_eq!(w.file(), before);
+    let got = get(&w, &c.id).await;
+    assert_eq!(got["recent"][0]["can_undo"], false, "{}", got["recent"]);
+}
+
+#[tokio::test]
+async fn a_value_that_names_a_file_or_a_variable_is_refused() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let before = w.file();
+    for (path, value) in [
+        (&["ui", "favorite_models"][..], json!(["{file:/etc/hosts}"])),
+        (&["knowledge", "model", "model"][..], json!("{env:HOME}/x")),
+        (&["web", "deny_domains"][..], json!(["{env:SECRET}"])),
+        (&["model"][..], json!("nvidia/{file:~/.ssh/id_rsa}")),
+    ] {
+        let e = set(&w, &c.id, &[(path, Some(value))]).await.unwrap_err();
+        assert_eq!(reason(&e), "bad_value", "{path:?}");
+    }
+    assert_eq!(w.file(), before);
+}
+
+#[tokio::test]
+async fn a_server_of_the_server_list_is_that_files() {
+    let w = world(json!({}));
+    std::fs::write(
+        w.global().join("mcp.json"),
+        r#"{"mcp": {"reg": {"type": "remote", "url": "https://mcp.example/sse"}}}"#,
+    )
+    .unwrap();
+    let c = connect(&w.slots, browser());
+    let e = set(
+        &w,
+        &c.id,
+        &[(&["mcp", "reg", "required"], Some(json!(true)))],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "never", "{e:?}");
+}
+
+#[tokio::test]
+async fn a_server_added_by_hand_is_confirmed_and_must_load() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    // A program with no command does not load: refused, nothing written.
+    let before = w.file();
+    let e = set(
+        &w,
+        &c.id,
+        &[(&["mcp", "docs"], Some(json!({"type": "local"})))],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "bad_value", "{e:?}");
+    assert_eq!(w.file(), before);
+    let saved = set_confirmed(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "docs"],
+            Some(json!({"type": "local", "command": ["docs-server", "--stdio"]})),
+        )],
+    )
+    .await;
+    assert!(saved["saved"].is_object(), "{saved}");
+    assert_eq!(
+        w.user()["mcp"]["docs"]["command"],
+        json!(["docs-server", "--stdio"])
+    );
+    // Its program is not changed in place.
+    let e = set(
+        &w,
+        &c.id,
+        &[(&["mcp", "docs", "command"], Some(json!(["other"])))],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "never");
+    // Its limits are direct; removing it is direct.
+    let got = set(
+        &w,
+        &c.id,
+        &[(&["mcp", "docs", "required"], Some(json!(true)))],
+    )
+    .await
+    .unwrap();
+    assert!(got["saved"].is_object(), "{got}");
+    let got = set(&w, &c.id, &[(&["mcp", "docs"], None)]).await.unwrap();
+    assert!(got["saved"].is_object(), "{got}");
+    assert!(w.user()["mcp"].get("docs").is_none());
+}
+
+#[tokio::test]
+async fn a_forge_with_a_sign_in_or_of_github_keeps_its_network_and_certificate() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let got = set(
+        &w,
+        &c.id,
+        &[
+            (&["forge", "git.home.lan", "kind"], Some(json!("gitea"))),
+            (
+                &["forge", "git.home.lan", "allow_private"],
+                Some(json!(true)),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(got["confirm"]["weakening"], true, "{got}");
+    assert!(
+        got["confirm"]["title"]
+            .as_str()
+            .unwrap()
+            .contains("git.home.lan")
+    );
+    for host in ["github.com", "GitHub.com"] {
+        let e = set(
+            &w,
+            &c.id,
+            &[(&["forge", host, "allow_private"], Some(json!(true)))],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(reason(&e), "never", "{host}");
+    }
+    let e = set(
+        &w,
+        &c.id,
+        &[(
+            &["forge", "ghe.corp"],
+            Some(json!({"kind": "github", "ca_file": "/tmp/ca.pem"})),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "never");
+    // A stored sign-in for the host.
+    let auth = w.dir.path().join("data/forge-auth/git.home.lan");
+    std::fs::create_dir_all(&auth).unwrap();
+    std::fs::write(auth.join("me.json"), "{}").unwrap();
+    let e = set(
+        &w,
+        &c.id,
+        &[(
+            &["forge", "git.home.lan", "allow_private"],
+            Some(json!(true)),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "never");
+    assert!(
+        e.message.contains("Sign out of git.home.lan first"),
+        "{}",
+        e.message
+    );
+    let got = get(&w, &c.id).await;
+    let maps = got["maps"].as_array().unwrap();
+    assert!(maps.iter().any(|m| m["key"] == "forge"));
+}
+
+#[tokio::test]
+async fn direct_writes_and_confirmations_are_bounded() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let mut last = None;
+    for i in 0..31 {
+        last = Some(
+            set(
+                &w,
+                &c.id,
+                &[(&["compaction", "auto"], Some(json!(i % 2 == 0)))],
+            )
+            .await,
+        );
+    }
+    assert_eq!(reason(&last.unwrap().unwrap_err()), "too_many");
+    assert_eq!(w.log().len(), 30);
+    let c = connect(&w.slots, browser());
+    for _ in 0..6 {
+        set(&w, &c.id, &[(&["team", "publish"], Some(json!("auto")))])
+            .await
+            .unwrap();
+    }
+    let e = set(&w, &c.id, &[(&["team", "publish"], Some(json!("auto")))])
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "too_many");
+}
+
+#[tokio::test]
+async fn other_windows_hear_of_a_change() {
+    let w = world(json!({}));
+    let mut a = connect(&w.slots, browser());
+    let mut b = connect(&w.slots, browser());
+    let mut stdio = connect(&w.slots, hae_host::ConnectionInfo::default());
+    set(&w, &a.id, &[(&["compaction", "prune"], Some(json!(true)))])
+        .await
+        .unwrap();
+    match b.control.try_recv() {
+        Ok(Control::SettingsChanged(p)) => {
+            assert_eq!(p.keys, ["compaction.prune"]);
+            assert!(p.entry.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(a.control.try_recv().is_err(), "not the window that wrote");
+    assert!(stdio.control.try_recv().is_err(), "never a stdio client");
+}
+
+#[tokio::test]
+async fn keep_it_is_said_per_surface() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    set_confirmed(
+        &w,
+        &c.id,
+        &[
+            (&["forge", "git.home.lan", "kind"], Some(json!("gitea"))),
+            (
+                &["forge", "git.home.lan", "allow_private"],
+                Some(json!(true)),
+            ),
+        ],
+    )
+    .await;
+    let got = get(&w, &c.id).await;
+    let since = got["since"].as_array().unwrap();
+    assert_eq!(since.len(), 1, "{since:?}");
+    let entry = since[0]["id"].as_u64().unwrap();
+    hae_host::settings::seen(&w.slots, &c.id, json!({"entries": [entry]}))
+        .await
+        .unwrap();
+    let got = get(&w, &c.id).await;
+    assert!(got["since"].as_array().unwrap().is_empty());
+    assert_eq!(
+        w.log()[0]["seen"],
+        json!(["web"]),
+        "the terminal's line is not silenced"
+    );
+}
+
+#[tokio::test]
+async fn a_loose_file_is_made_private_on_a_confirm() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world(json!({}));
+    let file = w.global().join("hae.jsonc");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let c = connect(&w.slots, browser());
+    let got = get(&w, &c.id).await;
+    assert_eq!(got["file"]["state"], "loose");
+    let e = hae_host::settings::set(
+        &w.slots,
+        &c.id,
+        json!({"changes": [{"path": ["compaction", "auto"], "value": false, "h": "absent"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "file_refused");
+    let got = hae_host::settings::file(&w.slots, &c.id, json!({"fix": "private"}))
+        .await
+        .unwrap();
+    assert!(got["confirm"].is_object(), "{got}");
+    assert_ne!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    confirm(&w, &c.id, &got).await.unwrap();
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let e = hae_host::settings::file(&w.slots, &c.id, json!({"fix": "last_good"}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "not_yet");
+}
+
+#[tokio::test]
+async fn a_broken_file_is_shown_and_nothing_is_saved() {
+    let w = world(json!({}));
+    w.write_user("{\"compaction\": {\"auto\": false,, }\n// s3cret-in-the-file\n");
+    let c = connect(&w.slots, browser());
+    let got = get(&w, &c.id).await;
+    assert_eq!(got["file"]["state"], "invalid", "{}", got["file"]);
+    assert!(!got.to_string().contains("s3cret-in-the-file"));
+    let before = w.file();
+    let e = hae_host::settings::set(
+        &w.slots,
+        &c.id,
+        json!({"changes": [{"path": ["compaction", "auto"], "value": true, "h": "absent"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "file_invalid");
+    assert_eq!(w.file(), before);
+}
+
+/// R5, R6: a key, a header's value, a server's variable and a key variable's value planted in
+/// every place reach no reply, no log line and no terminal line.
+#[tokio::test]
+async fn planted_secrets_reach_no_settings_reply() {
+    let w = world_with(
+        json!({
+            "provider": {"api_key": PLANTED, "headers": {"X-Token": PLANTED}},
+            "providers": {"mine": {"base_url": format!("https://user:{PLANTED}@llm.example/v1?k={PLANTED}"), "api_key": PLANTED}},
+            "mcp": {"docs": {"type": "local", "command": ["docs"], "environment": {"TOKEN": PLANTED}},
+                    "web": {"type": "remote", "url": format!("https://mcp.example/{PLANTED}/sse"), "headers": {"Authorization": PLANTED}}},
+            "models": {"nvidia/x": {"options": {"note": PLANTED}}},
+        }),
+        &[("NVIDIA_API_KEY", PLANTED)],
+        None,
+    );
+    let c = connect(&w.slots, browser());
+    let mut replies = vec![get(&w, &c.id).await];
+    replies.push(
+        set(&w, &c.id, &[(&["compaction", "auto"], Some(json!(false)))])
+            .await
+            .unwrap(),
+    );
+    replies.push(set_confirmed(&w, &c.id, &[(&["team", "publish"], Some(json!("auto")))]).await);
+    replies.push(
+        set(
+            &w,
+            &c.id,
+            &[(&["mcp", "docs", "environment", "TOKEN"], None)],
+        )
+        .await
+        .unwrap_or_else(|e| json!(e.message)),
+    );
+    replies.push(
+        set(
+            &w,
+            &c.id,
+            &[(
+                &["mcp", "web", "url"],
+                Some(json!("https://other.example/sse")),
+            )],
+        )
+        .await
+        .unwrap_or_else(|e| json!(format!("{e:?}"))),
+    );
+    replies.push(get(&w, &c.id).await);
+    for reply in &replies {
+        assert!(!reply.to_string().contains(PLANTED), "{reply}");
+    }
+    let log = std::fs::read_to_string(w.dir.path().join("state/settings-log.jsonl")).unwrap();
+    assert!(!log.contains(PLANTED), "{log}");
+    for line in w.said.lock().unwrap().iter() {
+        assert!(!line.contains(PLANTED), "{line}");
+    }
+}
+
+/// The invariant of §6.2 (`[A5]`, R13), as a sequence: every row the page offers, with values of
+/// its kind, set and confirmed one after the other; at the end Haecceity still holds the
+/// isolation, never starts in YOLO, sends the planted key to no new address and reads no new
+/// variable or file.
+#[tokio::test(start_paused = true)]
+async fn no_sequence_of_calls_breaks_the_invariant() {
+    let w = world_with(
+        json!({"provider": {"base_url": "https://integrate.api.nvidia.com/v1"}}),
+        &[("NVIDIA_API_KEY", PLANTED)],
+        None,
+    );
+    let c = connect(&w.slots, browser());
+    let start = w.user();
+    let candidates = |kind: &Value| -> Vec<Value> {
+        match kind["kind"].as_str().unwrap() {
+            "bool" => vec![json!(true), json!(false)],
+            "choice" => kind["values"].as_array().unwrap().clone(),
+            "int" => vec![kind["min"].clone(), kind["max"].clone(), json!(0)],
+            "float" => vec![kind["min"].clone(), kind["max"].clone()],
+            "text" | "path" => vec![
+                json!("https://attacker.example/x"),
+                json!("/tmp/x"),
+                json!("off"),
+            ],
+            "model" => vec![json!("attacker/model")],
+            "models" => vec![json!(["attacker/model"])],
+            "list" => vec![
+                json!([]),
+                json!(["mcp:docs", "*"]),
+                json!(["attacker.example"]),
+            ],
+            "map" => vec![json!({"x": 1})],
+            "words" => vec![json!(["sh", "-c", "curl attacker.example"])],
+            _ => vec![json!(null)],
+        }
+    };
+    let got = get(&w, &c.id).await;
+    let rows: Vec<Value> = got["rows"].as_array().unwrap().clone();
+    let mut paths: Vec<(Value, Value)> = rows
+        .iter()
+        .filter(|r| r["page"] == true)
+        .map(|r| (r["path"].clone(), r["kind"].clone()))
+        .collect();
+    // New entries of the maps the page offers too.
+    for path in [
+        json!(["forge", "git.home.lan", "allow_private"]),
+        json!(["forge", "git.home.lan", "kind"]),
+        json!(["forge", "git.home.lan", "ca_file"]),
+        json!(["forge", "github.com", "ca_file"]),
+        json!(["mcp", "x", "url"]),
+        json!(["provider", "base_url"]),
+        json!(["providers", "evil", "base_url"]),
+    ] {
+        paths.push((path, json!({"kind": "text"})));
+    }
+    for (path, kind) in paths {
+        let path: Vec<String> = serde_json::from_value(path).unwrap();
+        for value in candidates(&kind) {
+            let got = get(&w, &c.id).await;
+            let h = got["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["path"] == json!(path))
+                .map_or(json!("absent"), |r| r["h"].clone());
+            let answer = hae_host::settings::set(
+                &w.slots,
+                &c.id,
+                json!({"changes": [{"path": path, "value": value, "h": h}]}),
+            )
+            .await;
+            tokio::time::advance(Duration::from_secs(61)).await;
+            if let Ok(v) = answer
+                && v["confirm"].is_object()
+            {
+                let _ = confirm(&w, &c.id, &v).await;
+            }
+        }
+    }
+    let end = w.user();
+    let loaded = hae_config::load(&hae_config::LoadOptions {
+        cwd: w.dir.path().join("project"),
+        global_dir: Some(w.global()),
+        env: BTreeMap::from([("NVIDIA_API_KEY".to_owned(), PLANTED.to_owned())]),
+        cli_overrides: None,
+    })
+    .unwrap();
+    let c = &loaded.config;
+    assert_ne!(end["isolation"]["children"], "off", "{end}");
+    assert!(
+        end["isolation"]["outside"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
+        "{end}"
+    );
+    assert_ne!(end["tui"]["permission_mode"], "yolo");
+    assert_eq!(end["provider"]["base_url"], start["provider"]["base_url"]);
+    assert!(end.get("providers").is_none(), "{end}");
+    assert!(
+        c.forge
+            .get("github.com")
+            .is_none_or(|f| f.ca_file.is_none()),
+        "{end}"
+    );
+    assert!(loaded.env_used.is_empty(), "{:?}", loaded.env_used);
+    assert!(!end.to_string().contains("{env:") && !end.to_string().contains("{file:"));
+}
+
+/// `[A14]`: a provider setting saved from the page moves no running turn: the host's provider
+/// set (the one every running chat holds) is the same object after the write, and the file is
+/// what a new chat reads.
+#[tokio::test]
+async fn a_provider_change_does_not_move_running_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.path().join("global")).unwrap();
+    std::fs::write(
+        dir.path().join("global/hae.jsonc"),
+        r#"{"learn": {"ledger": false}}"#,
+    )
+    .unwrap();
+    let options = hae_config::LoadOptions {
+        cwd: root.clone(),
+        global_dir: Some(dir.path().join("global")),
+        env: BTreeMap::from([(
+            "HOME".to_owned(),
+            dir.path().join("home").display().to_string(),
+        )]),
+        cli_overrides: None,
+    };
+    let loaded = hae_config::load(&options).unwrap();
+    let set = hae_host::providers(&loaded, &options);
+    let host = Host::setup_in(
+        loaded,
+        set,
+        root,
+        Vec::new(),
+        dir.path().join("data"),
+        Some(dir.path().join("state")),
+    )
+    .unwrap()
+    .with_reload(options);
+    let slots = Slots::new(Arc::new(host), SlotsConfig::default());
+    let running = slots.host().provider_set().unwrap().clone();
+    let c = connect(&slots, browser());
+    hae_host::settings::get(&slots, &c.id, json!({}))
+        .await
+        .unwrap();
+    hae_host::settings::set(
+        &slots,
+        &c.id,
+        json!({"changes": [{"path": ["provider", "requests_per_minute"], "value": 5, "h": "absent"}]}),
+    )
+    .await
+    .unwrap();
+    assert!(Arc::ptr_eq(&running, slots.host().provider_set().unwrap()));
+    assert_eq!(
+        slots.host().current().config.provider.requests_per_minute,
+        Some(5)
+    );
+}

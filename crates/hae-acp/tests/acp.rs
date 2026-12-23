@@ -66,6 +66,7 @@ fn usage() -> Usage {
         completion_tokens: 50,
         reasoning_tokens: 0,
         total_tokens: 100,
+        cached_tokens: 0,
     }
 }
 

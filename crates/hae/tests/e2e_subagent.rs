@@ -127,6 +127,33 @@ async fn text_format_prints_child_errors_with_the_agent() {
     assert!(run.stdout.contains("Finished."), "{run:?}");
 }
 
+/// SUBAGENTS SA2 (§8.6): `--format text` prints a started and a finished line per child.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_format_prints_two_lines_per_child() {
+    let p = Project::new();
+    let server = MockNvidia::start(delegation("echo child")).await;
+    let run = hae(
+        &p,
+        &config(&server, review(json!({}))),
+        &["run", "--auto", "go"],
+    )
+    .await;
+    assert!(run.success, "{run:?}");
+    assert!(
+        run.stderr.contains("[review] started: Review the diff\n"),
+        "{run:?}"
+    );
+    let finished = run
+        .stderr
+        .lines()
+        .find(|l| l.starts_with("[review] finished: "))
+        .unwrap_or_else(|| panic!("{run:?}"));
+    assert!(
+        finished.starts_with("[review] finished: completed, 2 steps, ") && finished.ends_with(" s"),
+        "{finished}"
+    );
+}
+
 /// PTY: the dim status line appears under the `task` row while the child runs and is gone once
 /// it finished (checked on the full redraw that a resize forces).
 #[tokio::test(flavor = "multi_thread")]

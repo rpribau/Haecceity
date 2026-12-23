@@ -1230,9 +1230,9 @@ fn trace_show(session: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The rows of `hae trace show`: one per `call` record (a subagent's marked `[sub]`), each
-/// top-level verdict's summary and each `note` (RETR's lookup outcome). Other records and
-/// unreadable lines are skipped.
+/// The rows of `hae trace show`: one per `call` record (a subagent's marked `[sub]`), one per
+/// `subagent` record, each top-level verdict's summary and each `note` (RETR's lookup
+/// outcome). Other records and unreadable lines are skipped.
 fn trace_table(text: &str) -> String {
     use hae_core::{ExitStatus, TraceRecord};
     let mut out = format!(
@@ -1285,6 +1285,23 @@ fn trace_table(text: &str) -> String {
                 child: None,
                 ..
             } => out.push_str(&format!("{turn:<4} verdict  {}\n", verdict.summary)),
+            // SUBAGENTS §9.3: one row per child, `[sub explore ro 7 steps 41 s]`.
+            TraceRecord::Subagent {
+                turn,
+                step,
+                end,
+                agent,
+                read_only,
+                steps,
+                seconds,
+                ..
+            } => out.push_str(&format!(
+                "{turn:<4} {step:<4} {:<6} {:<10} [sub {}{} {steps} steps {seconds} s]\n",
+                "task",
+                visible(&end),
+                visible(agent.as_deref().unwrap_or("subagent")),
+                if read_only { " ro" } else { "" },
+            )),
             // RETR's per-turn lookup outcome and the cap notice: harness-written text only.
             TraceRecord::Note { turn, text } => out.push_str(&format!(
                 "{turn:<4} note     {}\n",
@@ -1532,10 +1549,15 @@ async fn headless(
     // Printed after the answer's closing newline, not in the middle of its line.
     let mut verdict_line = None;
     let mut check_failed = false;
+    // SUBAGENTS SA2 (§8.6): the label of each running `task` call, for its child's lines.
+    let mut labels = std::collections::HashMap::new();
     while let Some(event) = events.recv().await {
         match format {
             Format::Json => println!("{}", serde_json::to_string(&event)?),
-            Format::Text => print_text(&event, auto, plan),
+            Format::Text => {
+                child_lines(&event, &mut labels);
+                print_text(&event, auto, plan)
+            }
         }
         if let Some(reply) = responder.on_event(&event) {
             if let Some(notice) = responder.take_notice() {
@@ -1611,6 +1633,56 @@ fn reply_text(text: &str) -> String {
 /// `--format text`: answer text, the plan and a plan run's question go to stdout as written (the
 /// run's output), command replies through [`reply_text`]; every stderr note shows model- or project-supplied text through `visible` (one line, controls
 /// and bidi marks escaped; T40-009) or [`note`].
+/// SUBAGENTS SA2 (§8.6): `[explore] started: <label>` when a child starts and
+/// `[explore] finished: completed, 7 steps, 41 s` when its `task` call returns, on stderr. The
+/// label is the call's `description`, else the first 40 characters of its `prompt` (model text,
+/// escaped); the finished line reads the call's record, which the harness wrote.
+fn child_lines(event: &AgentEvent, labels: &mut std::collections::HashMap<String, String>) {
+    match event {
+        AgentEvent::ToolCallStarted { call } if call.name == keys::TASK => {
+            let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            let label = match args["description"].as_str() {
+                Some(d) if !d.trim().is_empty() => d.to_owned(),
+                _ => args["prompt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(40)
+                    .collect(),
+            };
+            labels.insert(call.id.clone(), label);
+        }
+        AgentEvent::Subagent {
+            parent_call_id,
+            agent,
+            event,
+            ..
+        } if matches!(event.as_ref(), AgentEvent::TurnStarted) => eprintln!(
+            "[{}] started: {}",
+            visible(agent),
+            visible(labels.get(parent_call_id).map_or("", String::as_str))
+        ),
+        AgentEvent::ToolCallFinished {
+            call_id, metadata, ..
+        } => {
+            if labels.remove(call_id).is_none() {
+                return;
+            }
+            for child in metadata["children"].as_array().into_iter().flatten() {
+                let text = |key: &str| visible(child[key].as_str().unwrap_or(""));
+                eprintln!(
+                    "[{}] finished: {}, {} steps, {} s",
+                    text("agent"),
+                    text("status"),
+                    child["steps"].as_u64().unwrap_or(0),
+                    child["seconds"].as_u64().unwrap_or(0)
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
     match event {
         // hae's listing of project, server and model items: escaped (T43-008)

@@ -1,0 +1,31 @@
+---
+source: crates/hae-core/tests/subagent_explore.rs
+expression: task
+---
+{
+  "name": "task",
+  "description": "Start a subagent: a separate agent with its own context that does one task and returns a short report. Use it when a search or review needs many tool calls and you only need the result. Do not use it for one read or one search. It sees nothing of this conversation: `prompt` must say what to find, where to look and what to report. The user does not see the report.\n\nAgents (`subagent_type`):\n- explore: Read-only search of this project. Give it a question; it answers with path:line references.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "description": {
+        "type": "string",
+        "description": "Optional: 3-5 words that name the task"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The whole task: what to find, where to look, what to report"
+      },
+      "subagent_type": {
+        "type": "string",
+        "enum": [
+          "explore"
+        ],
+        "description": "Which agent runs it"
+      }
+    },
+    "required": [
+      "prompt"
+    ]
+  }
+}

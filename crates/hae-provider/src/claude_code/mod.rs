@@ -1664,6 +1664,7 @@ async fn finish(
             .and_then(Value::as_u64)
             .unwrap_or(0),
         total_tokens: prompt + output,
+        cached_tokens: 0,
     }));
     out.push(ProviderEvent::Finish(finish));
     for event in out {

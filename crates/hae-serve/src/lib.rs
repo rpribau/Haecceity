@@ -91,6 +91,10 @@ impl Server {
     }
 
     fn build(options: Options, notice: Notice, slots: Option<hae_host::Slots>) -> Arc<Self> {
+        // 0.3.2 ST2: a confirmed settings change is said in this terminal (§6.5).
+        if let Some(slots) = &slots {
+            slots.host().settings().set_terminal(notice.clone());
+        }
         Arc::new(Self {
             options,
             pairing: Mutex::default(),

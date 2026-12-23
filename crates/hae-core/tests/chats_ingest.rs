@@ -220,6 +220,13 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
             (Some(6), Some(7), "edited".to_owned())
         ],
     );
+    // The `edit` and the `write` run in parallel and are ingested apart: wait for the second.
+    until("the created function's edge", || {
+        live_edges(&store, &format!("turn:{sid}/1"))
+            .iter()
+            .any(|(e, n)| e.relation == Relation::Touches && n.key == "sym:src/new.rs::fresh")
+    })
+    .await;
     let turn = live_edges(&store, &format!("turn:{sid}/1"));
     let mut symbols: Vec<&str> = (turn.iter())
         .filter(|(e, n)| e.relation == Relation::Touches && n.kind == NodeKind::Symbol)

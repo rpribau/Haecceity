@@ -248,8 +248,8 @@ async fn deleted_or_broken_skill_fails_visibly() {
 
 #[tokio::test]
 async fn subagent_gets_the_skill_tool() {
-    let config = json!({"agent": {"explore": {"mode": "subagent", "description": "Searches."}}});
-    let task = json!({"subagent_type": "explore", "prompt": "find it"}).to_string();
+    let config = json!({"agent": {"scout": {"mode": "subagent", "description": "Searches."}}});
+    let task = json!({"subagent_type": "scout", "prompt": "find it"}).to_string();
     let mut h = start(
         vec![calls(&[("t1", "task", &task)]), text("found"), text("done")],
         config,
@@ -265,9 +265,9 @@ async fn subagent_gets_the_skill_tool() {
 async fn a_caller_deny_reaches_the_subagent() {
     let config = json!({"agent": {
         "build": {"permission": {"skill": {"db-*": "deny"}}},
-        "explore": {"mode": "subagent", "description": "Searches.", "permission": {"skill": "allow"}},
+        "scout": {"mode": "subagent", "description": "Searches.", "permission": {"skill": "allow"}},
     }});
-    let task = json!({"subagent_type": "explore", "prompt": "find it"}).to_string();
+    let task = json!({"subagent_type": "scout", "prompt": "find it"}).to_string();
     let mut h = start(
         vec![calls(&[("t1", "task", &task)]), text("found"), text("done")],
         config,

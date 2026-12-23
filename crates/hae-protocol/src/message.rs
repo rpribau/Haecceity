@@ -79,6 +79,14 @@ pub struct Usage {
     /// `completion_tokens_details.reasoning_tokens`; 0 when absent.
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
+    /// SUBAGENTS SA0 (additive under protocol 5): prompt tokens the provider reports as read
+    /// from its prompt cache; omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cached_tokens: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Why a model response ended.

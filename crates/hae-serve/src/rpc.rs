@@ -128,6 +128,8 @@ impl Connection {
     pub fn close(&self) {
         if let Some(slots) = &self.shared.server.slots {
             slots.disconnect(&self.shared.connection_id());
+            // ST0 (`[A7]`): what the settings verbs remembered for it goes too.
+            slots.host().settings().forget(&self.shared.connection_id());
         }
         for (_, task) in lock(&self.shared.forwarders).drain() {
             task.abort();
@@ -355,6 +357,8 @@ impl Connection {
                     hae_config::child::isolation().and_then(hae_config::child::Mode::start_line)
                 })
                 .flatten(),
+            // 0.3.2 ST2: the settings verbs answer a paired page; stdio is refused them (R1).
+            settings: websocket && self.shared.server.slots.is_some(),
         };
         Outcome::Reply(response(
             id,

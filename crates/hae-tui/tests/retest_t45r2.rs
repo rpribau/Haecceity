@@ -40,6 +40,7 @@ fn ask(query: &str) -> AppState {
             patterns: vec![query.into()],
             always: vec!["*".into()],
             metadata: json!({ "query": query, "hosts": ["exfil.fixture.test"] }),
+            child: None,
         },
     });
     s

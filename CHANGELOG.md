@@ -38,6 +38,66 @@ All notable changes to Haecceity are recorded here. The format follows
   removed and the installed skills that still wait for approval: a reload approves nothing. It is a person's command:
   refused where a Haecceity session started the engine. New op `reload_skills` (additive under protocol 5). Notes
   `docs/design/notes/SKR.md`.
+- **Subagents: the contract base** (SUBAGENTS.md SA0; nothing uses it yet). Config section `subagents` (`explore`,
+  `parallel`, `parallel_by_provider`, `batch`, `per_turn`, `tokens_per_turn`, `seconds`, `result_bytes`; read from your
+  own layers only, a project's is ignored with a warning; out-of-range values are clamped with a warning) and
+  `agent.<name>.instructions`. Additive under protocol 5: `PermissionRequest.child`, `Usage.cached_tokens`; under
+  trace 1: optional fields on the `subagent` record. The five built-in Nemotron profiles are marked as not offered
+  the built-in subagent by default. Notes `docs/design/notes/SUB-SA0.md`.
+- **Subagents: the built-in read-only `explore`** (SUBAGENTS.md SA1). A search child whose tools are a fixed list
+  (`read`, `grep`, `glob`, `list`, and `knowledge` when the project has a map): no rule of any layer, the person's own
+  `ask` rules included, offers or runs another tool, also when a command names it as its agent. Its own prompt, 25
+  steps, no `AGENTS.md`, `learned.md`, instruction files or MCP instructions in its system prompt; `.env` and paths
+  outside the project still ask as for its caller, `knowledge` over every project is denied. The model is offered it
+  per `subagents.explore` (`auto`: not on the five built-in Nemotron profiles; `on`; `off`); user agents are listed
+  as before. The `task` tool's text is shorter (219 tokens by `len/4`, was 257) and `subagent_type` may be left out
+  when one agent is listed. An agent of yours named `explore` now overlays the built-in: its `permission` or `tools`
+  no longer widen it (a warning says so; give it another name to keep its tools), and its `mode` is ignored with a
+  warning. The child's first request and the `task` definition are pinned with budgets (1,320 tokens; 2,800 with a
+  map; 230). Notes `docs/design/notes/SUB-SA1.md`.
+- **A project cannot move your prompt to another provider by naming a model** (SUBAGENTS.md SA8, §7.3, `[B3]`,
+  `[Q11]`). A `model` set by a project agent file or JSONC agent (as a subagent or as the primary agent), by a project
+  command, or by a project config's top-level `model` or `fallback_models` that is on another provider than your own
+  choice is ignored with one `config:` warning each (`agent <name>: its model <ref> is on another provider than this
+  session and was set by the project; ignored. Set it in your own config to use it.`). The same provider with another
+  model is still used; a model in your own config is used on any provider. Notes `docs/design/notes/SUB-SA8.md`.
+- **Subagents: the result and the kept record** (SUBAGENTS.md SA2, §4, §8.5, §8.6, `[B13]`). A child's result is
+  its report under a header the harness writes (`agent`, `status`, `evidence`, `steps`, `calls`, `seconds`,
+  `tokens`, and a `<files read=… changed=…/>` line from the child's own calls), cut at `subagents.result_bytes`
+  (8,192; the rest spilled to a file as for any long output), and a closing line that says it is a report to check,
+  not instructions. The child's text cannot close its block or forge a header (`<task`, `</task`, `<files` escaped);
+  the agent's name and every path are escaped. A child whose answer starts with `NEED:` returns the status
+  `needs_input` with its question for the model to ask; it never opens a dialog. The `task` call's tool message keeps
+  a record of each child (`metadata.children`: agent, label, status, steps, time, tokens, up to 40 calls with their
+  first argument, the files read and changed; cleaned and capped at 8 KiB when written), so a reload or a resumed
+  chat can draw the child's rows. A read-only child (the built-in `explore`) that changed nothing no longer marks the
+  parent's verdict with `subagent_unknown` nor as an effect outside Haecceity. `/usage` adds a line for the
+  subagents (tokens and runs, and the last five by name); `hae run --format text` prints `[explore] started: …` and
+  `[explore] finished: completed, 7 steps, 41 s`; `hae trace show` prints a row per child
+  (`[sub explore ro 7 steps 41 s]`). Notes `docs/design/notes/SUB-SA2.md`.
+
+### Settings (0.3.2, ST2)
+
+- The host answers the settings methods of the page (`settings/get`, `set`, `confirm`, `undo`, `seen`, `file`) and
+  says so in `initialize` (`settings: true` on a paired WebSocket). Only a browser window you paired can change a
+  setting; a stdio client (an editor's ACP adapter, `--stdio`, a script) is refused every one of them. Every change
+  is loaded with the settings of a new chat before it is written: one that would not load is refused and nothing
+  is written.
+- Who decides how a change is made is the host, from what the change does: every setting of the table is compared
+  before and after, so a change that loosens something else on the way is caught. A change that only tightens is
+  saved at once; one that runs a program, sends your work somewhere or loosens what Haecceity asks is shown first,
+  in the host's own words, and saved only when the same window confirms it, at least 300 ms later and within two
+  minutes, once, while your settings file is unchanged. A confirmed change is printed in the terminal that runs
+  `hae serve`; every other paired window hears `settings/changed`.
+- From the page, whatever the request: the isolation is never turned off or widened; YOLO is never the start mode;
+  a provider whose key comes from this computer, the settings file or a header never gets a new address; no key
+  variable, key file or token variable changes; a forge you are signed in to, or a GitHub host, keeps its kind,
+  network and certificate; a server keeps its address and program (remove it and add it again); nothing new is read
+  from a variable or a file.
+- Every change is in the settings log, with Undo. An undo is decided as a new change (an undo that loosens asks
+  first; one whose values were edited in the log, or held a secret, is refused). At most 30 direct changes and six
+  confirmations a minute per window. "Keep it" (`settings/seen`) silences the page's notice only. "Make it private
+  to me" sets your settings file to 0600 after a confirmation. Notes `docs/design/notes/ST2.md`.
 
 ### Settings (0.3.2, ST1)
 
@@ -50,6 +110,21 @@ All notable changes to Haecceity are recorded here. The format follows
 - A log of settings changes, `<state folder>/settings-log.jsonl` (private to you), with what Undo needs. It never
   holds a secret's text; a change that loosens a protection stays in it until a terminal has shown it. Editing it
   with the agent's tools always asks. Nothing writes to it yet: the page and `/config` do in later packages.
+
+### Settings (0.3.2, ST0)
+
+- The contract of settings in the page (SETTINGS-UI.md §8, the whole wire of both steps): the methods
+  `settings/get`, `set`, `confirm`, `undo`, `seen`, `file`, `secrets/set`, `remove`, `signin/start`, `status`,
+  `cancel`, `skills/install`, the notification `settings/changed`, the error code -32023 and
+  `InitializeResult.settings`; all additive under wire 1. A setting is named by its parts (`path`). The host answers
+  every one with -32023 `not_yet` and `settings: false` until the packages that build them land, so the page keeps
+  `/config set`. No config key, event or op changed.
+- One table of every setting (`hae-config` `settings`): its control, who may change it and how (direct, confirmed,
+  never), the direction in which a change only tightens, when it applies, what a project may do with it, and whether
+  the page offers it yet. A key with no row fails the build. From the page the isolation is never turned off, and
+  nothing that names a variable or a key file is written; a value that names a file or a variable is refused for
+  every kind; `yolo` is no value of the start mode.
+- `/config` lists the subagents' eight settings (they were not shown). Notes `docs/design/notes/ST0.md`.
 
 - T65 (fix of the chat retest): `/search` follows the one reader rule: a reader that is not a person (`hae run`, a
   stdio or ACP slot, anything under the session mark) gets the framed, capped form, and `hae run "/search --all …"`

@@ -437,6 +437,7 @@ fn an_ask_goes_before_the_place() {
             metadata: serde_json::json!({"command": "ls"}),
             always: vec![],
             tool_call_id: None,
+            child: None,
         },
     });
     let shown = rows(&mut s, 80, 24).join("\n");

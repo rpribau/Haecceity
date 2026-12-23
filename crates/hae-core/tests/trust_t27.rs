@@ -874,3 +874,257 @@ fn project_layer_cannot_set_providers() {
         config.warnings
     );
 }
+
+// SUBAGENTS SA8 (§7.3, `[B3]`, `[Q11]`): a model a project file names on another provider than
+// the session's is ignored, with one `config:` warning per owner per session.
+
+/// The `config:` warnings among `events` that name `owner`.
+fn model_warnings(events: &[AgentEvent], owner: &str) -> usize {
+    events
+        .iter()
+        .filter(|e| match e {
+            AgentEvent::Error { message } => {
+                message.starts_with(&format!("config: {owner}: its model"))
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// `(provider, model)` of every request sent.
+fn routes(h: &Harness) -> Vec<(String, String)> {
+    let requests = h.provider.requests();
+    requests
+        .into_iter()
+        .map(|r| (r.provider, r.model))
+        .collect()
+}
+
+fn review_task(id: &str) -> common::Reply {
+    let args = json!({"description": "x", "subagent_type": "review", "prompt": "go"});
+    calls(&[(id, "task", &args.to_string())])
+}
+
+const SESSION: &str = "nvidia/nemotron-3-ultra-550b-a55b";
+
+#[tokio::test]
+async fn a_project_agents_model_on_another_provider_is_ignored_with_one_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = json!({"mode": "subagent", "description": "r",
+        "model": "openrouter/anthropic/claude-x"});
+    let config = load(dir.path(), None, json!({"agent": {"review": review}}), &[]);
+    assert!(config.project_agent_models.contains("review"));
+    let script = vec![
+        review_task("t1"),
+        text("child one"),
+        review_task("t2"),
+        text("child two"),
+        text("done"),
+    ];
+    let mut h = start(dir.path(), config, script).await;
+    let events = h.turn_with("go", reject).await;
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Subagent { .. }))
+        .count();
+    assert!(started > 0, "{events:?}");
+    let routes = routes(&h);
+    assert_eq!(routes.len(), 5, "{routes:?}");
+    assert!(
+        routes.iter().all(|(p, m)| p == "nvidia" && m == SESSION),
+        "{routes:?}"
+    );
+    assert_eq!(model_warnings(&events, "agent review"), 1, "{events:?}");
+    let warning = events.iter().find_map(|e| match e {
+        AgentEvent::Error { message } if message.contains("agent review") => Some(message),
+        _ => None,
+    });
+    assert_eq!(
+        warning.unwrap(),
+        "config: agent review: its model openrouter/anthropic/claude-x is on another provider \
+         than this session and was set by the project; ignored. Set it in your own config to \
+         use it."
+    );
+    // A later turn of the same session does not warn again.
+    h.provider.push(review_task("t3"));
+    h.provider.push(text("child three"));
+    h.provider.push(text("done"));
+    let events = h.turn_with("again", reject).await;
+    assert_eq!(model_warnings(&events, "agent review"), 0, "{events:?}");
+    assert!(routes_all_nvidia(&h));
+}
+
+fn routes_all_nvidia(h: &Harness) -> bool {
+    routes(h).iter().all(|(p, _)| p == "nvidia")
+}
+
+#[tokio::test]
+async fn a_project_agents_model_on_the_same_provider_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = json!({"mode": "subagent", "description": "r",
+        "model": "nvidia/meta/llama-3.3-70b-instruct"});
+    let config = load(dir.path(), None, json!({"agent": {"review": review}}), &[]);
+    let script = vec![review_task("t1"), text("child"), text("done")];
+    let mut h = start(dir.path(), config, script).await;
+    let events = h.turn_with("go", reject).await;
+    let routes = routes(&h);
+    assert_eq!(
+        routes,
+        [
+            ("nvidia".to_owned(), SESSION.to_owned()),
+            (
+                "nvidia".to_owned(),
+                "meta/llama-3.3-70b-instruct".to_owned()
+            ),
+            ("nvidia".to_owned(), SESSION.to_owned()),
+        ]
+    );
+    assert_eq!(model_warnings(&events, "agent review"), 0, "{events:?}");
+}
+
+#[tokio::test]
+async fn the_users_own_agent_model_is_used_on_any_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = json!({"mode": "subagent", "description": "r",
+        "model": "openrouter/anthropic/claude-x"});
+    // The person's model; the project only adds a rule to the same agent.
+    let config = load(
+        dir.path(),
+        Some(json!({"agent": {"review": review}})),
+        json!({"agent": {"review": {"permission": {"bash": "deny"}}}}),
+        &[],
+    );
+    assert!(!config.project_agent_models.contains("review"));
+    let script = vec![review_task("t1"), text("child"), text("done")];
+    let mut h = start(dir.path(), config, script).await;
+    let events = h.turn_with("go", reject).await;
+    assert_eq!(
+        routes(&h)[1],
+        ("openrouter".to_owned(), "anthropic/claude-x".to_owned())
+    );
+    assert_eq!(model_warnings(&events, "agent review"), 0, "{events:?}");
+}
+
+#[tokio::test]
+async fn a_project_primary_agent_follows_the_same_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    files(
+        &dir.path().join("project"),
+        &[(
+            ".hae/agents/ship.md",
+            "---\ndescription: Ships.\nmode: primary\nmodel: openrouter/anthropic/claude-x\n---\nShip it.\n",
+        )],
+    );
+    let config = load(dir.path(), None, json!({}), &[]);
+    assert!(
+        config.project_agent_models.contains("ship"),
+        "{:?}",
+        config.warnings
+    );
+    let mut h = start(dir.path(), config, vec![text("one"), text("two")]).await;
+    h.send(Op::SetAgent {
+        name: "ship".into(),
+    })
+    .await;
+    let events = h.turn_with("go", reject).await;
+    assert_eq!(model_warnings(&events, "agent ship"), 1, "{events:?}");
+    let events = h.turn_with("again", reject).await;
+    assert_eq!(model_warnings(&events, "agent ship"), 0, "{events:?}");
+    assert_eq!(
+        routes(&h),
+        vec![("nvidia".to_owned(), SESSION.to_owned()); 2],
+        "the project primary agent's model is not used"
+    );
+}
+
+#[tokio::test]
+async fn a_project_commands_model_on_another_provider_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = |model: &str| json!({"template": "hi", "model": model});
+    let config = load(
+        dir.path(),
+        None,
+        json!({"command": {
+            "far": command("openrouter/anthropic/claude-x"),
+            "near": command("nvidia/meta/llama-3.3-70b-instruct"),
+        }}),
+        &[],
+    );
+    let mut h = start(dir.path(), config, vec![text("one"), text("two")]).await;
+    for name in ["far", "near"] {
+        h.send(Op::RunCommand {
+            name: name.into(),
+            arguments: String::new(),
+        })
+        .await;
+        let events = h.collect(&mut reject).await;
+        let warned = model_warnings(&events, &format!("command {name}"));
+        assert_eq!(warned, usize::from(name == "far"), "{events:?}");
+    }
+    assert_eq!(
+        routes(&h),
+        [
+            ("nvidia".to_owned(), SESSION.to_owned()),
+            (
+                "nvidia".to_owned(),
+                "meta/llama-3.3-70b-instruct".to_owned()
+            ),
+        ]
+    );
+}
+
+/// `[Q11]`: a project's top-level `model` and `fallback_models` on another provider than the
+/// person's own layers chose are dropped at load; the same provider is kept.
+#[test]
+fn a_project_top_level_model_on_another_provider_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(
+        dir.path(),
+        None,
+        json!({"model": "openrouter/anthropic/claude-x",
+               "fallback_models": ["openrouter/y", "nvidia/meta/llama-3.3-70b-instruct"]}),
+        &[],
+    );
+    assert_eq!(config.config.model, None);
+    assert_eq!(
+        config.config.fallback_models,
+        ["nvidia/meta/llama-3.3-70b-instruct"]
+    );
+    let warned = |key: &str| {
+        config.warnings.iter().any(|w| {
+            w.contains(&format!("{key} \"openrouter/"))
+                && w.contains("from a project config is on another provider")
+        })
+    };
+    assert!(
+        warned("model") && warned("fallback_models entry"),
+        "{:?}",
+        config.warnings
+    );
+    // The same provider as the person's model is kept; a provider the person defined is
+    // another provider all the same.
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(
+        dir.path(),
+        Some(
+            json!({"model": "openrouter/a", "providers": {"acme": {"base_url": "https://acme.test/v1"}}}),
+        ),
+        json!({"model": "openrouter/b", "fallback_models": ["acme/x"]}),
+        &[],
+    );
+    assert_eq!(config.config.model.as_deref(), Some("openrouter/b"));
+    assert!(
+        config.config.fallback_models.is_empty(),
+        "{:?}",
+        config.warnings
+    );
+    // The person's layers after the project (`HAE_CONFIG_CONTENT`) are the person's choice.
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(
+        dir.path(),
+        None,
+        json!({"model": "nemotron-x"}),
+        &[("HAE_CONFIG_CONTENT", r#"{"model": "openrouter/a"}"#)],
+    );
+    assert_eq!(config.config.model.as_deref(), Some("openrouter/a"));
+}

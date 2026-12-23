@@ -288,6 +288,7 @@ fn ask(state: &mut AppState, id: &str) {
             patterns: vec!["rm -rf target".into()],
             always: vec!["rm *".into()],
             metadata: serde_json::json!({ "command": "rm -rf target" }),
+            child: None,
         },
     });
 }

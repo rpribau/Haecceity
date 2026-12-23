@@ -83,6 +83,7 @@ export const SECTIONS: SectionDef[] = [
       { id: "models", label: "Model overrides", meaning: "Context window, output cap, temperature and request options for one model.", covers: ["models.*"], change: "file", how: `"models": { "<provider/model>": { "context_window": 131072, "max_output_tokens": 16384 } }` },
       { id: "default_agent", label: "Agent for new chats", meaning: "The agent a chat starts in: its prompt, tools and permissions. A project cannot choose it.", keys: ["default_agent"], change: "save", save: "default_agent", control: "select-agent" },
       { id: "agents", label: "Agents", meaning: "Defined in your config or as Markdown files; a project's wait in Review.", covers: ["agent.*"], change: "file", how: `<config dir>/agents/<name>.md  ·  "agent": { "<name>": { "model": "…" } }` },
+      { id: "subagents", label: "Helpers", meaning: "Whether the model may hand a search to a helper, how many run at once and in one turn, and what they may spend.", keys: ["subagents.explore", "subagents.parallel", "subagents.parallel_by_provider", "subagents.batch", "subagents.per_turn", "subagents.tokens_per_turn", "subagents.seconds", "subagents.result_bytes"], change: "file", how: `"subagents": { "parallel": 3, "per_turn": 8 }` },
       { id: "commands", label: "Your commands", meaning: "Slash commands from your config and Markdown files.", covers: ["command.*"], change: "file", how: `<config dir>/commands/<name>.md  ·  "command": { "<name>": { "template": "…" } }` },
     ],
   },

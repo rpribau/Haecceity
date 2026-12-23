@@ -59,6 +59,17 @@ impl ToolRegistry {
         Ok(())
     }
 
+    /// Keep only the tools whose name `keep` accepts.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let (tools, validators) = std::mem::take(&mut self.tools)
+            .into_iter()
+            .zip(std::mem::take(&mut self.validators))
+            .filter(|(t, _)| keep(t.name()))
+            .unzip();
+        self.tools = tools;
+        self.validators = validators;
+    }
+
     /// Exact name, else a unique case-insensitive match (Nemotron sometimes changes case).
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.index(name).map(|i| self.tools[i].clone())

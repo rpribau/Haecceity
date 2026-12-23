@@ -26,6 +26,7 @@ async fn sse_plain_stream() {
                 completion_tokens: 34,
                 reasoning_tokens: 30,
                 total_tokens: 53,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::Stop),
         ]
@@ -80,6 +81,7 @@ async fn sse_usage_chunk() {
                 completion_tokens: 26,
                 reasoning_tokens: 22,
                 total_tokens: 50,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::Length),
         ]
@@ -254,6 +256,7 @@ async fn other_model_stream_with_parallel_tool_calls() {
                 completion_tokens: 71,
                 reasoning_tokens: 30,
                 total_tokens: 383,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::ToolCalls),
         ]
@@ -298,6 +301,7 @@ async fn reasoning_field_is_reasoning() {
                 completion_tokens: 9,
                 reasoning_tokens: 5,
                 total_tokens: 29,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::Stop),
         ]

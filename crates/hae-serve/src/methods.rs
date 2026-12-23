@@ -42,6 +42,18 @@ const METHODS: &[&str] = &[
     "setup/models",
     "setup/key_set",
     "setup/key_remove",
+    "settings/get",
+    "settings/set",
+    "settings/confirm",
+    "settings/undo",
+    "settings/seen",
+    "settings/file",
+    "secrets/set",
+    "secrets/remove",
+    "signin/start",
+    "signin/status",
+    "signin/cancel",
+    "skills/install",
 ];
 
 /// Longest `session/list` query.
@@ -179,6 +191,20 @@ pub(crate) async fn call(
         "setup/models" => hae_host::setup::models(slots, &conn, params).await,
         "setup/key_set" => hae_host::setup::key_set(slots, &conn, params).await,
         "setup/key_remove" => hae_host::setup::key_remove(slots, &conn, params).await,
+        // 0.3.2 ST2: the settings verbs; the secret, sign-in and skill verbs are stubs that answer
+        // -32023 `not_yet` until ST7a to ST7d.
+        "settings/get" => hae_host::settings::get(slots, &conn, params).await,
+        "settings/set" => hae_host::settings::set(slots, &conn, params).await,
+        "settings/confirm" => hae_host::settings::confirm(slots, &conn, params).await,
+        "settings/undo" => hae_host::settings::undo(slots, &conn, params).await,
+        "settings/seen" => hae_host::settings::seen(slots, &conn, params).await,
+        "settings/file" => hae_host::settings::file(slots, &conn, params).await,
+        "secrets/set" => hae_host::settings::secret_set(slots, &conn, params).await,
+        "secrets/remove" => hae_host::settings::secret_remove(slots, &conn, params).await,
+        "signin/start" => hae_host::settings::signin_start(slots, &conn, params).await,
+        "signin/status" => hae_host::settings::signin_status(slots, &conn, params).await,
+        "signin/cancel" => hae_host::settings::signin_cancel(slots, &conn, params).await,
+        "skills/install" => hae_host::settings::skill_install(slots, &conn, params).await,
         _ => Err(RpcError {
             code: codes::METHOD_NOT_FOUND,
             message: "unknown method".into(),
@@ -206,6 +232,7 @@ pub(crate) async fn control(shared: &Arc<Shared>, control: Control) {
             ("session/closed", to_json(&params))
         }
         Control::SessionsChanged => ("host/sessions_changed", json!({})),
+        Control::SettingsChanged(params) => ("settings/changed", to_json(&params)),
     };
     send(shared, notification(method, params)).await;
 }

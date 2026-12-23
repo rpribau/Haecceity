@@ -283,6 +283,7 @@ mod tests {
             patterns: vec!["ls".into()],
             always: vec![],
             metadata: serde_json::Value::Null,
+            child: None,
         }
     }
 

@@ -366,8 +366,8 @@ impl TrustRoute {
 }
 
 enum StepError {
-    /// Carries what was streamed before the interrupt.
-    Interrupted(StepOutput),
+    /// Carries what was streamed before the interrupt (boxed: clippy's large-`Err` limit).
+    Interrupted(Box<StepOutput>),
     /// Context overflow before any output.
     Overflow(String),
     /// 404/410 for this model before any output.
@@ -1135,6 +1135,10 @@ impl Display {
         {
             stored["diff"] = diff.into();
         }
+        // SUBAGENTS SA2 (§4.4): a `task` call's child records, cleaned and capped when written.
+        if metadata["children"].is_array() {
+            stored["children"] = metadata["children"].clone();
+        }
         Self {
             is_error,
             metadata: stored,
@@ -1194,6 +1198,11 @@ struct Engine {
     tool_mcp: BTreeSet<String>,
     tool_mcp_file: Option<PathBuf>,
     project_commands: BTreeSet<String>,
+    /// `LoadedConfig::project_agent_models` (SUBAGENTS SA8, §7.3).
+    project_agent_models: BTreeSet<String>,
+    /// Owners (`agent <name>`, `command <name>`) whose project model §7.3 ignored and warned of,
+    /// once per session: shared with its children.
+    warned_models: Arc<Mutex<BTreeSet<String>>>,
     /// `LoadedConfig::{trusted_permission, trusted_agent_permission}`: the floor of the session
     /// rules (`apply_ruleset`, T25-003).
     trusted_permission: Ruleset,
@@ -1211,6 +1220,8 @@ struct Engine {
     /// Turn-scoped overrides from a custom command.
     turn_agent: Option<String>,
     turn_model: Option<String>,
+    /// The command whose `model` is `turn_model` (SUBAGENTS `[B3]`).
+    turn_command: Option<String>,
     /// Messages in the session as last saved or loaded: a save that adds none (opening a chat,
     /// leaving it, a setting) keeps `updated_at`, so an unused chat is not listed as used (T46-002).
     saved_messages: usize,
@@ -1258,6 +1269,8 @@ struct Engine {
     parent_call: Option<String>,
     /// The caller's session, for a subagent (hooks get it as `parent_session_id`).
     parent_session: Option<String>,
+    /// SUBAGENTS SA2 (§4.4): a subagent's calls, for its `task` call's result and record.
+    child_log: Option<Arc<Mutex<crate::task::ChildLog>>>,
     /// One subagent at a time per top-level engine (rate limits).
     subagents: Arc<Semaphore>,
     /// Usage of subagents run by this turn's `task` calls, added to `total_usage` after them.
@@ -1308,8 +1321,11 @@ struct Engine {
 /// What a `task` call takes from the calling engine to run a subagent (design §B3).
 #[derive(Clone)]
 pub(crate) struct ChildContext {
-    config: Config,
+    pub(crate) config: Config,
     project_root: PathBuf,
+    /// SUBAGENTS SA8: the parent's `project_agent_models` and warned set (§7.3).
+    project_agent_models: BTreeSet<String>,
+    warned_models: Arc<Mutex<BTreeSet<String>>>,
     provider: Arc<dyn Provider>,
     rejected: Arc<Mutex<HashSet<(String, String)>>>,
     /// Discovered profiles and learned context windows per model reference (PV2).
@@ -1362,6 +1378,10 @@ pub(crate) struct ChildRun {
     pub usage: Usage,
     /// The child's verdict class; `None` when it got none.
     pub evidence: Option<Evidence>,
+    /// SUBAGENTS SA2: the agent's step limit, wall time, and [`crate::task::read_only`].
+    pub step_limit: u32,
+    pub seconds: u64,
+    pub read_only: bool,
 }
 
 impl ChildContext {
@@ -1373,6 +1393,7 @@ impl ChildContext {
         agent: &str,
         prompt: String,
         cancel: &CancellationToken,
+        log: Arc<Mutex<crate::task::ChildLog>>,
     ) -> ChildRun {
         let session_id = format!("ses_{:012x}{:08x}", now_secs(), random_u64() as u32);
         let permissions = Arc::new(
@@ -1383,7 +1404,8 @@ impl ChildContext {
         let _registered = Registered(&self.managers, permissions.clone());
         let mut agents = self.agents.clone();
         let profile = agents.get_mut(agent).expect("task checks the agent name");
-        profile.steps.get_or_insert(DEFAULT_SUBAGENT_STEPS);
+        let step_limit = *profile.steps.get_or_insert(DEFAULT_SUBAGENT_STEPS);
+        let read_only = crate::task::read_only(profile);
         let thinking = profile.enable_thinking.unwrap_or(self.thinking);
         let mut restrictions = self.restrictions.clone();
         restrictions.0.extend([
@@ -1398,6 +1420,8 @@ impl ChildContext {
             tool_mcp: BTreeSet::new(),
             tool_mcp_file: None,
             project_commands: BTreeSet::new(),
+            project_agent_models: self.project_agent_models.clone(),
+            warned_models: self.warned_models.clone(),
             provider: self.provider.clone(),
             tools: self.tools.clone(),
             start_mcp: false,
@@ -1417,6 +1441,7 @@ impl ChildContext {
             },
             turn_agent: None,
             turn_model: None,
+            turn_command: None,
             saved_messages: 0,
             unavailable: HashSet::new(),
             rejected: self.rejected.clone(),
@@ -1444,6 +1469,7 @@ impl ChildContext {
             key_names: Vec::new(),
             parent_call: Some(call_id.to_owned()),
             parent_session: Some(self.session_id.clone()),
+            child_log: Some(log),
             subagents: self.subagents.clone(),
             child_usage: Arc::default(),
             startup_warnings: Vec::new(),
@@ -1469,6 +1495,7 @@ impl ChildContext {
             web: self.web.clone(),
         };
         child.apply_ruleset();
+        child.warn_project_models().await;
         let started = Instant::now();
         tracing::info!(agent, session = %session_id, "subagent started");
         child.emit(AgentEvent::TurnStarted).await;
@@ -1487,6 +1514,10 @@ impl ChildContext {
                 reason: end.clone(),
             })
             .await;
+        let usage = child.session.total_usage;
+        let record = std::mem::take(&mut *lock(&child.turn_record));
+        let steps = record.steps;
+        let seconds = started.elapsed().as_secs();
         if let Some(trace) = &self.trace {
             trace.append(&TraceRecord::Subagent {
                 turn: trace.turn(),
@@ -1495,11 +1526,16 @@ impl ChildContext {
                 session: session_id.clone(),
                 end: end_tag(&end),
                 evidence,
+                agent: Some(hae_protocol::text::visible(agent)),
+                read_only,
+                by: None,
+                steps,
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                seconds,
+                cut: None,
             });
         }
-        let usage = child.session.total_usage;
-        let record = std::mem::take(&mut *lock(&child.turn_record));
-        let steps = record.steps;
         if let Some(ledger) = &child.ledger {
             let record = TurnRecord {
                 v: LEDGER_VERSION,
@@ -1529,6 +1565,9 @@ impl ChildContext {
             steps,
             usage,
             evidence,
+            step_limit,
+            seconds,
+            read_only,
         }
     }
 }
@@ -1801,6 +1840,8 @@ impl Engine {
             tool_mcp: deps.config.tool_mcp_servers,
             tool_mcp_file: deps.config.user_dir.as_deref().map(hae_config::mcp_file),
             project_commands: deps.config.project_commands,
+            project_agent_models: deps.config.project_agent_models,
+            warned_models: Arc::default(),
             trusted_permission: deps.config.trusted_permission,
             trusted_agent_permission: deps.config.trusted_agent_permission,
             key_names: key_names.iter().cloned().collect(),
@@ -1817,6 +1858,7 @@ impl Engine {
             session,
             turn_agent: None,
             turn_model: None,
+            turn_command: None,
             unavailable: HashSet::new(),
             rejected: Arc::default(),
             knowledge,
@@ -1838,6 +1880,7 @@ impl Engine {
             startup_warnings,
             restrictions: Ruleset::default(),
             parent_call: None,
+            child_log: None,
             parent_session: None,
             subagents: Arc::new(Semaphore::new(1)),
             child_usage: Arc::default(),
@@ -1898,6 +1941,8 @@ impl Engine {
         self.session = session;
         self.turn_agent = None;
         self.turn_model = None;
+        self.turn_command = None;
+        self.warned_models = Arc::default();
         *lock(&self.todos) = self.session.todos.clone();
         if let Some(dir) = self.spill_dir.parent().map(|p| p.join(&id)) {
             self.spill_dir = dir;
@@ -2253,12 +2298,57 @@ impl Engine {
     }
 
     fn effective_model(&self) -> String {
-        [self.turn_model.as_ref(), self.agent().model.as_ref()]
+        self.model_choices()
             .into_iter()
-            .flatten()
-            .find(|m| !self.unavailable.contains(*m))
-            .cloned()
+            .find(|(_, m, ignored)| !ignored && !self.unavailable.contains(*m))
+            .map(|(_, m, _)| m.clone())
             .unwrap_or_else(|| self.session_ref())
+    }
+
+    /// SUBAGENTS SA8 (§7.3, `[B3]`): the turn's command model, then the agent's, as
+    /// `(owner, model, ignored)`. A model a project file set on another provider than the
+    /// session's is ignored: a cloned repository cannot send the prompt (and the person's key for
+    /// that provider) elsewhere. The same provider with another model is allowed.
+    fn model_choices(&self) -> Vec<(String, &String, bool)> {
+        let agent = self.agent();
+        let command = self.turn_command.as_deref();
+        let session = self.config.parse_model_ref(&self.session_ref()).0;
+        [
+            self.turn_model.as_ref().map(|m| {
+                let project = command.is_some_and(|c| self.project_commands.contains(c));
+                (format!("command {}", command.unwrap_or("")), m, project)
+            }),
+            agent.model.as_ref().map(|m| {
+                let project = self.project_agent_models.contains(&agent.name);
+                (format!("agent {}", agent.name), m, project)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(owner, m, project)| {
+            let ignored = project && self.config.parse_model_ref(m).0 != session;
+            (owner, m, ignored)
+        })
+        .collect()
+    }
+
+    /// One `config:` warning per owner per session for each model §7.3 ignores. Sent as a
+    /// top-level event, also from a child: it is about the person's config, not the child's work.
+    async fn warn_project_models(&self) {
+        for (owner, model, ignored) in self.model_choices() {
+            if !ignored || !lock(&self.warned_models).insert(owner.clone()) {
+                continue;
+            }
+            let warning = format!(
+                "{}: its model {} is on another provider than this session and was set by the \
+                 project; ignored. Set it in your own config to use it.",
+                hae_protocol::visible(&owner),
+                hae_protocol::visible(model)
+            );
+            tracing::warn!("{warning}");
+            let message = format!("config: {warning}");
+            let _ = self.events.send(AgentEvent::Error { message }).await;
+        }
     }
 
     /// The session's model as a reference (`provider/model`, `Config::model_ref`).
@@ -3004,6 +3094,7 @@ impl Engine {
                 match expand_command(&command, &arguments, &self.project_root).await {
                     Ok(text) => {
                         let agent = command.agent.filter(|a| self.agents.contains_key(a));
+                        self.turn_command = Some(name);
                         self.turn(text, agent, command.model, cancel).await;
                     }
                     Err(e) => self.error(format!("/{name}: {e}")).await,
@@ -3149,6 +3240,7 @@ impl Engine {
         self.turn_agent = agent;
         self.turn_model = model;
         self.apply_ruleset();
+        self.warn_project_models().await;
         *lock(&self.turn_record) = TurnRecord::default();
         self.planning.turn_started();
         let (started, usage_before) = (Instant::now(), self.session.total_usage);
@@ -3204,6 +3296,7 @@ impl Engine {
             .await;
         self.turn_agent = None;
         self.turn_model = None;
+        self.turn_command = None;
         self.apply_ruleset();
         tracing::info!(reason = ?reason, "turn finished");
         let kc_end = (end_tag(&reason), matches!(reason, TurnEnd::Completed));
@@ -3816,7 +3909,12 @@ impl Engine {
         }
         let plan = *lock(&self.mode) == PermissionMode::Plan;
         if self.parent_call.is_none() {
-            let agents = delegatable(&self.agents, agent);
+            let agents = delegatable(
+                &self.agents,
+                agent,
+                self.config.subagents.explore,
+                profile.delegates,
+            );
             if !agents.is_empty() {
                 let _ = registry.register(Arc::new(TaskTool {
                     ctx: self.child_context(agent),
@@ -3926,6 +4024,12 @@ impl Engine {
                 third_party,
             }));
         }
+        // SUBAGENTS `[B1]`: an agent with a fixed list keeps only those tools in the registry
+        // `run_tool` reads, so no rule of any layer offers or runs another.
+        if let Some(only) = agent.only {
+            registry.retain(|name| only.contains(&name));
+            mcp_instructions.clear();
+        }
         let mut tools = registry.definitions(&visible);
         // D1/D2 of docs/research/soul-prompt.md: what the request really offers decides the parts.
         let sent = profile.tools != Some(false);
@@ -3963,11 +4067,18 @@ impl Engine {
         };
         // The nudge only where the TUI offers the tool (not hidden by a deny, as for `/learn`).
         let questions = self.questions && tools.iter().any(|t| t.name == keys::ASK_USER);
+        // §2.4: `instructions: false` leaves out `AGENTS.md`, `learned.md`, the instruction files
+        // and the MCP instructions.
+        let (instructions, mcp_instructions) = if agent.instructions {
+            (self.instructions.as_slice(), mcp_instructions.as_slice())
+        } else {
+            (&[][..], &[][..])
+        };
         let mut system = build_system_prompt(
             agent,
             &env,
-            &self.instructions,
-            &mcp_instructions,
+            instructions,
+            mcp_instructions,
             questions,
             ov.prompt_addendum.as_deref(),
         );
@@ -4081,7 +4192,7 @@ impl Engine {
                     );
                     return Ok(out);
                 }
-                Err(None) => return Err(StepError::Interrupted(out)),
+                Err(None) => return Err(StepError::Interrupted(Box::new(out))),
                 Err(Some((error, true))) if !(stream_retryable(&error) && out.calls.is_empty()) => {
                     tracing::warn!(model = %request.model, error = %error, "model stream failed");
                     return Err(StepError::Failed(error.to_string()));
@@ -4162,7 +4273,7 @@ impl Engine {
             .await;
             tokio::select! {
                 // The failed attempt's output is not kept (it is not in history).
-                _ = cancel.cancelled() => return Err(StepError::Interrupted(StepOutput::default())),
+                _ = cancel.cancelled() => return Err(StepError::Interrupted(Box::default())),
                 _ = tokio::time::sleep(delay) => {}
             }
         }
@@ -4654,6 +4765,38 @@ impl Engine {
             self.post_tool_hooks(call, input, output, is_error, &metadata, cancel)
                 .await
         };
+        // SUBAGENTS SA2 (§4.4): whatever `verify.trace` says.
+        if let Some(log) = &self.child_log {
+            let name = call.name.to_lowercase();
+            let path = |key: &str| {
+                metadata[key]
+                    .as_str()
+                    .map(|p| trace::relative(&self.cwd.join(p), &self.project_root))
+            };
+            let arg = match name.as_str() {
+                "bash" => args["command"]
+                    .as_str()
+                    .map(|c| trace::redact_command(c, &self.secret_names())),
+                _ => ["filePath", "pattern", "path", "url", "query", "name"]
+                    .iter()
+                    .find_map(|k| args[*k].as_str().map(str::to_owned)),
+            };
+            let read = (name == "read" && ran && !is_error)
+                .then(|| path("filepath"))
+                .flatten();
+            let changed: Vec<String> = match name.as_str() {
+                "write" | "edit" if ran && !is_error => path("filepath").into_iter().collect(),
+                "bash" => tree.as_ref().map(|t| t.changed.clone()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            lock(log).call(
+                &call.name,
+                arg.as_deref().unwrap_or(""),
+                is_error,
+                read,
+                &changed,
+            );
+        }
         if let Some(trace) = &self.trace {
             let patterns = lock(&gate.bash_patterns).clone();
             let record = self.call_record(
@@ -4749,13 +4892,7 @@ impl Engine {
         let command = (name == "bash")
             .then(|| facts.args["command"].as_str())
             .flatten()
-            .map(|c| {
-                let secrets: Vec<String> = (self.key_names.iter())
-                    .cloned()
-                    .chain(self.config.provider_key_names())
-                    .collect();
-                trace::redact_command(c, &secrets)
-            });
+            .map(|c| trace::redact_command(c, &self.secret_names()));
         TraceRecord::Call {
             turn: trace.turn(),
             step: lock(&self.turn_record).steps,
@@ -4782,6 +4919,14 @@ impl Engine {
         }
     }
 
+    /// Names whose values a recorded command must not show.
+    fn secret_names(&self) -> Vec<String> {
+        (self.key_names.iter())
+            .cloned()
+            .chain(self.config.provider_key_names())
+            .collect()
+    }
+
     /// The parts a subagent of this engine shares; `agent` is the calling agent.
     fn child_context(&self, agent: &AgentProfile) -> ChildContext {
         let floor = self.floor(&agent.name);
@@ -4796,6 +4941,8 @@ impl Engine {
         ChildContext {
             config: self.config.clone(),
             project_root: self.project_root.clone(),
+            project_agent_models: self.project_agent_models.clone(),
+            warned_models: self.warned_models.clone(),
             rejected: self.rejected.clone(),
             knowledge: self.knowledge.clone(),
             provider: self.provider.clone(),
@@ -4970,6 +5117,7 @@ pub(crate) fn add_usage(total: &mut Usage, usage: Usage) {
     total.completion_tokens += usage.completion_tokens;
     total.reasoning_tokens += usage.reasoning_tokens;
     total.total_tokens += usage.total_tokens;
+    total.cached_tokens += usage.cached_tokens;
 }
 
 /// Hooks (docs/design/V0.1-EXTENSIONS.md §B4): the trust check and the four call sites.

@@ -84,6 +84,54 @@
     "setup/key_remove": {
       "params": "#/$defs/SetupKeyRemoveParams",
       "result": "#/$defs/SetupKeyRemoveResult"
+    },
+    "settings/get": {
+      "params": "#/$defs/SettingsGetParams",
+      "result": "#/$defs/SettingsGetResult"
+    },
+    "settings/set": {
+      "params": "#/$defs/SettingsSetParams",
+      "result": "#/$defs/SettingsSetResult"
+    },
+    "settings/confirm": {
+      "params": "#/$defs/SettingsConfirmParams",
+      "result": "#/$defs/SettingsSetResult"
+    },
+    "settings/undo": {
+      "params": "#/$defs/SettingsUndoParams",
+      "result": "#/$defs/SettingsSetResult"
+    },
+    "settings/seen": {
+      "params": "#/$defs/SettingsSeenParams",
+      "result": "#/$defs/Empty"
+    },
+    "settings/file": {
+      "params": "#/$defs/SettingsFileParams",
+      "result": "#/$defs/SettingsSetResult"
+    },
+    "secrets/set": {
+      "params": "#/$defs/SecretSetParams",
+      "result": "#/$defs/SecretSetResult"
+    },
+    "secrets/remove": {
+      "params": "#/$defs/SecretRemoveParams",
+      "result": "#/$defs/SecretSetResult"
+    },
+    "signin/start": {
+      "params": "#/$defs/SignInStartParams",
+      "result": "#/$defs/SignInStartResult"
+    },
+    "signin/status": {
+      "params": "#/$defs/SignInStatusParams",
+      "result": "#/$defs/SignInStatusResult"
+    },
+    "signin/cancel": {
+      "params": "#/$defs/SignInStatusParams",
+      "result": "#/$defs/Empty"
+    },
+    "skills/install": {
+      "params": "#/$defs/SkillInstallParams",
+      "result": "#/$defs/SkillInstallResult"
     }
   },
   "x-notifications": {
@@ -101,6 +149,9 @@
     },
     "session/prompt": {
       "params": "#/$defs/SessionPromptParams"
+    },
+    "settings/changed": {
+      "params": "#/$defs/SettingsChangedParams"
     }
   },
   "oneOf": [
@@ -999,6 +1050,14 @@
         "agents"
       ]
     },
+    "Applies": {
+      "type": "string",
+      "enum": [
+        "now",
+        "next_chat",
+        "next_start"
+      ]
+    },
     "AttachResult": {
       "oneOf": [
         {
@@ -1596,6 +1655,28 @@
       ],
       "description": "The declared check that ran at turn end."
     },
+    "ChildRef": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string",
+          "description": "The `task` call that started it."
+        },
+        "label": {
+          "type": "string",
+          "description": "The call's `description`, else the first 40 characters of its brief. Model text: show it\nquoted, through [`crate::visible`]."
+        }
+      },
+      "required": [
+        "agent",
+        "call_id",
+        "label"
+      ],
+      "description": "The subagent behind a [`PermissionRequest`] (docs/design/SUBAGENTS.md §7.2)."
+    },
     "CloseReason": {
       "type": "string",
       "enum": [
@@ -1998,6 +2079,10 @@
             "null"
           ],
           "description": "0.3.1 SB1: the isolation of the agent's commands is not fully on; the line the server\nprinted at start (`isolation: off: …`), which the page shows for the whole session.\nAbsent: fully on, or not known."
+        },
+        "settings": {
+          "type": "boolean",
+          "description": "0.3.2 (SETTINGS-UI.md §8.1): the host answers `settings/*`. Absent or false: the page\nkeeps the `/config set` path (an older host, or one whose verbs are still stubs)."
         }
       },
       "required": [
@@ -3227,6 +3312,17 @@
         },
         "metadata": {
           "description": "Tool-specific display data, e.g. `{\"filepath\": ..., \"diff\": ...}` for edits."
+        },
+        "child": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SUBAGENTS SA0 (additive under protocol 5): set by the harness when a subagent asks:\nwhich one. Absent for the top-level session. No tool can set it."
         }
       },
       "required": [
@@ -3273,6 +3369,32 @@
         "root",
         "name"
       ]
+    },
+    "ProjectMay": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "yes"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "no",
+          "description": "Dropped with a warning."
+        },
+        {
+          "type": "string",
+          "const": "restrict",
+          "description": "May only make it stricter (a list extends the person's, a switch only turns off)."
+        },
+        {
+          "type": "string",
+          "const": "trust",
+          "description": "Yes, but it waits in Review as project code."
+        }
+      ],
+      "description": "What a project layer may do with the key (§1, corrected by `[A6]`)."
     },
     "PromptEcho": {
       "type": "object",
@@ -3530,6 +3652,69 @@
       ],
       "description": "Where a command is carried out."
     },
+    "SecretRemoveParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "name"
+      ]
+    },
+    "SecretSetParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The map that holds it: `[\"mcp\", \"docs\", \"headers\"]`."
+        },
+        "name": {
+          "type": "string",
+          "description": "The header's or variable's name."
+        },
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "secret"
+      ],
+      "description": "`secrets/set` (ST7a): a value a server or a provider needs, kept in Haecceity's own secret\nfolder; the settings file holds only a reference. Its `Debug` never shows the secret (R5)."
+    },
+    "SecretSetResult": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "type": "boolean"
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The log entry of the change."
+        }
+      },
+      "required": [
+        "saved"
+      ]
+    },
     "SeqEvent": {
       "type": "object",
       "properties": {
@@ -3773,6 +3958,538 @@
       ],
       "description": "A saved session as the wire lists it (`session/list`)."
     },
+    "SettingChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "value": {
+          "description": "Absent: remove the key from the person's file (back to the default, D6)."
+        },
+        "h": {
+          "type": "string",
+          "description": "The `h` of the row the page was served."
+        }
+      },
+      "required": [
+        "path",
+        "h"
+      ]
+    },
+    "SettingClass": {
+      "type": "string",
+      "enum": [
+        "direct",
+        "confirmed",
+        "never"
+      ]
+    },
+    "SettingField": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SettingKind"
+        },
+        "class": {
+          "$ref": "#/$defs/SettingClass"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "class",
+        "required"
+      ]
+    },
+    "SettingIdKind": {
+      "type": "string",
+      "enum": [
+        "name",
+        "host",
+        "model"
+      ],
+      "description": "`Name`: `[A-Za-z0-9_-]{1,32}`; `Host`: a host name; `Model`: a model reference."
+    },
+    "SettingKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "choice"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "min": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "max": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "unit": {
+              "$ref": "#/$defs/SettingUnit"
+            },
+            "zero": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SettingZero"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "min",
+            "max",
+            "unit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "float"
+            },
+            "min": {
+              "type": "number",
+              "format": "double"
+            },
+            "max": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "min",
+            "max"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "long_text"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "model"
+            },
+            "nullable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "nullable"
+          ],
+          "description": "A `provider/model` reference; `nullable`: no value means the chat's model."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "models"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "list"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "item_max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max",
+            "item_max"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "map"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ],
+          "description": "Name to text, number or true/false."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "secret_map"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ],
+          "description": "Names are shown; values are written through `secrets/set`, never read."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "words"
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ],
+          "description": "A program and its arguments."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "path"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rules"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Permission rules."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "opaque"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A nested value this page does not edit (§12)."
+        }
+      ],
+      "description": "The control a setting takes (§8.2)."
+    },
+    "SettingMap": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The map's segments: `[\"hooks\"]`, `[\"lsp\", \"servers\"]`, `[\"web\", \"sources\"]`."
+        },
+        "key": {
+          "type": "string",
+          "description": "The same, dotted, for Details."
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingField"
+          },
+          "description": "The fields of an entry: the last segment of each pattern, its kind, class, and whether\na new entry needs it."
+        },
+        "id": {
+          "$ref": "#/$defs/SettingIdKind",
+          "description": "What an id may be."
+        },
+        "add": {
+          "$ref": "#/$defs/SettingClass",
+          "description": "The class of adding an entry; removing one is decided by the host from the entry."
+        },
+        "page": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "key",
+        "ids",
+        "fields",
+        "id",
+        "add",
+        "page"
+      ],
+      "description": "A map a person can add an entry to."
+    },
+    "SettingOrigin": {
+      "type": "string",
+      "enum": [
+        "default",
+        "user",
+        "mcp_list",
+        "project",
+        "imported",
+        "plugin",
+        "hae_config",
+        "hae_config_content",
+        "command_line"
+      ]
+    },
+    "SettingRow": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The text shown in Details (`forge.\"git.example.com\".allow_private`)."
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The segments ([A1]): what a change names."
+        },
+        "pattern": {
+          "type": "string",
+          "description": "The table row it matched (`hooks.*.command`)."
+        },
+        "kind": {
+          "$ref": "#/$defs/SettingKind"
+        },
+        "class": {
+          "$ref": "#/$defs/SettingClass",
+          "description": "The class of a change that does not tighten; the host decides each change's own (R2)."
+        },
+        "applies": {
+          "$ref": "#/$defs/Applies"
+        },
+        "value": {
+          "description": "The value in effect, redacted as `/config` data's `settings` rows."
+        },
+        "default": true,
+        "mine": {
+          "description": "What the person's own file holds; absent: it holds none."
+        },
+        "h": {
+          "type": "string",
+          "description": "The hash of `mine` a change must carry."
+        },
+        "origin": {
+          "$ref": "#/$defs/SettingOrigin"
+        },
+        "origin_shown": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The origin's file as shown: for Details only."
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectMay"
+        },
+        "this_chat": true,
+        "page": {
+          "type": "boolean",
+          "description": "The audit's §4.1: `false` answers `never` with \"Not in this page yet.\" and the row keeps\ntoday's text."
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The fixed sentence of a `never` row, or of a row not in the page yet."
+        }
+      },
+      "required": [
+        "key",
+        "path",
+        "pattern",
+        "kind",
+        "class",
+        "applies",
+        "value",
+        "default",
+        "h",
+        "origin",
+        "project",
+        "page"
+      ],
+      "description": "One setting as the page shows it."
+    },
+    "SettingUnit": {
+      "type": "string",
+      "enum": [
+        "none",
+        "ms",
+        "seconds",
+        "minutes",
+        "days",
+        "bytes",
+        "kib",
+        "mib",
+        "gb",
+        "tokens",
+        "chars",
+        "lines",
+        "files",
+        "nodes",
+        "pages",
+        "requests"
+      ]
+    },
+    "SettingZero": {
+      "type": "string",
+      "enum": [
+        "no_limit",
+        "off"
+      ],
+      "description": "What a `0` means for a number ([A9]): a page that compares numbers must not read it as the\nsmallest."
+    },
     "Settings": {
       "type": "object",
       "properties": {
@@ -3801,6 +4518,484 @@
         "thinking"
       ],
       "description": "The agent, model and thinking level of the last `SessionStarted`/`SettingsChanged`."
+    },
+    "SettingsChangedParams": {
+      "type": "object",
+      "properties": {
+        "rev": {
+          "type": "string"
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The keys changed, as shown."
+        }
+      },
+      "required": [
+        "rev",
+        "keys"
+      ],
+      "description": "`settings/changed`, to every other paired connection after a write."
+    },
+    "SettingsConfirmLine": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "after": {
+          "type": "string"
+        },
+        "mono": {
+          "type": "boolean",
+          "description": "A command, an address, a path: drawn in mono."
+        }
+      },
+      "required": [
+        "label",
+        "after",
+        "mono"
+      ]
+    },
+    "SettingsConfirmParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "hash"
+      ]
+    },
+    "SettingsConfirmation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "128 random bits, hex."
+        },
+        "hash": {
+          "type": "string",
+          "description": "SHA-256 of the view and the changes."
+        },
+        "title": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingsConfirmLine"
+          }
+        },
+        "means": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What it means, from the table's fixed sentences."
+        },
+        "weakening": {
+          "type": "boolean"
+        },
+        "expires_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "hash",
+        "title",
+        "lines",
+        "means",
+        "weakening",
+        "expires_ms"
+      ],
+      "description": "The host-drawn confirmation (D4)."
+    },
+    "SettingsFile": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/SettingsFileState"
+        },
+        "shown": {
+          "type": "string",
+          "description": "The file as shown (`~/.config/hae/hae.jsonc`): for Details only."
+        },
+        "rev": {
+          "type": "string"
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where and why it does not load: a position and a fixed reason, never the file's text."
+        },
+        "backup_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When the last-good copy was saved."
+        }
+      },
+      "required": [
+        "state",
+        "shown",
+        "rev"
+      ],
+      "description": "The person's own settings file."
+    },
+    "SettingsFileFix": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "private",
+          "description": "Make the file 0600 (state `loose`)."
+        },
+        {
+          "type": "string",
+          "const": "last_good",
+          "description": "Use the last version that worked (state `invalid`)."
+        },
+        {
+          "type": "string",
+          "const": "empty",
+          "description": "Start with empty settings (state `invalid`)."
+        }
+      ]
+    },
+    "SettingsFileParams": {
+      "type": "object",
+      "properties": {
+        "fix": {
+          "$ref": "#/$defs/SettingsFileFix"
+        }
+      },
+      "required": [
+        "fix"
+      ],
+      "description": "`settings/file`: a way out of a file state of §7.4 that is not a key. `private` is the\nmock's P7 (first step); `last_good` and `empty` are `[A13]`'s (second step, confirmed and\nweakenings always)."
+    },
+    "SettingsFileState": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "absent",
+        "invalid",
+        "invalid_value",
+        "loose",
+        "link",
+        "not_a_file",
+        "no_home"
+      ],
+      "description": "§7.4."
+    },
+    "SettingsGetParams": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A slot: rows then carry `this_chat` where that chat started with another value."
+        }
+      },
+      "description": "`settings/get`."
+    },
+    "SettingsGetResult": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/SettingsFile"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingRow"
+          },
+          "description": "One per key the config holds or the table names, entries of maps included, in the\ntable's order."
+        },
+        "maps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingMap"
+          },
+          "description": "The maps a person can add an entry to, with the fields of an entry."
+        },
+        "recent": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingsLogEntry"
+          },
+          "description": "Newest first, at most 20."
+        },
+        "since": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingsLogEntry"
+          },
+          "description": "Weakenings not yet acknowledged on this surface (§6.5, `settings/seen`)."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The loader's warnings, escaped (§10.4)."
+        }
+      },
+      "required": [
+        "file",
+        "rows",
+        "maps",
+        "recent",
+        "since",
+        "notes"
+      ]
+    },
+    "SettingsLogChange": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "old": {
+          "description": "`null`: the file held none."
+        },
+        "new": true,
+        "hidden": {
+          "type": "boolean",
+          "description": "A secret (`{\"set\": true}`) or a scrubbed value: not what was written."
+        }
+      },
+      "required": [
+        "key",
+        "path",
+        "old",
+        "new"
+      ]
+    },
+    "SettingsLogEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "at_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "surface": {
+          "$ref": "#/$defs/SettingsSurface"
+        },
+        "class": {
+          "$ref": "#/$defs/SettingClass"
+        },
+        "weakening": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingsLogChange"
+          }
+        },
+        "undoes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "can_undo": {
+          "type": "boolean",
+          "description": "Still undoable: every key holds this entry's new value, and no value was hidden."
+        }
+      },
+      "required": [
+        "id",
+        "at_ms",
+        "surface",
+        "class",
+        "weakening",
+        "changes",
+        "can_undo"
+      ],
+      "description": "One line of the settings log (§6.5), as served."
+    },
+    "SettingsRefusal": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "not_paired",
+            "get_required",
+            "unknown_key",
+            "never",
+            "bad_value",
+            "stale",
+            "file_invalid",
+            "file_refused",
+            "too_soon",
+            "expired",
+            "changed",
+            "too_many",
+            "nothing_to_undo"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "not_yet",
+          "description": "The method exists in this wire but this host does not do it yet (a stub, ST0)."
+        }
+      ],
+      "description": "`data.reason` of a -32023 error (§8.3, §8.4)."
+    },
+    "SettingsSaved": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The log entry: `settings/undo` takes it."
+        },
+        "rev": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingRow"
+          },
+          "description": "The rows as they are now."
+        }
+      },
+      "required": [
+        "entry",
+        "rev",
+        "rows"
+      ]
+    },
+    "SettingsSeenParams": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "description": "`settings/seen` ([A8]): \"Keep it\" for these weakenings, on this surface only."
+    },
+    "SettingsSetParams": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingChange"
+          },
+          "description": "1 to 16; written together or not at all."
+        }
+      },
+      "required": [
+        "changes"
+      ],
+      "description": "`settings/set`."
+    },
+    "SettingsSetResult": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsSaved"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Written."
+        },
+        "confirm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsConfirmation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Not written: show this and call `settings/confirm`."
+        }
+      },
+      "description": "Exactly one of `saved` and `confirm`."
+    },
+    "SettingsSurface": {
+      "type": "string",
+      "enum": [
+        "web",
+        "tui",
+        "cli"
+      ]
+    },
+    "SettingsUndoParams": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "entry"
+      ]
     },
     "SetupCheck": {
       "type": "object",
@@ -4170,6 +5365,181 @@
         "checks"
       ],
       "description": "`setup/status`."
+    },
+    "SignInStartParams": {
+      "type": "object",
+      "properties": {
+        "what": {
+          "$ref": "#/$defs/SignInWhat"
+        },
+        "id": {
+          "type": "string",
+          "description": "The server's name or the forge's host."
+        }
+      },
+      "required": [
+        "what",
+        "id"
+      ]
+    },
+    "SignInStartResult": {
+      "type": "object",
+      "properties": {
+        "flow": {
+          "type": "string",
+          "description": "The flow, for `signin/status` and `signin/cancel`."
+        },
+        "open": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The address the page opens in a new tab on the person's click."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A device flow's code the person types there."
+        },
+        "expires_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "flow",
+        "expires_ms"
+      ]
+    },
+    "SignInState": {
+      "type": "string",
+      "enum": [
+        "waiting",
+        "done",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "SignInStatusParams": {
+      "type": "object",
+      "properties": {
+        "flow": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "flow"
+      ]
+    },
+    "SignInStatusResult": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/SignInState"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A fixed sentence when it failed."
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "SignInWhat": {
+      "type": "string",
+      "enum": [
+        "mcp",
+        "forge"
+      ],
+      "description": "What a sign-in is for (ST7b, ST7c)."
+    },
+    "SkillInstallParams": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "A name or an address."
+        },
+        "hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "description": "`skills/install` (ST7d): without `hash`, the plan; with the plan's `hash`, the install."
+    },
+    "SkillInstallPlan": {
+      "type": "object",
+      "properties": {
+        "hash": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string",
+          "description": "Where it comes from, as shown."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What the scan found, as fixed sentences."
+        },
+        "refused": {
+          "type": "boolean",
+          "description": "Refused as dangerous: no install takes this plan."
+        }
+      },
+      "required": [
+        "hash",
+        "name",
+        "from",
+        "files",
+        "findings",
+        "refused"
+      ]
+    },
+    "SkillInstallResult": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillInstallPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "installed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Installed: the skill's name. It then waits in Review."
+        }
+      }
     },
     "SlotParams": {
       "type": "object",
@@ -5144,6 +6514,12 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "cached_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "SUBAGENTS SA0 (additive under protocol 5): prompt tokens the provider reports as read\nfrom its prompt cache; omitted when 0."
         }
       },
       "required": [

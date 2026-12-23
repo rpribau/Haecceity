@@ -97,6 +97,7 @@ pub fn usage(total: u64) -> Usage {
         completion_tokens: total - total / 2,
         reasoning_tokens: 0,
         total_tokens: total,
+        cached_tokens: 0,
     }
 }
 

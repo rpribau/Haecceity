@@ -1202,6 +1202,7 @@ mod tests {
                 patterns: vec!["src/upload/retry.rs".into()],
                 always: vec!["*".into()],
                 metadata: json!({}),
+                child: None,
             },
         });
         s.apply(&AgentEvent::PermissionResolved {

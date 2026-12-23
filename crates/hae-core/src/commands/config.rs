@@ -691,6 +691,7 @@ const PROJECT_RESTRICTED: &[&str] = &[
     "team",
     "forge",
     "mcp_catalog",
+    "subagents",
     "verify.trace",
     "verify.report",
     "verify.remind",
@@ -813,6 +814,27 @@ const SCALARS: &[(&str, Get)] = &[
     ("knowledge.model.max_tokens_per_session", |c, _| {
         json!(c.knowledge.model.max_tokens_per_session)
     }),
+    // ST0 (SETTINGS-UI.md §9.4, SUB-SA0): the subagents' settings, edited in the file.
+    ("subagents.explore", |c, _| {
+        json!(match c.subagents.explore {
+            hae_config::Offer::Auto => "auto",
+            hae_config::Offer::On => "on",
+            hae_config::Offer::Off => "off",
+        })
+    }),
+    ("subagents.parallel", |c, _| json!(c.subagents.parallel)),
+    ("subagents.parallel_by_provider", |c, _| {
+        json!(c.subagents.parallel_by_provider)
+    }),
+    ("subagents.batch", |c, _| json!(c.subagents.batch)),
+    ("subagents.per_turn", |c, _| json!(c.subagents.per_turn)),
+    ("subagents.tokens_per_turn", |c, _| {
+        json!(c.subagents.tokens_per_turn)
+    }),
+    ("subagents.seconds", |c, _| json!(c.subagents.seconds)),
+    ("subagents.result_bytes", |c, _| {
+        json!(c.subagents.result_bytes)
+    }),
 ];
 
 /// Every `settings` row (docs/design/notes/S1.md): the scalars, then one row per entry of each
@@ -877,6 +899,7 @@ fn settings(loaded: &LoadedConfig) -> Vec<Value> {
             "prompt": a.prompt.is_some(), "temperature": a.temperature, "top_p": a.top_p,
             "steps": a.steps, "enable_thinking": a.enable_thinking,
             "parallel_tool_calls": a.parallel_tool_calls, "hidden": a.hidden, "disable": a.disable,
+            "instructions": a.instructions,
         });
         row(format!("agent.{name}"), value, Value::Null);
     }
@@ -1381,6 +1404,7 @@ mod tests {
                 "knowledge" => fields_of::<KnowledgeConfig>(),
                 "knowledge.model" => fields_of::<KnowledgeModelConfig>(),
                 "knowledge.chats" => fields_of::<ChatsConfig>(),
+                "subagents" => fields_of::<SubagentsConfig>(),
                 "providers.*" => fields_of::<ProviderEntry>(),
                 "models.*" => fields_of::<ModelOverride>(),
                 "agent.*" => fields_of::<AgentConfig>(),

@@ -90,6 +90,7 @@ fn request(
         patterns: vec!["src/main.rs".into()],
         always: vec!["*".into()],
         metadata,
+        child: None,
     }
 }
 
@@ -375,6 +376,7 @@ fn snapshots() {
             completion_tokens: 345,
             reasoning_tokens: 100,
             total_tokens: 12_345,
+            cached_tokens: 0,
         },
         context_window: 262_144,
     });
@@ -1079,6 +1081,7 @@ fn trust_request(
         patterns: vec![pattern.into()],
         always: vec![pattern.into()],
         metadata,
+        child: None,
     }
 }
 
@@ -3319,6 +3322,7 @@ fn plan_request(id: &str, plan: &str) -> PermissionRequest {
         patterns: vec!["*".into()],
         always: Vec::new(),
         metadata: json!({ "plan": plan }),
+        child: None,
     }
 }
 
@@ -3502,6 +3506,7 @@ fn question_request(id: &str, question: &str, options: &[&str]) -> PermissionReq
         patterns: vec!["*".into()],
         always: Vec::new(),
         metadata: json!({ "question": question, "options": options }),
+        child: None,
     }
 }
 
@@ -3686,6 +3691,7 @@ fn question_dialog_never_approves_a_pending_edit() {
                 patterns: vec!["a.rs".into()],
                 always: vec!["a.rs".into()],
                 metadata: json!({}),
+                child: None,
             },
         });
         assert!(text(&mut s).contains("a question for you"), "{mode:?}");

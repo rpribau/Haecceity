@@ -19,6 +19,7 @@ mod plugins;
 mod providers;
 mod readiness;
 mod schema;
+pub mod settings;
 pub mod settings_log;
 mod skills;
 pub mod web;
@@ -43,9 +44,9 @@ pub use schema::{
     CompactionConfig, Config, DEFAULT_BASE_URL, DEFAULT_MODEL, Dialect, ExtensionsConfig,
     ForgeConfig, HookConfig, HookEvent, IsolationConfig, KnowledgeConfig, KnowledgeModelConfig,
     LearnConfig, LspConfig, LspServerConfig, McpCatalogConfig, McpOAuthConfig, McpServerConfig,
-    McpServerOptions, ModelOverride, OnOff, PermissionConfig, PluginsConfig, ProviderConfig,
-    ProviderEntry, SkillsConfig, TeamChatsConfig, TeamConfig, ToolOutputConfig, TuiConfig,
-    UiConfig, VerifyConfig, default_rules,
+    McpServerOptions, ModelOverride, Offer, OnOff, PermissionConfig, PluginsConfig, ProviderConfig,
+    ProviderEntry, SkillsConfig, SubagentsConfig, TeamChatsConfig, TeamConfig, ToolOutputConfig,
+    TuiConfig, UiConfig, VerifyConfig, default_rules,
 };
 pub use skills::{
     INSTALLED_STATUS, InstalledSkill, MAX_SKILLS, SkillInfo, discover_skills, read_skill_dir,

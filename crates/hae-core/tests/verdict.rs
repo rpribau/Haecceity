@@ -537,6 +537,14 @@ fn a_childs_runs_count_and_a_negative_child_is_a_gap() {
         session: "ses_child".into(),
         end: end.into(),
         evidence,
+        agent: None,
+        read_only: false,
+        by: None,
+        steps: 0,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        seconds: 0,
+        cut: None,
     };
     let good = [
         write(1, "src/lib.rs"),

@@ -103,8 +103,13 @@ mod tests {
         assert!(!error);
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].starts_with("* build  primary  built-in"), "{text}");
-        assert_eq!(lines[1], "  scout  subagent  project [project]  reads code");
+        // SUBAGENTS SA1: the built-in `explore` is listed like any subagent.
+        assert!(
+            lines[1].starts_with("  explore  subagent  built-in"),
+            "{text}"
+        );
+        assert_eq!(lines[2], "  scout  subagent  project [project]  reads code");
         // hidden built-ins (learn) and disabled agents are not listed
-        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(lines.len(), 3, "{text}");
     }
 }

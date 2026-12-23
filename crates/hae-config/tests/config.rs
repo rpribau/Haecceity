@@ -1163,3 +1163,176 @@ fn isolation_outside_names_only_the_persons_own_items() {
         loaded.warnings
     );
 }
+
+/// SUBAGENTS S12 (§5.1): a project layer's `subagents` is dropped with one warning in the
+/// `provider` wording; the person's layers set it; a user `parallel_by_provider` merges over the
+/// default map; out-of-range values are clamped with a warning.
+#[test]
+fn a_project_layer_cannot_set_subagents() {
+    use hae_config::{Offer, SubagentsConfig};
+    let wide = r#"{"subagents": {"explore": "on", "per_turn": 32, "tokens_per_turn": 0,
+        "parallel_by_provider": {"nvidia": 8}, "batch": true}}"#;
+
+    // Defaults of every key (`[Q2]`, `[Q4]`, `[Q8]`, `[Q9]` as the coordinator set them).
+    let f = Fixture::new();
+    let defaults = load(&f.options).unwrap().config.subagents;
+    assert_eq!(defaults, SubagentsConfig::default());
+    assert_eq!(defaults.explore, Offer::Auto);
+    assert_eq!(defaults.parallel, 3);
+    assert_eq!(
+        defaults.parallel_by_provider,
+        [
+            ("llamacpp", 1),
+            ("lmstudio", 1),
+            ("nvidia", 1),
+            ("ollama", 1),
+            ("vllm", 1)
+        ]
+        .into_iter()
+        .map(|(id, n)| (id.to_owned(), n))
+        .collect::<BTreeMap<_, _>>()
+    );
+    assert!(!defaults.batch);
+    assert_eq!(
+        (
+            defaults.per_turn,
+            defaults.tokens_per_turn,
+            defaults.seconds,
+            defaults.result_bytes
+        ),
+        (8, 200_000, 600, 8_192)
+    );
+
+    for project in ["repo/hae.jsonc", "repo/sub/hae.json"] {
+        let mut f = Fixture::new();
+        f.write(project, wide);
+        if project.contains("sub") {
+            f.options.cwd = f.path("repo/sub");
+        }
+        let loaded = load(&f.options).unwrap();
+        assert_eq!(
+            loaded.config.subagents,
+            SubagentsConfig::default(),
+            "{project}"
+        );
+        let said: Vec<_> = (loaded.warnings.iter())
+            .filter(|w| w.contains("subagents"))
+            .collect();
+        assert_eq!(said.len(), 1, "{project}: {:?}", loaded.warnings);
+        assert!(
+            said[0].ends_with("subagents settings from a project config are ignored"),
+            "{said:?}"
+        );
+    }
+
+    // The person's layers set it; `{"nvidia": 8}` keeps the local servers at 1.
+    let set = |f: &Fixture| {
+        let loaded = load(&f.options).unwrap();
+        let s = &loaded.config.subagents;
+        assert_eq!(s.explore, Offer::On);
+        assert_eq!((s.per_turn, s.tokens_per_turn, s.batch), (32, 0, true));
+        assert_eq!(s.parallel_by_provider["nvidia"], 8);
+        assert_eq!(s.parallel_by_provider["ollama"], 1);
+        assert!(
+            !loaded.warnings.iter().any(|w| w.contains("subagents")),
+            "{:?}",
+            loaded.warnings
+        );
+    };
+    let f = Fixture::new();
+    f.write("global/hae.jsonc", wide);
+    set(&f);
+    let mut f = Fixture::new();
+    f.options
+        .env
+        .insert("HAE_CONFIG_CONTENT".into(), wide.into());
+    set(&f);
+    let mut f = Fixture::new();
+    f.options.cli_overrides = Some(serde_json::from_str(wide).unwrap());
+    set(&f);
+
+    // Clamped, each with a warning.
+    let f = Fixture::new();
+    f.write(
+        "global/hae.jsonc",
+        r#"{"subagents": {"parallel": 0, "per_turn": 99, "result_bytes": 10,
+            "parallel_by_provider": {"openai": 50}, "explore": "off"}}"#,
+    );
+    let loaded = load(&f.options).unwrap();
+    let s = &loaded.config.subagents;
+    assert_eq!(s.explore, Offer::Off);
+    assert_eq!(
+        (
+            s.parallel,
+            s.per_turn,
+            s.result_bytes,
+            s.parallel_by_provider["openai"]
+        ),
+        (1, 32, 1_024, 8)
+    );
+    for said in [
+        "subagents.parallel is 0; it takes 1 to 8; using 1",
+        "subagents.per_turn is 99; it takes 1 to 32; using 32",
+        "subagents.result_bytes is 10; it takes 1024 to 51200; using 1024",
+        "subagents.parallel_by_provider.openai is 50; it takes 1 to 8; using 8",
+    ] {
+        assert!(
+            loaded.warnings.iter().any(|w| w == said),
+            "{said}: {:?}",
+            loaded.warnings
+        );
+    }
+}
+
+/// SUBAGENTS SA0 (§7.3): `project_agent_models` holds the agents whose `model` a project layer
+/// (JSONC or markdown) set last; a later person's layer that sets it takes it out.
+#[test]
+fn project_agent_models_names_the_project_set_models() {
+    let mut f = Fixture::new();
+    f.write(
+        "repo/hae.jsonc",
+        r#"{"agent": {"scout": {"model": "openai/gpt-x"}, "plain": {"steps": 3},
+            "mine": {"model": "openai/gpt-y"}}}"#,
+    );
+    f.write(
+        "repo/.hae/agents/md.md",
+        "---\ndescription: d\nmodel: anthropic/claude-x\n---\nbody\n",
+    );
+    f.write(
+        "global/agents/home.md",
+        "---\ndescription: d\nmodel: openai/z\n---\nbody\n",
+    );
+    f.options.env.insert(
+        "HAE_CONFIG_CONTENT".into(),
+        r#"{"agent": {"mine": {"model": "nvidia/own"}}}"#.into(),
+    );
+    let loaded = load(&f.options).unwrap();
+    assert_eq!(
+        loaded.project_agent_models.iter().collect::<Vec<_>>(),
+        ["md", "scout"]
+    );
+    assert_eq!(
+        loaded.config.agent["mine"].model.as_deref(),
+        Some("nvidia/own")
+    );
+}
+
+/// SUBAGENTS SA0 (§2.4): `agent.<name>.instructions` reads from JSONC and from a markdown file;
+/// unset is `None` (the built-in's value).
+#[test]
+fn agent_instructions_key_loads() {
+    let f = Fixture::new();
+    f.write(
+        "global/hae.jsonc",
+        r#"{"agent": {"a": {"instructions": false}, "b": {"steps": 2}}}"#,
+    );
+    f.write(
+        "global/agents/c.md",
+        "---\ndescription: d\ninstructions: false\n---\nbody\n",
+    );
+    let loaded = load(&f.options).unwrap();
+    assert_eq!(loaded.config.agent["a"].instructions, Some(false));
+    assert_eq!(loaded.config.agent["b"].instructions, None);
+    assert_eq!(loaded.config.agent["c"].instructions, Some(false));
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}

@@ -691,6 +691,7 @@ fn an_ask_goes_before_the_map() {
             metadata: json!({"command": "ls"}),
             always: vec![],
             tool_call_id: None,
+            child: None,
         },
     });
     let out = draw(&mut s, 80, 24);

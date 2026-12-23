@@ -10,6 +10,7 @@ import type {
   CatalogRemoveResult,
   CatalogSearchParams,
   CatalogSearchResult,
+  Empty,
   InitializeParams,
   InitializeResult,
   JsonValue,
@@ -24,6 +25,23 @@ import type {
   SetupKeySetResult,
   SetupModelsResult,
   SetupStatusResult,
+  SecretRemoveParams,
+  SecretSetParams,
+  SecretSetResult,
+  SettingsConfirmParams,
+  SettingsFileParams,
+  SettingsGetParams,
+  SettingsGetResult,
+  SettingsSeenParams,
+  SettingsSetParams,
+  SettingsSetResult,
+  SettingsUndoParams,
+  SignInStartParams,
+  SignInStartResult,
+  SignInStatusParams,
+  SignInStatusResult,
+  SkillInstallParams,
+  SkillInstallResult,
 } from "../gen";
 import { WIRE_VERSION } from "../gen/methods";
 
@@ -37,6 +55,8 @@ export const ErrorCode = {
   CatalogRefused: -32021,
   /** `setup/key_set` or `setup/key_remove` refused; `data.reason` is a `SetupRefusal` (0.3.1 §2.2). */
   SetupRefused: -32022,
+  /** `settings/*`, `secrets/*`, `signin/*`, `skills/install` refused; `data.reason` is a `SettingsRefusal` (0.3.2 §8). */
+  SettingsRefused: -32023,
 } as const;
 
 export type RpcNotification = Notification;
@@ -234,3 +254,29 @@ export const setupKeySet = (c: Requester, params: SetupKeySetParams) =>
   c.request<SetupKeySetResult>("setup/key_set", params);
 export const setupKeyRemove = (c: Requester, params: SetupKeyRemoveParams) =>
   c.request<SetupKeyRemoveResult>("setup/key_remove", params);
+
+// 0.3.2 ST0 (SETTINGS-UI.md §8, [A7]): every settings call, typed once here so no later package adds one. Until the
+// host answers `InitializeResult.settings: true` they are stubs that refuse with `not_yet`; the page keeps `/config set`.
+export const settingsGet = (c: Requester, params: SettingsGetParams = {}) =>
+  c.request<SettingsGetResult>("settings/get", params);
+export const settingsSet = (c: Requester, params: SettingsSetParams) =>
+  c.request<SettingsSetResult>("settings/set", params);
+export const settingsConfirm = (c: Requester, params: SettingsConfirmParams) =>
+  c.request<SettingsSetResult>("settings/confirm", params);
+export const settingsUndo = (c: Requester, params: SettingsUndoParams) =>
+  c.request<SettingsSetResult>("settings/undo", params);
+export const settingsSeen = (c: Requester, params: SettingsSeenParams) => c.request<Empty>("settings/seen", params);
+export const settingsFile = (c: Requester, params: SettingsFileParams) =>
+  c.request<SettingsSetResult>("settings/file", params);
+/** The one call that sends a server's secret (R5): the page clears its field once this settles. */
+export const secretSet = (c: Requester, params: SecretSetParams) => c.request<SecretSetResult>("secrets/set", params);
+export const secretRemove = (c: Requester, params: SecretRemoveParams) =>
+  c.request<SecretSetResult>("secrets/remove", params);
+export const signInStart = (c: Requester, params: SignInStartParams) =>
+  c.request<SignInStartResult>("signin/start", params);
+export const signInStatus = (c: Requester, params: SignInStatusParams) =>
+  c.request<SignInStatusResult>("signin/status", params);
+export const signInCancel = (c: Requester, params: SignInStatusParams) =>
+  c.request<Empty>("signin/cancel", params);
+export const skillInstall = (c: Requester, params: SkillInstallParams) =>
+  c.request<SkillInstallResult>("skills/install", params);

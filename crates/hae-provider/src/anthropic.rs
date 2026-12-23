@@ -465,6 +465,7 @@ impl Accumulator {
                 completion_tokens: self.output_tokens,
                 reasoning_tokens: self.thinking_tokens,
                 total_tokens: self.input_tokens + self.output_tokens,
+                cached_tokens: 0,
             }));
         }
         out.push_back(ProviderEvent::Finish(
@@ -748,6 +749,7 @@ mod tests {
                     completion_tokens: 40,
                     reasoning_tokens: 30,
                     total_tokens: 155,
+                    cached_tokens: 0,
                 }),
                 ProviderEvent::Finish(FinishReason::Stop),
             ]

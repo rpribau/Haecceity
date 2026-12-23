@@ -50,6 +50,10 @@ pub struct ModelProfile {
     pub first_byte_timeout_ms: Option<u64>,
     /// Text arrives with Bolt's `<|channel>thought` markers and no `reasoning_content`.
     pub thought_markers: Option<bool>,
+    /// SUBAGENTS SA0 (docs/design/SUBAGENTS.md §3.4, `[Q2]`): `Some(false)` and the built-in
+    /// `explore` is not offered to this model while `subagents.explore` is `"auto"`; `None`
+    /// (unknown) offers it.
+    pub delegates: Option<bool>,
     pub note: Option<String>,
     /// The sources merged into this profile, lowest first (`models.dev`, `measured`,
     /// `discovered`, `config`).
@@ -78,6 +82,7 @@ impl ModelProfile {
             first_byte_timeout_ms,
             thought_markers,
             effort_levels,
+            delegates,
             note
         );
         if !higher.verified_budgets.is_empty() {
@@ -217,6 +222,17 @@ const MEASURED: &[Measured] = &[
     },
 ];
 
+/// SUBAGENTS `[Q2]`: the built-in profiles that are not offered `explore` by default
+/// (`delegates: Some(false)`). The coordinator took the audit's advice (SUBAGENTS-AUDIT-2.md
+/// `[B17]`): all five built-in Nemotron profiles, until 0.4.0 measures the new `task` text.
+pub const NOT_DELEGATING: &[&str] = &[
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-bolt-e4b",
+];
+
 /// The measured ids on `nvidia`: the Nemotron table, then §2.3's models (picker order).
 pub fn builtin_ids() -> Vec<&'static str> {
     crate::KNOWN_MODELS
@@ -247,6 +263,7 @@ pub fn builtin(provider: &str, model: &str) -> Option<ModelProfile> {
             reasoning_budget: i.reasoning_budget,
             verified_budgets: i.verified_budgets.to_vec(),
             thought_markers: Some(!i.supports_reasoning),
+            delegates: NOT_DELEGATING.contains(&model).then_some(false),
             note: i.note.map(str::to_owned),
             sources: vec!["measured"],
             ..ModelProfile::default()
@@ -401,6 +418,30 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SUBAGENTS SA0 `[Q2]`: the five Nemotron profiles carry `delegates: Some(false)`, every
+    /// other built-in and an unknown model `None`, and `under` keeps a higher source's value.
+    #[test]
+    fn delegates_is_false_on_the_nemotron_profiles_only() {
+        for id in builtin_ids() {
+            let want = NOT_DELEGATING.contains(&id).then_some(false);
+            assert_eq!(builtin("nvidia", id).unwrap().delegates, want, "{id}");
+            assert_eq!(resolve("nvidia", id, None, None).delegates, want, "{id}");
+        }
+        assert_eq!(NOT_DELEGATING.len(), crate::KNOWN_MODELS.len());
+        assert_eq!(
+            resolve("nvidia", "some/unknown", None, None).delegates,
+            None
+        );
+        assert_eq!(resolve("openai", "gpt-x", None, None).delegates, None);
+        let on = ModelProfile {
+            delegates: Some(true),
+            ..ModelProfile::default()
+        };
+        let base = builtin("nvidia", NOT_DELEGATING[0]).unwrap();
+        assert_eq!(base.clone().under(on).delegates, Some(true));
+        assert_eq!(base.under(ModelProfile::default()).delegates, Some(false));
+    }
 
     #[test]
     fn merge_order_snapshot_builtin_discovered_user() {

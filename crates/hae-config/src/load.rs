@@ -91,6 +91,9 @@ pub struct LoadedConfig {
     /// Command names defined (or redefined) by a `Project` layer. Their `` !`cmd` ``
     /// substitutions need user approval (`project_code` permission), as project MCP servers do.
     pub project_commands: BTreeSet<String>,
+    /// SUBAGENTS SA0 (§7.3): agents whose `model` in the merged config was last set by a
+    /// `Project` layer (JSONC or markdown). SA8 ignores such a model on another provider.
+    pub project_agent_models: BTreeSet<String>,
     /// Hook ids defined (or redefined) by a `Project` layer; core asks `project_code` before
     /// running each one.
     pub project_hooks: BTreeSet<String>,
@@ -435,6 +438,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     let mut project_mcp_servers = BTreeSet::new();
     let mut tool_mcp_servers = BTreeSet::new();
     let mut project_commands = BTreeSet::new();
+    let mut project_agent_models = BTreeSet::new();
     let mut project_hooks = BTreeSet::new();
     let mut project_lsp_servers = BTreeSet::new();
     let mut project_verify = false;
@@ -787,6 +791,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     ));
                 }
             }
+            strip_foreign_models(object, &user_items, &source.to_string(), &mut warnings);
             // Turning LSP on starts processes: only the user's layers may (T27-001).
             if let Some(lsp) = object.get_mut("lsp").and_then(|l| l.as_object_mut())
                 && lsp.get("enabled") == Some(&serde_json::Value::Bool(true))
@@ -919,6 +924,12 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             if object.remove("extensions").is_some() {
                 warnings.push(format!(
                     "{source}: extensions settings from a project config are ignored"
+                ));
+            }
+            // SUBAGENTS S12 (§5.1): a cloned repository cannot raise a cap or turn the offer on.
+            if object.remove("subagents").is_some() {
+                warnings.push(format!(
+                    "{source}: subagents settings from a project config are ignored"
                 ));
             }
             // The user chooses the agent a session starts in (T30-005).
@@ -1090,6 +1101,21 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     .to_owned(),
                     plugin: plugin_name.clone(),
                 });
+            }
+        }
+        // After the project rules above, so a model they dropped is not counted.
+        for (name, agent) in value
+            .get("agent")
+            .and_then(|a| a.as_object())
+            .into_iter()
+            .flatten()
+        {
+            if agent.get("model").is_some() {
+                if origin == ConfigOrigin::Project {
+                    project_agent_models.insert(name.clone());
+                } else {
+                    project_agent_models.remove(name);
+                }
             }
         }
         leaf_keys(&value, "", &mut |key| {
@@ -1334,6 +1360,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         ));
         config.tui.motion = None;
     }
+    clamp_subagents(&mut config.subagents, &mut warnings);
     tool_mcp_servers
         .retain(|name| config.mcp.contains_key(name) && !project_mcp_servers.contains(name));
     Ok(LoadedConfig {
@@ -1343,6 +1370,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         project_mcp_servers,
         tool_mcp_servers,
         project_commands,
+        project_agent_models,
         project_hooks,
         project_lsp_servers,
         project_verify,
@@ -1363,6 +1391,32 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         stored_keys: BTreeMap::new(),
         user_dir: global_dir,
     })
+}
+
+/// SUBAGENTS §9.4: out-of-range `subagents` values are clamped, each with a warning.
+fn clamp_subagents(s: &mut crate::SubagentsConfig, warnings: &mut Vec<String>) {
+    use crate::SubagentsConfig as S;
+    let mut clamp = |key: String, value: &mut u32, range: &std::ops::RangeInclusive<u32>| {
+        let kept = (*value).clamp(*range.start(), *range.end());
+        if kept != *value {
+            warnings.push(format!(
+                "subagents.{key} is {value}; it takes {} to {}; using {kept}",
+                range.start(),
+                range.end()
+            ));
+            *value = kept;
+        }
+    };
+    clamp("parallel".into(), &mut s.parallel, &S::PARALLEL);
+    for (id, n) in &mut s.parallel_by_provider {
+        clamp(
+            format!("parallel_by_provider.{}", hae_protocol::visible(id)),
+            n,
+            &S::PARALLEL,
+        );
+    }
+    clamp("per_turn".into(), &mut s.per_turn, &S::PER_TURN);
+    clamp("result_bytes".into(), &mut s.result_bytes, &S::RESULT_BYTES);
 }
 
 /// Every dotted leaf key of `value` (an empty object or any non-object is a leaf).
@@ -2480,4 +2534,56 @@ fn substitute_str(
     out.push_str(rest);
     text_piece(pieces, rest);
     Ok(out)
+}
+
+/// SUBAGENTS SA8 (`[Q11]`, §7.3): a project's top-level `model` and `fallback_models` entries on
+/// another provider than the one the person's own layers chose (`user_items`, else
+/// [`crate::DEFAULT_MODEL`]) are dropped: the prompt and the person's key for that provider would
+/// go there. The same provider with another model is kept. A project cannot add a provider, so
+/// the ids are the built-ins and the person's `providers`.
+fn strip_foreign_models(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    user_items: &serde_json::Value,
+    source: &str,
+    warnings: &mut Vec<String>,
+) {
+    let mut own = crate::Config::default();
+    for id in user_items
+        .get("providers")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flatten()
+        .map(|(id, _)| id)
+    {
+        own.providers.insert(id.clone(), Default::default());
+    }
+    let mine = user_items
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or(crate::DEFAULT_MODEL);
+    let mine = own.parse_model_ref(mine).0;
+    let foreign =
+        |v: &serde_json::Value| v.as_str().is_some_and(|m| own.parse_model_ref(m).0 != mine);
+    let warn = |key: &str, v: &serde_json::Value| {
+        format!(
+            "{source}: {key} {v} from a project config is on another provider than your config's \
+             model; ignored. Set it in your own config to use it."
+        )
+    };
+    if let Some(model) = object.get("model").filter(|m| foreign(m)) {
+        warnings.push(warn("model", model));
+        object.remove("model");
+    }
+    if let Some(entries) = object
+        .get_mut("fallback_models")
+        .and_then(|f| f.as_array_mut())
+    {
+        entries.retain(|entry| {
+            let keep = !foreign(entry);
+            if !keep {
+                warnings.push(warn("fallback_models entry", entry));
+            }
+            keep
+        });
+    }
 }

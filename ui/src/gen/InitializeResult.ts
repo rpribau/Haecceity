@@ -23,4 +23,9 @@ setup_needed?: boolean | null,
  * printed at start (`isolation: off: …`), which the page shows for the whole session.
  * Absent: fully on, or not known.
  */
-isolation_warning?: string | null, };
+isolation_warning?: string | null, 
+/**
+ * 0.3.2 (SETTINGS-UI.md §8.1): the host answers `settings/*`. Absent or false: the page
+ * keeps the `/config set` path (an older host, or one whose verbs are still stubs).
+ */
+settings?: boolean, };

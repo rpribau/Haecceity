@@ -868,6 +868,7 @@ mod tests {
             patterns: vec!["x".into()],
             always: Vec::new(),
             metadata,
+            child: None,
         }
     }
 

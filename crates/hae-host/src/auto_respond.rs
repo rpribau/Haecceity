@@ -62,6 +62,7 @@ mod tests {
                     patterns: vec!["x".into()],
                     always: vec![],
                     metadata: serde_json::json!({"failures": 2}),
+                    child: None,
                 };
                 let Some(Op::PermissionReply { reply, .. }) =
                     r.on_event(&AgentEvent::PermissionRequested { request })

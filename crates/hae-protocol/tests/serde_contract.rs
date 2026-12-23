@@ -115,6 +115,7 @@ fn one_of_each() -> Vec<AgentEvent> {
         patterns: vec!["x".into()],
         always: vec!["x *".into()],
         metadata: json!({"k": "v"}),
+        child: None,
     };
     let reminders = [
         ReminderKind::EmptyAnswer,
@@ -277,6 +278,7 @@ fn one_of_each() -> Vec<AgentEvent> {
                 patterns: vec!["make".into()],
                 always: vec![],
                 metadata: json!({"kind": "verify"}),
+                child: None,
             }),
         },
         AgentEvent::TrustState {
@@ -304,6 +306,7 @@ fn one_of_each() -> Vec<AgentEvent> {
                     patterns: vec!["make".into()],
                     always: vec![],
                     metadata: json!({"kind": "verify"}),
+                    child: None,
                 },
             }],
         },
@@ -963,4 +966,71 @@ fn team_events_ops_and_trust_kind() {
         serde_json::from_value::<hae_protocol::TrustItem>(value).unwrap(),
         item
     );
+}
+
+/// SUBAGENTS SA0 (§9.1, additive under protocol 5): `PermissionRequest.child` and
+/// `Usage.cached_tokens` are omitted when unset, so older lines read and write unchanged, and
+/// round-trip when set; both forms validate against the generated schema.
+#[test]
+fn subagent_fields_are_optional_and_round_trip() {
+    use hae_protocol::{ChildRef, PermissionRequest, Usage};
+    let old = json!({
+        "id": "p1", "session_id": "s", "tool_call_id": null, "permission": "bash",
+        "patterns": ["ls"], "always": [], "metadata": {}
+    });
+    let request: PermissionRequest = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(request.child, None);
+    assert_eq!(serde_json::to_value(&request).unwrap(), old);
+    let with = PermissionRequest {
+        child: Some(ChildRef {
+            agent: "explore".into(),
+            call_id: "call_1".into(),
+            label: "find users table".into(),
+        }),
+        ..request
+    };
+    let value = serde_json::to_value(&with).unwrap();
+    assert_eq!(
+        value["child"],
+        json!({"agent": "explore", "call_id": "call_1", "label": "find users table"})
+    );
+    assert_eq!(
+        serde_json::from_value::<PermissionRequest>(value).unwrap(),
+        with
+    );
+
+    let old = json!({"prompt_tokens": 3, "completion_tokens": 2, "reasoning_tokens": 0, "total_tokens": 5});
+    let usage: Usage = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(usage.cached_tokens, 0);
+    assert_eq!(serde_json::to_value(usage).unwrap(), old);
+    let cached = Usage {
+        cached_tokens: 2,
+        ..usage
+    };
+    let value = serde_json::to_value(cached).unwrap();
+    assert_eq!(value["cached_tokens"], 2);
+    assert_eq!(serde_json::from_value::<Usage>(value).unwrap(), cached);
+
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../schema/wire-v1.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": "#/$defs/AgentEvent",
+        "$defs": schema["$defs"],
+    }))
+    .unwrap();
+    for event in [
+        AgentEvent::PermissionRequested { request: with },
+        AgentEvent::UsageUpdated {
+            usage: cached,
+            context_window: 1,
+        },
+    ] {
+        let value = serde_json::to_value(&event).unwrap();
+        let errors: Vec<String> = validator
+            .iter_errors(&value)
+            .map(|e| e.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}\n{value}");
+    }
 }

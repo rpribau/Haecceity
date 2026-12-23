@@ -94,6 +94,8 @@ pub enum Control {
     Closed(ClosedParams),
     /// `host/sessions_changed`.
     SessionsChanged,
+    /// 0.3.2 ST2: `settings/changed`, to every other paired connection after a settings write.
+    SettingsChanged(hae_protocol::wire::SettingsChangedParams),
 }
 
 /// Limits and switches of a [`Slots`].
@@ -342,6 +344,19 @@ impl Slots {
         slots
             .into_iter()
             .find(|s| lock(&s.live).state.session_id == session_id)
+    }
+
+    /// 0.3.2 ST2: `settings/changed` to every paired connection but `from` (the one that wrote).
+    pub(crate) fn settings_changed(
+        &self,
+        from: &str,
+        params: hae_protocol::wire::SettingsChangedParams,
+    ) {
+        for (id, conn) in &lock(&self.table).conns {
+            if id != from && conn.info.paired {
+                let _ = conn.control.send(Control::SettingsChanged(params.clone()));
+            }
+        }
     }
 
     fn broadcast(&self, control: Control) {

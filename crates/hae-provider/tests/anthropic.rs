@@ -109,6 +109,7 @@ async fn text_stream() {
                 completion_tokens: 15,
                 reasoning_tokens: 0,
                 total_tokens: 40,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::Stop),
         ]
@@ -191,6 +192,7 @@ async fn parallel_tool_calls_and_golden_request() {
                 completion_tokens: 89,
                 reasoning_tokens: 0,
                 total_tokens: 561,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::ToolCalls),
         ]
@@ -286,6 +288,7 @@ async fn thinking_round_trip_preserves_signatures() {
         completion_tokens: 120,
         reasoning_tokens: 90,
         total_tokens: 420,
+        cached_tokens: 0,
     })));
 
     // What core appends after the step: the assistant message and the tool result.

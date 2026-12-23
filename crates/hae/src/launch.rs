@@ -300,6 +300,10 @@ pub(crate) mod linux {
         let cwd = std::env::current_dir().map_err(|e| format!("its folder: {e}"))?;
         std::env::set_current_dir(&cwd)
             .map_err(|e| format!("its folder {}: {e}", cwd.display()))?;
+        // Until exec this process holds every capability of its namespace, so the `chdir` above
+        // passes a hidden (mode 000) folder; `access` checks without them (the uid is not 0).
+        nix::unistd::access(&cwd, nix::unistd::AccessFlags::X_OK)
+            .map_err(|e| format!("its folder {}: {e}", cwd.display()))?;
         Ok(())
     }
 

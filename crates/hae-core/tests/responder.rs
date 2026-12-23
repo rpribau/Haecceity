@@ -57,6 +57,7 @@ fn ask(permission: &str, patterns: &[&str], metadata: Value) -> PermissionReques
         patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
         always: Vec::new(),
         metadata,
+        child: None,
     }
 }
 

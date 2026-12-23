@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 /// Names of `hae_core::builtin_agents` (hae-config cannot depend on hae-core; a core test
 /// pins the two lists together).
-pub const BUILTIN_AGENTS: &[&str] = &["build", "learn", "hae-init", "hae-review"];
+pub const BUILTIN_AGENTS: &[&str] = &["build", "learn", "hae-init", "hae-review", "explore"];
 
 /// Commands the TUI handles itself, so a custom command of that name never runs there
 /// (`model` and `agent` only with an argument). `/learn` is not one: core runs a custom `learn`
@@ -235,6 +235,7 @@ fn agent_fields(
             | "top_p"
             | "steps"
             | "hidden"
+            | "instructions"
             | "enable_thinking"
             | "parallel_tool_calls" => {
                 out.insert(key, value);
@@ -568,7 +569,8 @@ mod tests {
         let (out, warnings) = agent(
             "---\nname: x\ndescription: d\nmode: subagent\ntemperature: 0.2\ntop_p: 0.9\n\
              steps: 30\nhidden: true\ndisabled: false\nenable_thinking: false\n\
-             parallel_tool_calls: true\nmodel: nvidia/nemotron-3-super-120b-a12b\ncolor: red\n---\n\
+             parallel_tool_calls: true\ninstructions: false\n\
+             model: nvidia/nemotron-3-super-120b-a12b\ncolor: red\n---\n\
              \n  Body text.\n\n",
         );
         assert_eq!(
@@ -577,7 +579,7 @@ mod tests {
                 "description": "d", "mode": "subagent", "temperature": 0.2, "top_p": 0.9,
                 "steps": 30, "hidden": true, "disable": false, "enable_thinking": false,
                 "parallel_tool_calls": true, "model": "nvidia/nemotron-3-super-120b-a12b",
-                "prompt": "Body text.",
+                "instructions": false, "prompt": "Body text.",
             })
         );
         assert_eq!(warnings, ["field `color` is not supported; ignored"]);
