@@ -25,7 +25,7 @@ You review code changes.
 const TEST: &str = "---\ndescription: Run the test suite and fix failures\nagent: build\n---\nRun `cargo test --offline`. $ARGUMENTS\n";
 
 fn errors(run: &Run) -> Vec<String> {
-    run.events()
+    run.events_sans_notice()
         .into_iter()
         .filter_map(|e| match e {
             AgentEvent::Error { message } => Some(message),
@@ -157,7 +157,7 @@ async fn load_warning_is_an_error_event() {
     )
     .await;
     assert!(run.success, "{run:?}");
-    let events = run.events();
+    let events = run.events_sans_notice();
     assert!(
         matches!(events[0], AgentEvent::SessionStarted { .. }),
         "{run:?}"

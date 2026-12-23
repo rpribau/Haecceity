@@ -23,6 +23,7 @@ fn env(home: &Path, base_url: &str) -> Vec<(String, String)> {
         ("HAE_CONFIG_CONTENT".into(), config.to_string()),
         ("TERM".into(), "xterm-256color".into()),
     ];
+
     for (var, dir) in [
         ("XDG_CONFIG_HOME", "config"),
         ("XDG_DATA_HOME", "data"),
@@ -68,10 +69,11 @@ async fn run_json_lines() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let events: Vec<AgentEvent> = stdout
+    let all: Vec<AgentEvent> = stdout
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    let events = common::without_isolation_notice(all);
     assert!(matches!(
         events[0],
         AgentEvent::SessionStarted {
@@ -82,7 +84,10 @@ async fn run_json_lines() {
         }
     ));
     // U3: both keys are on the wire, the budget as `null` when no picker budget applies
-    let first: serde_json::Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+    let first_line = stdout
+        .lines()
+        .nth(usize::from(common::isolation_notice_expected()));
+    let first: serde_json::Value = serde_json::from_str(first_line.unwrap()).unwrap();
     assert_eq!(first["thinking"], serde_json::json!(true));
     assert_eq!(first["reasoning_budget"], serde_json::Value::Null);
     assert!(first.as_object().unwrap().contains_key("reasoning_budget"));

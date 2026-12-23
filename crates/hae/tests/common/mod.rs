@@ -281,6 +281,32 @@ impl Project {
     }
 }
 
+/// Whether `hae run --format json` starts with the isolation notice on this system: the
+/// isolation is built only on macOS (SANDBOX-CHILDREN.md, SB1), so elsewhere every front end
+/// says `isolation: off: <reason>` first; `HAE_ISOLATION=off` in the test process (a way to
+/// check the Linux shape on a Mac) says it too.
+pub fn isolation_notice_expected() -> bool {
+    cfg!(not(target_os = "macos")) || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+}
+
+/// `events` without the isolation notice: where the notice is expected it must be exactly one,
+/// the first event (an `error` starting `config: isolation: off: `); where it is not, none may
+/// be there. Every other event is kept as it came.
+pub fn without_isolation_notice(mut events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+    let is_notice = |e: &AgentEvent| matches!(e, AgentEvent::Error { message } if message.starts_with("config: isolation: "));
+    let notices = events.iter().filter(|e| is_notice(e)).count();
+    if isolation_notice_expected() {
+        assert!(
+            notices == 1 && events.first().is_some_and(is_notice),
+            "expected exactly one isolation notice, first: {events:?}"
+        );
+        events.remove(0);
+    } else {
+        assert_eq!(notices, 0, "unexpected isolation notice: {events:?}");
+    }
+    events
+}
+
 /// `base` deep-merged with `extra` (objects merge, everything else replaces).
 pub fn merge(base: &mut Value, extra: &Value) {
     match (base, extra) {
@@ -324,6 +350,11 @@ impl Run {
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad event {l}: {e}")))
             .collect()
+    }
+
+    /// [`Run::events`] without the isolation notice ([`without_isolation_notice`]).
+    pub fn events_sans_notice(&self) -> Vec<AgentEvent> {
+        without_isolation_notice(self.events())
     }
 
     pub fn turn_end(&self) -> Option<TurnEnd> {
@@ -441,6 +472,10 @@ pub async fn hae_env(
         ("XDG_STATE_HOME", "state"),
     ] {
         cmd.env(var, project.home.path().join(dir));
+    }
+    // Only to check the Linux shape on a Mac (`HAE_ISOLATION=off cargo test`); no test sets it.
+    if let Ok(v) = std::env::var("HAE_ISOLATION") {
+        cmd.env("HAE_ISOLATION", v);
     }
     for (k, v) in env {
         cmd.env(k, v);

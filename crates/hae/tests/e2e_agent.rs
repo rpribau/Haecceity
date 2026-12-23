@@ -900,7 +900,7 @@ async fn continue_and_session_resume_the_history() {
     let cfg = config(&server, json!({}));
     let first = hae(&p, &cfg, &["run", "--format", "json", "hello one"]).await;
     completed(&first);
-    let id = match &first.events()[0] {
+    let id = match &first.events_sans_notice()[0] {
         AgentEvent::SessionStarted { session_id, .. } => session_id.clone(),
         other => panic!("{other:?}"),
     };
