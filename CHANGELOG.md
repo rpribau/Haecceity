@@ -5,6 +5,30 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### The isolation on Linux
+
+- **On Linux, the isolation of the commands the agent runs** (SB2, `docs/design/notes/SB2.md`). The same policy as
+  on macOS, through the same launcher: each command runs in a mount namespace of its own, where Haecceity's config,
+  data and state folders and the running `hae` are read-only and the stored keys, sign-ins, publishing keys,
+  sessions, chats and knowledge store are empty and unreadable, and in a Landlock domain that keeps it from reading
+  any other process's environment or memory (Haecceity's included). On by default where the kernel allows it (Linux
+  5.13 or later with Landlock, unprivileged user namespaces allowed); `partly on` (the process rule only) in a default
+  container and on Ubuntu 24.04 and later, where `hae doctor` names the administrator's step; `off` without Landlock
+  or as root. The same start line, doctor row, `HAE_ISOLATION=off` and `isolation.outside` as on macOS.
+- Known limits on Linux: a config, data or state folder that is a link can be re-pointed by a command (Haecceity then
+  starts no more commands in that session, and the next start reads the new folder); a secret that appears while a
+  command runs is readable by that command until it ends; a move between the home folder and `~/.config` or
+  `~/.local` is a copy; `mount`, bubblewrap and rootless containers do not work inside; the systemd user manager,
+  D-Bus services and X11 input stay open.
+- CI also runs the gate on pushes to `dev/**` branches, with a Linux step that prints the kernel's isolation facts.
+
+### Documents
+
+- The documents say what the code does. `ARCHITECTURE.md` "Not implemented" no longer lists what is built (namespaced
+  command directories, remote skill URLs, built-in subagents, automatic MCP reconnect, the Anthropic dialect, Gitea,
+  the release workflow, a catalog server and a key from the page) and says that CI runs on pushes to `main`; it no
+  longer points at files that are not published. `CODEBASE-MAP.md` lists the files it missed.
+
 ## [0.3.1-prerelease-2] - 2026-12-23
 
 **This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this

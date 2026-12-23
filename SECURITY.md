@@ -61,5 +61,6 @@ The code in this repository, as released:
   approval or the mode says.
 - The routes the isolation's known limits name (a program outside it acting on request, a file you run later, a
   key in `hae`'s own environment, a paired browser's token, the clipboard), and any system or session where
-  Haecceity says the isolation is off (Linux and Windows in this release, `HAE_ISOLATION=off`, root).
+  Haecceity says the isolation is off or partly on (Windows; a Linux without user namespaces or Landlock;
+  `HAE_ISOLATION=off`; root).
 - The eval suite (`eval/`) and the sandbox scripts (`sandbox/`): they are development tools, not shipped.

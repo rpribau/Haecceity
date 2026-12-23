@@ -91,9 +91,10 @@ openai <key>` is refused, and says so).
   `.envrc`): a key is never written into a project.
 - **The model's tools** cannot read, list, search or edit the folder, and a `bash` command that names it, a path into
   it or a glob in it is refused, in every mode. That check reads words: a command that builds the path at run time
-  is not seen by it. On macOS, with [the isolation](#the-isolation-of-the-agents-commands) on, the kernel refuses
-  such a command too, however it spells the path. Where the isolation is off (Linux, Windows, or turned off), the
-  word check is all there is: in a repository you do not trust, keep `bash` on `ask`.
+  is not seen by it. On macOS and Linux, with [the isolation](#the-isolation-of-the-agents-commands) on, the kernel
+  refuses such a command too, however it spells the path. Where the isolation is off or only partly on (Windows, a
+  Linux without user namespaces or Landlock, or turned off), the word check is all there is: in a repository you do
+  not trust, keep `bash` on `ask`.
 - **Rotating:** `hae key set <provider>` again, then revoke the old key at the provider. **Removing:** `hae key
   remove <provider>`; the last one removes the file.
 - **Backups:** the file is in clear in a backup of your home folder (an OS keychain would not be). Leave
@@ -107,10 +108,13 @@ Every provider's key variables (the built-in names above, every `api_key_env` na
 
 ### The isolation of the agent's commands
 
-In `auto` and `yolo` the commands the agent runs run as you. On **macOS** they run as you *except toward Haecceity's
-own keys and settings*: every process Haecceity starts for the model (`bash` and its jobs, `` !`cmd` ``, hooks,
-skill scripts, MCP and LSP servers, git on the project, the Claude Code CLI of `claude-subscription`) runs under a
-policy the kernel enforces (a Seatbelt profile, applied through `/usr/bin/sandbox-exec` before the program starts).
+In `auto` and `yolo` the commands the agent runs run as you. On **macOS** and **Linux** they run as you *except
+toward Haecceity's own keys and settings*: every process Haecceity starts for the model (`bash` and its jobs,
+`` !`cmd` ``, hooks, skill scripts, MCP and LSP servers, git on the project, the Claude Code CLI of
+`claude-subscription`) runs under a policy the kernel enforces, applied before the program starts. On macOS it is a
+Seatbelt profile, applied through `/usr/bin/sandbox-exec`. On Linux it is a mount namespace of the command's own, in
+which Haecceity's folders are read-only and its secret folders empty and unreadable, and a Landlock domain that keeps
+the command from reaching any process outside it (Linux 5.13 or later, with unprivileged user namespaces allowed).
 It is on by default, needs nothing from you, and costs a few milliseconds per command.
 
 Under it, a command, however it spells the path (a variable, a glob, a script it wrote, a link, a copy, another
@@ -125,6 +129,16 @@ spelling of the folder):
   them that does not exist yet;
 - **can** do everything else as before: read your whole home folder (`hae.jsonc` included), write the project and
   the rest of the home folder, use the network.
+
+On Linux the list differs in four places. A command also **cannot** read the environment or the memory of any
+process outside it (`/proc/<pid>/environ`, `ps e`, a debugger), Haecceity's own included. The folders above those
+folders are kept in place by making each a mount point of its own, which cannot be renamed or removed; a folder
+there that is a **link** (a config folder linked into a dotfiles folder) can be re-pointed by a command, and from then
+on Haecceity refuses to start any command in that session (`isolation: … was moved`), but the next start reads the
+folder the link names: on Linux, keep the config, data and state folders real folders. Haecceity makes its config,
+data and state folders before its first command (a mount needs a folder to cover). And a secret that appears after a
+command started (a new team's publishing key, the catalog's key made for the first time) is readable by that one
+command until it ends; the next command is refused it.
 
 The team clone's git is the one exception inside it: it reads and refreshes its forge sign-in and writes only its
 clone. The word checks (a `bash` command naming a key folder is refused, writing a config file asks) stay as they
@@ -143,7 +157,8 @@ fix.
 
 | The reason | When |
 |---|---|
-| `not built for this system` | Linux and Windows: this release has no isolation there (below) |
+| `not built for this system` | Windows and other systems: this release has no isolation there |
+| `the kernel has no Landlock` | Linux before 5.13, or a kernel that does not enable Landlock at boot (`landlock` missing from `/sys/kernel/security/lsm`) |
 | `turned off in your config (isolation.children)` | `"isolation": {"children": "off"}` in your own config |
 | `turned off for this process (HAE_ISOLATION=off)` | that variable in the environment `hae` started with |
 | `Haecceity already runs inside a sandbox` | `hae` was started inside another sandbox, which cannot be stacked |
@@ -153,6 +168,18 @@ fix.
 
 With the isolation off the commands run as in 0.3.1-prerelease-1: only the word checks stand between them and your
 keys and settings.
+
+On Linux, where Landlock exists but user namespaces are refused (in a default Docker container, and on Ubuntu 24.04
+and later, which refuse them to programs without an AppArmor profile), the isolation is **partly on**:
+
+```
+isolation: partly on: user namespaces are not allowed here. Commands the agent runs cannot reach other processes, but can read your stored keys.
+```
+
+The commands cannot read another process's environment or memory, and the word checks are all there is for your
+files. `hae doctor` names the one step that changes it on Ubuntu: an administrator's
+`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which lifts Ubuntu's rule for every program on the
+machine, not only for Haecceity. In a container there is nothing to do.
 
 **Turning it off.** For one process: `HAE_ISOLATION=off hae …`. Always: `"isolation": {"children": "off"}` in your
 own `hae.jsonc` (or `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, `--config`). A project cannot do either: a project config's
@@ -174,6 +201,10 @@ which is why an off isolation is shown for the whole session.
 | `hae` started by a command (`hae run`, `hae knowledge build`, `hae team sync`, `hae key set`): it cannot read your stored key, write a session or act for you | run it yourself |
 | Replacing the running `hae`: a `cargo build` of Haecceity when the session runs from its `target/`, the install script, `cargo install` | run the session from an installed `hae`, or do it yourself |
 | `ls -l` of the data folder ends with an error for the protected entries | cosmetic |
+| Linux: `mount`, `unshare -m`, bubblewrap, Flatpak builds, rootless Podman (no mount inside), and `sudo` (it gains nothing) | run it yourself |
+| Linux: a move between the home folder and `~/.config`, `~/.local` or the folder of the running `hae` (each is a mount point of its own) is a copy, as across disks; a hard link across them fails | `mv` copies by itself; a tool that only renames gets `EXDEV` |
+| Linux: `ps e` and `/proc/<pid>/environ` of a process outside the command | by design |
+| Linux: `id` lists your other groups as `nogroup`, and root's files show as owned by `nobody` | cosmetic: access is as before |
 
 `swiftc` and `swift file.swift` are not affected. With `--disable-sandbox` SwiftPM no longer sandboxes a package's
 manifest, plugins and macros: they run with the agent's rights, which are still inside this policy.
@@ -218,15 +249,24 @@ keys. Do not list those.
   like any other: a command can attach a copy of it.
 - A folder above your config, data or state folder that does not exist when a command starts cannot be made by a
   command until Haecceity has made it (a fresh account without `~/.config`). The old `sentinel` folders are read-only
-  for commands for as long as the rename's migration exists; with the isolation off (or on Linux) a command can plant
-  them as it can write your config.
-- A key exported from a shell profile is readable where you put it. On macOS with the isolation on, `hae key set`
-  keeps it where commands cannot read it.
-- A key in the environment of `hae` itself is readable by the commands the agent runs (`ps`), as before. Store it
-  with `hae key set` instead; `hae doctor` says when it finds one.
-- **Linux has no isolation in this release** (`isolation: off: not built for this system` at start): the commands
-  the agent runs can read your stored keys and change Haecceity's settings, as in 0.3.1-prerelease-1. Windows has
-  none either.
+  for commands on macOS for as long as the rename's migration exists; with the isolation off a command can plant
+  them as it can write your config. On Linux a command can make them, and they are never moved in: Haecceity makes
+  its own folders before the first command, and the migration moves an old folder only where the new one is missing.
+- On Linux, a config, data or state folder that is a link (or sits behind a link in a folder you can write) can be
+  re-pointed by a command: Haecceity then starts no more commands in that session, and the next start reads the
+  folder the link names. macOS refuses the re-pointing. Keep those folders real folders on Linux.
+- On Linux, a secret that appears while a command runs (a team joined, the catalog's key made for the first time, a
+  tmux or screen server started) is readable by that command until it ends.
+- On Linux, a command can still ask your systemd user manager (`systemd-run --user`) or another D-Bus service to run
+  something outside it, and under X11 it can type into your other windows (`xdotool`).
+- A key exported from a shell profile is readable where you put it. With the isolation on, `hae key set` keeps it
+  where commands cannot read it.
+- On macOS, a key in the environment of `hae` itself is readable by the commands the agent runs (`ps`), as before.
+  Store it with `hae key set` instead; `hae doctor` says when it finds one. On Linux the commands cannot read it
+  while the isolation is on or partly on.
+- On Linux the isolation needs user namespaces and Landlock (Linux 5.13 or later). In a default container and on
+  Ubuntu 24.04 and later without an administrator's step it is partly on; without Landlock, and as root, it is off;
+  either way Haecceity says so at start and protects your files as 0.3.1-prerelease-1 did. Windows has none.
 - On macOS it rests on `sandbox-exec`, a system tool Apple has marked deprecated since 2017 and still ships and uses
   (SwiftPM runs it). If a macOS update removes it, Haecceity says `isolation: off` at start and protects as
   0.3.1-prerelease-1 did.

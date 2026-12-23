@@ -147,8 +147,9 @@ starts with no policy, reading and writing as you; a project server of the same 
 program found on your `PATH`, a relative path, a script in your home folder or the project, or one that starts with
 `#!/usr/bin/env` starts inside, and Haecceity says so at start. `npx`, `uvx` and `node server.js` act on files the
 agent can edit: they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
-that session with `HAE_ISOLATION=off`. On Linux and Windows there is no isolation in this release: servers run as
-they did.
+that session with `HAE_ISOLATION=off`. On Linux the isolation is the same where the kernel allows it (user namespaces
+and Landlock, [PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)); on Windows, and where Haecceity says
+it is off, servers run as they did.
 
 ## Importing servers from another tool
 
