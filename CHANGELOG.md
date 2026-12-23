@@ -33,6 +33,9 @@ read "Before you use it" first.
   asked when the model runs them (with the limits below); the programs Haecceity starts for the model can no longer type into your terminal; an
   edit of a git file that runs code (`.git/config`, a hook, `.gitattributes`, `.gitmodules`) is always asked; in
   `accept-edits` the ask before a build or test names the files the model wrote and shows their first lines.
+- **A private certificate authority on Linux**: with git built on GnuTLS (Debian, Ubuntu), a Gitea whose root git does not
+  trust now gets the same advice (`ca_file`) as with OpenSSL, instead of git's bare "server certificate verification
+  failed" line.
 - Smaller: the status line says what the knowledge build is reading; the terminal and web UIs say when
   `knowledge.max_nodes` cut a build; several 0.3.0 known limits are fixed (a `.git/HEAD` that hung the terminal UI, the
   `[error]` label on warnings in `hae run`, `--continue` naming a session it could not read, a damaged knowledge store

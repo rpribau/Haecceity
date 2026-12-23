@@ -259,11 +259,15 @@ async fn t54d_024_a_relative_mcp_command_with_a_cwd_has_no_terminal() {
         assert!(seen.contains(name), "{name} never started: {seen:?}");
     }
     for line in seen.lines() {
-        assert!(
-            line.trim_end().ends_with("??"),
-            "a server kept the terminal: {seen:?}"
-        );
+        assert!(no_terminal(line), "a server kept the terminal: {seen:?}");
     }
+}
+
+/// `ps -o tty=` of a process with no controlling terminal: `??` on macOS, `?` on Linux. A real
+/// terminal prints `ttys003` or `pts/0`, which neither form matches.
+fn no_terminal(line: &str) -> bool {
+    let tty = line.trim_end().rsplit(' ').next().unwrap_or("");
+    tty == if cfg!(target_os = "macos") { "??" } else { "?" }
 }
 
 /// T54-017: the shell the `bash` tool starts to check a command's syntax (`-n`) goes through the
@@ -295,10 +299,7 @@ async fn t54d_017_the_syntax_check_has_no_terminal() {
         "no syntax check ran: {seen:?}"
     );
     for line in seen.lines() {
-        assert!(
-            line.trim_end().ends_with("??"),
-            "a shell kept the terminal: {seen:?}"
-        );
+        assert!(no_terminal(line), "a shell kept the terminal: {seen:?}");
     }
 }
 

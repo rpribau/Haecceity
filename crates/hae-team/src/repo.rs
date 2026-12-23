@@ -525,6 +525,8 @@ fn network_failure(stderr: &str, host: Option<&str>) -> Option<Why> {
     let host = host.map(hae_protocol::visible);
     if stderr.contains("SSL certificate problem")
         || stderr.contains("unable to get local issuer certificate")
+        // git built on GnuTLS (Debian, Ubuntu) words the same refusal differently
+        || stderr.contains("server certificate verification failed")
     {
         return Some(Why::Certificate(host));
     }
@@ -1374,6 +1376,8 @@ mod tests {
             "git does not trust git.home.arpa:3000's certificate: set forge.\"git.home.arpa:3000\".ca_file, or git config --global http.https://git.home.arpa:3000/.sslCAInfo <root.pem>"
         );
         assert!(!text.contains("sslVerify"));
+        let gnutls = "fatal: unable to access 'https://git.home.arpa:3000/a/b.git/': server certificate verification failed. CAfile: none CRLfile: none";
+        assert_eq!(said(gnutls, Some("git.home.arpa:3000")).unwrap(), text);
         let scope = "remote: token does not have at least one of required scope(s), required=[write:repository], token scope=read:repository\nfatal: unable to access";
         assert_eq!(
             said(scope, None).as_deref(),
