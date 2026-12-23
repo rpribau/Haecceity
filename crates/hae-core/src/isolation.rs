@@ -3,8 +3,9 @@
 //! place of [`crate::permission::credentials_in`] is a `no_read` row (a row added there is covered
 //! with no edit here), and the engine's three folders, the running binary and (macOS) the launch
 //! agents folder are `no_write` rows, which `permission::guarded_edit` also asks for (`[SA7]`).
-//! [`decide`] answers `Off(NotBuilt)` on Linux and Windows until SB2; on macOS (SB1) the
-//! policy is applied by the launcher through Seatbelt once the start-up probe saw it hold.
+//! [`decide`] answers `Off(NotBuilt)` on Windows and other systems; on macOS (SB1) the policy is
+//! applied by the launcher through Seatbelt, on Linux (SB2) through a mount namespace and a
+//! Landlock domain, once the start-up probe saw it hold.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -328,8 +329,17 @@ fn system() -> Mode {
     Mode::Full
 }
 
-// SB2 (Linux): the namespace and Landlock arm and its probe.
-#[cfg(not(target_os = "macos"))]
+/// SB2: Linux offers the mechanism wherever the probe sees it; the probe tells a refused user
+/// namespace (`ProcessOnly`) and a missing Landlock (`Off`) apart.
+#[cfg(target_os = "linux")]
+fn system() -> Mode {
+    if nix::unistd::geteuid().is_root() {
+        return Mode::Off(Reason::Root);
+    }
+    Mode::Full
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn system() -> Mode {
     Mode::Off(Reason::NotBuilt)
 }
@@ -358,8 +368,33 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
         (on, (Some(data), Some(state), Some(config))) => {
             let (model, engine_git) =
                 policies(&data, &state, &config, std::env::home_dir().as_deref());
-            match probe(&model, &config) {
-                Ok(()) => (on, (model, engine_git)),
+            let first = probe(&model, &config);
+            #[cfg(all(debug_assertions, target_os = "linux"))]
+            let first = match std::env::var_os(PROBE_NO_NAMESPACES_ENV) {
+                Some(_) => Err(Reason::NoNamespaces),
+                None => first,
+            };
+            match first {
+                Ok(()) => {
+                    // SB2: a mount needs a folder to cover (`child::make_before_first_child`).
+                    if cfg!(target_os = "linux") {
+                        hae_config::child::make_before_first_child(vec![
+                            config.clone(),
+                            data.clone(),
+                            state.clone(),
+                        ]);
+                    }
+                    (on, (model, engine_git))
+                }
+                // SB2: Linux without user namespaces (a container, Ubuntu's AppArmor rule): the
+                // children get the process rule only, an empty policy, if the probe sees it hold.
+                Err(Reason::NoNamespaces) => match probe(&Policy::default(), &config) {
+                    Ok(()) => (
+                        Mode::ProcessOnly(Reason::NoNamespaces),
+                        (Policy::default(), Policy::default()),
+                    ),
+                    Err(why) => (Mode::Off(why), Default::default()),
+                },
                 Err(why) => (Mode::Off(why), Default::default()),
             }
         }
@@ -378,9 +413,13 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
 /// folder with something in it that no child may remove (`rmdir` says "Operation not permitted"
 /// under the anchor, "Directory not empty" without it, and removes nothing either way). It
 /// prints the first place that does not hold and leaves nothing behind (`set -C`: an existing
-/// file is never truncated; what it made by mistake is removed).
+/// file is never truncated; what it made by mistake is removed). SB2, Linux, where a mount
+/// leaves a hidden place visible to `stat`: `u` a place no child may open (a folder: `cd`; a
+/// file: a read), `m` the same for every `<under>/*/<name>`, `b` an anchor whose `rmdir` is
+/// refused (a mount point: "busy"; inside a read-only bind: "Read-only").
 const PROBE: &str = r#"set -C
 fail() { echo "$1"; exit 1; }
+can() { if [ -d "$1" ]; then (cd "$1") 2>/dev/null; else (: < "$1") 2>/dev/null; fi; }
 for a; do
   p=${a#*:}
   case $a in
@@ -396,6 +435,12 @@ for a; do
        elif (: > "$p") 2>/dev/null; then rm -f "$p"; fail "creatable: $p"; fi ;;
   ok:*) [ -e "$p" ] || fail "unreadable: $p" ;;
   a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
+  u:*) can "$p" && fail "readable: $p" ;;
+  m:*) for k in "${p%/*}"/*/"${p##*/}"; do
+         [ -e "$k" ] && can "$k" && fail "readable: $k"
+       done ;;
+  b:*) m=$(/bin/rmdir "$p" 2>&1)
+       case $m in *busy*|*"Read-only"*|*"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
   esac
 done
 exit 0
@@ -406,6 +451,11 @@ exit 0
 #[cfg(debug_assertions)]
 pub const PROBE_HOLE_ENV: &str = "HAE_TEST_PROBE_HOLE";
 
+/// Debug builds only (SB2): a test makes the probe answer that user namespaces are refused, to
+/// prove the `ProcessOnly` mode (the process rule only) where the CI runner allows them.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+pub const PROBE_NO_NAMESPACES_ENV: &str = "HAE_TEST_PROBE_NO_NAMESPACES";
+
 /// `[SA6]` One child started exactly as a `Model` child is (this process's launcher, `policy` as
 /// its `--iso=`), running [`PROBE`] over every `no_read` and `no_write` row and `config`.
 fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
@@ -415,22 +465,43 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     };
     // The engine knows what exists; a child under the policy must not see it, nor make what
     // does not.
+    // SB2: on Linux a hidden place is still visible to `stat` (a mount over it), so it is
+    // opened instead; a missing `no_write` row or anchor is not tried there (no mount can cover
+    // what does not exist: the engine makes its folders before the first child,
+    // `child::make_before_first_child`).
+    let linux = cfg!(target_os = "linux");
+    let (read, named, anchored) = if linux {
+        ("u", "m", "b")
+    } else {
+        ("r", "n", "a")
+    };
     let seen = |path: &Path| {
-        let kind = if path.exists() { "r" } else { "c" };
+        let kind = if path.exists() { read } else { "c" };
         format!("{kind}:{}", path.display())
     };
     let mut rows: Vec<String> = Vec::new();
     for place in &policy.no_read {
         rows.push(match place {
             Place::Folder(path) | Place::File(path) => seen(path),
-            Place::Named { under, name } => format!("n:{}", under.join(name).display()),
+            Place::Named { under, name } => format!("{named}:{}", under.join(name).display()),
         });
     }
-    rows.extend(policy.no_write.iter().map(|w| format!("w:{}", w.display())));
+    rows.extend(
+        (policy.no_write.iter())
+            .filter(|w| !linux || w.exists())
+            .map(|w| format!("w:{}", w.display())),
+    );
+    // L2, L8: the engine's environment and its view of the files, through `/proc`.
+    if linux {
+        let me = std::process::id();
+        rows.push(format!("u:/proc/{me}/environ"));
+        rows.push(format!("u:/proc/{me}/root"));
+    }
     // T60-001, T60-004: the anchors a spawn will really get: a missing one cannot be made, a
     // folder that a command could remove cannot be (a link's own entry cannot be tried safely).
     for anchor in &policy.anchors {
         match std::fs::symlink_metadata(anchor) {
+            Err(_) if linux => {}
             Err(_) => rows.push(format!("c:{}", anchor.display())),
             Ok(m)
                 if m.is_dir()
@@ -439,7 +510,7 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
                         nix::unistd::access(p, nix::unistd::AccessFlags::W_OK).is_ok()
                     }) =>
             {
-                rows.push(format!("a:{}", anchor.display()));
+                rows.push(format!("{anchored}:{}", anchor.display()));
             }
             Ok(_) => {}
         }
@@ -478,6 +549,16 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     // M9: a sandboxed process cannot sandbox again.
     if stderr.contains("sandbox_apply") {
         return Err(Reason::AlreadySandboxed);
+    }
+    // SB2: the launcher's own words for the two things a Linux system may not offer
+    // (`crates/hae/src/launch.rs`, `linux::NAMESPACE` and `linux::LANDLOCK`).
+    if cfg!(target_os = "linux") {
+        if stderr.contains("hae: isolation: namespace: ") {
+            return Err(Reason::NoNamespaces);
+        }
+        if stderr.contains("hae: isolation: landlock: ") {
+            return Err(Reason::NoLandlock);
+        }
     }
     let first = |s: &str| s.lines().next().unwrap_or("").trim().to_owned();
     match first(&stdout) {
@@ -649,8 +730,9 @@ mod tests {
         assert_eq!(decide(&off, None), Mode::Off(Reason::Disabled));
         assert_eq!(decide(&on, Some(OsStr::new("off"))), Mode::Off(Reason::Env));
         assert_eq!(decide(&on, Some(OsStr::new("OFF"))), Mode::Off(Reason::Env));
-        // SB1: macOS offers the mechanism (the probe then confirms it); elsewhere not built.
-        let system = if cfg!(target_os = "macos") {
+        // SB1, SB2: macOS and Linux offer the mechanism (the probe then confirms it); elsewhere
+        // not built.
+        let system = if cfg!(any(target_os = "macos", target_os = "linux")) {
             Mode::Full
         } else {
             Mode::Off(Reason::NotBuilt)

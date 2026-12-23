@@ -40,6 +40,11 @@ tracing-subscriber.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["user", "process"] }
 
+# SB2: the launcher's mount namespace and Landlock domain (docs/design/notes/SB2.md).
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31", features = ["user", "process", "sched", "mount", "fs"] }
+landlock = "0.4"
+
 [dev-dependencies]
 assert_cmd.workspace = true
 futures.workspace = true

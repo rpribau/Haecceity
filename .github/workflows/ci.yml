@@ -1,10 +1,11 @@
-# The gate of docs/RELEASING.md on every push to main: fmt, clippy, tests, and the tests of the install script and of
-# the public-tree export.
+# The gate of docs/RELEASING.md on every push to main and to a development branch (`dev/**`, SB2: the owner allows
+# them on the public repository so Linux-only code runs before it merges): fmt, clippy, tests, and the tests of the
+# install script and of the public-tree export.
 name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'dev/**']
 
 permissions:
   contents: read
@@ -44,10 +45,16 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Isolation diagnostics (Linux, SB2)
+        # The kernel, its Landlock ABI, the user-namespace switches and the cost of a child, in the log even when every
+        # test passes.
+        if: runner.os == 'Linux'
+        run: cargo test -p hae --locked --test isolation linux::diagnostics_of_this_kernel -- --ignored --nocapture
       - name: Tests
         env:
-          # SB1: on macOS a mode other than full fails the isolation tests instead of skipping them.
-          HAE_TEST_EXPECT_ISOLATION: ${{ runner.os == 'macOS' && 'full' || '' }}
+          # SB1, SB2: on both runners a mode other than full fails the isolation tests instead of skipping them
+          # (ubuntu-22.04 allows unprivileged user namespaces and has Landlock).
+          HAE_TEST_EXPECT_ISOLATION: full
         run: |
           df -h /
           cargo test --workspace --locked --no-fail-fast

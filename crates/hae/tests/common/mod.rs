@@ -281,12 +281,61 @@ impl Project {
     }
 }
 
-/// Whether `hae run --format json` starts with the isolation notice on this system: the
-/// isolation is built only on macOS (SANDBOX-CHILDREN.md, SB1), so elsewhere every front end
-/// says `isolation: off: <reason>` first; `HAE_ISOLATION=off` in the test process (a way to
-/// check the Linux shape on a Mac) says it too.
+/// Whether `hae run --format json` starts with the isolation notice on this system: every front
+/// end says `isolation: off: <reason>` (or `partly on`) first wherever the isolation is not on
+/// ([`isolation_on_here`]); `HAE_ISOLATION=off` in the test process says it too.
 pub fn isolation_notice_expected() -> bool {
-    cfg!(not(target_os = "macos")) || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+    !isolation_on_here()
+}
+
+/// Whether an engine these tests start runs its children under the full isolation: macOS (SB1)
+/// always, Linux (SB2) where the launcher can make its namespace and Landlock domain here (once,
+/// through the real launcher with a policy of its own over a temporary folder), never as root,
+/// nowhere else; and nowhere with `HAE_ISOLATION=off` in the test process.
+pub fn isolation_on_here() -> bool {
+    if std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off") {
+        return false;
+    }
+    if cfg!(target_os = "macos") {
+        return true;
+    }
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = tmp.path().join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        std::fs::write(secret.join("key"), "planted").unwrap();
+        if std::fs::metadata(&secret).unwrap().uid() == 0 {
+            return false;
+        }
+        let policy = json!({
+            "no_read": [{"Folder": secret}],
+            "no_write": [tmp.path()],
+            "writable": [],
+            "brokers": [],
+            "anchors": [],
+        });
+        let out = Command::new(BIN)
+            .arg("__session")
+            .arg(format!("--iso={policy}"))
+            .args(["/bin/sh", "-c", "! cat \"$1\"/key", "sh"])
+            .arg(&secret)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        eprintln!(
+            "isolation_on_here: {:?} {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("planted")
+    })
 }
 
 /// `events` without the isolation notice: where the notice is expected it must be exactly one,

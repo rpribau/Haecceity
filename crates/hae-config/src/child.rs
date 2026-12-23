@@ -216,6 +216,31 @@ pub fn decode(arg: &OsStr) -> Option<Iso> {
     serde_json::from_str(value).ok().map(Iso::Policy)
 }
 
+static MAKE: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static MADE: std::sync::Once = std::sync::Once::new();
+
+/// SB2 (Linux): folders the engine makes (0700, with their parents) before its first child
+/// under a policy, so a mount covers them: a `no_write` folder that does not exist yet has no
+/// mount over it, and a command could make it, or a link in its place. Before the first child,
+/// not at start: a command that starts none (`hae key set`) makes nothing. Once per process.
+pub fn make_before_first_child(dirs: Vec<PathBuf>) {
+    let _ = MAKE.set(dirs);
+}
+
+fn make_folders() {
+    MADE.call_once(|| {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        for dir in MAKE.get().into_iter().flatten() {
+            // A folder that cannot be made is a spawn that the launcher's mounts do not cover;
+            // the start-up probe saw the rest hold, and a later write by the engine fails as before.
+            let _ = builder.create(dir);
+        }
+    });
+}
+
 /// The `--iso=` argument of a child of `class`; `None` before [`set_isolation`] (the launcher
 /// then refuses the child).
 fn iso_arg(class: Class) -> Option<String> {
@@ -247,6 +272,9 @@ fn launched(
         },
         _ => (class, None),
     };
+    if class != Class::Outside {
+        make_folders();
+    }
     let mut args = vec![OsString::from(LAUNCH_ARG)];
     args.extend(iso_arg(class).map(OsString::from));
     args.push(

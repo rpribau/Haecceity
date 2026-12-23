@@ -883,19 +883,25 @@ fn ensure_clone(team: &crate::TeamPaths) -> crate::Result<()> {
     if clone.join(".git").is_dir() {
         return Ok(());
     }
-    std::fs::create_dir_all(&team.dir).map_err(|source| crate::TeamError::Io {
-        path: team.dir.clone(),
+    // The clone folder itself, empty, before git (SANDBOX-CHILDREN.md §4.1 `writable`): on
+    // Linux (SB2) only a folder that exists can be bound writable inside the read-only data folder.
+    std::fs::create_dir_all(&clone).map_err(|source| crate::TeamError::Io {
+        path: clone.clone(),
         source,
     })?;
-    run(
+    let cloned = run(
         None,
         &Git::Clone {
             remote: team.remote.clone(),
             dir: clone.to_string_lossy().into_owned(),
         },
         SYNC_BUDGET_SECS,
-    )?;
-    Ok(())
+    );
+    if cloned.is_err() {
+        // Nothing cloned leaves nothing (only an empty folder is removed).
+        let _ = std::fs::remove_dir(&clone);
+    }
+    cloned.map(drop)
 }
 
 /// This machine's publishing key, made (0600) when it has none. `true` when it was new.

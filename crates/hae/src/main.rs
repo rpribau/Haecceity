@@ -383,7 +383,12 @@ fn main() -> ExitCode {
 }
 
 async fn start() -> ExitCode {
-    if let Ok(exe) = std::env::current_exe() {
+    // SB2 `[SA1]`: on Linux the launcher is the running program itself, whatever its path holds
+    // now (a command cannot swap the file the engine starts outside every policy).
+    let running = std::path::Path::new("/proc/self/exe");
+    if cfg!(target_os = "linux") && running.exists() {
+        hae_config::child::set_launcher(running.to_owned());
+    } else if let Ok(exe) = std::env::current_exe() {
         hae_config::child::set_launcher(exe);
     }
     // TK6 (audit F13): git runs this binary as the team clone's `GIT_ASKPASS`.

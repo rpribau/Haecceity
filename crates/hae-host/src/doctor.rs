@@ -230,6 +230,17 @@ pub fn isolation_rows(
             Some("remove \"isolation\": {\"children\": \"off\"} from your config".into())
         }
         Reason::Env => Some("start hae without HAE_ISOLATION=off".into()),
+        // SB2 (Q6): the one step that changes it, and what it changes for the whole system.
+        Reason::NoNamespaces => Some(
+            "Ubuntu 24.04 and later refuse user namespaces to unconfined programs; an \
+             administrator can lift that for every program (sudo sysctl \
+             kernel.apparmor_restrict_unprivileged_userns=0). In a container: nothing to do"
+                .into(),
+        ),
+        Reason::NoLandlock => Some(
+            "needs Linux 5.13 or later with Landlock enabled at boot (landlock in the lsm= list)"
+                .into(),
+        ),
         _ => None,
     };
     let mut rows = vec![match mode {
@@ -259,7 +270,11 @@ pub fn isolation_rows(
         ),
         None => row(Warn, what, "not decided", None),
     }];
-    if !keys_in_env.is_empty() {
+    // SB2: on Linux the children's Landlock domain refuses `/proc/<engine>/environ` (L2), so a
+    // key in Haecceity's environment is out of their reach while the mode is not off.
+    let environ_closed =
+        cfg!(target_os = "linux") && matches!(mode, Some(Mode::Full | Mode::ProcessOnly(_)));
+    if !keys_in_env.is_empty() && !environ_closed {
         let stored = if mode == Some(&Mode::Full) {
             Some("hae key set keeps it where those commands cannot read it".into())
         } else {
