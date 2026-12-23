@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 hae-protocol.workspace = true
 hae-host.workspace = true
+hae-config.workspace = true
 agent-client-protocol.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-std", "io-util"] }
 tokio-util = { workspace = true, features = ["codec"] }
@@ -18,7 +19,6 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-hae-config.workspace = true
 hae-core.workspace = true
 hae-provider.workspace = true
 # T45R3: a CommonMark parser as the oracle of the fenced blocks.

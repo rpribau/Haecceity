@@ -1,7 +1,7 @@
 // The transcript's turns (UI-DESIGN-2 §6.2): the request as the heading, the work log behind a hairline, prose at full
 // measure, the outcome at the end. Each block is memoised on its identity (only what changed re-renders while
 // streaming). The ask sits at its waiting work line (`AskSlot`, W3 fills it).
-import { memo, useContext, type ReactNode } from "react";
+import { createContext, memo, useContext, type ReactNode } from "react";
 import type { Todo } from "../gen";
 import type { Block, ToolBlock } from "../state/slot";
 import { TurnError } from "../dialogs/FirstRun";
@@ -17,6 +17,12 @@ import { Reasoning } from "./Reasoning";
 import { Todos } from "./Todos";
 import { AsksContext, ToolRow } from "./ToolRow";
 import { groupWords, isWork, turns, type Item, type Turn } from "./turns";
+import { openSheet } from "../dialogs/ChatSheets";
+import { W } from "../pages/knowledge/chats";
+
+/** CH5: the engine's turn number of each user block that starts a turn (`chats::turnNumbers`), for Save a note; empty
+ * where no chat is open to save against (a page that only reads). */
+export const TurnNumbers = createContext<ReadonlyMap<string, number>>(new Map());
 
 /** The model's text written before `id` in the same turn (raw: the ask picks its last sentence and escapes it). */
 function textBefore(turn: Turn, id: string): string {
@@ -132,10 +138,22 @@ const Request = memo(function Request({ block }: { block: Extract<Block, { kind:
       </h2>
       <div className="msg-actions">
         <CopyButton text={block.text} label="Copy your message" />
+        <SaveNote id={block.id} />
       </div>
     </div>
   );
 });
+
+function SaveNote({ id }: { id: string }) {
+  const n = useContext(TurnNumbers).get(id);
+  if (n === undefined) return null;
+  return (
+    <button type="button" className="icon-btn icon-btn-sm ch-note-btn" aria-label={W.saveNote} title={`${W.saveNote} from turn ${n}`} onClick={() => openSheet({ kind: "note", turn: n, prefill: "" })}>
+      <Icon name="square-pen" className="icon-sm" />
+      <span className="visually-hidden">{W.saveNote}</span>
+    </button>
+  );
+}
 
 /** One turn: consecutive work items share one hairline (`.work`); everything else stands at full measure. */
 function TurnView({ turn, steps }: { turn: Turn; steps?: Todo[] }) {
@@ -159,7 +177,7 @@ function TurnView({ turn, steps }: { turn: Turn; steps?: Todo[] }) {
   }
   close();
   return (
-    <article className="turn">
+    <article className="turn" data-turn={useContext(TurnNumbers).get(turn.request?.id ?? "")}>
       {turn.request && <Request block={turn.request} />}
       {steps && steps.length > 0 && (
         <div className="block">

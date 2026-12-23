@@ -36,6 +36,7 @@ fn write_refused(e: &hae_config::write::WriteError, file: &str) -> String {
 pub(crate) async fn run(model: Option<&str>, agent: Option<&str>, again: bool) -> Result<SetupEnd> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     let (options, loaded) = hae_host::load_config(cwd.clone(), model, agent, None)?;
+    hae_core::isolation::set_for_process(Some(&loaded.config.isolation));
     let providers = hae_host::providers(&loaded, &options);
     let host = Arc::new(hae_host::Host::setup(loaded, providers, cwd, Vec::new())?);
     // Reads the environment, the key file and PATH; starts the project's reading build.

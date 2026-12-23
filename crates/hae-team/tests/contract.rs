@@ -436,3 +436,82 @@ fn ids_are_uuid_v7() {
     assert!(a < b);
     assert!(a.to_string().len() == 36);
 }
+
+/// CHATS-IN-ONTOLOGY.md §7.3, §8.3 (CH1): a card with and without `from_session` (a 0.3.0
+/// card's bytes parse and are written back unchanged), a piece field for field, and the two new
+/// verbs, whose arms later packages write, answering "not in this build" before anything is
+/// read or signed.
+#[test]
+fn chat_pieces_and_cards_from_a_chat() {
+    let old = r#"{"v":1,"id":"019b","title":"Rotate the signing keys","body":"Every quarter.","author":"acct:github.com/lead","created":"2026-12-18T10:00:00Z","state":"open","labels":[],"assignees":[]}"#;
+    let card: CardFile = serde_json::from_str(old).unwrap();
+    assert_eq!(card.from_session, None);
+    assert_eq!(
+        serde_json::to_string(&card).unwrap(),
+        old,
+        "a 0.3.0 card's bytes"
+    );
+    let from: CardFile = round_trip(json!({
+        "v": 1, "id": "019c", "title": "Retry the export", "body": "",
+        "author": "acct:gitea.example.org/alice", "created": "2026-12-20T10:00:00Z",
+        "state": "open", "labels": [], "assignees": [], "from_session": "s:9f2a0b1c2d3e4f50"
+    }));
+    assert_eq!(from.from_session.as_deref(), Some("s:9f2a0b1c2d3e4f50"));
+
+    let piece: ChatPiece = round_trip(json!({
+        "v": 1, "id": "019b3c4e-0000-7000-8000-000000000001",
+        "author": "acct:gitea.example.org/alice", "key": "SHA256:abc",
+        "kind": "note", "built_at": 1699999200,
+        "session": {"ref": "s:9f2a0b1c2d3e4f50", "title": "Fix the invoice export timeout", "day": "2026-12-20"},
+        "text": "Retry three times with a doubling wait before failing the export",
+        "said_by": "person",
+        "about": [{"path": "crates/billing/src/timeout.rs", "start": 40, "end": 61}],
+        "repository": "repo:gitea.example.org/acme/billing", "card": "card:x#42"
+    }));
+    assert_eq!(piece.kind, chat::PieceKind::Note);
+    // A chat whose record was never published: no reference, an empty title, nothing about.
+    let bare: ChatPiece = round_trip(json!({
+        "v": 1, "id": "019b", "author": "acct:h/alice", "key": "SHA256:abc", "kind": "excerpt",
+        "built_at": 1699999200, "session": {"title": "", "day": "2026-12-20"},
+        "text": "…three times…", "said_by": "both", "about": [],
+        "repository": "repo:h/acme/billing", "card": null
+    }));
+    assert_eq!(bare.session.ref_, None);
+    assert_eq!(bare.said_by, chat::SaidBy::Both);
+    // The piece holds no session id, no turn, no time finer than the hour.
+    let bytes = serde_json::to_string(&piece).unwrap();
+    for absent in [
+        "\"turn\"",
+        "\"session_id\"",
+        "\"model\"",
+        "\"provider\"",
+        "\"tool\"",
+    ] {
+        assert!(!bytes.contains(absent), "{absent}");
+    }
+    assert_eq!(piece.built_at % 3600, 0);
+    assert!(bytes.len() <= PIECE_MAX_BYTES);
+    assert_eq!(PIECE_MAX_BYTES, 8 * 1024);
+    assert_eq!(chat::PIECES_PER_DAY, 20);
+    assert_eq!(
+        chat::piece_path("alice", "019b", 1699999200),
+        "people/alice/chat/2023/11/019b.json"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let team = TeamPaths::new(tmp.path(), "file:///nonexistent/team.git");
+    // CH4 and CH8 wrote the arms: without a publishing key they stop before the clone.
+    for (verb, said) in [
+        (Verb::TeamCard(from), "no publishing key"),
+        (Verb::ChatPiece(piece), "no publishing key"),
+    ] {
+        match run_verb(&team, "acct:gitea.example.org/alice", &verb, 1699999200) {
+            Err(TeamError::Invalid(why)) => assert!(why.contains(said), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(
+        std::fs::read_dir(tmp.path()).unwrap().next().is_none(),
+        "nothing was written"
+    );
+}

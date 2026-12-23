@@ -20,7 +20,7 @@ import { Back, Heading, removeAdded } from "./Catalog";
 
 /** The gate's effects, as Review's detail has them: the end marker seen once, the window's state, a redraw when the
  * wait ends. `key` names the item: a new one starts unseen. */
-function useAddGate(key: string, end: RefObject<HTMLElement | null>, drawn: unknown) {
+export function useAddGate(key: string, end: RefObject<HTMLElement | null>, drawn: unknown) {
   const gate = useMemo(() => new TrustGate(), []);
   const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {

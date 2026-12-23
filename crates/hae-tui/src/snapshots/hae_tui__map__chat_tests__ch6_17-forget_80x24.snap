@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+  Forget this chat
+
+  Forget the chat "Retry budget for uploads" (c1)? This deletes its session
+  file, its trace, its journal, every row of it in the knowledge map and the
+  search index, its saved tool outputs, and every line naming it in the ledger
+  and the logs.
+  Its 1 notes stay (your words) and lose their link to the chat; add --notes
+  to drop them too.
+  1 shared items will be withdrawn; they stay in the team repository's
+  history.
+  Forget cannot reach: the team repository's history and every teammate's
+  clone of it.
+  To forget it: /knowledge forget c1 --yes
+
+
+
+
+
+
+
+
+
+▌ y forget it · d forget it and its notes · esc cancel
+  manual · high                                                            hae

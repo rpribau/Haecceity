@@ -131,6 +131,7 @@ async fn tui_gets_a_cited_answer() {
         mode: PermissionMode::Manual,
         yolo: false,
         headless: false,
+        person: true,
         questions: true,
     });
     let mut asked = Vec::new();
@@ -162,6 +163,7 @@ async fn headless_run_gets_a_cited_answer() {
         mode: PermissionMode::Auto,
         yolo: false,
         headless: true,
+        person: false,
         questions: false,
     });
     let mut responder = Responder::new(true, false, false);

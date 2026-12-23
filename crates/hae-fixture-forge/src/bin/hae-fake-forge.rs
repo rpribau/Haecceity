@@ -2,7 +2,9 @@
 //! (`ui/e2e/real-team.spec.ts`). Prints `http://127.0.0.1:<port>` on its first line, then reads
 //! one command per line on stdin until it closes:
 //! - `key <login> <public key line>`: a signing key on the account;
-//! - `merge <n>`: pull request `<n>` of `acme/billing` merged and closed now.
+//! - `merge <n>`: pull request `<n>` of `acme/billing` merged and closed now;
+//! - `repo <owner>/<name> <login> <role>` (TS2, GitHub only): an empty repository, `<login>`'s
+//!   role there (`admin`, `write`, `read`, …).
 //!
 //! With `--gitea` (0.3.1 GT1) it serves the fake Gitea on plain HTTP instead (its API under
 //! `/api/v1`); `key` then adds an SSH key to the account (refused when another account has it).
@@ -67,6 +69,22 @@ async fn main() {
                 });
                 "ok".to_owned()
             }
+            ["repo", full, login, role] if !gitea => match full.split_once('/') {
+                Some((owner, name)) => forge.with(|s| {
+                    s.repos.insert(
+                        (*full).to_owned(),
+                        json!({"id": 990, "name": name, "full_name": full,
+                               "owner": {"login": owner, "type": "Organization"},
+                               "default_branch": "main", "has_issues": false, "size": 1}),
+                    );
+                    s.roles.insert(
+                        ((*full).to_owned(), (*login).to_owned()),
+                        (*role).to_owned(),
+                    );
+                    "ok".to_owned()
+                }),
+                None => "error: repo <owner>/<name> <login> <role>".to_owned(),
+            },
             ["merge", n] => match n.parse::<u64>() {
                 Ok(n) => forge.with(|s| {
                     let at = now_iso();
@@ -93,7 +111,8 @@ async fn main() {
                 }),
                 Err(_) => "error: merge <number>".to_owned(),
             },
-            _ => "error: key <login> <public key> | merge <n>".to_owned(),
+            _ => "error: key <login> <public key> | merge <n> | repo <owner>/<name> <login> <role>"
+                .to_owned(),
         };
         println!("{answer}");
         let _ = std::io::stdout().flush();

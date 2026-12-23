@@ -205,8 +205,22 @@ fn on_retry() -> (AppState, Clock) {
         format!("open file:{RETRY}")
     );
     reply(&mut s, retry_page());
+    // CH6: a file's page asks which chats made it; here the engine says nothing of chats (an
+    // error adds no group), so the page is TD5's
+    assert_eq!(args(s.due_op()), format!("made file:{RETRY}"));
+    reply_error(&mut s, "knowledge: not found");
     assert_eq!(key(&mut s, KeyCode::Down), None);
     (s, clock)
+}
+
+fn reply_error(s: &mut AppState, text: &str) {
+    s.apply(&AgentEvent::CommandReply {
+        name: "knowledge".into(),
+        format: Default::default(),
+        text: text.into(),
+        is_error: true,
+        data: Value::Null,
+    });
 }
 
 #[test]

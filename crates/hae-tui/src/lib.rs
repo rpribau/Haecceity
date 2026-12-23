@@ -6,6 +6,7 @@
 
 mod app;
 mod ask;
+mod chats;
 mod chrome;
 mod commands;
 mod diff;

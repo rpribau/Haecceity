@@ -52,7 +52,7 @@ pub fn truncate_output(
         kept.reverse();
     }
     let file = spill_file(spill_dir)?;
-    std::fs::write(&file, text)?;
+    create_private(&file)?.write_all(text.as_bytes())?;
     tracing::debug!(removed, unit, bytes = text.len(), "tool output truncated");
     Ok(present(direction, &kept.join("\n"), removed, unit, &file))
 }
@@ -178,7 +178,7 @@ impl Capture {
 
     fn start_spill(&mut self) -> std::io::Result<()> {
         let path = spill_file(&self.spill_dir)?;
-        let mut file = File::create(&path)?;
+        let mut file = create_private(&path)?;
         file.write_all(&self.head)?;
         self.head = Vec::new();
         self.spill = Some((path, file));
@@ -248,10 +248,36 @@ impl Capture {
     }
 }
 
+/// Set `path` to `mode` when it differs (unix only).
+fn private(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o777 != mode) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+/// A spill file created `0600`.
+fn create_private(path: &Path) -> std::io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+}
+
 /// New `tool_<ascending id>` path in `dir` (created if missing).
 fn spill_file(dir: &Path) -> std::io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dir)?;
+    // T64-002: the session's folder and the root above it are the person's alone.
+    for d in [Some(dir), dir.parent()].into_iter().flatten() {
+        private(d, 0o700);
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

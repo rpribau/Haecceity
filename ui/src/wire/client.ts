@@ -180,7 +180,7 @@ export class WireClient {
   }
 }
 
-export const CLIENT_INFO = { name: "hae-web", version: "0.3.1-prerelease-1" };
+export const CLIENT_INFO = { name: "hae-web", version: "0.3.1-prerelease-2" };
 
 /** Open the socket and send `initialize` with the token (WIRE §3). A refused token is `RpcError(-32003)`. */
 export async function connect(

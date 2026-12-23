@@ -245,6 +245,8 @@ test("a question: a typed answer, and Skip", async ({ page }) => {
 test("several asks: the first whole, the others one line each", async ({ page }) => {
   const second = { ...bashAsk, id: "perm-2", tool_call_id: "call-2", patterns: ["cargo clippy"] };
   const mock = await open(page, { script: waitingOn(bashAsk), pace: 10 });
+  // The first ask is the script's; the second must come after it, or it would be the first.
+  await expect(ask(page)).toContainText("1 of 1 waiting");
   mock.emit("s1", { type: "permission_requested", request: second });
   await expect(ask(page)).toContainText("1 of 2 waiting");
   await expect(main(page).locator(".ask-queued")).toContainText("2 of 2 waiting");

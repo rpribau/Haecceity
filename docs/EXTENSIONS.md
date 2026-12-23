@@ -1275,6 +1275,10 @@ The rules above cover what a project's files make hae do by themselves. These ga
    anything). What you can do in auto: set `"permission": {"bash": "ask"}` in your global config, and run untrusted
    repositories in the sandbox (`sandbox/`). `extensions.project: false` does not help against this: it only skips
    project files, and the model writes your files through `bash`.
+   On macOS the commands the agent runs are under the isolation
+   ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)): there the kernel refuses a write to hae's
+   global config, `mcp.json` or the trust store, and a read of a stored key or sign-in, however the path is built.
+   Everything else in this paragraph stays true there, and on Linux and Windows all of it does.
    The trust screen does not stop a program that runs as you: one that writes keys into the terminal (`tmux
    send-keys`) with pauses of more than 250 ms can open `/trust` and drive the screen like a person. Its timing rules
    only make accidental, held and pasted input harmless, and such a program can already run any command as you

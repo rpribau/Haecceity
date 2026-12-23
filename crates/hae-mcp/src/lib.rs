@@ -67,6 +67,9 @@ struct Inner {
     /// Removed from every local server's inherited environment (the API key's variables); a
     /// server's own `environment` entries are set after, so a variable it names explicitly stays.
     hidden_env: Vec<String>,
+    /// SB4a: local servers the person runs outside the isolation (`isolation.outside`,
+    /// `mcp:<name>`).
+    outside: Vec<String>,
     roots: Vec<PathBuf>,
     status_tx: mpsc::UnboundedSender<StatusUpdate>,
     /// Checked before every launch ([`Approve`]); `None`: always started.
@@ -153,9 +156,32 @@ impl McpManager {
         approve: Option<Approve>,
         auth: auth::Auth,
     ) -> Self {
+        Self::start_outside(
+            servers,
+            hidden_env,
+            Vec::new(),
+            roots,
+            status_tx,
+            approve,
+            auth,
+        )
+    }
+
+    /// [`McpManager::start_with_auth`], with the local servers named in `outside` started with
+    /// no isolation policy (SB4a: the caller decided they are the person's own and listed).
+    pub fn start_outside(
+        servers: BTreeMap<String, McpServerConfig>,
+        hidden_env: Vec<String>,
+        outside: Vec<String>,
+        roots: Vec<PathBuf>,
+        status_tx: mpsc::UnboundedSender<StatusUpdate>,
+        approve: Option<Approve>,
+        auth: auth::Auth,
+    ) -> Self {
         let inner = Arc::new(Inner {
             configs: servers,
             hidden_env,
+            outside,
             roots,
             status_tx,
             approve,
@@ -758,7 +784,7 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
     let deadline = tokio::time::Instant::now() + startup;
     let connected = tokio::select! {
         _ = cancel.cancelled() => return,
-        r = tokio::time::timeout_at(deadline, connect(&shown, config, &inner, handler, &stderr, &mut stderr_task)) => r,
+        r = tokio::time::timeout_at(deadline, connect(&name, &shown, config, &inner, handler, &stderr, &mut stderr_task)) => r,
     };
     let timed_out = |what: &str| {
         Failure::new(
@@ -886,6 +912,7 @@ fn secs(d: Duration) -> String {
 type Client = RunningService<RoleClient, Handler>;
 
 async fn connect(
+    name: &str,
     shown: &str,
     config: &McpServerConfig,
     inner: &Inner,
@@ -914,7 +941,12 @@ async fn connect(
             ) {
                 return Err(spawn_failure(shown, program, cwd.is_some(), &kind.into()));
             }
-            let mut cmd = hae_config::child::command_in(program, cwd.as_deref());
+            let class = if inner.outside.iter().any(|n| n == name) {
+                hae_config::child::Class::Outside
+            } else {
+                hae_config::child::Class::Model
+            };
+            let mut cmd = hae_config::child::command_in_as(program, cwd.as_deref(), class);
             for name in &inner.hidden_env {
                 cmd.env_remove(name);
             }

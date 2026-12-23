@@ -396,6 +396,50 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     out
 }
 
+/// CH2 (CHATS-IN-ONTOLOGY.md §9.1, `[A21]`): the stored forge and MCP sign-in tokens under
+/// `data_dir` (`forge-auth/<host>/<login>.json`, `mcp-auth/<issuer>/<file>.json`): their access
+/// and refresh tokens and client secrets, so a token pasted into a chat is hidden in what the
+/// knowledge core stores. Only private regular files are read (the stores' own rule); nothing
+/// read here is logged.
+pub fn sign_in_secrets(data_dir: &std::path::Path) -> Vec<String> {
+    const FIELDS: [&str; 3] = ["access_token", "refresh_token", "client_secret"];
+    let mut out = Vec::new();
+    for dir in [hae_forge::auth::AUTH_DIR, hae_mcp::auth::AUTH_DIR] {
+        let Ok(hosts) = std::fs::read_dir(data_dir.join(dir)) else {
+            continue;
+        };
+        for host in hosts.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            let Ok(files) = std::fs::read_dir(&host) else {
+                continue;
+            };
+            for file in files.flatten().map(|e| e.path()) {
+                let private = std::fs::symlink_metadata(&file).is_ok_and(|m| {
+                    #[cfg(unix)]
+                    let closed =
+                        std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o077 == 0;
+                    #[cfg(not(unix))]
+                    let closed = true;
+                    m.file_type().is_file() && m.len() <= 64 * 1024 && closed
+                });
+                let Some(v) = private
+                    .then(|| std::fs::read(&file).ok())
+                    .flatten()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                else {
+                    continue;
+                };
+                out.extend(
+                    (FIELDS.iter())
+                        .filter_map(|f| v[f].as_str())
+                        .filter(|t| t.trim().len() >= MIN_SECRET)
+                        .map(str::to_owned),
+                );
+            }
+        }
+    }
+    out
+}
+
 const SET_USAGE: &str = "usage: /config [set <key> <json>]";
 
 /// What `/config set` checks a value of an allowed key against.
@@ -597,12 +641,6 @@ fn well_formed(reference: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `name args` is `/config set …`: the host lets only a paired, interactive browser
-/// send it (`hae_host::gate::config_write`).
-pub fn writes_config(name: &str, args: &str) -> bool {
-    COMMAND.def.answers_to(name) && args.split_whitespace().next() == Some("set")
-}
-
 /// S1: keys of `Config` that are not `settings` rows, with why. Every other key is one
 /// (`every_config_key_is_a_row_or_not_shown` walks the schema), so a new key cannot reach the
 /// page unclassified. `*` stands for an entry id.
@@ -635,6 +673,10 @@ pub(super) const NOT_SHOWN: &[(&str, &str)] = &[
     (
         "mcp_catalog",
         "the catalog of Add a server (0.3.1; rows come with Connections)",
+    ),
+    (
+        "isolation",
+        "the isolation of the commands the agent runs (SANDBOX-CHILDREN.md §4.5; your own file only)",
     ),
 ];
 
@@ -749,6 +791,22 @@ const SCALARS: &[(&str, Get)] = &[
         json!(c.knowledge.max_file_bytes)
     }),
     ("knowledge.max_nodes", |c, _| json!(c.knowledge.max_nodes)),
+    // CH5: `knowledge.chats` (CHATS-IN-ONTOLOGY.md §10.3), edited in the file.
+    ("knowledge.chats.enabled", |c, _| {
+        json!(c.knowledge.chats.enabled)
+    }),
+    ("knowledge.chats.turn_chars", |c, _| {
+        json!(c.knowledge.chats.turn_chars)
+    }),
+    ("knowledge.chats.long_chats", |c, _| {
+        json!(c.knowledge.chats.long_chats)
+    }),
+    ("knowledge.chats.retrieve", |c, _| {
+        json!(c.knowledge.chats.retrieve)
+    }),
+    ("knowledge.chats.retain_days", |c, _| {
+        json!(c.knowledge.chats.retain_days)
+    }),
     ("knowledge.model.mode", |c, _| json!(c.knowledge.model.mode)),
     ("knowledge.model.model", |c, _| {
         json!(c.knowledge.model.model)
@@ -1326,6 +1384,7 @@ mod tests {
                 "ui" => fields_of::<hae_config::UiConfig>(),
                 "knowledge" => fields_of::<KnowledgeConfig>(),
                 "knowledge.model" => fields_of::<KnowledgeModelConfig>(),
+                "knowledge.chats" => fields_of::<ChatsConfig>(),
                 "providers.*" => fields_of::<ProviderEntry>(),
                 "models.*" => fields_of::<ModelOverride>(),
                 "agent.*" => fields_of::<AgentConfig>(),

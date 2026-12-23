@@ -11,11 +11,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use hae_config::KnowledgeConfig;
 use hae_knowledge::extract::extract_project_with;
+use hae_knowledge::journal::Line;
 use hae_knowledge::model::{
     MAX_OUTPUT_TOKENS, SYSTEM_PROMPT, USER_MAX_CHARS, cost, parses, user_prompt,
 };
@@ -23,8 +24,10 @@ use hae_knowledge::query::{for_model, sanitize};
 use hae_knowledge::{
     ADDED_MAX, Answer, Applied, Batch, Budget, CallSummary, ExtractConfig, Language, MeView,
     ModelInput, ModelTier, NodeKind, NodeRef, Observation, Origin, Query, Scope, Seeds, Stats,
-    Store, extract_files, extract_memory, map_block, observe, parse_output, registry, should_run,
+    Store, extract_files, extract_memory, map_block, observe_with, parse_output, registry,
+    should_run,
 };
+use hae_knowledge::{ChangeKind, Derive, Hunk};
 use hae_protocol::wire::{Reading, ReadingPhase};
 use hae_protocol::{AgentEvent, KnowledgeRef, ToolDefinition, keys};
 use hae_tools::{PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
@@ -117,6 +120,11 @@ pub fn is_empty_answer(answer: &Answer) -> bool {
 pub const BACKFILL_SESSIONS: usize = 500;
 /// Sessions per `apply` of the backfill, so the store and memory are released between pages (F14).
 pub const BACKFILL_PAGE: usize = 50;
+/// CHATS-IN-ONTOLOGY.md §9.6, §10.4 (CH2): the text one chat keeps in the long form; past it a
+/// turn is in the short form (300 + 300).
+pub const CHAT_TEXT_CHARS: usize = 48_000;
+/// The backfill's work per build; what is left waits for the next build (§10.4).
+pub const BACKFILL_BUDGET_MS: u64 = 60_000;
 /// Consecutive model-tier failures that stop the tier for the session (F9).
 pub const TIER_FAILURES: u32 = 3;
 /// Known `Topic`/`Decision`/`Problem` labels handed to the tier (§3.2).
@@ -268,7 +276,50 @@ struct TurnNow {
     prompt: String,
     calls: Vec<CallSummary>,
     paths: Vec<String>,
+    // CH2 (CHATS-IN-ONTOLOGY.md §3.3, §3.4): what the turn changed, for its end.
+    /// The turn's text per side (`observe_with`): the long or the short form.
+    chars: usize,
+    /// When the turn started, and the head then (`None`: no repository, no commit, git off).
+    started: u64,
+    head: Option<String>,
+    /// A call ran `git commit` (or merge, cherry-pick, revert, rebase, am): `[A6]`.
+    makes: bool,
+    /// A call ran `git` at all: the head is read again at the turn's end.
+    ran_git: bool,
+    changes: Vec<ChangeNow>,
+    /// The subagents' calls of this turn, by child session (`Child`'s `contains` edges).
+    children: BTreeMap<String, Vec<u32>>,
 }
+
+/// One change of the running turn, restated with its blob at the turn's end.
+#[derive(Clone)]
+struct ChangeNow {
+    seq: u32,
+    path: String,
+    kind: ChangeKind,
+    hunks: Vec<Hunk>,
+    at: u64,
+}
+
+/// What a chat has spent in this engine (§9.6): text of the long form, changes, pages.
+#[derive(Default)]
+struct ChatNow {
+    chars: usize,
+    changes: usize,
+    pages: usize,
+}
+
+/// What `run_tool` knows of a call beyond its trace record (CH2): the tool's metadata (`edit`'s
+/// and `write`'s diff, `task`'s child session), its arguments (`webfetch`'s URL, `task`'s
+/// description) and, for an MCP tool, its server's configured name.
+pub struct CallFacts<'a> {
+    pub metadata: &'a serde_json::Value,
+    pub args: &'a serde_json::Value,
+    pub server: Option<String>,
+}
+
+/// The milliseconds clock of the backfill's budget (a test injects one).
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 pub struct KnowledgeCore {
     store: Arc<dyn Store>,
@@ -294,6 +345,11 @@ pub struct KnowledgeCore {
     team: Option<Arc<dyn Store>>,
     /// What the build is reading (FR1): [`progress_for`] the project root.
     progress: Arc<Progress>,
+    /// CH2: per chat, what this engine has stored of it (§9.6 caps).
+    chats: Mutex<BTreeMap<String, ChatNow>>,
+    /// CH2 (§10.4): the backfill stops at the next chat (shutdown, a rebuild).
+    stop: AtomicBool,
+    clock: Clock,
 }
 
 /// What a build is reading now (V0.3.1 §5.3, FR1): the phase and, for the files and the past
@@ -445,7 +501,12 @@ pub fn build_standalone(
             &cfg.secrets,
             now,
         );
-        let more = store.apply(memory, now)?;
+        let mut more = store.apply(memory, now)?;
+        // CH2 (CHATS-IN-ONTOLOGY.md §4.1): the chats' `carried`/`probable` against this history.
+        let produced = store.apply(produced_all(), now)?;
+        more.updated += produced.updated;
+        more.inserted += produced.inserted;
+        more.expired += produced.expired;
         applied.inserted += more.inserted;
         applied.updated += more.updated;
         applied.expired += more.expired;
@@ -685,6 +746,13 @@ impl KnowledgeCore {
                 String::new()
             }),
         };
+        let mut opts = opts;
+        // CH2 (`[A21]`): the stored forge and MCP sign-in tokens are hidden from chat text too.
+        if let Some(data) = &opts.data_dir {
+            opts.secrets.extend(crate::commands::sign_in_secrets(data));
+            opts.secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            opts.secrets.dedup();
+        }
         let extract = extract_config(&opts.config, &opts.project_root, opts.secrets.clone());
         let warning = store
             .path()
@@ -725,7 +793,37 @@ impl KnowledgeCore {
             warning: Mutex::new(warning),
             team: None,
             progress,
+            chats: Mutex::default(),
+            stop: AtomicBool::new(false),
+            clock: Arc::new(|| {
+                static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+                START.elapsed().as_millis() as u64
+            }),
         })
+    }
+
+    /// Replace the backfill's clock (tests: the 60 s budget).
+    pub fn with_clock(self: Arc<Self>, clock: Clock) -> Arc<Self> {
+        let mut me = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_clock before sharing"));
+        me.clock = clock;
+        Arc::new(me)
+    }
+
+    /// Stop a running backfill at its next chat (§10.4: the engine shuts down, a rebuild
+    /// starts); the next build carries on.
+    pub fn stop_backfill(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Chats are on the map (`knowledge.chats.enabled`).
+    fn chats_on(&self) -> bool {
+        self.opts.config.chats.enabled
+    }
+
+    /// The journal of `session`, when there is a data folder and chats are on.
+    fn journal(&self, session: &str) -> Option<crate::chat_prov::Journal> {
+        let data = self.opts.data_dir.as_ref().filter(|_| self.chats_on())?;
+        crate::chat_prov::Journal::of(data, session)
     }
 
     /// Set the team store (TK6's wiring; tests hand in a `MemStore`), before the core is shared.
@@ -775,6 +873,27 @@ impl KnowledgeCore {
         &self.opts.config
     }
 
+    /// CH3 (`chat_read`): what reading a chat needs: the data dir, the session store, the
+    /// project root and the secrets `scrub` hides.
+    pub fn chat_context(&self) -> (Option<&Path>, Option<&SessionStore>, &Path, &[String]) {
+        (
+            self.opts.data_dir.as_deref(),
+            self.opts.sessions.as_ref(),
+            &self.opts.project_root,
+            &self.opts.secrets,
+        )
+    }
+
+    /// CH7 (§9.4 step 2): delete `session`'s rows (and its tombstone) and forget what this core
+    /// holds of it in memory. The chat must not be the one this engine has open.
+    pub fn forget_chat(&self, session: &str, now: u64) -> Result<hae_knowledge::Forgotten, String> {
+        crate::run::lock(&self.started).remove(session);
+        crate::run::lock(&self.chats).remove(session);
+        self.store()
+            .forget_session(session, now)
+            .map_err(|e| e.to_string())
+    }
+
     /// `/knowledge show`: [`show_lines`] in this project, with this core's data dir and secrets.
     pub fn show(&self, rel: &str, start: Option<u32>, end: Option<u32>) -> Result<Shown, String> {
         show_lines(
@@ -810,6 +929,9 @@ impl KnowledgeCore {
     /// backfill of past sessions (§2.3). `clear`: `/knowledge rebuild [--all]` drops the store
     /// first and always reports; a start build reports only when something changed.
     pub fn build(self: &Arc<Self>, clear: Option<bool>) {
+        if clear.is_some() {
+            self.stop_backfill();
+        }
         self.builds.fetch_add(1, Ordering::SeqCst);
         if clear.is_some()
             && let Some(event) = updated(&*self.store, true, 0)
@@ -831,6 +953,7 @@ impl KnowledgeCore {
         // FR3: a standalone build of this project (the set-up's) finishes first; this one then
         // finds its files known and reads nothing.
         let _one = crate::run::lock(&self.progress.one);
+        self.stop.store(false, Ordering::SeqCst);
         let now = now_secs();
         // The store's upkeep: in the background worker, so a large store does not delay the start.
         retention_pass(store, now);
@@ -856,6 +979,10 @@ impl KnowledgeCore {
         progress.phase(ReadingPhase::Memory, 0, 0);
         changed |= self.memory_now(store, now);
         changed |= self.backfill(store, now);
+        // CH2 (§4.1): every chat's `carried` and `probable` commits against the history read now.
+        changed |= apply(store, produced_all(), now);
+        // CH4: the notes file of record, after the chats so a note's turn is there to point at.
+        changed |= self.notes_now(store, now);
         progress.finish();
         changed
     }
@@ -878,6 +1005,28 @@ impl KnowledgeCore {
         apply(store, batch, now)
     }
 
+    /// CH4 (CHATS-IN-ONTOLOGY.md §7.1): mirror this project's notes file into the store, so a
+    /// rebuild (which clears the note rows and their edges) loses no note.
+    fn notes_now(&self, store: &dyn Store, now: u64) -> bool {
+        let Some(data) = &self.opts.data_dir else {
+            return false;
+        };
+        let notes = crate::notes::read(&crate::notes::path(data, &self.opts.project_root));
+        if notes.is_empty() {
+            return false;
+        }
+        let label = |card: &str| {
+            (self.team.as_ref())
+                .and_then(|t| t.node(card).ok().flatten())
+                .map_or_else(|| card.to_owned(), |n| n.label)
+        };
+        apply(
+            store,
+            crate::notes::mirror(&notes, &self.opts.secrets, &label),
+            now,
+        )
+    }
+
     /// `/memory approve` saved an entry: re-read the memory files (§2.3).
     pub fn memory_changed(self: &Arc<Self>) {
         let me = self.clone();
@@ -888,60 +1037,166 @@ impl KnowledgeCore {
     }
 
     /// The backfill (§2.3, F14): this project's newest sessions, 50 per `apply`, each skipped when
-    /// its turn and trace-record counts are what the store last saw.
+    /// its turn and trace-record counts are what the store last saw and it is marked in the form
+    /// it should have now (CH2, §10.4: the newest `knowledge.chats.long_chats` long, the rest
+    /// short; a chat that moves out of the newest is read again, short). At most
+    /// [`BACKFILL_BUDGET_MS`] of work per build and none past [`KnowledgeCore::stop_backfill`]:
+    /// what is left is read by the next build. `[A29]` A page's marks are written after its
+    /// `apply`, so a stop between the two reads that page again (the same rows).
     fn backfill(&self, store: &dyn Store, now: u64) -> bool {
         let (Some(sessions), Some(data)) = (&self.opts.sessions, &self.opts.data_dir) else {
             return false;
         };
         let root = canonical(&self.opts.project_root);
-        let ids: Vec<String> = (sessions.list().unwrap_or_default().into_iter())
+        let listed: Vec<crate::session::SessionSummary> = (sessions.list().unwrap_or_default())
+            .into_iter()
             .filter(|s| s.prompted && s.project.as_deref().map(canonical) == Some(root.clone()))
+            .collect();
+        if !self.chats_on() {
+            let changed = drop_chats(store, &listed, now);
+            if changed {
+                let _ = store.scrub_file();
+            }
+            return changed;
+        }
+        // CH7 (§9.5): `retain_days` ages the index only: an older chat keeps its labels, edges
+        // and notes, and its turns' indexed text is emptied (`show` still reads the file).
+        let retain = u64::from(self.opts.config.chats.retain_days) * 86_400;
+        let aged: HashSet<String> = (listed.iter())
+            .filter(|s| retain > 0 && s.updated_at.saturating_add(retain) < now)
+            .map(|s| s.id.clone())
+            .collect();
+        let ids: Vec<String> = (listed.into_iter())
             .take(BACKFILL_SESSIONS)
             .map(|s| s.id)
             .collect();
+        let long_chats = self.opts.config.chats.long_chats as usize;
         let total = ids.len() as u64;
+        let started = (self.clock)();
         let mut done = 0;
         let mut changed = false;
-        for page in ids.chunks(BACKFILL_PAGE) {
+        'pages: for (p, page) in ids.chunks(BACKFILL_PAGE).enumerate() {
             let mut batch = Batch::default();
             let mut marks = Vec::new();
-            for id in page {
+            for (i, id) in page.iter().enumerate() {
+                if self.stop.load(Ordering::SeqCst)
+                    || (self.clock)().saturating_sub(started) >= BACKFILL_BUDGET_MS
+                {
+                    tracing::info!(
+                        read = done,
+                        total,
+                        "knowledge: chats left for the next build"
+                    );
+                    batch.sort();
+                    changed |= apply(store, batch, now);
+                    self.mark(store, marks, now);
+                    break 'pages;
+                }
                 self.progress.phase(ReadingPhase::Sessions, done, total);
                 done += 1;
+                // CH7 (§9.4 step 5): a forgotten chat whose file came back (a backup) is not read,
+                // not even marked.
+                if store.forgotten(id).unwrap_or(false) {
+                    continue;
+                }
                 let Ok(session) = sessions.load(id) else {
                     continue;
                 };
                 let records = read_trace(&data.join("traces").join(format!("{id}.jsonl")));
-                let turns = user_turns(&session);
+                let journal = hae_knowledge::journal::journal_path(data, id)
+                    .map(|p| hae_knowledge::journal::read(&p))
+                    .unwrap_or_default();
+                let turns = journal_turns(&journal)
+                    .map_or_else(|| user_turns(&session), |t| t.len() as u32);
                 let seen = (turns, records.len() as u32);
-                if store.session_seen(id).ok().flatten() == Some(seen) {
+                let before = store.session_seen(id).ok().flatten();
+                let form = match p * BACKFILL_PAGE + i < long_chats {
+                    _ if aged.contains(id) => hae_knowledge::form::AGED,
+                    true => hae_knowledge::form::LONG,
+                    false => hae_knowledge::form::SHORT,
+                };
+                // Format 5 (§10.2): a chat marked -1 (every chat of a migrated store) or in the
+                // other form is read again. A store that keeps no mark (`None`) is not.
+                let marked = store.session_form(id).ok().flatten();
+                if before == Some(seen) && marked.is_none_or(|m| m == form) {
                     continue;
                 }
                 let accepts = |p: &str| self.extract.accepts(p);
-                for o in session_observations(&session, &records, &root, &accepts) {
-                    let b = self.observed(store, &o);
+                let os = chat_observations(
+                    &session,
+                    &records,
+                    &journal,
+                    &root,
+                    &accepts,
+                    &self.opts.secrets,
+                );
+                let mut used = 0;
+                let mut chars = TURN_SHORT;
+                for o in &os {
+                    if let Observation::TurnStarted { .. } = o {
+                        chars = match form == hae_knowledge::form::LONG && used < CHAT_TEXT_CHARS {
+                            true => self.opts.config.chats.turn_chars() as usize,
+                            false => TURN_SHORT,
+                        };
+                    }
+                    if let Observation::TurnFinished { prompt, answer, .. } = o {
+                        used +=
+                            prompt.chars().count().min(chars) + answer.chars().count().min(chars);
+                    }
+                    let mut b = self.observed_with(store, o, chars);
+                    if form == hae_knowledge::form::AGED {
+                        for n in b.nodes.iter_mut().filter(|n| n.kind == NodeKind::Turn) {
+                            n.text.clear();
+                        }
+                    }
                     merge(&mut batch, b);
                 }
-                marks.push((id.clone(), seen));
+                add_child_calls(&mut batch, id, &records);
+                // `[A2]`: 0.3.0 counted every user message as a turn (reminders, the text after
+                // a compaction, a hook's), so its rows past the chat's real last turn go.
+                if let Some((old, _)) = before {
+                    batch
+                        .expire
+                        .extend((turns + 1..=old).map(|n| format!("turn:{id}/{n}")));
+                }
+                marks.push((id.clone(), seen, form));
             }
             batch.sort();
             changed |= apply(store, batch, now);
-            for (id, (turns, records)) in marks {
-                if let Err(e) = store.mark_session(&id, turns, records, now) {
-                    tracing::warn!(error = %e, "knowledge backfill bookkeeping failed");
-                }
-            }
+            self.mark(store, marks, now);
+        }
+        // T61-005: the aged chats' text is gone from the rows; the log no longer holds it either.
+        if changed && !aged.is_empty() {
+            let _ = store.scrub_file();
         }
         changed
     }
 
+    /// The backfill's marks of one page (after its `apply`, `[A29]`).
+    fn mark(&self, store: &dyn Store, marks: Vec<(String, (u32, u32), i8)>, now: u64) {
+        for (id, (turns, records), form) in marks {
+            let marked = store
+                .mark_session(&id, turns, records, now)
+                .and_then(|()| store.mark_session_form(&id, form));
+            if let Err(e) = marked {
+                tracing::warn!(error = %e, "knowledge backfill bookkeeping failed");
+            }
+        }
+    }
+
     /// `observe(o)`, less the `File` nodes the store already has: a call that only read a file
     /// must not overwrite what the extractors stored (the edges are kept).
-    fn observed(&self, store: &dyn Store, o: &Observation) -> Batch {
-        let mut batch = observe(o, &self.opts.secrets);
-        if matches!(o, Observation::Call { .. }) {
+    fn observed_with(&self, store: &dyn Store, o: &Observation, chars: usize) -> Batch {
+        let mut batch = observe_with(o, &self.opts.secrets, chars);
+        // A `File` (or `Commit`) the walk (or the history) already stored is not overwritten by
+        // the chat's stub of it (the edges are kept).
+        if matches!(
+            o,
+            Observation::Call { .. } | Observation::Change { .. } | Observation::Head { .. }
+        ) {
             batch.nodes.retain(|n| {
-                n.kind != NodeKind::File || store.node(&n.key).ok().flatten().is_none()
+                !matches!(n.kind, NodeKind::File | NodeKind::Commit)
+                    || store.node(&n.key).ok().flatten().is_none()
             });
         }
         batch
@@ -949,11 +1204,24 @@ impl KnowledgeCore {
 
     /// Queue `observe(o)` and its `apply`. A turn's observations send no `KnowledgeUpdated`: only
     /// a build, a rebuild, a model pass or a re-extraction does (so a turn that changes no file
-    /// adds no event to the stream).
+    /// adds no event to the stream). With `knowledge.chats.enabled: false` nothing of a chat is
+    /// written (§10.3).
     fn record(self: &Arc<Self>, o: Observation) {
+        self.record_with(o, TURN_SHORT, Vec::new());
+    }
+
+    /// [`Self::record`] with the turn's text form and more of the store's work (CH2: a change's
+    /// blob restated, `Derive::Produced`, a child's `contains` edges) in the same `apply`.
+    fn record_with(self: &Arc<Self>, o: Observation, chars: usize, more: Vec<Batch>) {
+        if !self.chats_on() {
+            return;
+        }
         let me = self.clone();
         self.submit(move |store| {
-            let batch = me.observed(store, &o);
+            let mut batch = me.observed_with(store, &o, chars);
+            for b in more {
+                merge(&mut batch, b);
+            }
             apply(store, batch, now_secs());
             None
         });
@@ -978,6 +1246,18 @@ impl KnowledgeCore {
                 at,
             });
         }
+        // CH2 (§3.4, `[A6]`): the head before the turn's tools run.
+        let head = (self.chats_on() && self.extract.git)
+            .then(|| hae_knowledge::extract::git::head(&self.extract.root))
+            .flatten();
+        let chars = {
+            let chats = crate::run::lock(&self.chats);
+            let spent = chats.get(&session.id).map_or(0, |c| c.chars);
+            match self.opts.config.chats.long_chats > 0 && spent < CHAT_TEXT_CHARS {
+                true => self.opts.config.chats.turn_chars() as usize,
+                false => TURN_SHORT,
+            }
+        };
         let n = {
             let mut now = crate::run::lock(&self.turn);
             let n = match turn {
@@ -989,10 +1269,20 @@ impl KnowledgeCore {
                 session: session.id.clone(),
                 turn: n,
                 prompt: prompt.to_owned(),
+                chars,
+                started: at,
+                head,
                 ..TurnNow::default()
             };
             n
         };
+        // `[A2]`: the user message this turn starts is the next one the engine saves.
+        if let Some(journal) = self.journal(&session.id) {
+            journal.append(&[Line::Turn {
+                turn: n,
+                message: session.messages.len() as u32,
+            }]);
+        }
         *crate::run::lock(&self.seeds) = Seeds {
             names: hae_knowledge::query::terms(prompt)
                 .into_iter()
@@ -1018,7 +1308,7 @@ impl KnowledgeCore {
             });
         }
         for o in &out {
-            self.record(o.clone());
+            self.record_with(o.clone(), chars, Vec::new());
         }
         // `Session works_on Repository/Branch` at the session's start (KNOWLEDGE-CORE-2.md
         // §4.2, TK1), after its `SessionStarted`; git runs on the worker.
@@ -1073,6 +1363,24 @@ impl KnowledgeCore {
                 paths: all,
                 exit: exit.clone(),
             });
+            if let TraceRecord::Call {
+                programs,
+                command,
+                child,
+                seq,
+                ..
+            } = record
+            {
+                let git = programs.iter().any(|p| p == "git");
+                turn.ran_git |= git;
+                turn.makes |= git
+                    && command
+                        .as_deref()
+                        .is_some_and(crate::chat_prov::makes_commits);
+                if let Some(child) = child {
+                    turn.children.entry(child.clone()).or_default().push(*seq);
+                }
+            }
         }
         let mut fresh: Vec<String> = changed.clone();
         if class == "change" {
@@ -1091,6 +1399,193 @@ impl KnowledgeCore {
                 let a = me.apply_bounded(store, batch, now_secs())?;
                 updated_with(store, me.building(), 0, &a.added)
             });
+        }
+        Some(o)
+    }
+
+    /// [`Self::call`], then what the call changed, used, read or ran (CH2, §3.3, §3.4): an
+    /// `edit`'s or `write`'s hunks from the tool's own diff, a `bash` call's changed paths, the
+    /// MCP server of the call, a `webfetch` page, a `task` call's child. Each goes to the
+    /// chat's journal with the call (`[A5]`: an interrupted turn keeps its changes) and to the
+    /// store after the call's own re-extraction (so `Turn touches Symbol` reads the new lines).
+    pub fn call_with(
+        self: &Arc<Self>,
+        record: &TraceRecord,
+        session: &str,
+        facts: CallFacts<'_>,
+    ) -> Option<Observation> {
+        let o = self.call(record, session)?;
+        if !self.chats_on() {
+            return Some(o);
+        }
+        let TraceRecord::Call {
+            turn,
+            seq,
+            tool,
+            exit,
+            ..
+        } = record
+        else {
+            return Some(o);
+        };
+        let Observation::Call { paths, changed, .. } = &o else {
+            return Some(o);
+        };
+        let (turn, seq, at) = (*turn, *seq, now_secs());
+        // The trace keeps 256 characters of a command; the call's own arguments hold all of it.
+        if let Some(command) = facts.args["command"].as_str()
+            && crate::chat_prov::makes_commits(command)
+        {
+            let mut now = crate::run::lock(&self.turn);
+            if now.session == session && now.turn == turn {
+                now.ran_git = true;
+                now.makes = true;
+            }
+        }
+        let ok = !matches!(exit, ExitStatus::ToolError);
+        let mut facts_now: Vec<Observation> = Vec::new();
+        let mut changes: Vec<ChangeNow> = Vec::new();
+        if ok
+            && matches!(tool.as_str(), "edit" | "write")
+            && let Some(path) = paths.first()
+        {
+            let kind = match facts.metadata["exists"].as_bool() {
+                Some(false) => ChangeKind::Created,
+                _ => ChangeKind::Edited,
+            };
+            let hunks = facts.metadata["diff"]
+                .as_str()
+                .map(crate::chat_prov::hunks)
+                .unwrap_or_default();
+            changes.push(ChangeNow {
+                seq,
+                path: path.clone(),
+                kind,
+                hunks,
+                at,
+            });
+        }
+        for path in changed {
+            changes.push(ChangeNow {
+                seq,
+                path: path.clone(),
+                kind: ChangeKind::Changed,
+                hunks: Vec::new(),
+                at,
+            });
+        }
+        let mut pages_ok = true;
+        {
+            let mut chats = crate::run::lock(&self.chats);
+            let chat = chats.entry(session.to_owned()).or_default();
+            for c in &mut changes {
+                chat.changes += 1;
+                if chat.changes > crate::chat_prov::CHANGES_MAX {
+                    c.hunks.clear();
+                }
+            }
+            if tool == "webfetch" {
+                chat.pages += 1;
+                pages_ok = chat.pages <= crate::chat_prov::PAGES_MAX;
+            }
+        }
+        let mut lines: Vec<Line> = Vec::new();
+        for c in &changes {
+            lines.push(Line::Change {
+                turn,
+                seq,
+                path: c.path.clone(),
+                kind: c.kind,
+                hunks: c.hunks.clone(),
+            });
+            facts_now.push(change_observation(session, turn, c, None));
+        }
+        if let Some(server) = facts.server.filter(|s| !s.trim().is_empty()) {
+            lines.push(Line::Used {
+                turn,
+                seq,
+                server: server.clone(),
+            });
+            facts_now.push(Observation::Used {
+                session: session.to_owned(),
+                turn,
+                seq,
+                server,
+                at,
+            });
+        }
+        if ok
+            && pages_ok
+            && tool == "webfetch"
+            && let Some((host, path)) = (facts.args["url"].as_str())
+                .and_then(|u| crate::chat_prov::page(u, &self.opts.secrets))
+        {
+            lines.push(Line::Page {
+                turn,
+                seq,
+                host: host.clone(),
+                path: path.clone(),
+            });
+            facts_now.push(Observation::Page {
+                session: session.to_owned(),
+                turn,
+                seq,
+                host,
+                path,
+                at,
+            });
+        }
+        if tool == "task"
+            && let Some(child) = facts.metadata["session_id"]
+                .as_str()
+                .filter(|c| plain_id(c))
+        {
+            let agent = facts.metadata["agent"]
+                .as_str()
+                .unwrap_or("agent")
+                .to_owned();
+            let task = task_text(facts.args, &self.opts.secrets);
+            lines.push(Line::Child {
+                turn,
+                seq,
+                session: child.to_owned(),
+                agent: agent.clone(),
+                task: task.clone(),
+            });
+            facts_now.push(Observation::Child {
+                session: session.to_owned(),
+                turn,
+                seq,
+                child: child.to_owned(),
+                agent,
+                task,
+                at,
+            });
+        }
+        if let Some(journal) = self.journal(session) {
+            journal.append(&lines);
+        }
+        {
+            let mut now = crate::run::lock(&self.turn);
+            if now.session == session && now.turn == turn {
+                now.changes.extend(changes);
+            }
+        }
+        for f in facts_now {
+            let more = match &f {
+                Observation::Child { child, .. } => {
+                    let seqs = crate::run::lock(&self.turn).children.get(child).cloned();
+                    vec![child_calls(
+                        session,
+                        turn,
+                        child,
+                        &seqs.unwrap_or_default(),
+                        at,
+                    )]
+                }
+                _ => Vec::new(),
+            };
+            self.record_with(f, TURN_SHORT, more);
         }
         Some(o)
     }
@@ -1116,7 +1611,7 @@ impl KnowledgeCore {
     /// person is there, the mode is not plan and the turn completed; then the model tier runs
     /// on a spawned task (§3.2, F9).
     pub fn turn_finished(self: &Arc<Self>, end: &str, answer: &str, tier: bool) -> Observation {
-        let (session, turn, prompt, calls, paths) = {
+        let (session, turn, prompt, calls, paths, chars) = {
             let now = crate::run::lock(&self.turn);
             (
                 now.session.clone(),
@@ -1124,6 +1619,7 @@ impl KnowledgeCore {
                 now.prompt.clone(),
                 now.calls.clone(),
                 now.paths.clone(),
+                now.chars,
             )
         };
         let at = now_secs();
@@ -1135,7 +1631,16 @@ impl KnowledgeCore {
             at,
             prompt: prompt.clone(),
         };
-        self.record(o.clone());
+        if chars > TURN_SHORT {
+            let used = prompt.chars().count().min(chars) + answer.chars().count().min(chars);
+            crate::run::lock(&self.chats)
+                .entry(session.clone())
+                .or_default()
+                .chars += used;
+        }
+        let more = self.turn_facts(&session, turn, at);
+        self.record_with(o.clone(), chars, more);
+        let tier = tier && self.chats_on();
         if tier {
             let scrub = |t: &str| hae_protocol::text::scrub(t, &self.opts.secrets);
             self.tier_pass(
@@ -1152,6 +1657,102 @@ impl KnowledgeCore {
             );
         }
         o
+    }
+
+    /// The end of a turn (CH2, §3.4): the blob of every file it changed (`[A8]`), the head
+    /// after it and the commits it made (`[A6]`), to the journal and as the batches that
+    /// restate its changes with their blobs, record `made` and recompute its `produced`.
+    fn turn_facts(self: &Arc<Self>, session: &str, turn: u32, at: u64) -> Vec<Batch> {
+        let (changes, head, started, makes, ran_git) = {
+            let now = crate::run::lock(&self.turn);
+            let n = &*now;
+            (
+                n.changes.clone(),
+                n.head.clone(),
+                n.started,
+                n.makes,
+                n.ran_git,
+            )
+        };
+        if !self.chats_on() || changes.is_empty() && !ran_git {
+            return Vec::new();
+        }
+        let root = &self.extract.root;
+        let mut paths: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        let blobs = match self.extract.git {
+            true => crate::chat_prov::blobs(root, &paths, self.opts.config.max_file_bytes),
+            false => Default::default(),
+        };
+        let mut lines: Vec<Line> = (blobs.iter())
+            .map(|(path, (blob, bytes))| Line::Blob {
+                turn,
+                path: path.clone(),
+                blob: blob.clone(),
+                bytes: Some(*bytes),
+            })
+            .collect();
+        let mut made = Vec::new();
+        if self.extract.git {
+            let after = hae_knowledge::extract::git::head(root);
+            if makes && let Some(after) = after.as_deref().filter(|a| head.as_deref() != Some(*a)) {
+                made = hae_knowledge::extract::git::made_between(
+                    root,
+                    head.as_deref(),
+                    after,
+                    started,
+                    crate::chat_prov::MADE_MAX,
+                );
+            }
+            if after != head {
+                lines.push(Line::Head {
+                    turn,
+                    before: head.clone(),
+                    after,
+                    made: made.clone(),
+                });
+            }
+        }
+        if let Some(journal) = self.journal(session) {
+            journal.append(&lines);
+        }
+        for c in &changes {
+            if let Some((blob, bytes)) = blobs.get(&c.path) {
+                let o = change_observation(session, turn, c, Some((blob.clone(), *bytes)));
+                self.restate(o);
+            }
+        }
+        if !made.is_empty() {
+            let o = Observation::Head {
+                session: session.to_owned(),
+                turn,
+                made,
+                at,
+            };
+            self.record_with(o, TURN_SHORT, Vec::new());
+        }
+        vec![Batch {
+            derive: vec![Derive::Produced {
+                session: Some(session.to_owned()),
+            }],
+            ..Batch::default()
+        }]
+    }
+
+    /// A change restated with its blob at the turn's end: the edges' `extra` only; its lines
+    /// and symbols were derived when the call was observed.
+    fn restate(self: &Arc<Self>, o: Observation) {
+        if !self.chats_on() {
+            return;
+        }
+        let me = self.clone();
+        self.submit(move |store| {
+            let mut batch = me.observed_with(store, &o, TURN_SHORT);
+            batch.derive.clear();
+            apply(store, batch, now_secs());
+            None
+        });
     }
 
     /// A session's title changed (`Op::SetTitle`).
@@ -1767,7 +2368,32 @@ fn auto_title(title: &str, prompt: &str) -> bool {
 /// The title a session's knowledge label starts from (A-K7): the first prompt's first line when
 /// the saved title is only the automatic cut of it (the label then cuts at 100 characters on a
 /// word boundary), else the saved title.
-fn session_title(session: &Session) -> Option<String> {
+/// CH7 (§10.3 `knowledge.chats.enabled: false`): the rows of this project's chats (its session
+/// files, and any chat the map still holds) are deleted, with no tombstone, so turning chats on
+/// again reads them again. Session files are not touched.
+fn drop_chats(store: &dyn Store, listed: &[crate::session::SessionSummary], now: u64) -> bool {
+    let mut ids: Vec<String> = listed.iter().map(|s| s.id.clone()).collect();
+    ids.extend(
+        (store.chats(u32::MAX).unwrap_or_default().into_iter())
+            .filter_map(|c| c.session.key.strip_prefix("ses:").map(str::to_owned)),
+    );
+    ids.sort();
+    ids.dedup();
+    let mut changed = false;
+    for id in ids {
+        let held = store.session_form(&id).ok().flatten().is_some()
+            || store.node(&format!("ses:{id}")).ok().flatten().is_some();
+        if held {
+            match store.drop_session(&id, now) {
+                Ok(f) => changed |= f.nodes + f.edges > 0,
+                Err(e) => tracing::warn!(error = %e, "knowledge: a chat's rows were not dropped"),
+            }
+        }
+    }
+    changed
+}
+
+pub(crate) fn session_title(session: &Session) -> Option<String> {
     let title = session.title.clone()?;
     let first = (session.messages.iter()).find_map(|m| match m {
         hae_protocol::Message::User { content } => Some(raw_prompt(content)),
@@ -1793,19 +2419,50 @@ pub fn raw_prompt(content: &str) -> &str {
 }
 
 fn user_turns(session: &Session) -> u32 {
-    (session.messages.iter())
-        .filter(|m| matches!(m, hae_protocol::Message::User { .. }))
-        .count() as u32
+    turn_starts(session).len() as u32
+}
+
+/// CHATS-IN-ONTOLOGY.md §3.4 `[A2]` (audit finding 2, a 0.3.0 bug): the indexes in
+/// `session.messages` of the user messages that start a turn. The engine also stores user
+/// messages that are not turns: its reminders and a turn-end hook's text (each starts with
+/// `<system-reminder>`) and the fixed text after an automatic compaction. Counting those made
+/// the backfill's turn numbers drift from the trace's. A chat with a journal (CH2) reads its
+/// `turn` lines instead.
+pub fn turn_starts(session: &Session) -> Vec<usize> {
+    (session.messages.iter().enumerate())
+        .filter_map(|(i, m)| match m {
+            hae_protocol::Message::User { content } if starts_a_turn(content) => Some(i),
+            _ => None,
+        })
+        .collect()
+}
+
+fn starts_a_turn(content: &str) -> bool {
+    !content.starts_with("<system-reminder>") && content != crate::compaction::CONTINUE_PROMPT
 }
 
 /// What a saved session and its trace tell the core (the backfill, §2.3): the session, each user
-/// message as a turn (its raw text) with the last assistant text before the next one, and the
-/// trace's calls and top-level verdicts.
+/// message that starts a turn ([`turn_starts`]) as a turn (its raw text) with the last assistant
+/// text before the next one, and the trace's calls and top-level verdicts.
 pub fn session_observations(
     session: &Session,
     records: &[TraceRecord],
     project_root: &Path,
     accepts: &dyn Fn(&str) -> bool,
+) -> Vec<Observation> {
+    let starts = (turn_starts(session).into_iter())
+        .zip(1..)
+        .collect::<BTreeMap<usize, u32>>();
+    observations_from(session, records, project_root, accepts, &starts)
+}
+
+/// [`session_observations`] with the turns numbered by `starts` (message index → turn).
+fn observations_from(
+    session: &Session,
+    records: &[TraceRecord],
+    project_root: &Path,
+    accepts: &dyn Fn(&str) -> bool,
+    starts: &BTreeMap<usize, u32>,
 ) -> Vec<Observation> {
     use hae_protocol::Message;
     let id = &session.id;
@@ -1843,12 +2500,12 @@ pub fn session_observations(
             });
         }
     };
-    for m in &session.messages {
+    for (i, m) in session.messages.iter().enumerate() {
         match m {
-            Message::User { content } => {
+            Message::User { content } if starts.contains_key(&i) => {
                 finish(&mut out, turn, &mut answer, prompt.to_owned());
                 prompt = raw_prompt(content);
-                turn += 1;
+                turn = starts[&i];
                 out.push(Observation::TurnStarted {
                     session: id.clone(),
                     turn,
@@ -1904,6 +2561,373 @@ fn record_turn(record: &TraceRecord) -> u32 {
     }
 }
 
+/// The short form of a turn's text (§2.1): 300 + 300.
+const TURN_SHORT: usize = hae_knowledge::observe::TURN_TEXT_CHARS;
+
+/// `[A2]` The journal's turns (message index → turn), or `None` for a chat without `turn` lines
+/// (recorded before 0.3.1: [`turn_starts`] numbers it).
+fn journal_turns(journal: &[Line]) -> Option<BTreeMap<usize, u32>> {
+    let turns: BTreeMap<usize, u32> = (journal.iter())
+        .filter_map(|l| match l {
+            Line::Turn { turn, message } => Some((*message as usize, *turn)),
+            _ => None,
+        })
+        .collect();
+    (!turns.is_empty()).then_some(turns)
+}
+
+/// What a saved chat tells the core (CH2, §3.4, §10.4): [`session_observations`] (numbered by
+/// the journal's `turn` lines when it has them), then what it changed, used, read and ran. From
+/// the journal when there is one: its changes (paths re-checked by `accepts`, §9.3) with the
+/// blobs of their turn's end, its heads' `made` commits, servers, pages and children. Without
+/// one (a chat recorded before 0.3.1): the hunks of the `metadata.diff` the session file kept,
+/// a `bash` call's changed paths, the pages of `webfetch` arguments and the children of the
+/// trace's `Subagent` records, and no blob, head or server.
+pub fn chat_observations(
+    session: &Session,
+    records: &[TraceRecord],
+    journal: &[Line],
+    project_root: &Path,
+    accepts: &dyn Fn(&str) -> bool,
+    secrets: &[String],
+) -> Vec<Observation> {
+    let mut out = match journal_turns(journal) {
+        Some(starts) => observations_from(session, records, project_root, accepts, &starts),
+        None => session_observations(session, records, project_root, accepts),
+    };
+    let id = &session.id;
+    let ts = |n: u32| {
+        (records.iter())
+            .find_map(|r| match r {
+                TraceRecord::Turn {
+                    turn,
+                    ts,
+                    child: None,
+                } if *turn == n => Some(*ts),
+                _ => None,
+            })
+            .unwrap_or(session.created_at)
+    };
+    let mut changes: Vec<(u32, ChangeNow)> = Vec::new();
+    if journal.is_empty() {
+        let calls = tool_calls(session);
+        for r in records {
+            let TraceRecord::Call {
+                turn,
+                seq,
+                call_id,
+                tool,
+                paths,
+                tree,
+                exit,
+                ..
+            } = r
+            else {
+                continue;
+            };
+            let at = ts(*turn);
+            let failed = matches!(exit, ExitStatus::ToolError);
+            let (args, metadata) = calls.get(call_id.as_str()).cloned().unwrap_or_default();
+            if !failed
+                && matches!(tool.as_str(), "edit" | "write")
+                && let Some(path) = paths.iter().find(|p| accepts(p))
+            {
+                let diff = metadata["diff"].as_str().unwrap_or_default();
+                let kind = match diff.contains("@@ -0,0 ") && tool == "write" {
+                    true => ChangeKind::Created,
+                    false => ChangeKind::Edited,
+                };
+                let hunks = crate::chat_prov::hunks(diff);
+                changes.push((
+                    *turn,
+                    ChangeNow {
+                        seq: *seq,
+                        path: path.clone(),
+                        kind,
+                        hunks,
+                        at,
+                    },
+                ));
+            }
+            for path in tree.iter().flat_map(|t| &t.changed).filter(|p| accepts(p)) {
+                let c = ChangeNow {
+                    seq: *seq,
+                    path: path.clone(),
+                    kind: ChangeKind::Changed,
+                    hunks: Vec::new(),
+                    at,
+                };
+                changes.push((*turn, c));
+            }
+            if !failed
+                && tool == "webfetch"
+                && let Some((host, path)) = args["url"]
+                    .as_str()
+                    .and_then(|u| crate::chat_prov::page(u, secrets))
+            {
+                out.push(Observation::Page {
+                    session: id.clone(),
+                    turn: *turn,
+                    seq: *seq,
+                    host,
+                    path,
+                    at,
+                });
+            }
+        }
+        let seq_of = |call: &str| {
+            records.iter().find_map(|r| match r {
+                TraceRecord::Call { call_id, seq, .. } if call_id == call => Some(*seq),
+                _ => None,
+            })
+        };
+        for r in records {
+            if let TraceRecord::Subagent {
+                turn,
+                call_id,
+                session: child,
+                ..
+            } = r
+                && plain_id(child)
+                && let Some(seq) = seq_of(call_id)
+            {
+                let (args, metadata) = calls.get(call_id.as_str()).cloned().unwrap_or_default();
+                let agent = (args["subagent_type"].as_str())
+                    .or(metadata["agent"].as_str())
+                    .unwrap_or("agent")
+                    .to_owned();
+                out.push(Observation::Child {
+                    session: id.clone(),
+                    turn: *turn,
+                    seq,
+                    child: child.clone(),
+                    agent,
+                    task: task_text(&args, secrets),
+                    at: ts(*turn),
+                });
+            }
+        }
+    } else {
+        let mut blobs: BTreeMap<(u32, String), (String, Option<u64>)> = BTreeMap::new();
+        for line in journal {
+            match line {
+                Line::Change {
+                    turn,
+                    seq,
+                    path,
+                    kind,
+                    hunks,
+                } if accepts(path) => {
+                    let c = ChangeNow {
+                        seq: *seq,
+                        path: path.clone(),
+                        kind: *kind,
+                        hunks: hunks.clone(),
+                        at: ts(*turn),
+                    };
+                    changes.push((*turn, c));
+                }
+                Line::Blob {
+                    turn,
+                    path,
+                    blob,
+                    bytes,
+                } => {
+                    blobs.insert((*turn, path.clone()), (blob.clone(), *bytes));
+                }
+                Line::Head { turn, made, .. } if !made.is_empty() => out.push(Observation::Head {
+                    session: id.clone(),
+                    turn: *turn,
+                    made: made.clone(),
+                    at: ts(*turn),
+                }),
+                Line::Used { turn, seq, server } => out.push(Observation::Used {
+                    session: id.clone(),
+                    turn: *turn,
+                    seq: *seq,
+                    server: server.clone(),
+                    at: ts(*turn),
+                }),
+                Line::Page {
+                    turn,
+                    seq,
+                    host,
+                    path,
+                } => out.push(Observation::Page {
+                    session: id.clone(),
+                    turn: *turn,
+                    seq: *seq,
+                    host: host.clone(),
+                    path: path.clone(),
+                    at: ts(*turn),
+                }),
+                Line::Child {
+                    turn,
+                    seq,
+                    session: child,
+                    agent,
+                    task,
+                } if plain_id(child) => out.push(Observation::Child {
+                    session: id.clone(),
+                    turn: *turn,
+                    seq: *seq,
+                    child: child.clone(),
+                    agent: agent.clone(),
+                    task: task.clone(),
+                    at: ts(*turn),
+                }),
+                _ => {}
+            }
+        }
+        let mut with_blobs = Vec::new();
+        for (turn, c) in changes.drain(..) {
+            let blob = blobs.get(&(turn, c.path.clone())).cloned();
+            with_blobs.push((turn, c, blob));
+        }
+        for (n, (turn, mut c, blob)) in with_blobs.into_iter().enumerate() {
+            if n >= crate::chat_prov::CHANGES_MAX {
+                c.hunks.clear();
+            }
+            let blob = blob.map(|(b, bytes)| (b, bytes.unwrap_or(0)));
+            out.push(change_observation(id, turn, &c, blob));
+        }
+        out.sort_by_key(|o| matches!(o, Observation::Head { .. }));
+        return out;
+    }
+    for (n, (turn, mut c)) in changes.into_iter().enumerate() {
+        if n >= crate::chat_prov::CHANGES_MAX {
+            c.hunks.clear();
+        }
+        out.push(change_observation(id, turn, &c, None));
+    }
+    out
+}
+
+/// Each tool call of the session file: its arguments and the display data of its result.
+fn tool_calls(session: &Session) -> BTreeMap<&str, (serde_json::Value, serde_json::Value)> {
+    use hae_protocol::Message;
+    let mut out: BTreeMap<&str, (serde_json::Value, serde_json::Value)> = BTreeMap::new();
+    for m in &session.messages {
+        match m {
+            Message::Assistant { tool_calls, .. } => {
+                for c in tool_calls {
+                    let args = serde_json::from_str(&c.arguments).unwrap_or_default();
+                    out.entry(&c.id).or_default().0 = args;
+                }
+            }
+            Message::Tool {
+                tool_call_id,
+                metadata,
+                ..
+            } => {
+                out.entry(tool_call_id).or_default().1 = metadata.clone();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One change as the observation of §3.3.
+fn change_observation(
+    session: &str,
+    turn: u32,
+    c: &ChangeNow,
+    blob: Option<(String, u64)>,
+) -> Observation {
+    let (blob, bytes) = blob.map_or((None, None), |(b, n)| (Some(b), Some(n)));
+    Observation::Change {
+        session: session.to_owned(),
+        turn,
+        seq: c.seq,
+        path: c.path.clone(),
+        kind: c.kind,
+        hunks: c.hunks.clone(),
+        blob,
+        bytes,
+        at: c.at,
+    }
+}
+
+/// A child's `Session` contains its calls (§3.2): `call:<parent>/<turn>/<seq>` rows of the parent.
+fn child_calls(session: &str, turn: u32, child: &str, seqs: &[u32], at: u64) -> Batch {
+    let mut b = Batch::default();
+    for seq in seqs {
+        b.edges.push(hae_knowledge::NewEdge {
+            src_key: format!("ses:{child}"),
+            dst_key: format!("call:{session}/{turn}/{seq}"),
+            relation: hae_knowledge::Relation::Contains,
+            origin: Origin::Det,
+            source: hae_knowledge::observe::SOURCE.into(),
+            confidence: 1.0,
+            evidence: hae_knowledge::Evidence {
+                session: Some(session.to_owned()),
+                turn: Some(turn),
+                ..Default::default()
+            },
+            valid_from: at,
+            trust: hae_knowledge::Trust::Structural,
+            author: None,
+            packet: None,
+            extra: json!({}),
+        });
+    }
+    b
+}
+
+/// The backfill's [`child_calls`] of every subagent of a saved chat.
+fn add_child_calls(batch: &mut Batch, session: &str, records: &[TraceRecord]) {
+    let mut children: BTreeMap<(u32, String), Vec<u32>> = BTreeMap::new();
+    for r in records {
+        if let TraceRecord::Call {
+            turn,
+            seq,
+            child: Some(child),
+            ..
+        } = r
+        {
+            children
+                .entry((*turn, child.clone()))
+                .or_default()
+                .push(*seq);
+        }
+    }
+    for ((turn, child), seqs) in children {
+        merge(batch, child_calls(session, turn, &child, &seqs, 0));
+    }
+}
+
+/// A session id that is a plain file name (the journal's rule).
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A `task` call's task as the journal keeps it (§3.4): its description, else its prompt;
+/// scrubbed, credential shapes hidden, one line, 80 characters.
+fn task_text(args: &serde_json::Value, secrets: &[String]) -> String {
+    let text = (args["description"].as_str())
+        .filter(|d| !d.trim().is_empty())
+        .or(args["prompt"].as_str())
+        .unwrap_or_default();
+    let clean = hae_protocol::text::hide_credentials(&hae_protocol::text::scrub(text, secrets));
+    let line = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars()
+        .take(hae_knowledge::observe::CHILD_TASK_CHARS)
+        .collect()
+}
+
+/// The batch of a build's `Derive::Produced` over every chat.
+fn produced_all() -> Batch {
+    Batch {
+        derive: vec![Derive::Produced { session: None }],
+        ..Batch::default()
+    }
+}
+
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -1950,6 +2974,9 @@ impl Tool for KnowledgeTool {
         Box::pin(async move {
             let query: Query = serde_json::from_value(args.clone())
                 .map_err(|e| ToolError::InvalidArguments(format!("knowledge: {e}")))?;
+            if let Some(refused) = tool_refuses(&query) {
+                return Err(refused);
+            }
             ctx.permissions.ask(tool_ask(&query, &args)).await?;
             let core = self.0.clone();
             let q = query.clone();
@@ -2014,15 +3041,28 @@ fn snake_action(query: &Query) -> &'static str {
         Query::Path { .. } => "path",
         Query::Recent { .. } => "recent",
         Query::More { .. } => "more",
+        Query::Made { .. } => "made",
     }
+}
+
+/// CHATS-IN-ONTOLOGY.md §5 (CH1): `made` is a person's question (`/knowledge made`); the
+/// model asks `recent`. The tool's definition does not name it, and the tool refuses it, so
+/// the model's surface is what it was.
+pub(crate) fn tool_refuses(query: &Query) -> Option<ToolError> {
+    matches!(query, Query::Made { .. }).then(|| {
+        ToolError::InvalidArguments(
+            "knowledge: unknown action `made`; use `recent` for which chats changed a name".into(),
+        )
+    })
 }
 
 /// The tool row's title: `knowledge open <name>`.
 pub fn title(query: &Query) -> String {
     let what = match query {
-        Query::Open { name, .. } | Query::Recent { name, .. } | Query::More { name, .. } => {
-            name.clone()
-        }
+        Query::Open { name, .. }
+        | Query::Recent { name, .. }
+        | Query::More { name, .. }
+        | Query::Made { name, .. } => name.clone(),
         Query::Find { text, .. } => text.clone(),
         Query::Path { from, to } => format!("{from} -> {to}"),
     };
@@ -2033,6 +3073,34 @@ pub fn title(query: &Query) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHATS-IN-ONTOLOGY.md §5 (CH1): `made` is the person's; the model's tool refuses it and
+    /// takes every action it took before.
+    #[test]
+    fn the_tool_refuses_made_only() {
+        let made = Query::Made {
+            name: "src/a.rs".into(),
+            limit: None,
+        };
+        assert!(matches!(
+            tool_refuses(&made),
+            Some(ToolError::InvalidArguments(m)) if m.contains("recent")
+        ));
+        for q in [
+            Query::Recent {
+                name: "src/a.rs".into(),
+                limit: None,
+            },
+            Query::Open {
+                name: "src/a.rs".into(),
+                limit: None,
+            },
+        ] {
+            assert!(tool_refuses(&q).is_none());
+        }
+        let def = serde_json::to_string(&definition(None, false)).unwrap();
+        assert!(!def.contains("made"), "the definition does not name it");
+    }
 
     /// TD1: the empty screen's sentence, counts grouped, nothing for an empty store.
     #[test]

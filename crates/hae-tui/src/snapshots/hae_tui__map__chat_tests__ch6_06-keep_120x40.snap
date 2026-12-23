@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 120, 40, false)"
+---
+  Keep as a note                                                                              nothing is saved until y
+
+  the model named this decision (from turn 3 of this chat):
+
+  Retry-After wins over the backoff, capped at the ceiling.
+
+  It is the model's text and may repeat what a tool printed: read it first.
+  to keep it as your note: /note keep decision:retry-after-wins 0123456789ab
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▌ y keep as a note · esc not now
+  manual · high                                                                                                    hae

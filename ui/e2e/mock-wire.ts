@@ -23,8 +23,10 @@ import type {
 } from "../src/gen";
 import { createCatalogHost, type CatalogOptions } from "./catalog-fixtures";
 import { knowledgeStore } from "./knowledge-fixtures";
+import { chatsStore, type ChatsOptions } from "./chats-fixtures";
 import { setupHost, type SetupFixture } from "./setup-fixtures";
 import { TEAM_COMMANDS, teamStore, type TeamFixture } from "./team-fixtures";
+import { startStore, type StartFixture } from "./team-start-fixtures";
 
 export interface MockSession {
   id: string;
@@ -62,11 +64,17 @@ export interface MockWireOptions {
   skills?: { name: string; path: string; status: string }[];
   /** `/memory pending`'s rows. */
   memory?: { n: number; action: string; file: string; content: string; old_text?: string | null }[];
+  /** CH5: chats in the map (`/note`, `/card new`, `/team share`, `/knowledge made|show turn:|forget`), from
+   * e2e/chats-fixtures.ts; `share` is `team.chats.share` (off by default). */
+  chats?: ChatsOptions;
   /** `/knowledge` and its verbs answer from e2e/knowledge-fixtures.ts (KC5); `{ error }` makes every one an error. */
   knowledge?: boolean | { error: string };
   /** The team layer (TK5): `/team`, `/kanban`, `/team triage`, `/ontology`, their verbs and `/knowledge open` of team
    * keys answer from e2e/team-fixtures.ts; the catalog gains the team commands. */
   team?: TeamFixture;
+  /** TS2: no team open; `/team`, `/team start|join … --plan|--confirm` and `/team people --forge` answer from
+   * e2e/team-start-fixtures.ts; the catalog gains the team commands. */
+  teamStart?: StartFixture;
   /** WE12 ([A26]): the catalog gains `/web`; `/web`, `/web log`, `/web sources` answer in the core's shapes
    * (`hae-core/src/commands/web.rs`), the log with a raw control character the page must escape. */
   web?: boolean;
@@ -442,7 +450,24 @@ export function createMockWire(options: MockWireOptions = {}) {
           emit(slot, { type: "command_reply", name: "skills", format: "plain", text: "skills", is_error: false, data: { skills: o.skills ?? [] } as never });
           return {};
         }
-        const teamReply = tstore?.run(op.name, op.args);
+        const chatReply = o.knowledge ? cstore.run(op.name, op.args) : null;
+        if (chatReply) {
+          emit(slot, { type: "command_reply", name: op.name, format: "plain", text: chatReply.text, is_error: chatReply.error === true, ...(chatReply.data === undefined ? {} : { data: chatReply.data as never }) });
+          return {};
+        }
+        const teamReply = tstore?.run(op.name, op.args) ?? sstore?.run(op.name, op.args);
+        // CH8/CH5: `/team` names the chat sharing level and whether this build shares excerpts.
+        if (teamReply && op.name === "team" && !op.args && teamReply.data && typeof teamReply.data === "object")
+          teamReply.data = { ...(teamReply.data as object), chats_share: cstore.share, chats_excerpts: cstore.excerpts };
+        // CH5/CH6: `BoardCard.came_from`: the first team card came from bob's own published chat, the second from
+        // this person's note (the one field the terminal and the page read).
+        if (teamReply && op.name === "kanban" && o.chats && teamReply.data && typeof teamReply.data === "object") {
+          const data = JSON.parse(JSON.stringify(teamReply.data)) as { lanes?: { cards?: Record<string, unknown>[] }[] };
+          const cards = (data.lanes ?? []).flatMap((l) => l.cards ?? []);
+          if (cards[0]) cards[0].came_from = { chat: "<script>alert(1)</script> Upload limits", day: "2026-12-18", author: "acct:github.com/bob" };
+          if (cards[1]) cards[1].came_from = { chat: "Fix the forced ask in plan mode", day: "2026-12-20", note: "Keep the ask in all modes: the folder holds what the person said.", turn: 1 };
+          teamReply.data = data;
+        }
         if (teamReply) {
           emit(slot, { type: "command_reply", name: op.name, format: "plain", text: teamReply.text, is_error: teamReply.error === true, ...(teamReply.data === undefined ? {} : { data: teamReply.data as never }) });
           if (teamReply.updated) {
@@ -570,6 +595,10 @@ export function createMockWire(options: MockWireOptions = {}) {
   const kstore = knowledgeStore();
   /** The fake team layer (TK5). */
   const tstore = o.team ? teamStore(o.team) : null;
+  /** The fake start layer (TS2). */
+  const sstore = o.teamStart ? startStore(o.teamStart) : null;
+  /** The fake chats layer (CH5), over the knowledge store's rows. */
+  const cstore = chatsStore(o.chats ?? {}, { refOf: (k) => kstore.rowOf(k), forgetRows: (s) => kstore.forgetRows(s), open: () => slots.values().next().value?.sessionId ?? "" });
   function knowledge(slot: Slot, args: string) {
     const reply = (text: string, data?: unknown, is_error = false) =>
       emit(slot, { type: "command_reply", name: "knowledge", format: "plain", text, is_error, ...(data === undefined ? {} : { data: data as never }) });
@@ -586,7 +615,8 @@ export function createMockWire(options: MockWireOptions = {}) {
       case "status":
         return reply("knowledge status", kstore.knowledgeStatus());
       case "open":
-        return reply(`open ${rest}`, { answer: kstore.openAnswer(rest) });
+        // CH6: a chat's `open` names its pieces shared with the team.
+        return reply(`open ${rest}`, { answer: kstore.openAnswer(rest), ...(rest === "ses:ses_1" && o.chats?.share && o.chats.share !== "off" ? { shared: ["019b4f1e"] } : {}) });
       case "more": {
         // `<name> <relation> [--in] [--kind k] [--offset n] [--limit n]`, as commands/knowledge.rs parses it.
         const words: string[] = [];
@@ -606,7 +636,20 @@ export function createMockWire(options: MockWireOptions = {}) {
         const relation = words.pop() ?? "";
         return reply(`more ${rest}`, { answer: kstore.moreAnswer(words.join(" "), relation, outgoing, kind, offset, limit) });
       }
+      case "made": {
+        const r = cstore.made(rest);
+        return reply(r.text, r.data, r.error === true);
+      }
+      case "forget": {
+        const r = cstore.forget(rest);
+        reply(r.text, r.data, r.error === true);
+        return r.error || !rest.includes("--yes") ? undefined : updated(false);
+      }
       case "show": {
+        if (rest.startsWith("turn:")) {
+          const r = cstore.show(rest);
+          return reply(r.text, r.data, r.error === true);
+        }
         const shown = kstore.showData(rest);
         return "error" in shown ? reply(shown.error, undefined, true) : reply(`show ${rest}`, shown);
       }
@@ -777,7 +820,7 @@ export function createMockWire(options: MockWireOptions = {}) {
         }
         case "commands/list":
           return respond(m.id, {
-            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.team ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
+            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.team || o.teamStart ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.chats ? [command("note", "keep an idea or decision of this chat as a note (yours, never in a prompt)", "engine", { takes_args: true, args: "[<text> | turn <n> <text> | keep <key> [<hash>] | drop <id> | show <id>]", group: "context", busy: "now" })] : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
           });
         case "models/list": {
           // The stars live in the fixture's config file, as `ui.favorite_models` (UIB1).
@@ -811,8 +854,12 @@ export function createMockWire(options: MockWireOptions = {}) {
     sent,
     /** The fake knowledge store (what `/knowledge reject` changed, for the explorer's tests). */
     knowledge: kstore,
+    /** The fake chats layer (what was saved, kept, put on the board, shared or forgotten). */
+    chats: cstore,
     /** The fake team layer: the commands the page sent, the state its verbs changed. */
     team: tstore,
+    /** The fake start layer: the commands the start page sent. */
+    teamStart: sstore,
     /** The pretend catalog host (its `writes`), when `catalog` is set. */
     catalog,
     cardLinks,

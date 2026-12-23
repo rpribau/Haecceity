@@ -486,6 +486,10 @@ impl AppState {
             PermissionMode::Yolo => styled(format!(" {word} "), Role::Alarm),
         };
         let mut left: Vec<Segment> = vec![(0, vec![mode])];
+        if let Some(words) = self.isolation_off {
+            // SB1 `[SA15]`: stays at every width, as the mode word does.
+            left.push((0, vec![styled(words, Role::Alarm)]));
+        }
         if self.busy {
             let answering = self
                 .entries

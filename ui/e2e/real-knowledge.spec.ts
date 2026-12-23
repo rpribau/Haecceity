@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { answer, calls } from "./mock-provider";
-import { expect, pair, runBinary, send, Serve, test, transcript } from "./real-harness";
+import { backToChat, expect, pair, runBinary, send, Serve, setMode, test, transcript } from "./real-harness";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(here, "../../crates/hae-knowledge/tests/fixtures/proj");
@@ -220,6 +220,76 @@ test("full scale: this repository's store stays within the draw budget, fast and
     }, /^Map$/);
   } finally {
     provider.release();
+    await serve.stop();
+    serve.remove();
+  }
+});
+
+// CH5 (CHATS-IN-ONTOLOGY.md §4, §7, §9.4): a scripted chat through the mock provider writes a file; a note from its
+// turn; the file's Made in names the chat and its turn; the chat's place lists the note; forgetting the open chat is
+// refused in the engine's words; from a new chat it is forgotten, and the file's Made in says unknown.
+
+/** Finds `name` and lands on the file of that name (a turn that names it ranks first). */
+async function landFile(page: Page, name: string) {
+  await find(page).fill(name);
+  await page.getByRole("listbox", { name: "Results" }).getByRole("option").filter({ hasText: new RegExp(`^${name.replace(".", "\\.")}`) }).first().click();
+  await expect(crumbs(page)).toHaveText(new RegExp(`›${name.replace(".", "\\.")}( \\(.*\\))?$`));
+}
+test("CH5: a chat's place, a file's Made in, a note from its turn, forget", async ({ page, provider }) => {
+  test.setTimeout(120_000);
+  const serve = new Serve(provider, { noGit: true });
+  cpSync(FIXTURE, serve.project, { recursive: true });
+  rmSync(join(serve.project, "hae.jsonc"));
+  const built = await runBinary(["knowledge", "build"], { cwd: serve.project, env: serve.env() });
+  expect(built.code, built.stderr).toBe(0);
+  await serve.start();
+  try {
+    await pair(page, serve);
+    await setMode(page, "accept edits");
+    provider.push(calls(["w1", "write", { filePath: "notes.md", content: "first line\nsecond line\n" }]), answer("Wrote notes.md."));
+    await send(page, "write notes.md please");
+    await expect(transcript(page)).toContainText("Wrote notes.md.");
+
+    // Save a note on the turn (a person's click), against the open chat's turn 1.
+    const turn = transcript(page).locator("article.turn[data-turn='1']");
+    await turn.locator(".request-wrap").hover();
+    await turn.getByRole("button", { name: "Save a note" }).click();
+    const sheet = page.locator(".ch-dlg");
+    await sheet.locator("#ch-note-area").fill("Keep the notes in notes.md");
+    await sheet.getByRole("button", { name: "Save the note" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "Notifications" })).toContainText("saved note");
+
+    // The file it wrote: Made in 1 chat, turn 1.
+    await openExplorer(page);
+    await landFile(page, "notes.md");
+    const made = inspector(page).locator(".ch-made");
+    await expect(made.locator(".pv-head")).toHaveText("Made in 1 chat");
+    await expect(made).toContainText("turn 1:");
+    // Its chat's place: the note, the turn; forget refused while it is open.
+    await made.locator(".ch-in .ev").first().click();
+    await expect(inspector(page).locator(".kind")).toHaveText("Chat · 1 turn");
+    await expect(inspector(page)).toContainText("Keep the notes in notes.md");
+    await inspector(page).getByRole("button", { name: "Forget this chat…" }).click();
+    await expect(sheet.getByRole("alert")).toContainText("this chat is open here");
+    await sheet.getByRole("button", { name: "Close" }).click();
+
+    // From a new chat: the engine's ask, then the forget.
+    await backToChat(page);
+    await page.getByRole("navigation", { name: "Chats and places" }).getByRole("button", { name: "New chat" }).click();
+    await expect(transcript(page)).not.toContainText("Wrote notes.md.");
+    await openExplorer(page);
+    await landFile(page, "notes.md");
+    await inspector(page).locator(".ch-made .ch-in .ev").first().click();
+    await inspector(page).getByRole("button", { name: "Forget this chat…" }).click();
+    await expect(sheet).toContainText("What it cannot reach");
+    await expect(sheet).toContainText("Its 1 notes stay (your words)");
+    await sheet.getByRole("button", { name: "Forget this chat" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "Notifications" })).toContainText("forgot");
+    await landFile(page, "notes.md");
+    await expect(inspector(page).locator(".ch-none")).toContainText("unknown: no chat on this machine changed it");
+  } finally {
     await serve.stop();
     serve.remove();
   }

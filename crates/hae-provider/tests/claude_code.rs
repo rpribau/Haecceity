@@ -15,6 +15,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "sk-ant-oat01-FAKE-TEST-TOKEN-never-real";
 
+/// The slot pool is one per process (`max_concurrent` across every call of the process), and
+/// this binary's tests share one process: each test takes this turn, so a slot another test's
+/// fake holds (a slow usage probe, a hung stream) never makes it wait for a slot. No assertion
+/// depends on the order.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Fake {
     _home: tempfile::TempDir,
     home: PathBuf,
@@ -190,6 +196,7 @@ fn has_arg(argv: &[Value], flag: &str, value: &str) -> bool {
 
 #[tokio::test]
 async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let fake = Fake::new();
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
@@ -275,6 +282,7 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
 
 #[tokio::test]
 async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     fake.env.insert("FAKE_SECOND_REQUEST".into(), "1".into());
     let server = upstream(ok(tool_reply())).await;
@@ -353,6 +361,7 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
 
 #[tokio::test]
 async fn a_native_sign_in_error_names_the_next_step() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     fake.env.insert(
         "FAKE_NATIVE_ERROR".into(),
@@ -387,6 +396,7 @@ async fn a_native_sign_in_error_names_the_next_step() {
 
 #[tokio::test]
 async fn a_spent_plan_window_falls_back_and_a_throttle_retries() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let fake = Fake::new();
     let body = r#"{"type":"error","error":{"type":"rate_limit_error","message":"limit reached"}}"#;
     let spent = ResponseTemplate::new(429)
@@ -425,6 +435,7 @@ async fn a_spent_plan_window_falls_back_and_a_throttle_retries() {
 
 #[tokio::test]
 async fn refusals_before_spawn() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let fake = Fake::new();
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
@@ -476,6 +487,7 @@ async fn refusals_before_spawn() {
 
 #[tokio::test]
 async fn the_picker_and_usage_come_from_claude_code_itself() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     fake.env.insert(
         "FAKE_MODELS".into(),
@@ -512,6 +524,7 @@ async fn the_picker_and_usage_come_from_claude_code_itself() {
 
 #[tokio::test]
 async fn ask_mode_refuses_while_the_account_spills() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     fake.env.insert(
         "FAKE_USAGE".into(),
@@ -550,6 +563,7 @@ async fn ask_mode_refuses_while_the_account_spills() {
 /// probe's deadline was raised to 30 s, the 8 s deadline refused it with "did not answer in time".
 #[tokio::test]
 async fn ask_mode_waits_for_a_slow_claude_code_before_refusing() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     fake.env.insert("FAKE_USAGE_DELAY".into(), "9".into());
     fake.env.insert(
@@ -585,6 +599,7 @@ async fn ask_mode_waits_for_a_slow_claude_code_before_refusing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn dropping_the_stream_kills_native() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     fake.env.insert("FAKE_HANG".into(), "1".into());
     let server = upstream(ok(text_reply("Hello"))).await;
@@ -623,6 +638,7 @@ async fn dropping_the_stream_kills_native() {
 /// `HAE_CLAUDE_SHAPE` line with nothing secret in it.
 #[tokio::test]
 async fn the_request_matches_the_original_and_a_parent_session_does_not_leak() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let mut fake = Fake::new();
     let host_session = [
         "CLAUDECODE",
@@ -848,6 +864,7 @@ fn env_value<'a>(run: &'a Value, name: &str) -> Option<&'a str> {
 /// included, is refused before Claude Code starts.
 #[tokio::test]
 async fn the_caller_setting_has_two_values_and_refuses_any_other() {
+    let _one = ONE_AT_A_TIME.lock().await;
     async fn turn(fake: &Fake, settings: Value) -> Result<(Value, Value, Value), ProviderError> {
         let server = upstream(ok(text_reply("Hello"))).await;
         let mut settings = settings;
@@ -959,6 +976,7 @@ async fn the_caller_setting_has_two_values_and_refuses_any_other() {
 /// upstream body's `output_config.effort`, as Claude Code itself sets them.
 #[tokio::test]
 async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
+    let _one = ONE_AT_A_TIME.lock().await;
     for (effort, word) in [
         (hae_provider::Effort::XHigh, "xhigh"),
         (hae_provider::Effort::Max, "max"),

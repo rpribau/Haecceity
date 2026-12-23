@@ -3,14 +3,16 @@
 //! open, `busy_timeout` 5 s), the `Store::apply` order and the §3.1 name resolution exactly as
 //! `MemStore` (the reference), the §5.3 ranking in [`rank`] and `map_facts` per `crate::map`.
 
+mod chat;
+mod forget;
 mod rank;
 
 use crate::map::{DocAreaFact, Labelled, MapFacts, PackageFact};
 use crate::query::{Answer, Query, Seeds};
 use crate::store::{Result, Store};
 use crate::types::{
-    Applied, Batch, Derive, Edge, Evidence, FileSeen, KC_FORMAT_VERSION, KnowledgeError, NewEdge,
-    Node, NodeKind, Origin, Relation, Stats, Trust,
+    Applied, Batch, Derive, Edge, Evidence, FileSeen, How, KC_FORMAT_VERSION, KnowledgeError,
+    NewEdge, Node, NodeKind, Origin, Relation, Stats, Trust,
 };
 use rusqlite::types::Type;
 use rusqlite::{
@@ -94,8 +96,11 @@ CREATE TABLE IF NOT EXISTS symbol_refs (
 );
 CREATE INDEX IF NOT EXISTS symbol_refs_name ON symbol_refs(name);
 CREATE TABLE IF NOT EXISTS sessions_seen (
-  session TEXT PRIMARY KEY, turns INTEGER NOT NULL, trace_records INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  session TEXT PRIMARY KEY, turns INTEGER NOT NULL, trace_records INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  form INTEGER NOT NULL DEFAULT -1
 );
+CREATE TABLE IF NOT EXISTS forgotten (session_sha TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS edges_session ON edges(evidence_session);
 CREATE TABLE IF NOT EXISTS model_budget (session TEXT PRIMARY KEY, tokens INTEGER NOT NULL, calls INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
   label, text, key UNINDEXED, parts, content='nodes', content_rowid='id',
@@ -260,6 +265,23 @@ impl SqliteStore {
         })
     }
 
+    /// CH7 (§9.4 step 2, `[A22]`): the delete in one transaction with `secure_delete` on, then
+    /// the file rewritten and its log truncated ([`forget::scrub_file`]).
+    fn forget(&self, session: &str, now: u64, tombstone: bool) -> Result<crate::types::Forgotten> {
+        let mut conn = self.lock();
+        self.db((|| {
+            conn.execute_batch("PRAGMA secure_delete = ON")?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let out = forget::forget_session(&tx, session, now, tombstone)?;
+            tx.commit()?;
+            if tombstone {
+                forget::scrub_file(&conn)?;
+            }
+            conn.execute_batch("PRAGMA secure_delete = OFF")?;
+            Ok(out)
+        })())
+    }
+
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -401,6 +423,9 @@ fn init(conn: &mut Connection, root: &Path, now: u64) -> Sql<Option<u64>> {
         if let Some(v) = found.filter(|v| *v < 4) {
             migrate_to_4(&tx, v)?;
         }
+        if let Some(v) = found.filter(|v| *v < 5) {
+            migrate_to_5(&tx, v)?;
+        }
         repair_rejections(&tx)?;
     }
     let fresh_fts: bool = tx.query_row(
@@ -413,6 +438,12 @@ fn init(conn: &mut Connection, root: &Path, now: u64) -> Sql<Option<u64>> {
         // A new table over existing rows (the 3 → 4 migration): index them all.
         tx.execute("INSERT INTO nodes_fts(nodes_fts) VALUES ('rebuild')", [])?;
     }
+    // Format 5 (`[A22]`): a deleted row leaves no term in the search index. Persistent in the
+    // index's own config; set on every open, so a new store and a migrated one both have it.
+    tx.execute(
+        "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('secure-delete', 1)",
+        [],
+    )?;
     let mut put = tx.prepare("INSERT OR IGNORE INTO meta(key, value) VALUES (?1, ?2)")?;
     put.execute(params!["format_version", KC_FORMAT_VERSION.to_string()])?;
     put.execute(params!["project_root", root.display().to_string()])?;
@@ -532,6 +563,46 @@ fn migrate_to_4(tx: &Connection, from: u64) -> Sql<()> {
         ],
     )?;
     tracing::info!("knowledge store migrated from format {from} to 4");
+    Ok(())
+}
+
+/// Format `from` (< 5) → 5 (CHATS-IN-ONTOLOGY.md §10.2; CH1), inside `init`'s transaction after
+/// the earlier steps, so a failure rolls back to the file as it was: `sessions_seen.form` added
+/// with `-1` on every row (the next build reads each chat again), the version, and the line
+/// saying why (appended to the 3 → 4 line when that step ran too, so the person reads one line).
+/// `init` creates the `forgotten` table and the `edges_session` index (both `IF NOT EXISTS`)
+/// and sets the search index's `secure-delete`. No row is rewritten and no index rebuilt.
+fn migrate_to_5(tx: &Connection, from: u64) -> Sql<()> {
+    let has = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, bool>(0));
+    if has(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'sessions_seen'",
+    )? && !has(
+        "SELECT count(*) > 0 FROM pragma_table_info('sessions_seen') WHERE name = 'form'",
+    )? {
+        tx.execute_batch("ALTER TABLE sessions_seen ADD COLUMN form INTEGER NOT NULL DEFAULT -1;")?;
+    }
+    tx.execute(
+        "UPDATE meta SET value = '5' WHERE key = 'format_version'",
+        [],
+    )?;
+    const WHY: &str = "this project's chats are read again on this build (each turn in its \
+                       place, and what it changed)";
+    let earlier: Option<String> = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [UPGRADE_NOTE],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let note = match earlier {
+        Some(line) if from < 4 => format!("{line}; {WHY}"),
+        _ => format!("knowledge store updated from format {from} to {KC_FORMAT_VERSION}: {WHY}"),
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        params![UPGRADE_NOTE, note],
+    )?;
+    tracing::info!("knowledge store migrated from format {from} to 5");
     Ok(())
 }
 
@@ -776,7 +847,8 @@ fn expire_file(
     now: u64,
 ) -> Sql<u64> {
     let mut st = c.prepare_cached(&format!(
-        "SELECT {EDGE_COLS} FROM edges WHERE valid_to IS NULL AND origin = 'det' AND evidence_path = ?1"
+        "SELECT {EDGE_COLS} FROM edges WHERE valid_to IS NULL AND origin = 'det' AND evidence_path = ?1 \
+         AND source != 'engine'"
     ))?;
     let edges: Vec<Edge> = st.query_map([path], edge_row)?.collect::<Sql<_>>()?;
     for e in edges.iter().filter(|e| !keep_edges.contains(&edge_key(e))) {
@@ -1168,6 +1240,179 @@ fn derive_doc_areas(c: &Connection, now: u64) -> Sql<()> {
     Ok(())
 }
 
+/// `Derive::Change` (CH2, `[A4]`): the call's line-less `touches` edge to the file expires once
+/// it has change edges, and the turn `touches` each live symbol of the file a hunk overlaps.
+fn derive_change(
+    c: &Connection,
+    session: &str,
+    turn: u32,
+    seq: u32,
+    path: &str,
+    hunks: &[(u32, u32)],
+    now: u64,
+) -> Sql<()> {
+    let (Some(call), Some(file)) = (
+        live_id(c, &format!("call:{session}/{turn}/{seq}"))?,
+        live_id(c, &format!("file:{path}"))?,
+    ) else {
+        return Ok(());
+    };
+    let live_on = |where_path: &str| -> Sql<Vec<i64>> {
+        c.prepare_cached(
+            "SELECT id FROM edges WHERE src = ?1 AND dst = ?2 AND relation = 'touches' \
+             AND valid_to IS NULL AND evidence_path = ?3",
+        )?
+        .query_map(params![call, file, where_path], |r| r.get(0))?
+        .collect()
+    };
+    if !live_on(path)?.is_empty() {
+        for id in live_on("")? {
+            expire_edge(c, id, now)?;
+        }
+    }
+    let Some(turn_node) = live_node(c, &format!("turn:{session}/{turn}"))? else {
+        return Ok(());
+    };
+    let symbols: Vec<(String, Option<u32>, Option<u32>)> = c
+        .prepare_cached(
+            "SELECT key, evidence_start, evidence_end FROM nodes WHERE evidence_path = ?1 \
+             AND kind = 'symbol' AND valid_to IS NULL ORDER BY key",
+        )?
+        .query_map([path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Sql<_>>()?;
+    let mut sink = Applied::default();
+    for (key, start, end) in symbols {
+        let (Some(start), Some(end)) = (start, end.or(start)) else {
+            continue;
+        };
+        for &(a, b) in hunks.iter().filter(|(a, b)| *a <= end && start <= *b) {
+            let evidence = Evidence {
+                path: Some(path.to_owned()),
+                start: Some(a),
+                end: Some(b),
+                session: Some(session.to_owned()),
+                turn: Some(turn),
+                ..Evidence::default()
+            };
+            let mut edge = det_edge(&turn_node.key, &key, Relation::Touches, evidence, now);
+            edge.source = crate::observe::SOURCE.into();
+            upsert_edge(c, &edge, now, &mut sink)?;
+        }
+    }
+    Ok(())
+}
+
+/// `Derive::Produced` (CH2, §4.1): the `carried` and `probable` commits of one chat, or of every
+/// chat with a change, by [`crate::prov::produced`]; those of the two words that no longer hold
+/// expire. `made` edges are the journal's and stay.
+fn derive_produced(c: &Connection, session: Option<&str>, now: u64) -> Sql<()> {
+    use crate::prov::{ChangeRow, CommitRow};
+    let sessions: Vec<String> = match session {
+        Some(s) => vec![s.to_owned()],
+        None => c
+            .prepare_cached(
+                "SELECT DISTINCT e.evidence_session FROM edges e JOIN nodes n ON n.id = e.src \
+                 WHERE e.relation = 'touches' AND e.valid_to IS NULL AND n.kind = 'call' \
+                 AND e.source = 'engine' AND e.evidence_path != '' AND e.evidence_session != ''",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Sql<_>>()?,
+    };
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
+    let commits: Vec<CommitRow> = c
+        .prepare_cached(
+            "SELECT n.key, n.valid_from, f.key, e.extra FROM edges e JOIN nodes n ON n.id = e.src \
+             JOIN nodes f ON f.id = e.dst WHERE e.relation = 'touches' AND e.valid_to IS NULL \
+             AND n.kind = 'commit' AND n.valid_to IS NULL AND f.kind = 'file'",
+        )?
+        .query_map([], |r| {
+            let (key, time, file, extra): (String, i64, String, String) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            Ok((key, time, file, extra))
+        })?
+        .collect::<Sql<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(key, time, file, extra)| {
+            Some(CommitRow {
+                sha: key.strip_prefix("commit:")?.to_owned(),
+                time: u64::try_from(time).unwrap_or(0),
+                path: file.strip_prefix("file:")?.to_owned(),
+                blob: json(&extra)[crate::prov::BLOB_KEY]
+                    .as_str()
+                    .map(str::to_owned),
+            })
+        })
+        .collect();
+    let mut sink = Applied::default();
+    for session in sessions {
+        let Some(ses) = live_node(c, &format!("ses:{session}"))? else {
+            continue;
+        };
+        let changes: Vec<ChangeRow> = c
+            .prepare_cached(
+                "SELECT f.key, e.extra, e.valid_from FROM edges e JOIN nodes n ON n.id = e.src \
+                 JOIN nodes f ON f.id = e.dst WHERE e.evidence_session = ?1 AND e.relation = 'touches' \
+                 AND e.valid_to IS NULL AND n.kind = 'call' AND f.kind = 'file' AND e.source = 'engine' \
+                 AND e.evidence_path != ''",
+            )?
+            .query_map([&session], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?
+            .collect::<Sql<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(file, extra, at)| {
+                let extra = json(&extra);
+                extra.get(crate::types::CHANGE_KEY)?;
+                Some(ChangeRow {
+                    path: file.strip_prefix("file:")?.to_owned(),
+                    blob: extra[crate::prov::BLOB_KEY].as_str().map(str::to_owned),
+                    bytes: extra[crate::prov::BYTES_KEY].as_u64(),
+                    at: u64::try_from(at).unwrap_or(0),
+                })
+            })
+            .collect();
+        let old: Vec<(i64, String, String)> = c
+            .prepare_cached(
+                "SELECT e.id, n.key, e.extra FROM edges e JOIN nodes n ON n.id = e.dst \
+                 WHERE e.src = ?1 AND e.relation = 'produced' AND e.valid_to IS NULL",
+            )?
+            .query_map([ses.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Sql<_>>()?;
+        let how_of = |extra: &str| json(extra)["how"].as_str().and_then(How::parse);
+        let made: BTreeSet<String> = (old.iter())
+            .filter(|(_, _, extra)| how_of(extra) == Some(How::Made))
+            .filter_map(|(_, key, _)| key.strip_prefix("commit:").map(str::to_owned))
+            .collect();
+        let want = crate::prov::produced(&changes, &commits, &made);
+        for (id, key, extra) in &old {
+            let sha = key.strip_prefix("commit:").unwrap_or_default();
+            if how_of(extra).is_some_and(|h| h != How::Made && want.get(sha) != Some(&h)) {
+                expire_edge(c, *id, now)?;
+            }
+        }
+        let evidence = Evidence {
+            session: Some(session.clone()),
+            ..Evidence::default()
+        };
+        for (sha, how) in want.into_iter().take(crate::observe::COMMITS_MAX) {
+            let mut edge = det_edge(
+                &ses.key,
+                &format!("commit:{sha}"),
+                Relation::Produced,
+                evidence.clone(),
+                now,
+            );
+            edge.trust = how.trust();
+            edge.extra = serde_json::json!({ "how": how.as_str() });
+            upsert_edge(c, &edge, now, &mut sink)?;
+        }
+    }
+    Ok(())
+}
+
 fn put_file(c: &Connection, f: &FileSeen, now: u64, extracted: bool) -> Sql<()> {
     c.prepare_cached(
         "INSERT INTO files (path, sha256, bytes, mtime, language, extracted_at, expired_at) \
@@ -1196,6 +1441,23 @@ fn expire_file_row(c: &Connection, path: &str, now: u64) -> Sql<()> {
 fn apply_tx(c: &Connection, batch: &Batch, now: u64) -> Sql<Applied> {
     use crate::types::ADDED_MAX;
     let mut a = Applied::default();
+    // §9.4 step 5: nothing of a forgotten chat comes back (a queued observation, a restored
+    // session file).
+    let mut gone = BTreeSet::new();
+    for session in crate::store::sessions_of(batch) {
+        if forget::is_forgotten(c, &session)? {
+            gone.insert(session);
+        }
+    }
+    let kept;
+    let batch = if gone.is_empty() {
+        batch
+    } else {
+        let mut b = batch.clone();
+        a.rejected_items += crate::store::drop_forgotten(&mut b, &gone);
+        kept = b;
+        &kept
+    };
     let (no_nodes, no_edges) = (HashSet::new(), HashSet::new());
     for path in &batch.gone_files {
         a.expired += expire_file(c, path, &no_nodes, &no_edges, now)?;
@@ -1363,6 +1625,14 @@ fn apply_tx(c: &Connection, batch: &Batch, now: u64) -> Sql<Applied> {
                 paths,
             } => derive_about(c, session, *turn, paths, now)?,
             Derive::DocAreas => derive_doc_areas(c, now)?,
+            Derive::Change {
+                session,
+                turn,
+                seq,
+                path,
+                hunks,
+            } => derive_change(c, session, *turn, *seq, path, hunks, now)?,
+            Derive::Produced { session } => derive_produced(c, session.as_deref(), now)?,
         }
     }
     for f in &batch.seen_files {
@@ -1609,14 +1879,78 @@ impl Store for SqliteStore {
     }
 
     fn mark_session(&self, session: &str, turns: u32, trace_records: u32, now: u64) -> Result<()> {
+        // An upsert, not a replace: the row's `form` (format 5) is kept.
         self.write(|c| {
             c.execute(
-                "INSERT OR REPLACE INTO sessions_seen (session, turns, trace_records, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO sessions_seen (session, turns, trace_records, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session) DO UPDATE SET \
+                 turns = excluded.turns, trace_records = excluded.trace_records, \
+                 updated_at = excluded.updated_at",
                 params![session, turns, trace_records, i(now)],
             )
             .map(drop)
         })
+    }
+
+    fn session_form(&self, session: &str) -> Result<Option<i8>> {
+        self.db(self
+            .lock()
+            .query_row(
+                "SELECT form FROM sessions_seen WHERE session = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional())
+    }
+
+    fn mark_session_form(&self, session: &str, form: i8) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE sessions_seen SET form = ?2 WHERE session = ?1",
+                params![session, form],
+            )
+            .map(drop)
+        })
+    }
+
+    fn scrub_file(&self) -> Result<()> {
+        let conn = self.lock();
+        self.db(conn
+            .execute_batch("PRAGMA secure_delete = ON")
+            .and_then(|()| forget::scrub_file(&conn))
+            .and_then(|()| conn.execute_batch("PRAGMA secure_delete = OFF")))
+    }
+
+    fn forgotten(&self, session: &str) -> Result<bool> {
+        self.read(|c| forget::is_forgotten(c, session))
+    }
+
+    fn forget_session(&self, session: &str, now: u64) -> Result<crate::types::Forgotten> {
+        self.forget(session, now, true)
+    }
+
+    fn drop_session(&self, session: &str, now: u64) -> Result<crate::types::Forgotten> {
+        self.forget(session, now, false)
+    }
+
+    fn chats(&self, limit: u32) -> Result<Vec<crate::query::ChatRow>> {
+        self.read(|c| chat::chats(c, limit))
+    }
+
+    fn made(&self, name: &str, limit: u32) -> Result<crate::types::Made> {
+        match self.answer(
+            &Query::Made {
+                name: name.to_owned(),
+                limit: Some(limit),
+            },
+            &Seeds::default(),
+        )? {
+            Answer::Made(made) => Ok(made),
+            Answer::Ambiguous { .. } => Err(KnowledgeError::Invalid(format!(
+                "{name} is ambiguous; name it by key"
+            ))),
+            _ => Err(KnowledgeError::Invalid(format!("not found: {name}"))),
+        }
     }
 
     fn budget_used(&self, session: &str) -> Result<(u64, u32)> {

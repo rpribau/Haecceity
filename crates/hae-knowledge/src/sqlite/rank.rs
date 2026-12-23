@@ -90,14 +90,17 @@ fn answer_raw(c: &Connection, q: &Query, seeds: &Seeds) -> Sql<Answer> {
             ..
         } => {
             let hits = find(c, text, kinds, seeds, true)?;
-            Answer::Found(Found {
+            let mut found = Found {
                 text: text.clone(),
                 hits: (hits.iter())
                     .take(limit(*l, DEFAULT_LIMIT))
                     .map(|(n, s)| NodeRef::of(n, *s))
                     .collect(),
                 searched: super::count(c, "SELECT count(*) FROM nodes WHERE valid_to IS NULL")?,
-            })
+                chats: Vec::new(),
+            };
+            found.chats = super::chat::hits(c, &found)?;
+            Answer::Found(found)
         }
         Query::Path { from, to } => match (resolve(c, from, seeds)?, resolve(c, to, seeds)?) {
             (Err(found), _) => not_resolved(from, found),
@@ -125,7 +128,16 @@ fn answer_raw(c: &Connection, q: &Query, seeds: &Seeds) -> Sql<Answer> {
             Ok(node) => Answer::Recent(Recent {
                 name: name.clone(),
                 items: recent(c, node.id, limit(*l, DEFAULT_LIMIT))?,
+                chats: super::chat::recent_chats(c, &node)?,
             }),
+            Err(found) => not_resolved(name, found),
+        },
+        Query::Made { name, limit: l } => match resolve(c, name, seeds)? {
+            Ok(node) => Answer::Made(super::chat::made(
+                c,
+                &node,
+                l.unwrap_or(crate::query::MADE_LIMIT),
+            )?),
             Err(found) => not_resolved(name, found),
         },
     })
@@ -450,6 +462,13 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
                 .collect(),
         });
     }
+    // CH3: what came out of a chat (§4.3), beside its own edges.
+    let mut commits = Vec::new();
+    if node.kind == NodeKind::Session {
+        let (more, made) = super::chat::groups(c, node, limit)?;
+        out.extend(more);
+        commits = made;
+    }
     sort_groups(&mut out);
     let mut evidence: Vec<Evidence> = Vec::new();
     let candidates = std::iter::once(&node.evidence)
@@ -465,6 +484,7 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
         groups: out,
         evidence,
         notes,
+        commits,
     })
 }
 

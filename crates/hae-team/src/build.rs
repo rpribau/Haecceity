@@ -34,6 +34,8 @@ pub(crate) enum Kind {
     Directive { id: String },
     // `id` first: packets apply in id order (UUID v7, time-ordered) across authors.
     Packet { id: String, login: String },
+    // CH8: a piece of a chat (CHATS-IN-ONTOLOGY.md §8.3), after the records, before withdrawals.
+    ChatPiece { id: String, login: String },
     Withdrawn { login: String },
     Cards { login: String },
     TeamCard { id: String },
@@ -78,6 +80,17 @@ pub(crate) fn classify(path: &str) -> Option<Kind> {
                 && (yyyy.chars().chain(mm.chars())).all(|c| c.is_ascii_digit()) =>
         {
             stem(f, ".json").map(|id| Kind::Packet {
+                login: (*login).into(),
+                id,
+            })
+        }
+        ["people", login, crate::chat::CHAT_DIR, yyyy, mm, f]
+            if safe_name(login)
+                && yyyy.len() == 4
+                && mm.len() == 2
+                && (yyyy.chars().chain(mm.chars())).all(|c| c.is_ascii_digit()) =>
+        {
+            stem(f, ".json").map(|id| Kind::ChatPiece {
                 login: (*login).into(),
                 id,
             })
@@ -268,7 +281,8 @@ impl Reader<'_> {
         let owners = owners.get_or_insert_with(|| {
             let mut out: HashMap<String, Vec<String>> = HashMap::new();
             for path in &self.files {
-                if let Some(Kind::Packet { id, .. }) = classify(path) {
+                // `[A16]` A piece's id is owned and withdrawn as a record's is.
+                if let Some(Kind::Packet { id, .. } | Kind::ChatPiece { id, .. }) = classify(path) {
                     out.entry(id).or_default().push(path.clone());
                 }
             }
@@ -858,6 +872,9 @@ pub(crate) fn apply(
             Kind::Packet { login, id } => apply_packet(
                 store, state, &trusted, reader, &path, login, id, now, &mut out,
             ),
+            Kind::ChatPiece { login, id } => apply_chat_piece(
+                store, state, &trusted, reader, &path, login, id, now, &mut out,
+            ),
             Kind::Withdrawn { login } => apply_withdrawn(
                 team, store, state, &trusted, reader, &path, login, now, &mut out,
             ),
@@ -1376,7 +1393,7 @@ fn packet_owner(
     let key = format!("id {id}");
     let (owner, contested) = reader.packet_owner(id, state.claims.get(&key), |f| match mine {
         Some((path, v)) if path == f => Some(reader.rank(v)),
-        _ => (packet_at(trusted, reader, f, now).0).map(|(_, v)| reader.rank(&v)),
+        _ => standing_rank(trusted, reader, f, now),
     });
     if contested && let Some(owner) = &owner {
         state.claims.insert(key, owner.clone());
@@ -1491,6 +1508,182 @@ fn apply_packet_version(
     store.apply(packet_batch(store, p, detail), now)?;
     count_works_on(store, p, now)?;
     Ok(true)
+}
+
+/// The rank of the standing version of a record or a piece file (`None`: none stands).
+fn standing_rank(trusted: &Trusted, reader: &Reader, path: &str, now: u64) -> Option<Rank> {
+    let v = match classify(path) {
+        Some(Kind::ChatPiece { .. }) => piece_at(trusted, reader, path, now).0.map(|(_, v)| v),
+        _ => packet_at(trusted, reader, path, now).0.map(|(_, v)| v),
+    };
+    v.map(|v| reader.rank(&v))
+}
+
+/// A version of the piece people/`login`/chat/…/`id`.json, when it verifies for `login` (§8.3):
+/// the checks of a record (a key of the login live where it exists, its author the login's
+/// verified account, not dated in the future) and the piece's own shape.
+fn verify_piece(
+    trusted: &Trusted,
+    v: &Version,
+    login: &str,
+    id: &str,
+    now: u64,
+) -> Result<crate::ChatPiece, String> {
+    if v.bytes.len() > crate::chat::PIECE_MAX_BYTES {
+        return Err("too large".into());
+    }
+    let identity = (trusted.identities.get(login)).ok_or("no verified identity")?;
+    let p = match serde_json::from_slice::<crate::ChatPiece>(&v.bytes) {
+        Ok(p) if p.author == identity.primary && p.id == id && p.key == v.fp => p,
+        _ => return Err("malformed".into()),
+    };
+    crate::chat::piece_ok(&p)?;
+    if p.built_at > now + crate::packet::BUILT_AT_GRANULARITY {
+        return Err("future".into());
+    }
+    trusted.member_key(login, &v.fp, &v.at)?;
+    Ok(p)
+}
+
+/// The standing version of the piece file at `path`, and why its last state is not it.
+fn piece_at(
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    now: u64,
+) -> (Option<(crate::ChatPiece, Version)>, Option<String>) {
+    let Some(Kind::ChatPiece { login, id }) = classify(path) else {
+        return (None, None);
+    };
+    standing(reader, path, |v| verify_piece(trusted, v, &login, &id, now))
+}
+
+/// CH8: one piece (§8.3), as a record is applied: withdrawn stays withdrawn, one id one owner,
+/// a daily count of its own (`[A28]`: [`crate::chat::PIECES_PER_DAY`] an author, so a day of
+/// pieces cannot stop the same person's records).
+#[allow(clippy::too_many_arguments)]
+fn apply_chat_piece(
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    login: &str,
+    id: &str,
+    now: u64,
+    out: &mut Vec<Withheld>,
+) -> crate::Result<bool> {
+    if state.withdrawn.contains(&format!("{login}/{id}")) {
+        return Ok(false);
+    }
+    let (found, why) = piece_at(trusted, reader, path, now);
+    let applied = match found {
+        Some((p, v)) => {
+            let refuse = |out: &mut Vec<Withheld>, why: String| {
+                out.push(withheld(path, why));
+                Ok(false)
+            };
+            if let Some(owner) = packet_owner(state, trusted, reader, id, now, Some((path, &v)))
+                && owner != path
+            {
+                refuse(
+                    out,
+                    format!("packet id claimed by {}", folder_login(&owner)),
+                )
+            } else if (store.node(&piece_key(id)).ok().flatten())
+                .is_some_and(|n| n.live() && n.packet.as_deref() == Some(id))
+            {
+                // Re-applied (a new roster): the same rows, the count not raised twice.
+                store.apply(piece_batch(store, &p), now)?;
+                Ok(false)
+            } else {
+                // T61-006: the day this reader received the piece, never the day it claims.
+                let day = cap_day(state, &reader.history, &v.at, now, now);
+                let count = (state.packets_per_day)
+                    .entry(format!("piece {login} {day}"))
+                    .or_default();
+                if *count >= crate::chat::PIECES_PER_DAY {
+                    refuse(out, "over the daily cap of pieces".into())
+                } else {
+                    *count += 1;
+                    store.apply(piece_batch(store, &p), now)?;
+                    Ok(true)
+                }
+            }
+        }
+        None => Ok(false),
+    };
+    out.extend(why.map(|why| withheld(path, why)));
+    applied
+}
+
+/// The key of a piece's node in the team store.
+pub fn piece_key(id: &str) -> String {
+    format!("mem:team/{id}")
+}
+
+/// The rows of one piece (§8.3): `mem:team/<id>` (`MemoryEntry`, origin `user`, trust
+/// `confirmed`, `author`, `packet` = the id, so a withdrawal expires it), `about` its files,
+/// `links` its card. The chat's title, day and reference stay in `extra`: a piece never makes or
+/// relabels a session row (`[A17]`; [`crate::chat::origin`] resolves the reference at read time).
+pub fn piece_batch(store: &dyn Store, p: &crate::ChatPiece) -> Batch {
+    let mut b = Batch::default();
+    let at = p.built_at;
+    let key = piece_key(&p.id);
+    let mine = |mut e: NewEdge| {
+        e.packet = Some(p.id.clone());
+        e.author = Some(p.author.clone());
+        e.origin = Origin::User;
+        e.trust = Trust::Confirmed;
+        e.evidence.session = Some(p.id.clone());
+        e
+    };
+    let label: String = p.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut n = node(
+        &key,
+        NodeKind::MemoryEntry,
+        &label.chars().take(60).collect::<String>(),
+        at,
+    );
+    n.text = p.text.clone();
+    n.origin = Origin::User;
+    n.trust = Trust::Confirmed;
+    n.author = Some(p.author.clone());
+    n.packet = Some(p.id.clone());
+    n.evidence.session = Some(p.id.clone());
+    n.extra = json!({
+        "piece": p.kind,
+        "said_by": p.said_by,
+        "session": p.session,
+        "repository": p.repository,
+        "card": p.card,
+        "about": p.about,
+    });
+    b.nodes.push(n);
+    let repo = &p.repository;
+    let repo_id = repo.strip_prefix("repo:").unwrap_or(repo);
+    for a in &p.about {
+        let file = format!("file:{repo_id}:{}", a.path);
+        placeholder(
+            store,
+            &mut b,
+            &file,
+            NodeKind::File,
+            a.path.rsplit('/').next().unwrap_or(&a.path),
+            at,
+        );
+        let mut e = mine(edge(&key, &file, Relation::About, at));
+        e.evidence.path = Some(a.path.clone());
+        e.evidence.start = a.start;
+        e.evidence.end = a.end;
+        b.edges.push(e);
+    }
+    if let Some(card) = &p.card {
+        placeholder(store, &mut b, card, NodeKind::Card, card, at);
+        b.edges.push(mine(edge(&key, card, Relation::Links, at)));
+    }
+    b.sort();
+    b
 }
 
 /// `<login>` of `people/<login>/…`.
@@ -1697,10 +1890,15 @@ fn apply_withdrawn(
             let owner = folder_login(&file).to_owned();
             if (owner == login || lead)
                 && !state.withdrawn.contains(&format!("{owner}/{id}"))
-                && packet_at(trusted, reader, &file, now).0.is_some()
+                && standing_rank(trusted, reader, &file, now).is_some()
             {
                 state.withdrawn.insert(format!("{owner}/{id}"));
                 store.expire_packet(id, now)?;
+                // CH6: a piece is said text; withdrawn, its rows are deleted from this store
+                // (its evidence session is the piece's id), not kept expired until the purge
+                if file.contains(&format!("/{}/", crate::chat::CHAT_DIR)) {
+                    store.forget_session(id, now)?;
+                }
             }
         }
         let directive = format!("{}/{id}.md", crate::directive::DIRECTIVES_DIR);
@@ -1943,6 +2141,8 @@ fn apply_team_card(
         "assignees": card.assignees,
         "repository": card.repository,
         "created": card.created,
+        // CH4: kept as written; `cards::origin` resolves it only to the author's own chat.
+        "from_session": card.from_session,
     });
     store.apply(
         Batch {

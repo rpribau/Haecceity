@@ -21,6 +21,7 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
 use crate::AppState;
+use crate::chats::{self, AskForm, CONV, NoteForm, TurnView, words};
 use crate::chrome::{
     self, Grid, L, MARGIN, cut, lead, lr, pad, pad_to, place, styled, width, wrap,
 };
@@ -28,6 +29,9 @@ use crate::theme::{self, Glyph, Role};
 
 /// A reject is sent this long after `x`; `u` takes it back until then.
 pub(crate) const UNDO: Duration = Duration::from_secs(5);
+/// T61-004 (T59-006's rule): a forget is confirmed only this long after its ask was drawn and
+/// after the key before.
+pub(crate) const ASK_SETTLE: Duration = Duration::from_millis(300);
 /// At this width and more the page has a second column: a glimpse of where Enter leads.
 pub(crate) const GLIMPSE: usize = 110;
 const ARROWS: Glyph = Glyph("↑↓", "up/down");
@@ -40,9 +44,10 @@ const CODE: &str = "@code";
 const DOCS: &str = "@docs";
 
 /// Where a row comes from (§4.17).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mark {
     /// Read from the files, git or the session record: no mark.
+    #[default]
     Fact,
     /// Said by a person (the lead's concept, a directive, a pin): `@`.
     Person,
@@ -60,7 +65,7 @@ impl Mark {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Member {
     /// The store id (what `/knowledge reject` takes).
     pub id: Option<i64>,
@@ -74,15 +79,24 @@ pub(crate) struct Member {
     /// The evidence path, for `c`.
     pub path: Option<String>,
     pub rejected: bool,
+    /// CH6: ranged right on the name's line (a chat's day).
+    pub day: String,
+    /// CH6: lines under the name, whole (a chat's counts, the lines a turn changed): drawn
+    /// instead of `meta` when there are any.
+    pub under: Vec<String>,
+    /// CH6: the turn `o` reads and `n` saves a note on (`turn:<chat>/<n>`).
+    pub turn: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Group {
     pub verb: String,
     pub total: u64,
     pub members: Vec<Member>,
     /// The `/knowledge more` arguments that list the whole group, when some are not shown.
     pub more: Option<String>,
+    /// CH6: quiet sentences after the members (`now: …`, `unknown: …`), never selectable.
+    pub after: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +180,12 @@ pub(crate) enum Mode {
     Path(PathView),
     Lines(Lines),
     Keys,
+    /// CH6: a turn read in full (`o` on a turn).
+    Turn(TurnView),
+    /// CH6: the box of a note on a turn (`n`).
+    Note(NoteForm),
+    /// CH6: the engine's ask on the grid (keep, forget), or its refusal.
+    Ask(AskForm),
 }
 
 /// What a `/knowledge` reply in flight is for, in send order (one reply per op).
@@ -198,6 +218,27 @@ enum Want {
     Reload,
     /// TD7: the bare `/knowledge` again, for the first page.
     Overview,
+    /// CH6: `/knowledge chats`: the Conversations page, pushed with its verb or read again.
+    Chats {
+        verb: Option<String>,
+    },
+    /// CH6: `/knowledge show turn:…`.
+    Turn {
+        of: Option<u64>,
+    },
+    /// CH6: `/knowledge made <key>`: the `made in` group of that page.
+    Made {
+        key: String,
+    },
+    /// CH6: `/note keep <key>` (the view), `/knowledge forget <chat>` (the ask).
+    Keep,
+    Forget,
+    /// CH6: a confirmed act's reply (`forgot`: a chat is gone, so are its pages).
+    Done {
+        forgot: bool,
+    },
+    /// CH6: a note saved.
+    Saved,
 }
 
 /// Which row `x` is on.
@@ -235,7 +276,8 @@ pub(crate) struct MapPlace {
     pub(crate) scope: Scope,
     /// What the key row says once (an answer, an error), until the next key.
     pub(crate) note: Option<String>,
-    wants: VecDeque<Want>,
+    /// The ops in flight and the command each was sent as (a reply names its command).
+    wants: VecDeque<(&'static str, Want)>,
     outbox: VecDeque<(String, Want)>,
     cache: HashMap<String, Page>,
     undo: Option<Undo>,
@@ -243,6 +285,8 @@ pub(crate) struct MapPlace {
     wide: bool,
     /// TD7: the store changed while the map was open; the page on screen is read again.
     pub(crate) stale: bool,
+    /// CH6: where Esc in the note's box returns (the turn it was opened from).
+    behind: Option<Box<Mode>>,
 }
 
 /// Store text as the screen may draw it: control characters made visible (T45 rules), the
@@ -366,6 +410,7 @@ fn member_of(m: &Value, here: Option<&str>) -> Member {
         mark: Mark::parse(&m["mark"]),
         path: m["evidence"]["path"].as_str().map(clean),
         rejected: false,
+        ..Member::default()
     }
 }
 
@@ -441,6 +486,7 @@ pub(crate) fn page_of(data: &Value) -> Option<Page> {
                 total,
                 members,
                 more,
+                after: Vec::new(),
             }
         })
         .collect();
@@ -454,6 +500,20 @@ pub(crate) fn page_of(data: &Value) -> Option<Page> {
         key,
         groups,
     })
+}
+
+/// [`page_of`], and a chat's page drawn as a chat's (CH6, [`chats::chat_page`]).
+fn page_from(data: &Value) -> Option<Page> {
+    let page = page_of(data)?;
+    if page.key.as_deref().is_some_and(|k| k.starts_with("ses:")) {
+        return Some(chats::chat_page(page, data));
+    }
+    Some(page)
+}
+
+/// The first line of a reply, cleaned: what the key row says once.
+fn first_line(text: &str) -> String {
+    clean(text.lines().next().unwrap_or_default())
 }
 
 /// A page listing what a reply's `page.members` holds (find, an ambiguous name).
@@ -478,6 +538,7 @@ fn list_page(name: &str, verb: &str, data: &Value) -> Option<Page> {
             total: members.len() as u64,
             members,
             more: None,
+            after: Vec::new(),
         }],
     })
 }
@@ -566,6 +627,7 @@ impl MapPlace {
             undo: None,
             wide: false,
             stale: false,
+            behind: None,
         };
         map.stack.push(Stop {
             page: map.root(),
@@ -615,6 +677,7 @@ impl MapPlace {
             mark: Mark::Fact,
             path: None,
             rejected: false,
+            ..Member::default()
         };
         let examples = (o["within"].as_object().into_iter().flatten())
             .filter(|(_, up)| up.as_str() == Some("examples:."))
@@ -701,6 +764,7 @@ impl MapPlace {
                 },
                 path: None,
                 rejected: false,
+                ..Member::default()
             })
             .collect();
         let mut groups = vec![Group {
@@ -708,6 +772,7 @@ impl MapPlace {
             total: holds.len() as u64,
             members: holds,
             more: None,
+            after: Vec::new(),
         }];
         if !meet.is_empty() {
             groups.push(Group {
@@ -715,6 +780,7 @@ impl MapPlace {
                 total: meet.len() as u64,
                 members: meet,
                 more: None,
+                after: Vec::new(),
             });
         }
         Page {
@@ -749,6 +815,7 @@ impl MapPlace {
                     path: None,
                     rejected: false,
                     key: Some(key),
+                    ..Member::default()
                 }
             })
             .collect();
@@ -773,6 +840,7 @@ impl MapPlace {
                 total: members.len() as u64,
                 members,
                 more: None,
+                after: Vec::new(),
             }],
         }
     }
@@ -796,9 +864,14 @@ impl MapPlace {
 
     /// A `/knowledge` op, remembered so its reply finds its way back.
     fn send(&mut self, args: String, want: Want) -> Option<Op> {
-        self.wants.push_back(want);
+        self.send_to("knowledge", args, want)
+    }
+
+    /// CH6: an op of another engine command (`/note`), remembered the same way.
+    fn send_to(&mut self, name: &'static str, args: String, want: Want) -> Option<Op> {
+        self.wants.push_back((name, want));
         Some(Op::Command {
-            name: "knowledge".into(),
+            name: name.into(),
             args,
         })
     }
@@ -814,6 +887,8 @@ impl MapPlace {
     /// Go where `to` leads: a page made here, a cached page, or one asked of the engine.
     fn go(&mut self, to: &str, verb: String) -> Option<Op> {
         match to {
+            // CH6: the Conversations concept is the list of chats, read fresh each time
+            CONV => self.send("chats --json".into(), Want::Chats { verb: Some(verb) }),
             CODE | DOCS => {
                 let page = self.concept_page(to);
                 self.push(page, verb);
@@ -839,27 +914,31 @@ impl MapPlace {
         ));
     }
 
-    /// A reply of the engine is the map's: one of its ops is in flight.
-    pub(crate) fn waiting(&self) -> bool {
-        !self.wants.is_empty()
+    /// A reply of command `name` is the map's: the oldest op in flight was sent as it.
+    pub(crate) fn waits_for(&self, name: &str) -> bool {
+        self.wants.front().is_some_and(|(n, _)| *n == name)
     }
 
     /// A reply to one of the map's own ops.
     pub(crate) fn reply(&mut self, text: &str, is_error: bool, data: &Value) {
-        let Some(want) = self.wants.pop_front() else {
+        let Some((_, want)) = self.wants.pop_front() else {
             return;
         };
         let kind = s(&data["answer"]["kind"]);
         if is_error {
-            if let Want::Glimpse { .. } = want {
-                return;
+            match want {
+                Want::Glimpse { .. } | Want::Made { .. } => {}
+                Want::Forget => self.mode = Mode::Ask(AskForm::refused(words::FORGET, text)),
+                _ => self.note = Some(first_line(text)),
             }
-            self.note = Some(clean(text));
             return;
         }
         match want {
-            Want::Open { verb } => match (kind, page_of(data)) {
-                (_, Some(page)) => self.push(page, verb),
+            Want::Open { verb } => match (kind, page_from(data)) {
+                (_, Some(page)) => {
+                    self.ask_made(&page);
+                    self.push(page, verb);
+                }
                 ("ambiguous", _) => {
                     let name = clean(s(&data["answer"]["name"]));
                     if let Some(page) = list_page(&name, "names", data) {
@@ -869,11 +948,11 @@ impl MapPlace {
                 _ => self.note = Some("nothing there any more".into()),
             },
             Want::Glimpse { key } => {
-                if let Some(page) = page_of(data) {
+                if let Some(page) = page_from(data) {
                     self.cache.insert(key, page);
                 }
             }
-            Want::Find { text: name } => match (kind, page_of(data)) {
+            Want::Find { text: name } => match (kind, page_from(data)) {
                 (_, Some(page)) => self.push(page, "found".into()),
                 ("ambiguous", _) => {
                     if let Some(page) = list_page(&clean(&name), "names", data) {
@@ -933,7 +1012,8 @@ impl MapPlace {
                 self.cache.clear();
             }
             Want::Reload => {
-                if let Some(page) = page_of(data) {
+                if let Some(page) = page_from(data) {
+                    self.ask_made(&page);
                     let stop = self.here_mut();
                     stop.sel = stop.sel.min(page.items().len().saturating_sub(1));
                     stop.page = page;
@@ -947,6 +1027,74 @@ impl MapPlace {
                     stop.sel = stop.sel.min(root.items().len().saturating_sub(1));
                     stop.page = root;
                 }
+            }
+            Want::Chats { verb } => {
+                let page = chats::chats_page(text, data, &self.project);
+                match verb {
+                    Some(verb) => self.push(page, verb),
+                    None => {
+                        let stop = self.here_mut();
+                        if stop.page.key.as_deref() == Some(CONV) {
+                            stop.sel = stop.sel.min(page.items().len().saturating_sub(1));
+                            stop.page = page;
+                        }
+                    }
+                }
+            }
+            Want::Turn { of } => match TurnView::of(data, of) {
+                Some(t) => self.mode = Mode::Turn(t),
+                None => self.note = Some(first_line(text)),
+            },
+            Want::Made { key } => {
+                let Some(group) = chats::made_group(data) else {
+                    return;
+                };
+                let add = |page: &mut Page, sel: Option<&mut usize>| {
+                    if page.groups.first().is_some_and(|g| g.verb == group.verb) {
+                        page.groups.remove(0);
+                    }
+                    page.groups.insert(0, group.clone());
+                    if let Some(sel) = sel.filter(|s| **s > 0) {
+                        *sel += group.members.len();
+                    }
+                };
+                if let Some(page) = self.cache.get_mut(&key) {
+                    add(page, None);
+                }
+                for stop in &mut self.stack {
+                    if stop.page.key.as_deref() == Some(key.as_str()) {
+                        add(&mut stop.page, Some(&mut stop.sel));
+                    }
+                }
+            }
+            Want::Keep => match AskForm::keep(text, data) {
+                Some(a) => self.mode = Mode::Ask(a),
+                None => self.note = Some(first_line(text)),
+            },
+            Want::Forget => match AskForm::forget(text, data) {
+                Some(a) => self.mode = Mode::Ask(a),
+                None => self.note = Some(first_line(text)),
+            },
+            Want::Done { forgot } => {
+                self.note = Some(first_line(text));
+                self.mode = Mode::Walk;
+                self.cache.clear();
+                if forgot {
+                    // the chat's pages are gone with it
+                    while self.stack.len() > 1
+                        && (self.here().page.key.as_deref())
+                            .is_some_and(|k| k.starts_with("ses:") || k.starts_with("turn:"))
+                    {
+                        self.stack.pop();
+                    }
+                }
+                self.stale = true;
+            }
+            Want::Saved => {
+                self.note = Some(first_line(text));
+                self.mode = self.behind.take().map_or(Mode::Walk, |m| *m);
+                self.cache.clear();
+                self.stale = true;
             }
             Want::Me => {
                 let projects: Vec<Member> = (data["projects"].as_array().into_iter().flatten())
@@ -963,6 +1111,7 @@ impl MapPlace {
                         mark: Mark::Fact,
                         path: None,
                         rejected: false,
+                        ..Member::default()
                     })
                     .collect();
                 let page = Page {
@@ -978,6 +1127,7 @@ impl MapPlace {
                         total: projects.len() as u64,
                         members: projects,
                         more: None,
+                        after: Vec::new(),
                     }],
                 };
                 self.stack.truncate(1);
@@ -1010,6 +1160,9 @@ impl MapPlace {
             self.stale = false;
             self.cache.clear();
             if let Some(key) = self.here().page.key.clone() {
+                if key == CONV {
+                    return self.send("chats --json".into(), Want::Chats { verb: None });
+                }
                 return self.send(format!("open {key}"), Want::Reload);
             }
             if self.stack.len() == 1 {
@@ -1027,6 +1180,140 @@ impl MapPlace {
         self.send(format!("open {key}"), Want::Glimpse { key })
     }
 
+    /// CH6: a file's or a commit's page asks which chats made it (`made in`, §4.3).
+    fn ask_made(&mut self, page: &Page) {
+        if let Some(key) = page.key.as_deref()
+            && (key.starts_with("file:") || key.starts_with("commit:"))
+        {
+            self.outbox.push_back((
+                format!("made {key}"),
+                Want::Made {
+                    key: key.to_owned(),
+                },
+            ));
+        }
+    }
+
+    /// CH6: the turn `o` reads and `n` notes: the selected turn, or the turn a selected chat
+    /// row or `made in` row names; with its number, its chat's title and the chat's turn count.
+    fn turn_target(&self) -> Option<(String, u64, String, Option<u64>)> {
+        let stop = self.here();
+        let m = stop.page.member(stop.sel)?;
+        let key = (m.turn.clone()).or_else(|| m.key.clone().filter(|k| k.starts_with("turn:")))?;
+        let (_, n) = chats::turn_key(&key)?;
+        let on_chat = stop.page.kind == words::CHAT && m.turn.is_none();
+        let chat = if on_chat {
+            stop.page.name.clone()
+        } else {
+            m.name.clone()
+        };
+        let of = on_chat
+            .then(|| stop.page.groups.iter().find(|g| g.verb == "turns"))
+            .flatten()
+            .map(|g| g.total);
+        Some((key, n, chat, of))
+    }
+
+    /// CH6: the chat `f` forgets: the selected row of the Conversations page, else the chat
+    /// whose page this is.
+    fn forget_target(&self) -> Option<String> {
+        let stop = self.here();
+        let key = if stop.page.key.as_deref() == Some(CONV) {
+            stop.page.member(stop.sel)?.key.clone()?
+        } else {
+            stop.page.key.clone()?
+        };
+        key.strip_prefix("ses:").map(str::to_owned)
+    }
+
+    /// CH6: the keys of a turn read in full, the note's box and an ask. `None`: not one.
+    fn chat_key(&mut self, key: &KeyEvent, now: Instant) -> Option<Option<Op>> {
+        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        match &mut self.mode {
+            Mode::Turn(t) => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('o') => {
+                        self.mode = Mode::Walk;
+                    }
+                    KeyCode::Up => t.top = t.top.saturating_sub(1),
+                    KeyCode::Down => t.top += 1,
+                    KeyCode::PageUp => t.top = t.top.saturating_sub(10),
+                    KeyCode::PageDown => t.top += 10,
+                    KeyCode::Char('[') if t.turn > 1 => {
+                        let (at, of) = (format!("turn:{}/{}", t.session, t.turn - 1), t.of);
+                        return Some(self.send(format!("show {at}"), Want::Turn { of }));
+                    }
+                    KeyCode::Char(']') if t.of.is_none_or(|of| t.turn < of) => {
+                        let (at, of) = (format!("turn:{}/{}", t.session, t.turn + 1), t.of);
+                        return Some(self.send(format!("show {at}"), Want::Turn { of }));
+                    }
+                    KeyCode::Char('n') if plain => {
+                        let form = NoteForm {
+                            turn: t.key(),
+                            n: t.turn,
+                            chat: t.title.clone(),
+                            text: String::new(),
+                        };
+                        let back = std::mem::replace(&mut self.mode, Mode::Note(form));
+                        self.behind = Some(Box::new(back));
+                    }
+                    _ => {}
+                }
+                Some(None)
+            }
+            Mode::Note(f) => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.mode = self.behind.take().map_or(Mode::Walk, |m| *m);
+                    }
+                    KeyCode::Backspace => {
+                        f.text.pop();
+                    }
+                    KeyCode::Char(c) if plain => f.text.push(c),
+                    KeyCode::Enter => match f.args() {
+                        Some(args) => return Some(self.send_to("note", args, Want::Saved)),
+                        None => self.note = Some(words::too_long(f.text.trim().chars().count())),
+                    },
+                    _ => {}
+                }
+                Some(None)
+            }
+            Mode::Ask(a) => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Backspace => self.mode = Mode::Walk,
+                    KeyCode::Up => a.top = a.top.saturating_sub(1),
+                    KeyCode::Down => a.top += 1,
+                    KeyCode::PageUp => a.top = a.top.saturating_sub(10),
+                    KeyCode::PageDown => a.top += 10,
+                    KeyCode::Char(c) if plain => {
+                        // T61-004: after the ask was drawn and a pause since the last key.
+                        let settle = |t: Option<Instant>| {
+                            t.is_some_and(|t| now.saturating_duration_since(t) >= ASK_SETTLE)
+                        };
+                        let waited = !a.slow
+                            || (settle(a.drawn) && a.last_key.is_none_or(|k| settle(Some(k))));
+                        a.last_key = Some(now);
+                        if !waited {
+                            return Some(None);
+                        }
+                        if let Some(confirm) = a.confirms.iter().find(|x| x.key == c).cloned() {
+                            self.mode = Mode::Walk;
+                            let forgot = confirm.name == "knowledge";
+                            return Some(self.send_to(
+                                confirm.name,
+                                confirm.args,
+                                Want::Done { forgot },
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                Some(None)
+            }
+            _ => None,
+        }
+    }
+
     fn commit_reject(&mut self) -> Option<Op> {
         let u = self.undo.take()?;
         self.send(format!("reject {}", u.id), Want::Reject { name: u.name })
@@ -1035,6 +1322,9 @@ impl MapPlace {
     /// A key while the map is open. `Err(op)`: the map closes, `op` (a pending reject) still goes.
     pub(crate) fn key(&mut self, key: &KeyEvent, now: Instant) -> Result<Option<Op>, Option<Op>> {
         self.note = None;
+        if let Some(op) = self.chat_key(key, now) {
+            return Ok(op);
+        }
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match &mut self.mode {
             Mode::Find(text) | Mode::PathTo { text, .. } => {
@@ -1095,7 +1385,7 @@ impl MapPlace {
                 self.mode = Mode::Walk;
                 return Ok(None);
             }
-            Mode::Walk => {}
+            Mode::Walk | Mode::Turn(_) | Mode::Note(_) | Mode::Ask(_) => {}
         }
         let items = self.here().page.items().len();
         match key.code {
@@ -1154,6 +1444,37 @@ impl MapPlace {
                     None => {
                         self.note = Some("p asks the path from a thing: choose one first".into())
                     }
+                }
+            }
+            KeyCode::Char('o') if plain && self.turn_target().is_some() => {
+                if let Some((at, _, _, of)) = self.turn_target() {
+                    return Ok(self.send(format!("show {at}"), Want::Turn { of }));
+                }
+            }
+            KeyCode::Char('n') if plain && self.turn_target().is_some() => {
+                let Some((turn, n, chat, _)) = self.turn_target() else {
+                    return Ok(None);
+                };
+                self.behind = None;
+                self.mode = Mode::Note(NoteForm {
+                    turn,
+                    n,
+                    chat,
+                    text: String::new(),
+                });
+            }
+            KeyCode::Char('k')
+                if plain
+                    && self.here().page.kind == words::CHAT
+                    && self.selected().is_some_and(|m| m.mark == Mark::Model) =>
+            {
+                if let Some(key) = self.selected().and_then(|m| m.key.clone()) {
+                    return Ok(self.send_to("note", format!("keep {key}"), Want::Keep));
+                }
+            }
+            KeyCode::Char('f') if plain && self.forget_target().is_some() => {
+                if let Some(id) = self.forget_target() {
+                    return Ok(self.send(format!("forget {id}"), Want::Forget));
                 }
             }
             KeyCode::Char('o') if plain => {
@@ -1283,12 +1604,22 @@ impl MapPlace {
 
     /// Pasted text goes into what is being typed, on one line.
     pub(crate) fn paste(&mut self, text: &str) {
+        if let Mode::Note(f) = &mut self.mode {
+            f.text.push_str(&text.replace(['\n', '\r'], " "));
+        }
         if let Mode::Find(t) | Mode::PathTo { text: t, .. } = &mut self.mode {
             t.push_str(&text.replace(['\n', '\r'], " "));
         }
     }
 
     // ---- drawing ------------------------------------------------------------------------
+
+    /// T61-004: the ask on screen is being drawn now (its first draw starts its wait).
+    pub(crate) fn drawn(&mut self, now: Instant) {
+        if let Mode::Ask(a) = &mut self.mode {
+            a.drawn.get_or_insert(now);
+        }
+    }
 
     /// The whole place, exactly `h` lines.
     pub(crate) fn lines(&mut self, w: u16, h: u16, status: L) -> Vec<L> {
@@ -1336,19 +1667,38 @@ impl MapPlace {
                 );
                 (title, body, self.key_row(g, &keys, "", true))
             }
+            Mode::Turn(t) => {
+                let room = usize::from(h).saturating_sub(5);
+                let body = chats::window(t.body(g), t.top, room);
+                let keys = self.key_row(g, words::KEYS_TURN, "", true);
+                (t.title_row(g), body, keys)
+            }
+            Mode::Note(f) => {
+                let keys = self.key_row(g, words::KEYS_NOTE, "", false);
+                (f.title_row(g), f.body(g), keys)
+            }
+            Mode::Ask(a) => {
+                let room = usize::from(h).saturating_sub(5);
+                let body = chats::window(a.body(g), a.top, room);
+                let keys = self.key_row(g, a.keys, "", true);
+                (a.title_row(g), body, keys)
+            }
             Mode::Keys => {
                 let title = chrome::title(
                     g,
                     "Keys of the map",
                     vec![styled("any key closes", Role::Quiet)],
                 );
-                let rows: [(&str, &str); 12] = [
+                let rows: [(&str, &str); 15] = [
                     (theme::glyph(ARROWS), "a member; headings are skipped"),
                     ("→ enter", "open it"),
                     ("← bksp", "back to exactly where you were"),
                     ("/ or type", "find a thing by name"),
                     ("p", "the path from here to another thing"),
-                    ("o", "the lines it comes from, read only"),
+                    ("o", "the lines it comes from; on a turn, the turn"),
+                    ("n", "save a note on a turn"),
+                    ("k", "keep what the model suggested as a note"),
+                    ("f", "forget a chat; it asks first"),
                     ("x", "reject what the model proposed"),
                     ("u", "undo a reject, for a few seconds"),
                     ("c", "a reference to it in the composer"),
@@ -1388,6 +1738,16 @@ impl MapPlace {
                 } else {
                     long
                 };
+                // CH6: a chat's page and the Conversations page say their own keys
+                let page = &self.here().page;
+                let chatty = page.key.as_deref() == Some(CONV) || page.kind == words::CHAT;
+                let hints = match (page.key.as_deref() == Some(CONV), page.kind == words::CHAT) {
+                    (true, _) if g.narrow => words::KEYS_LIST_NARROW.to_owned(),
+                    (true, _) => words::KEYS_LIST.to_owned(),
+                    (_, true) if g.narrow => words::KEYS_CHAT_NARROW.to_owned(),
+                    (_, true) => words::KEYS_CHAT.to_owned(),
+                    _ => hints,
+                };
                 let keys = match &self.mode {
                     Mode::Find(t) => self.input_row(g, "find", t, "enter opens"),
                     Mode::PathTo { name, text, .. } => {
@@ -1395,7 +1755,8 @@ impl MapPlace {
                     }
                     _ => {
                         let empty = self.here().page.items().is_empty();
-                        self.key_row(g, &hints, if g.narrow { "" } else { "esc chat" }, empty)
+                        let right = if g.narrow || chatty { "" } else { "esc chat" };
+                        self.key_row(g, &hints, right, empty)
                     }
                 };
                 (self.trail(g), body, keys)
@@ -1414,7 +1775,7 @@ impl MapPlace {
                 Role::Attn,
             ),
             (None, Some(note)) => (note.clone(), Role::Ink),
-            (None, None) => (hints.to_owned(), Role::Quiet),
+            (None, None) => (chats::glyphs(hints), Role::Quiet),
         };
         let right = if right.is_empty() {
             vec![]
@@ -1511,7 +1872,9 @@ impl MapPlace {
     /// This page (and, when wide, the glimpse), windowed to `room` rows around the selection.
     fn walk_body(&self, g: Grid, room: usize, lit: bool) -> Vec<L> {
         let stop = self.here();
-        if g.w < GLIMPSE {
+        // CH6: a chat's rows are long and say what Enter opens; no glimpse beside them (the mock's)
+        let chatty = stop.page.key.as_deref() == Some(CONV) || stop.page.kind == words::CHAT;
+        if g.w < GLIMPSE || chatty {
             let (lines, sel) = page_lines(g, &stop.page, lit.then_some(stop.sel));
             return window(lines, sel, room);
         }
@@ -1615,7 +1978,7 @@ fn page_lines(g: Grid, page: &Page, sel: Option<usize>) -> (Vec<L>, usize) {
         vec![styled(page.kind.clone(), Role::Quiet)],
         g.w,
     )];
-    for l in wrap(&page.place, g.inner().saturating_sub(2)) {
+    for l in wrap(&chats::glyphs(&page.place), g.inner().saturating_sub(2)) {
         if !l.is_empty() {
             out.push(Line::from(vec![pad(MARGIN + 2), styled(l, Role::Quiet)]));
         }
@@ -1648,16 +2011,25 @@ fn page_lines(g: Grid, page: &Page, sel: Option<usize>) -> (Vec<L>, usize) {
     let name_w = (longest + 2).min(34).min(g.inner() / 2).max(4);
     let mut sel_line = 0;
     let mut i = 0;
+    // CH6: the Conversations page is its list of chats, with no heading (the mock's)
+    let list = page.key.as_deref() == Some(CONV);
     for grp in &page.groups {
         out.push(Line::default());
-        out.push(Line::from(vec![
-            pad(MARGIN + 2),
-            styled(format!("{} {}", grp.verb, count(grp.total)), Role::Quiet),
-        ]));
+        if !list {
+            out.push(Line::from(vec![
+                pad(MARGIN + 2),
+                styled(format!("{} {}", grp.verb, count(grp.total)), Role::Quiet),
+            ]));
+        }
         for m in &grp.members {
             let lit = sel == Some(i);
             if lit {
                 sel_line = out.len();
+            }
+            if !m.under.is_empty() || !m.day.is_empty() {
+                out.extend(two_line_row(g, m, lit, list));
+                i += 1;
+                continue;
             }
             let mut spans = lead(lit);
             spans.push(pad(2));
@@ -1679,7 +2051,7 @@ fn page_lines(g: Grid, page: &Page, sel: Option<usize>) -> (Vec<L>, usize) {
                     m.meta.clone()
                 };
                 let room = g.w.saturating_sub(width(&spans) + MARGIN + 3);
-                spans.push(styled(cut(&meta, room), Role::Quiet));
+                spans.push(styled(cut(&chats::glyphs(&meta), room), Role::Quiet));
             }
             let right = if m.to.is_some() && !m.rejected {
                 vec![styled(theme::glyph(theme::TRAIL), Role::Quiet)]
@@ -1707,14 +2079,59 @@ fn page_lines(g: Grid, page: &Page, sel: Option<usize>) -> (Vec<L>, usize) {
             out.push(Line::from(spans));
             i += 1;
         }
+        let indent = if list { MARGIN } else { MARGIN + 4 };
+        for a in &grp.after {
+            for l in wrap(&chats::glyphs(a), g.w.saturating_sub(indent + MARGIN)) {
+                out.push(Line::from(vec![pad(indent), styled(l, Role::Quiet)]));
+            }
+        }
     }
-    if page.groups.iter().all(|g| g.members.is_empty()) && !page.groups.is_empty() {
+    let said = page.groups.iter().any(|g| !g.after.is_empty());
+    if page.groups.iter().all(|g| g.members.is_empty()) && !page.groups.is_empty() && !said {
         out.push(Line::from(vec![
             pad(MARGIN + 4),
             styled("nothing here yet", Role::Quiet),
         ]));
     }
     (out, sel_line)
+}
+
+/// CH6: a member whose meta does not fit beside it (a chat with its day, a chat that made a
+/// file with the lines): the name on its line, the day or `›` ranged right, then each line under
+/// it whole (wrapped, never cut: the lines are the point).
+/// `list`: a row of the Conversations page, at the page's own column (no origin mark).
+fn two_line_row(g: Grid, m: &Member, lit: bool, list: bool) -> Vec<L> {
+    let right = if !m.day.is_empty() {
+        vec![styled(m.day.clone(), Role::Quiet)]
+    } else if m.to.is_some() {
+        vec![styled(theme::glyph(theme::TRAIL), Role::Quiet)]
+    } else {
+        vec![]
+    };
+    let mut spans = lead(lit);
+    spans.push(pad(2));
+    if !list {
+        spans.push(mark_span(m.mark));
+        spans.push(pad(1));
+    }
+    let room =
+        g.w.saturating_sub(width(&spans) + width(&right) + MARGIN + 2);
+    spans.push(styled(cut(&m.name, room), name_role(m.mark, lit)));
+    let mut out = vec![lr(spans, right, g.w)];
+    let at = if list { MARGIN + 2 } else { MARGIN + 6 };
+    let room = g.w.saturating_sub(at + MARGIN);
+    for u in &m.under {
+        // a chat's counts are cut, as its title is (the mock's); the lines a chat changed wrap whole
+        let lines = if list {
+            vec![cut(&chats::glyphs(u), room)]
+        } else {
+            wrap(&chats::glyphs(u), room)
+        };
+        for l in lines {
+            out.push(Line::from(vec![pad(at), styled(l, Role::Quiet)]));
+        }
+    }
+    out
 }
 
 /// The path's ladder (§4.19): each step with its origin, the verb between them, and what it
@@ -1789,7 +2206,9 @@ impl AppState {
     pub(crate) fn render_map(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let status = self.status_line(Grid::chat(area.width));
+        let now = (self.clock)();
         if let Some(map) = &mut self.map {
+            map.drawn(now);
             let lines = map.lines(area.width, area.height, status);
             frame.render_widget(Paragraph::new(lines), area);
         }
@@ -1838,3 +2257,7 @@ impl AppState {
 #[cfg(test)]
 #[path = "map_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "map_chat_tests.rs"]
+mod chat_tests;

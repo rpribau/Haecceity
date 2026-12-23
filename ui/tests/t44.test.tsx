@@ -142,7 +142,7 @@ describe("T44: what a team row shows is what its button does", () => {
     fx.ontology.proposals = [proposal] as typeof fx.ontology.proposals;
     fx.triage.concept_proposals = [proposal] as typeof fx.triage.concept_proposals;
     await boot({ team: fx });
-    team.setState({ status: null, view: "ontology", person: null, node: null });
+    team.setState({ status: null, start: null, view: "ontology", person: null, node: null });
     act(() => showTeam("ontology"));
     const root = await mount(<Team />);
     for (let i = 0; i < 8; i++) await act(async () => void (await frame()));

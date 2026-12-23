@@ -711,6 +711,7 @@ fn a_team_card_belongs_to_its_creator_and_the_leads() {
         repository: None,
         labels: vec![],
         assignees: vec![],
+        from_session: None,
     };
     let path = format!("cards/{id}.json");
     push_signed(

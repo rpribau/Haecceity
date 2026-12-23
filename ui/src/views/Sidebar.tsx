@@ -11,7 +11,7 @@ import { slot as slotStore, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
 import { openPalette, PALETTE_KEY } from "./Palette";
-import { refreshTeam, showTeam, team } from "../pages/team/state";
+import { refreshTeam, showTeam } from "../pages/team/state";
 
 export function sessionLabel(s: SessionSummary): string {
   return visible(s.title || s.first_prompt || s.id).slice(0, 80);
@@ -45,11 +45,10 @@ const closeSheet = () => app.getState().panel === "sessions" && app.setState({ p
 
 export function Sidebar({ ready, project }: { ready: boolean; project?: string }) {
   const { sessions, panel, commands } = useStore(app, (s: AppState) => s);
-  const teamName = useStore(team, (s) => s.status?.team?.name ?? null);
   const teamChanged = useStore(teamUpdates, (s) => s.last);
   const hasTeamCommand = commands.some((c) => c.name === "team");
-  // Team is a place only while a team is configured (KNOWLEDGE-CORE-2 §10.3): `/team` once connected, again on each
-  // `team_updated`.
+  // Team is always a place where the build has `/team` (V0.3.1 §12.2 item 1: with no team it is the start page);
+  // `/team` once connected, again on each `team_updated`.
   useEffect(() => {
     if (ready && hasTeamCommand) void refreshTeam();
   }, [ready, hasTeamCommand, teamChanged]);
@@ -103,7 +102,7 @@ export function Sidebar({ ready, project }: { ready: boolean; project?: string }
         <Icon name="git-fork" />
         Knowledge
       </button>
-      {teamName !== null && (
+      {hasTeamCommand && (
         <button
           type="button"
           className="side-row"

@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 40, 24, true)"
+---
+  tamarind >
+
+    Conversations              concept
+    the chats of tamarind, newest
+    first, and what each produced; the
+    text stays in each session file
+
+  unknown: chats are off
+  (knowledge.chats.enabled)
+  No chat is on the map and the model
+  tier does not run. Session files are
+  not touched: /search still reads
+  them. Your notes still work, and
+  point at nothing.
+
+
+
+
+
+
+
+
+> enter open - o turn - ? keys
+  manual - high                    hae

@@ -789,7 +789,20 @@ async fn run_probe(
         .cloned()
         .chain(loaded.config.provider_key_names())
         .collect();
-    Ok(hae_core::mcp_probe::probe(name, server.clone(), hidden, loaded.project_root.clone()).await)
+    // T60-008: as the session starts it (a project's server never gets here).
+    let outside = (loaded.config.isolation).outside_of(
+        "mcp",
+        [&name.to_owned()],
+        &loaded.project_mcp_servers,
+    );
+    Ok(hae_core::mcp_probe::probe(
+        name,
+        server.clone(),
+        hidden,
+        outside,
+        loaded.project_root.clone(),
+    )
+    .await)
 }
 
 /// The probe report as shown: server text escaped and every known secret replaced.

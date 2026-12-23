@@ -675,6 +675,13 @@ fn strip_ids(a: &mut Answer) {
         }
         Answer::Ambiguous { candidates, .. } => candidates.iter_mut().for_each(r),
         Answer::NotFound { .. } => {}
+        Answer::Made(m) => {
+            r(&mut m.subject);
+            for c in &mut m.chats {
+                r(&mut c.session);
+                c.commits.iter_mut().for_each(|c| r(&mut c.commit));
+            }
+        }
     }
 }
 
@@ -929,11 +936,11 @@ fn a_newer_format_is_refused_and_a_missing_one_is_1() {
     drop(open(tmp.path()));
     meta(
         tmp.path(),
-        "UPDATE meta SET value = '5' WHERE key = 'format_version'",
+        "UPDATE meta SET value = '6' WHERE key = 'format_version'",
     );
     match SqliteStore::open(tmp.path(), Path::new("/proj"), 1) {
         Err(KnowledgeError::Format {
-            found: 5, known: 4, ..
+            found: 6, known: 5, ..
         }) => {}
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("a newer format opened"),
@@ -950,7 +957,7 @@ fn a_newer_format_is_refused_and_a_missing_one_is_1() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "4");
+    assert_eq!(v, "5");
 }
 
 #[test]
@@ -1283,7 +1290,7 @@ fn a_format_2_store_migrates_to_3() {
     format_2_file(tmp.path());
     let store = SqliteStore::open(tmp.path(), Path::new("/proj"), 5).unwrap();
     let version = "SELECT value FROM meta WHERE key = 'format_version'";
-    assert_eq!(query_strings(tmp.path(), version), ["4"]);
+    assert_eq!(query_strings(tmp.path(), version), ["5"]);
     // `trust` from `origin`; no author, no packet; edges' `extra` is `{}`. T49-005: the `user`
     // row the model wrote (`fact:gone`, a format-2 rejection) is the model's, `proposed`.
     assert_eq!(
@@ -1357,14 +1364,14 @@ fn a_failed_2_to_3_migration_leaves_the_format_2_file() {
     assert!(!aside, "the same file, not set aside");
     meta(tmp.path(), "DROP TRIGGER refuse");
     SqliteStore::open(tmp.path(), Path::new("/proj"), 6).unwrap();
-    assert_eq!(query_strings(tmp.path(), version), ["4"]);
+    assert_eq!(query_strings(tmp.path(), version), ["5"]);
 }
 
 /// A format-3 file is refused by a format-2 build: the constant is pinned so a reader can never
 /// treat a team row as `det` (§3.4). Format 4 (0.3.1, FIND.md) keeps every format-3 field.
 #[test]
 fn format_3_is_pinned() {
-    assert_eq!(KC_FORMAT_VERSION, 4);
+    assert_eq!(KC_FORMAT_VERSION, 5);
 }
 
 fn link(session: &str, card: &str, trust: Trust, author: Option<&str>, score: f64) -> NewEdge {

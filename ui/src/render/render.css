@@ -3,6 +3,9 @@
 .block {
   content-visibility: auto;
   contain-intrinsic-size: auto 32px;
+  /* The gutter's buttons (Copy, Save a note) sit right of the block: the paint containment of
+     `content-visibility` would clip them from the pointer, so the clip reaches over the gutter. */
+  overflow-clip-margin: 72px;
 }
 
 .plain {

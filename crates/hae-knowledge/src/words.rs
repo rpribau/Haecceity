@@ -1,0 +1,62 @@
+//! The words of chats in the knowledge core (docs/design/CHATS-IN-ONTOLOGY.md §2, §15 Q10), in
+//! ONE table: the owner has not yet seen them (CH0's mock is where they are chosen), so every
+//! rendering, every `unknown` reason and the frame sentence take them from here. Change a word
+//! in [`chat_word!`] and every surface that prints it follows. The JSON names of the contract
+//! (`How::as_str`, the kind names `session`, `turn`) are not words and do not change with them.
+
+/// The table, as a macro so the words can be used in `concat!` for constants (the `unknown`
+/// reasons) as well as in `format!`.
+#[macro_export]
+macro_rules! chat_word {
+    (chat) => {
+        "chat"
+    };
+    (chats) => {
+        "chats"
+    };
+    (note) => {
+        "note"
+    };
+    (notes) => {
+        "notes"
+    };
+    (piece) => {
+        "piece"
+    };
+    (made) => {
+        "made"
+    };
+    (carried) => {
+        "carried"
+    };
+    (probable) => {
+        "probable"
+    };
+    (unknown) => {
+        "unknown"
+    };
+}
+
+pub const CHAT: &str = chat_word!(chat);
+pub const CHATS: &str = chat_word!(chats);
+pub const NOTE: &str = chat_word!(note);
+pub const NOTES: &str = chat_word!(notes);
+pub const PIECE: &str = chat_word!(piece);
+pub const MADE: &str = chat_word!(made);
+pub const CARRIED: &str = chat_word!(carried);
+pub const PROBABLE: &str = chat_word!(probable);
+pub const UNKNOWN: &str = chat_word!(unknown);
+
+/// The word a person reads for a `produced` edge's [`crate::How`].
+pub fn how(h: crate::How) -> &'static str {
+    match h {
+        crate::How::Made => MADE,
+        crate::How::Carried => CARRIED,
+        crate::How::Probable => PROBABLE,
+    }
+}
+
+/// `1 chat`, `2 chats`.
+pub fn chats(n: usize) -> String {
+    format!("{n} {}", if n == 1 { CHAT } else { CHATS })
+}

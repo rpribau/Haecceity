@@ -46,6 +46,8 @@ export interface AppState {
   favorites: string[];
   agents: AgentInfo[];
   yoloAllowed: boolean;
+  /** SB1: the server's isolation line while the isolation of the agent's commands is not fully on (`initialize`). */
+  isolationWarning: string | null;
   toasts: Toast[];
   panel: Panel;
 }
@@ -58,6 +60,7 @@ export const app = createStore<AppState>({
   favorites: [],
   agents: [],
   yoloAllowed: false,
+  isolationWarning: null,
   toasts: [],
   panel: null,
 });
@@ -156,7 +159,7 @@ export class Controller {
     const { client, info } = opened;
     this.client = client;
     this.attempt = 0;
-    app.setState({ yoloAllowed: info.yolo_allowed });
+    app.setState({ yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null });
     client.onNotification((n) => this.notified(n.method, n.params));
     client.onClose((e) => this.closed(e));
     try {

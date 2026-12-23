@@ -62,6 +62,7 @@ export const NOT_SHOWN: Record<string, string> = {
   forge: "forges by host (rows come with the Team place)",
   web: "the web engine's settings: the Web section's rows (each with its key in your file); /web shows the state",
   mcp_catalog: "the catalog of Add a server (0.3.1; rows come with Connections)",
+  isolation: "the isolation of the commands the agent runs (SANDBOX-CHILDREN.md §4.5; your own file only)",
 };
 
 export const USER_CONFIG = "~/.config/hae/hae.jsonc";
@@ -215,6 +216,10 @@ export const SECTIONS: SectionDef[] = [
       { id: "knowledge.git", label: "Read git history", meaning: "The recent commits and the files each touched.", keys: ["knowledge.git"], change: "file" },
       { id: "knowledge.hint", label: "Point the model to the map", meaning: "The map's answer at the end of a grep, glob or list that names something the map holds, and a pointer to grep when the map has nothing. Not turned off by \"Map hits on your message\" at 0.", keys: ["knowledge.hint"], change: "file" },
       { id: "knowledge.retrieve_tokens", label: "Map hits on your message", meaning: "What the map knows about the names in your message, attached to it: the budget of that block. 0 turns off this block only; the answer on a search is \"Point the model to the map\".", keys: ["knowledge.retrieve_tokens"], change: "file" },
+      { id: "knowledge.chats.enabled", label: "Chats on the map", meaning: "Each chat's place: what it changed, with lines and commits, its turns and notes. Off deletes their rows at the next build; the session files stay.", keys: ["knowledge.chats.enabled"], change: "file" },
+      { id: "knowledge.chats.text", label: "Text of a chat kept on the map", meaning: "Characters of a turn's prompt and of its answer the map keeps for the newest chats (300 to 4 000), and how many chats keep it; older chats keep 300.", keys: ["knowledge.chats.turn_chars", "knowledge.chats.long_chats"], change: "file" },
+      { id: "knowledge.chats.retrieve", label: "Say when a chat changed it", meaning: "Map hits on your message end with the day a chat last changed the file or symbol; never a chat's title or text.", keys: ["knowledge.chats.retrieve"], change: "file" },
+      { id: "knowledge.chats.retain_days", label: "Empty the text of older chats", meaning: "0 keeps it. N empties the map's text of chats older than N days; their place, lines and notes stay, and the session files are kept.", keys: ["knowledge.chats.retain_days"], change: "file" },
       { id: "knowledge.limits", label: "Size limits", meaning: "Files read, the largest file, and nodes kept.", keys: ["knowledge.max_files", "knowledge.max_file_bytes", "knowledge.max_nodes"], change: "file" },
     ],
   },

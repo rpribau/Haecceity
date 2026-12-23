@@ -47,6 +47,7 @@ pub const ROUTES: &[(&str, &str)] = &[
         "GET",
         "/repos/{owner}/{repo}/collaborators/{username}/permission",
     ),
+    ("GET", "/repos/{owner}/{repo}/collaborators"),
     ("GET", "/orgs/{org}/teams/{team}/memberships/{login}"),
     ("GET", "/repos/{owner}/{repo}/issues"),
     ("GET", "/repos/{owner}/{repo}/pulls/{number}"),
@@ -288,6 +289,25 @@ impl FakeForge {
     /// The fake GitHub: binds a loopback port on the current tokio runtime and serves [`router`].
     pub async fn start() -> FakeForge {
         let (listener, addr) = loopback().await;
+        let state: Arc<Mutex<State>> = Arc::default();
+        let app = router_with(state.clone(), format!("http://{addr}"));
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        FakeForge {
+            url: format!("http://{addr}"),
+            state,
+            task,
+        }
+    }
+
+    /// The fake GitHub on `127.0.0.1:<port>` (TS1: a test that must name the address in a child
+    /// process's environment, `HAE_FORGE_TEST_URL`, before the fake starts there).
+    pub async fn start_at(port: u16) -> FakeForge {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .expect("bind the named loopback port");
+        let addr = listener.local_addr().expect("local addr");
         let state: Arc<Mutex<State>> = Arc::default();
         let app = router_with(state.clone(), format!("http://{addr}"));
         let task = tokio::spawn(async move {

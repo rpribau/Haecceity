@@ -23,6 +23,10 @@ yaml-rust.workspace = true
 tokio = { workspace = true, features = ["process"] }
 process-wrap.workspace = true
 
+# T60-002: `access(2)` to see what the person's own commands could replace
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["fs"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

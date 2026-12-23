@@ -183,6 +183,10 @@ pub(crate) async fn run(
         }
     }
     engine.save().await;
+    // CH2 (CHATS-IN-ONTOLOGY.md §10.4): a backfill still reading stops at its next chat.
+    if let Some(kc) = &engine.kc {
+        kc.stop_backfill();
+    }
     // The session ends with the engine (quit, the chat closed; audit F6), once the knowledge
     // core has stored its last turn.
     if let Some(team) = &engine.team {
@@ -1570,6 +1574,12 @@ impl Engine {
         let (agents, mut startup_warnings) = resolve_agents(&config)?;
         startup_warnings.splice(0..0, deps.config.warnings);
         startup_warnings.extend(reserved);
+        // T60-002: a listed server whose program a command could replace starts inside.
+        startup_warnings.extend(crate::isolation::outside_warnings(
+            &config,
+            &deps.config.project_mcp_servers,
+            &deps.config.project_lsp_servers,
+        ));
         // WE9 (§1.5): the web engine's warnings and its first-use notice, once per process.
         if let Some(web) = &deps.web {
             startup_warnings.extend(web.take_startup());
@@ -1768,9 +1778,13 @@ impl Engine {
             mcp: mcp.clone(),
             knowledge: kc.clone(),
             team: team.clone(),
-            config_write: deps.trust_screen,
+            config_write: deps.config_write,
             reload: deps.config_reload.clone(),
             web: deps.web.clone(),
+            forget: crate::chat_forget::Places {
+                spill_root: deps.spill_dir.clone(),
+                state_dir: deps.trust_state_dir.clone(),
+            },
         }));
         let knowledge = Arc::new(Knowledge::load(&deps.store));
         let memory_dir = crate::memory::dir(&deps.store);
@@ -2419,9 +2433,11 @@ impl Engine {
             .partition(|(name, _)| self.gated(name));
         if !trusted.is_empty() {
             // MC6: your own servers use your own sign-ins.
-            lock(&self.mcp).push(McpManager::start_with_auth(
+            let outside = self.mcp_outside(trusted.keys());
+            lock(&self.mcp).push(McpManager::start_outside(
                 trusted,
                 self.key_names.clone(),
+                outside,
                 vec![self.project_root.clone()],
                 self.mcp_status.clone(),
                 None,
@@ -2431,6 +2447,20 @@ impl Engine {
         for name in project.keys() {
             self.start_project_mcp(name).await;
         }
+    }
+
+    /// The configured name of the MCP server whose tool `tool` is (CH2: `Call ran McpServer`).
+    fn mcp_server_of(&self, tool: &str) -> Option<String> {
+        let managers = lock(&self.mcp);
+        managers.iter().find_map(|m| {
+            (m.statuses().into_keys()).find(|name| m.tool_names(name).iter().any(|t| t == tool))
+        })
+    }
+
+    /// SB4a: which of `names` start outside the isolation: listed in `isolation.outside` and not
+    /// defined by a project layer (`[SA8]`; an `mcp.json` server is the person's own).
+    fn mcp_outside<'a>(&self, names: impl Iterator<Item = &'a String>) -> Vec<String> {
+        (self.config.isolation).outside_of("mcp", names, &self.project_mcp)
     }
 
     /// A server that starts only once approved: a project's, or one of the person's `mcp.json`
@@ -2515,9 +2545,11 @@ impl Engine {
                         &self.project_root,
                     ),
                 };
-                lock(&self.mcp).push(McpManager::start_with_auth(
+                let outside = self.mcp_outside(one.keys());
+                lock(&self.mcp).push(McpManager::start_outside(
                     one,
                     self.key_names.clone(),
+                    outside,
                     vec![self.project_root.clone()],
                     self.mcp_status.clone(),
                     Some(approve),
@@ -4261,6 +4293,7 @@ impl Engine {
         let (target, path) = hint_target(call, &self.project_root)?;
         let noted = watch.noted.clone();
         let deadline = Instant::now() + crate::retrieve::TIME_LIMIT;
+        let chats = self.config.knowledge.chats.enabled && self.config.knowledge.chats.retrieve;
         let task = tokio::task::spawn_blocking(move || {
             crate::retrieve::for_search(
                 &**kc.store(),
@@ -4268,6 +4301,7 @@ impl Engine {
                 path,
                 &noted,
                 crate::retrieve::NOTE_TOKENS,
+                chats,
                 deadline,
             )
         });
@@ -4305,8 +4339,11 @@ impl Engine {
                 // The person's words, not the files an `@` mention pasted in.
                 let message = crate::knowledge::raw_prompt(&text).to_owned();
                 let deadline = started + crate::retrieve::TIME_LIMIT;
+                // CH3 (§6.3): the "last changed in a chat" clause, unless the person turned it off.
+                let chats =
+                    self.config.knowledge.chats.enabled && self.config.knowledge.chats.retrieve;
                 let task = tokio::task::spawn_blocking(move || {
-                    crate::retrieve::for_message(&**kc.store(), &message, budget, deadline)
+                    crate::retrieve::for_message(&**kc.store(), &message, budget, chats, deadline)
                 });
                 match tokio::time::timeout(crate::retrieve::TIME_LIMIT * 2, task).await {
                     Ok(Ok(Ok(block))) => Ok(block),
@@ -4570,7 +4607,16 @@ impl Engine {
             trace.append(&record);
             if let Some(kc) = &self.kc {
                 let session = self.parent_session.as_ref().unwrap_or(&self.session.id);
-                kc.call(&record, session);
+                // CH2: what the call changed, used, read or ran, from what only this site knows.
+                let server = (mcp_names.contains(&call.name))
+                    .then(|| self.mcp_server_of(&call.name))
+                    .flatten();
+                let facts = crate::knowledge::CallFacts {
+                    metadata: &metadata,
+                    args: &args,
+                    server,
+                };
+                kc.call_with(&record, session, facts);
             }
         }
         let failed =
@@ -4909,7 +4955,7 @@ impl Engine {
         call_id: Option<&str>,
         cancel: &CancellationToken,
     ) -> HookRun {
-        let run = self.hooks.run(hook, input, cancel).await;
+        let run = self.hooks.run_id(id, hook, input, cancel).await;
         let outcome = match (&run.outcome, hook.event) {
             (HookOutcome::Proceed, _) | (HookOutcome::Block(_), HookEvent::SessionStart) => {
                 "proceed"
@@ -6233,6 +6279,7 @@ mod mode_tests {
             trust_state_dir: None,
             commands: Vec::new(),
             trust_screen: true,
+            config_write: true,
             config_reload: None,
             web: None,
             knowledge: None,

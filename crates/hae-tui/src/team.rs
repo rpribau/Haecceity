@@ -5,7 +5,9 @@
 //! logins, card titles and directive titles are written by other people: every one passes
 //! `visible`, a `┃` in them is drawn `|`, and they stand in their column after an engine mark,
 //! a number or the margin of a list row, never as a line of the engine's. Notes:
-//! docs/design/notes/TD6.md.
+//! docs/design/notes/TD6.md. TS2: with no team open, `/team` is the start place (`team/start.rs`).
+
+mod start;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use hae_protocol::Op;
@@ -99,6 +101,8 @@ struct Card {
     who: Vec<String>,
     since: Option<u64>,
     stalled: bool,
+    /// CH6: where the card came from (a note, a teammate's chat), one sentence, cleaned.
+    from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +130,8 @@ const FOLDED: [&str; 2] = ["backlog", "done"];
 enum View {
     Team(Team),
     Kanban(Board),
+    /// TS2: no team open: the start page, a plan, its result.
+    Start(Box<start::Start>),
 }
 
 /// What a selectable row of the place is.
@@ -152,7 +158,10 @@ impl TeamPlace {
     /// subcommand's reply, no team), which stays a notice.
     pub(crate) fn from_reply(name: &str, data: &Value, now: u64) -> Option<Self> {
         let view = match name {
-            "team" => View::Team(team(data)?),
+            "team" => match team(data) {
+                Some(t) => View::Team(t),
+                None => View::Start(Box::new(start::Start::new(start::part(data)?, now))),
+            },
             "kanban" => View::Kanban(board(data)?),
             _ => return None,
         };
@@ -166,6 +175,9 @@ impl TeamPlace {
 
     /// TD7: the same view, read again: the selection and the opened lanes stay.
     pub(crate) fn keep(&mut self, old: TeamPlace) {
+        if let (View::Start(new), View::Start(was)) = (&mut self.view, old.view.clone()) {
+            new.merge(*was);
+        }
         self.open = old.open;
         self.selected = old.selected.min(self.items().len().saturating_sub(1));
     }
@@ -173,7 +185,7 @@ impl TeamPlace {
     /// The command whose reply this place draws.
     pub(crate) fn command(&self) -> &'static str {
         match self.view {
-            View::Team(_) => "team",
+            View::Team(_) | View::Start(_) => "team",
             View::Kanban(_) => "kanban",
         }
     }
@@ -183,6 +195,7 @@ impl TeamPlace {
             View::Team(t) => (t.people.iter())
                 .map(|p| Item::Person(p.account.clone()))
                 .collect(),
+            View::Start(_) => Vec::new(),
             View::Kanban(b) => {
                 let mut out = Vec::new();
                 for lane in &b.lanes {
@@ -215,16 +228,31 @@ impl TeamPlace {
             View::Kanban(_) => {
                 format!("{arrows} a card {dot} enter opens {dot} n pin as next {dot} esc chat")
             }
+            View::Start(st) => st.keys(),
         }
     }
 
     /// The place, exactly `h` lines, the status line last; the body scrolls to keep the
     /// selected row on screen.
-    pub(crate) fn lines(&self, g: Grid, h: usize, project: Option<&str>, status: L) -> Vec<L> {
+    pub(crate) fn lines(
+        &self,
+        g: Grid,
+        h: usize,
+        project: Option<&str>,
+        status: L,
+        now: std::time::Instant,
+    ) -> Vec<L> {
+        if let View::Start(st) = &self.view {
+            let keys = start::key_rows(g, &st.keys());
+            let room = h.saturating_sub(2 + keys.len() + 2);
+            let head = title(g, "Team", vec![styled(st.right(), Role::Quiet)]);
+            return place(h, head, st.body(g, room, now), keys, status);
+        }
         let selected = self.items().get(self.selected).cloned();
         let (head, body, at) = match &self.view {
             View::Team(t) => self.team_lines(g, t, selected.as_ref()),
             View::Kanban(b) => self.board_lines(g, b, selected.as_ref(), project),
+            View::Start(_) => unreachable!("drawn above"),
         };
         let keys = (chrome::key_lines(&self.keys(), g.inner()).into_iter())
             .map(|k| Line::from(vec![pad(MARGIN), styled(k, Role::Quiet)]))
@@ -394,6 +422,16 @@ impl TeamPlace {
                     at = Some(body.len());
                 }
                 body.push(self.card_row(g, c, lit));
+                // CH6 (§7.3): the lit card says where it came from, whole
+                if let (true, Some(from)) = (lit, &c.from) {
+                    body.extend(chrome::row(
+                        g,
+                        None,
+                        crate::chats::words::FROM,
+                        vec![styled(from.clone(), Role::Ink)],
+                        vec![],
+                    ));
+                }
             }
         }
         (head, body, at)
@@ -495,6 +533,7 @@ fn board(d: &Value) -> Option<Board> {
                         .collect(),
                     since: c["since"].as_u64(),
                     stalled: c["stalled"].as_bool().unwrap_or(false),
+                    from: crate::chats::came_from(c),
                 })
             })
             .collect();
@@ -527,10 +566,14 @@ impl AppState {
         key: &KeyEvent,
         action: Option<Action>,
     ) -> Option<Option<Op>> {
-        let place = self.team_place.as_mut()?;
+        let is_start = matches!(self.team_place.as_ref()?.view, View::Start(_));
         if action == Some(Action::Exit) {
             return Some(self.shutdown());
         }
+        if is_start {
+            return Some(self.start_key(key, action));
+        }
+        let place = self.team_place.as_mut()?;
         let items = place.items();
         let count = items.len().max(1);
         let item = items.get(place.selected).cloned();
@@ -594,13 +637,93 @@ impl AppState {
         Some(op)
     }
 
+    /// TS2: a key in the start place. Enter sends what the screen offers (Look, the confirm once
+    /// the plan's end was drawn and 300 ms passed, Look again); `f` asks the forge for its people;
+    /// `r` reads `/team` again; `e` and `j` put a command in the composer to edit; `n` after a
+    /// result opens a new chat; PgDn/PgUp and ↑↓ scroll; Esc goes back, then to the chat.
+    fn start_key(&mut self, key: &KeyEvent, action: Option<Action>) -> Option<Op> {
+        let now = (self.clock)();
+        let Some(TeamPlace {
+            view: View::Start(st),
+            ..
+        }) = self.team_place.as_mut()
+        else {
+            return None;
+        };
+        let team = |args: String| {
+            Some(Op::Command {
+                name: "team".into(),
+                args,
+            })
+        };
+        self.dirty = true;
+        if action == Some(Action::InputClear) {
+            self.team_place = None;
+            return None;
+        }
+        if !key.modifiers.is_empty() && key.code != KeyCode::Enter {
+            return None;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                if !st.back() {
+                    self.team_place = None;
+                }
+                None
+            }
+            KeyCode::Enter if key.modifiers.is_empty() => st.enter(now).and_then(team),
+            KeyCode::PageDown => {
+                st.page(true);
+                None
+            }
+            KeyCode::PageUp => {
+                st.page(false);
+                None
+            }
+            KeyCode::Down => {
+                st.scroll = st.scroll.saturating_add(1);
+                None
+            }
+            KeyCode::Up => {
+                st.scroll = st.scroll.saturating_sub(1);
+                None
+            }
+            KeyCode::Char('f') if st.ask_forge() => team("people --forge".into()),
+            KeyCode::Char('r') if matches!(st.screen, start::Screen::Home) => team(String::new()),
+            KeyCode::Char(c @ ('e' | 'j')) if matches!(st.screen, start::Screen::Home) => {
+                let line = st.edit(c == 'j');
+                self.team_place = None;
+                self.input = crate::app::new_input();
+                self.input.insert_str(line);
+                None
+            }
+            KeyCode::Char('n') if st.is_done() => {
+                self.team_place = None;
+                Some(Op::Command {
+                    name: "new".into(),
+                    args: String::new(),
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The open place's lines for a frame of `area`'s size, or `None`.
     pub(crate) fn team_place_lines(&self, w: u16, h: u16, status: L) -> Option<Vec<L>> {
         let place = self.team_place.as_ref()?;
         let project = self.project.as_ref().map(|p| p.name.as_str());
-        Some(place.lines(Grid::chat(w), usize::from(h), project, status))
+        Some(place.lines(
+            Grid::chat(w),
+            usize::from(h),
+            project,
+            status,
+            (self.clock)(),
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod start_tests;

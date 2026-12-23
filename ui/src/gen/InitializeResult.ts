@@ -17,4 +17,10 @@ paired: boolean, project: ProjectInfo, yolo_allowed: boolean, limits: Limits,
  * 0.3.1: no provider is usable yet; the page opens the guided set-up (`setup/status`).
  * Absent: not known (a 0.3.0 server, or a host that does not say).
  */
-setup_needed?: boolean | null, };
+setup_needed?: boolean | null, 
+/**
+ * 0.3.1 SB1: the isolation of the agent's commands is not fully on; the line the server
+ * printed at start (`isolation: off: …`), which the page shows for the whole session.
+ * Absent: fully on, or not known.
+ */
+isolation_warning?: string | null, };

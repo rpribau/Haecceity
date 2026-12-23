@@ -369,6 +369,26 @@ impl Forge for Gitea {
     fn limits(&self) -> RateLimit {
         RateLimit::default()
     }
+    async fn collaborators(
+        &self,
+        slug: &RepoSlug,
+        cursor: Option<String>,
+    ) -> Result<Page<crate::Collaborator>, ForgeError> {
+        let page = crate::page_number(cursor)?;
+        let url = self.url(&format!(
+            "{}/collaborators?limit={LIMIT}&page={page}",
+            self.rest.repo_path(slug)?
+        ));
+        let body = self
+            .rest
+            .uncached(&url, crate::COLLABORATORS_PAGE_MAX)
+            .await?;
+        let count = body.as_array().map_or(0, Vec::len);
+        Ok(Page {
+            items: crate::collaborators_of(&body, |_| None),
+            next: Self::next_of(page, count),
+        })
+    }
     async fn repositories(
         &self,
         owner: &str,

@@ -22,6 +22,7 @@ pub fn lsp_statuses(config: &Config, project_root: &Path) -> Vec<(String, String
         wait_ms: config.lsp.wait_ms,
         servers: config.lsp.servers.clone(),
         hidden_env: Vec::new(),
+        outside: Vec::new(),
     };
     let never: Approve = Arc::new(|_: &str, _: &[String]| Box::pin(async { false }));
     LspManager::new(settings, project_root, never)
@@ -71,6 +72,11 @@ impl Lsp {
             wait_ms: config.lsp.wait_ms,
             servers: config.lsp.servers.clone(),
             hidden_env: key_names.iter().cloned().collect(),
+            outside: (config.isolation).outside_of(
+                "lsp",
+                config.lsp.servers.keys(),
+                &project_servers,
+            ),
         };
         let servers = config.lsp.servers.clone();
         let started: Arc<Mutex<BTreeMap<String, Vec<String>>>> = Arc::default();

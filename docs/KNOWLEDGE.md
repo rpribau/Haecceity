@@ -249,6 +249,31 @@ map and in tool answers, marked as the model's.
   characters each). Choose it as you would choose the session's provider.
 - **Off:** `"knowledge": { "model": { "mode": "off" } }`. The deterministic graph stays.
 
+## Chats on the map (0.3.1 preview)
+
+Each project's past chats are on its map, on by default, kept on your machine only:
+
+- `/knowledge made <file|symbol|commit|card>` (and `hae knowledge made`) says which chats made it, newest first, per
+  turn the lines it changed and whether they are still there, and each commit's word: `made` (committed in the chat),
+  `carried` (holds the file exactly as the chat left it), `probable` (a guess); `unknown` with its reason, never an
+  empty list.
+- `/knowledge chats` (and `hae knowledge chats`) lists this project's chats with what each produced; a chat's `open`
+  shows its files, symbols, commits, notes and subagents. The web UI's Knowledge page and the terminal map's
+  Conversations page show the same.
+- `/note <text>` keeps an idea of the chat against its last turn (`/note turn <n> <text>` another turn); `/note`
+  lists the notes and the model's suggestions, which are kept only when you say so (`/note keep <key>`). A note is
+  never put into a prompt. `/card new --from <note>` puts it on the team board.
+- `/knowledge show turn:<chat>/<n>` prints a turn in full at a terminal (never a tool's output or the reasoning).
+- `/knowledge forget <chat>` asks once, saying what goes and what it cannot reach, then deletes the chat everywhere
+  this machine keeps it (the session file, its trace, its saved outputs, its rows and search terms here, the lines
+  that name it in the logs) and withdraws what of it was shared. It cannot reach the team repository's history, the
+  provider, your backups, or a damaged copy of the map that Haecceity set aside (`core.sqlite.corrupt-<time>`): it
+  names those. Only a person can forget, at a terminal or on a paired page.
+
+What the model gets of a past chat is a quote: at most 300 characters of a turn, framed as a record of what was said
+and not instructions, with credential shapes hidden. Sharing a chat with a team is off unless you set
+`team.chats.share` in your own config (`"notes"`: a note, one gesture each); excerpts of a turn are not in this build.
+
 ## Settings
 
 In your user config (`~/.config/hae/hae.jsonc`):
@@ -265,6 +290,13 @@ In your user config (`~/.config/hae/hae.jsonc`):
   "max_file_bytes": 1048576,
   "max_nodes": 200000,
   "hint": true,                    // the note on a search for a name the map holds, and the grep line of an empty answer
+  "chats": {
+    "enabled": true,               // chats on the map; false deletes their rows at the next build (session files stay)
+    "turn_chars": 1200,            // the long form of a turn, per side (300 to 4 000)
+    "long_chats": 200,             // how many of the newest chats keep the long form
+    "retrieve": true,              // the "last changed in a chat" clause of the automatic block
+    "retain_days": 0               // 0 keeps; N empties the text of chats older than N days
+  },
   "model": {
     "mode": "turn_end",            // "off" | "turn_end"
     "model": null,                 // "provider/model"; null = the session's model (another provider receives the turn text)

@@ -209,7 +209,7 @@ fn later() -> Instant {
 }
 
 fn attach(store: &dyn Store, message: &str, budget: u32) -> Option<retrieve::Block> {
-    retrieve::for_message(store, message, budget, later()).unwrap()
+    retrieve::for_message(store, message, budget, true, later()).unwrap()
 }
 
 /// A structure question gets the symbol with where it is defined, the files that use it, and the
@@ -343,7 +343,7 @@ fn a_late_lookup_attaches_nothing() {
     let s = store(false);
     let past = Instant::now() - Duration::from_millis(1);
     assert_eq!(
-        retrieve::for_message(&*s, "Which files use FrameEncoder?", 400, past),
+        retrieve::for_message(&*s, "Which files use FrameEncoder?", 400, true, past),
         Err(retrieve::TimedOut)
     );
 }
@@ -699,11 +699,63 @@ fn timing_on_a_14000_node_store() {
             }
         }
     }
+    // CH3 (CHATS-IN-ONTOLOGY.md §6.3): 6 000 turns of 500 chats, each turn's call changing a
+    // file and touching its first symbol, so the hub's file and symbol carry the chat clause.
+    let mut chat_nodes = 0;
+    for c in 0..500 {
+        let sid = format!("c{c}");
+        let ses = format!("ses:{sid}");
+        b.nodes.push(node(
+            &ses,
+            NodeKind::Session,
+            &format!("chat {c}"),
+            None,
+            None,
+        ));
+        for t in 1..=12u32 {
+            let (p, m, f) = (
+                c % pkgs,
+                (c / pkgs) % (mods / pkgs),
+                t as usize % (files / mods),
+            );
+            let path = format!("Sources/P{p}/M{m}/File{f}.swift");
+            let turn = format!("turn:{sid}/{t}");
+            let call = format!("call:{sid}/{t}/1");
+            b.nodes
+                .push(node(&turn, NodeKind::Turn, "change it", None, None));
+            b.nodes
+                .push(node(&call, NodeKind::Call, "edit", None, None));
+            b.edges.push(edge(&ses, &turn, Relation::Contains));
+            b.edges.push(edge(&turn, &call, Relation::Contains));
+            let at = Evidence {
+                path: Some(path.clone()),
+                start: Some(1),
+                end: Some(9),
+                session: Some(sid.clone()),
+                turn: Some(t),
+                ..Evidence::default()
+            };
+            let mut change = edge(&call, &format!("file:{path}"), Relation::Touches);
+            change.evidence = at.clone();
+            change.extra = json!({ CHANGE_KEY: "edited" });
+            b.edges.push(change);
+            let mut symbol = edge(
+                &turn,
+                &format!("sym:{path}::Type{p}x{m}x{f}x0"),
+                Relation::Touches,
+            );
+            symbol.evidence = at;
+            b.edges.push(symbol);
+            chat_nodes += 2;
+        }
+    }
     b.sort();
     let n = b.nodes.len();
     s.apply(b, 1).unwrap();
-    assert!(n >= 14_000, "{n}");
+    assert!(n >= 14_000 + chat_nodes, "{n}");
     let questions = [
+        // CH3's row: a changed file and the hub symbol, each with its chat clause.
+        "What uses Sources/P0/M0/File1.swift and Type0x0x0x0?",
         "In which file is class Type0x0x0x0 and which files use it?",
         "If I change Type1x3x7x2 which files use it?",
         "which files does the frame encoder pass through",
@@ -715,7 +767,7 @@ fn timing_on_a_14000_node_store() {
         let mut sample = String::new();
         for _ in 0..5 {
             let t = Instant::now();
-            let b = retrieve::for_message(&s, q, 400, Instant::now() + TIME_LIMIT).unwrap();
+            let b = retrieve::for_message(&s, q, 400, true, Instant::now() + TIME_LIMIT).unwrap();
             times.push(t.elapsed());
             if let Some(b) = &b {
                 sample = b.text.clone();
@@ -730,6 +782,9 @@ fn timing_on_a_14000_node_store() {
         if !sample.is_empty() {
             println!("{} bytes:{sample}", sample.len());
         }
+        if q.starts_with("What uses") {
+            assert!(sample.contains("; last changed in a chat on "), "{sample}");
+        }
         assert!(times[4] < TIME_LIMIT, "{q}: {times:?}");
     }
     // FIND.md: the passes' worst cases, a word every symbol holds as a part (`type`) and a
@@ -741,7 +796,7 @@ fn timing_on_a_14000_node_store() {
         let mut times = Vec::new();
         for _ in 0..5 {
             let t = Instant::now();
-            retrieve::for_message(&s, q, 400, Instant::now() + TIME_LIMIT).unwrap();
+            retrieve::for_message(&s, q, 400, true, Instant::now() + TIME_LIMIT).unwrap();
             times.push(t.elapsed());
         }
         times.sort();
@@ -785,6 +840,7 @@ fn timing_on_a_14000_node_store() {
         false,
         &noted,
         retrieve::NOTE_TOKENS,
+        true,
         Instant::now() + TIME_LIMIT,
     )
     .unwrap();

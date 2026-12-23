@@ -65,7 +65,7 @@ was not you, stop the server.`
 
 ## The screen
 
-One place at a time beside the sidebar: the **chat**, **Knowledge**, **Team** (with a team), **Review** or **Settings**. The header names the
+One place at a time beside the sidebar: the **chat**, **Knowledge**, **Team** (always, where the build has `/team`), **Review** or **Settings**. The header names the
 place; in the chat it is the chat's title (click it to rename: **Chat title**, Enter saves). Esc in a place goes back
 to the chat.
 
@@ -352,8 +352,32 @@ another project's own map opens from that project's `hae serve`.
 
 ## Team
 
-Present in the sidebar only when a team is configured ([`TEAM.md`](TEAM.md) says what leaves your machine and what
-never does); bare `/team` or `/kanban` opens it too. The head says the team, your role, the last sync with **Sync
+**Before there is a team** (0.3.1): **Team** is always in the sidebar, and with no team open it is the **start page**,
+one important thing per state: "A team follows work in a git repository" (this folder is in none), "This repository
+has no remote" (with `git remote add origin <address>` to copy), "Teams do not work on <host>" (a Gitea needs a
+`forge` entry first), "GitHub Enterprise is not supported for teams", "Start a team for <owner>/<name>" with "Sign in
+to <host> first" (`hae forge login <host>` to copy; **Check again** reads this machine only), "Start a team for
+<owner>/<name>" (signed in: the team repository's address, suggested beside the working one and editable, a link to
+the forge's page for a new repository, **Look at this repository**), and "Join the team your config names"
+(`team.repository` set, never joined: **Look at this team**). **Invited to a team? Join it** opens **Join a team**
+from every state (the address, an optional lead fingerprint). Under it, **People in this repository** "from this
+clone's history": the author names as git has them, their commits and last day, never an e-mail address; "They are
+not members". **Ask GitHub who can push here** (or Gitea) lists the forge's collaborators in a separate list, on
+that click only.
+
+**Look** sends `/team start|join <address> --plan` (the forge is asked about the repository, your role there, and
+whether it is empty or holds a team; nothing is written) and draws the engine's plan: the facts, each step with where
+it lands (**On this machine**, **On <host>**, **In your config**) and its files, **Not done**, **End of the plan**.
+**Start the team ↵** / **Join the team ↵** opens only after the end was on screen and 300 ms passed, from your own
+pointer or a key whose focus arrived by Tab (as Review's approve); it sends `--confirm <hash>`. A repository that
+already holds a team offers **Join this team**; one that is missing, holds other files or gives you read access only
+says so ("Nothing was written anywhere"). A refused write says what happened at each place (on the forge, on this
+machine, your config); the result lists what to do next (the fingerprint to read out, the key to add, the branch
+protection, how to invite: Haecceity sends no invitation) and **New chat ↵**, whose chats open the team. The host
+takes the two writing verbs only from a paired browser a person uses (as `/config set`); [`TEAM.md`](TEAM.md)
+"Signing in and joining" says what each step writes. Every name, login and forge sentence is shown as text.
+
+With a team ([`TEAM.md`](TEAM.md) says what leaves your machine and what never does); bare `/team` or `/kanban` opens it too. The head says the team, your role, the last sync with **Sync
 now**, work records waiting for your answer and files withheld with their reason. The views are tabs (arrow keys move
 between them):
 

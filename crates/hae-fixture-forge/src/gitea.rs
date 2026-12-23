@@ -758,6 +758,10 @@ fn api(
     {
         return scope_refusal(&need, &scope);
     }
+    // TS1 (R1): a refusal whose words the product must never show (`State::forbid`).
+    if let Some(text) = &s.forbid {
+        return message(403, text);
+    }
     let not_found = || message(404, "The target couldn't be found.");
     match (method.as_str(), seg.as_slice()) {
         ("GET", ["version"]) => reply(200, json!({"version": s.gitea.version})),
@@ -806,6 +810,27 @@ fn api(
                 200,
                 json!({"permission": role, "role_name": role, "user": target}),
             )
+        }
+        // TS1: a collaborator (write or above) lists the others as user objects, no role; a
+        // reader of a public repository is refused.
+        ("GET", ["repos", o, r, "collaborators"]) => {
+            let repo = format!("{o}/{r}");
+            if visible(s, &repo, &who).is_none() {
+                return not_found();
+            }
+            if rank(&s.gitea_role(&repo, &who)) < 2 {
+                return message(403, "token does not have the required permission");
+            }
+            let list: Vec<Value> = (s.roles.iter())
+                .filter(|((name, _), _)| *name == repo)
+                .map(|((_, login), _)| {
+                    s.users
+                        .get(login)
+                        .cloned()
+                        .unwrap_or(json!({"login": login}))
+                })
+                .collect();
+            paged(s, list, query, path)
         }
         ("GET", ["repos", o, r, "issues"]) => {
             let repo = format!("{o}/{r}");

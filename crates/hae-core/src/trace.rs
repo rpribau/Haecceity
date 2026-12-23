@@ -385,11 +385,15 @@ impl Trace {
             if state.file.is_none() {
                 if let Some(dir) = self.path.parent() {
                     std::fs::create_dir_all(dir)?;
+                    // T61-008: the traces are the person's own: `0700`, files `0600`.
+                    crate::session::private(dir, 0o700);
                 }
-                let file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)?;
+                let mut options = std::fs::OpenOptions::new();
+                options.create(true).append(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let file = options.open(&self.path)?;
+                crate::session::private(&self.path, 0o600);
                 state.file = Some(file);
                 if state.bytes == 0 {
                     let header = TraceHeader {
@@ -1500,6 +1504,40 @@ mod tests {
         assert!(outside_effect("task", &null, false, Some(false)));
         assert!(hae_tool("bash") && hae_tool("task") && hae_tool("skill"));
         assert!(!hae_tool("linear_create_issue"));
+    }
+
+    /// T61-008: the traces folder is `0700` and its files `0600`, new or made `0644` by an older build.
+    #[cfg(unix)]
+    #[test]
+    fn traces_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap().keep().join("traces");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old = dir.join("ses_old.jsonl");
+        std::fs::write(&old, "").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let header = |id: &str| TraceHeader {
+            v: 1,
+            session: id.into(),
+            model: "m".into(),
+            agent: "build".into(),
+            protocol_version: 1,
+            started_at: 0,
+        };
+        let note = TraceRecord::Reminder {
+            turn: 1,
+            step: 1,
+            reminder: "x".into(),
+            child: None,
+        };
+        for id in ["ses_old", "ses_new"] {
+            Trace::new(dir.join(format!("{id}.jsonl")), header(id)).append(&note);
+            assert_eq!(mode(&dir.join(format!("{id}.jsonl"))), 0o600, "{id}");
+        }
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     fn names(names: &[&str]) -> Vec<String> {

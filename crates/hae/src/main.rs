@@ -48,6 +48,8 @@ mod doctor_cmd;
 mod forge_cmd;
 mod key_cmd;
 mod knowledge_cmd;
+#[cfg(unix)]
+mod launch;
 mod mcp_cmd;
 mod setup_cmd;
 mod team_cmd;
@@ -361,14 +363,26 @@ enum Format {
     Json,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    // T54B: `hae __session <program> <args>…`, the launcher of the engine's children
-    // (`hae_config::child`): a new session (no controlling terminal), then the program itself.
+fn main() -> ExitCode {
+    // T54B, SB0: `hae __session --iso=… <program> <args>…`, the launcher of the engine's children
+    // (`hae_config::child`), before any runtime thread exists (a Linux namespace needs one thread).
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(hae_config::child::LAUNCH_ARG.as_ref()) {
-        return launch();
+        return launch::run();
     }
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(start()),
+        Err(e) => {
+            eprintln!("hae: cannot start the runtime: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn start() -> ExitCode {
     if let Ok(exe) = std::env::current_exe() {
         hae_config::child::set_launcher(exe);
     }
@@ -455,24 +469,14 @@ async fn main() -> ExitCode {
     }
 }
 
-/// The launcher (`hae_config::child`): `setsid`, then `exec` of the rest of the arguments; the pid
-/// stays, so the caller's group and kill bookkeeping hold.
-#[cfg(unix)]
-fn launch() -> ExitCode {
-    use std::os::unix::ffi::OsStringExt;
-    let argv: Vec<std::ffi::CString> = std::env::args_os()
-        .skip(2)
-        .filter_map(|a| std::ffi::CString::new(a.into_vec()).ok())
-        .collect();
-    let Some(program) = argv.first() else {
-        eprintln!("hae: {} needs a program", hae_config::child::LAUNCH_ARG);
-        return ExitCode::from(127);
-    };
-    // Fails only for a group leader, which the engine never starts here.
-    let _ = nix::unistd::setsid();
-    let Err(e) = nix::unistd::execvp(program, &argv);
-    eprintln!("hae: cannot start {}: {e}", program.to_string_lossy());
-    ExitCode::from(127)
+/// SB0 (SANDBOX-CHILDREN.md §4.5): never silent; where an engine is about to start, the
+/// isolation's line when it is not full, on stderr before the TUI takes the screen (`hae serve`
+/// says it after its banner, `hae_serve::run`).
+fn say_isolation() {
+    if let Some(line) = hae_config::child::isolation().and_then(hae_config::child::Mode::start_line)
+    {
+        eprintln!("{line}");
+    }
 }
 
 /// FR3: the set-up, then (when the person started) the session in this process with the config
@@ -573,39 +577,10 @@ fn askpass_tickets() -> Option<std::path::PathBuf> {
     hae_config::data_dir().map(|d| d.join(hae_forge::auth::AUTH_DIR).join("askpass"))
 }
 
-/// Makes this binary the team clone's `GIT_ASKPASS` when `remote` is `https` and a token is
-/// held for its host (audit F13), expired or not (the askpass refreshes it, GT4); otherwise the
-/// person's own git credentials only. The host's `ca_file` goes with it, as git's
-/// `GIT_SSL_CAINFO` (GT4).
+/// Makes this binary the team clone's `GIT_ASKPASS` for `remote` (audit F13, GT4); the one
+/// rule lives in `hae_core::team_start::arm_askpass`, which the start page's verbs use too (TS1).
 pub(crate) fn team_askpass(remote: &str, config: &hae_config::Config) {
-    let host = remote
-        .strip_prefix("https://")
-        .and_then(|r| r.split('/').next())
-        .map(|a| a.rsplit('@').next().unwrap_or(a).to_ascii_lowercase());
-    let data = hae_config::data_dir();
-    let askpass = host.map(|host| {
-        let entry = config.forge.get(&host);
-        let signed_in = hae_forge::auth::pat(entry).is_some()
-            || (data.as_deref())
-                .and_then(|d| hae_forge::auth::load(d, &host))
-                .is_some_and(|t| !t.refused);
-        let login = signed_in
-            .then(|| std::env::current_exe().ok().zip(askpass_tickets()))
-            .flatten();
-        hae_team::repo::Askpass {
-            ca_file: entry
-                .and_then(|c| c.ca_file.as_deref())
-                .map(std::path::PathBuf::from),
-            direct: hae_forge::host::rule(&host, entry).is_ok_and(|r| r.policy.lan),
-            program: login.as_ref().map(|l| l.0.clone()),
-            tickets: login.map(|l| l.1),
-            host,
-        }
-    });
-    // Only a host with a forge entry or a sign-in gets the helper; others keep git's defaults.
-    hae_team::repo::set_askpass(
-        askpass.filter(|a| a.program.is_some() || a.ca_file.is_some() || a.direct),
-    );
+    hae_core::team_start::arm_askpass(remote, config, hae_config::data_dir().as_deref());
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
@@ -648,6 +623,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         cli.agent.as_deref(),
         check,
     )?;
+    // SB0: the isolation of every child, decided before the first one starts.
+    hae_core::isolation::set_for_process(Some(&loaded.config.isolation));
     if let Some(remote) = loaded.config.team.repository.as_deref() {
         team_askpass(remote, &loaded.config);
     }
@@ -734,6 +711,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         // The TUI's key check before the editor gets an answer; no front-end commands.
         let providers = hae_host::providers(&loaded, &options);
         let host = hae_host::Host::new(loaded, providers, cwd, Vec::new())?;
+        say_isolation();
         return Ok(ExitCode::from(hae_acp::run_stdio(host).await));
     }
     if cli.yolo
@@ -858,11 +836,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         )
     });
     let purge_notice = purge_notice.flatten();
+    say_isolation();
     let handle = host.spawn(hae_host::SpawnOptions {
         resume,
         mode,
         yolo: cli.yolo,
         headless: first.is_some(),
+        person: first.is_none(),
         questions: first.is_none() || questions,
     });
     let plan = mode == PermissionMode::Plan;
@@ -1527,6 +1507,17 @@ async fn headless(
     // An engine that failed to start has already queued its error and dropped its ops receiver: the
     // send fails, and the events below still carry the reason (a fast machine reaches here after it).
     let _ = ops.send(first).await;
+    // T60-007 (`[SA15]`): a consumer of the JSON stream is told of an isolation that is not fully
+    // on, as the engine says its own warnings (`config: `), not only on stderr.
+    if format == Format::Json
+        && let Some(line) =
+            hae_config::child::isolation().and_then(hae_config::child::Mode::start_line)
+    {
+        let notice = AgentEvent::Error {
+            message: format!("config: {line}"),
+        };
+        println!("{}", serde_json::to_string(&notice)?);
+    }
     let mut code = ExitCode::FAILURE;
     // UI5: the answers to asks, shared with a server slot opened with `auto_respond`.
     let mut responder = hae_core::Responder::new(auto, plan, questions);

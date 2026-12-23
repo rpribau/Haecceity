@@ -321,7 +321,10 @@ fn a_format_3_store_rebuilds_itself_on_the_next_build() {
     let store = SqliteStore::open(tmp.path(), &root, 20).unwrap();
     // The line saying why, once.
     let note = store.take_upgrade_note().expect("a note");
-    assert!(note.contains("from format 3 to 4"), "{note}");
+    assert!(note.contains("from format 3 to 5"), "{note}");
+    // 0.3.1's second step (CHATS-IN-ONTOLOGY.md §10.2) says its reason in the same one line.
+    assert!(note.contains("chats are read again"), "{note}");
+    assert!(!note.contains('\n'), "one line: {note}");
     assert_eq!(store.take_upgrade_note(), None);
     // The search index is rebuilt at once: every live node is in it, with its name parts.
     assert_eq!(find(&store, "host"), ["HostService"]);
@@ -346,7 +349,7 @@ fn a_format_3_store_rebuilds_itself_on_the_next_build() {
         again.replaces_files
     );
     drop(store);
-    // A second open of the format-4 file migrates nothing and says nothing.
+    // A second open of the updated file migrates nothing and says nothing.
     let store = SqliteStore::open(tmp.path(), &root, 30).unwrap();
     assert_eq!(store.take_upgrade_note(), None);
     assert_eq!(find(&store, "host"), ["HostService"]);

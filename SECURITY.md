@@ -44,6 +44,11 @@ The code in this repository, as released:
 - the local web UI and its server (`serve`: pairing, the wire on 127.0.0.1, the embedded page);
 - the MCP and ACP clients, the provider clients (TLS, redirects, where requests go), the web engine (fetching,
   prompt injection defences that the docs promise), the skills store, the team and forge layers.
+- the isolation of the commands the agent runs (macOS, 0.3.1): a command, hook or server started under it that
+  reads a stored key, a sign-in, a team's publishing key, a session or the knowledge store, or writes Haecceity's
+  config, data or state folder or the running `hae`, is in scope however it got there, as is an isolation that is
+  off while Haecceity says it is on. What it does not claim is listed in its known limits
+  ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-of-the-agents-commands)).
 
 ## Out of scope
 
@@ -54,4 +59,7 @@ The code in this repository, as released:
 - Anything that needs an attacker who already controls your account, your machine, or your global config.
 - Commands you approved yourself, or that ran in a mode you chose (`--auto`, `--yolo`), when they did what the
   approval or the mode says.
+- The routes the isolation's known limits name (a program outside it acting on request, a file you run later, a
+  key in `hae`'s own environment, a paired browser's token, the clipboard), and any system or session where
+  Haecceity says the isolation is off (Linux and Windows in this release, `HAE_ISOLATION=off`, root).
 - The eval suite (`eval/`) and the sandbox scripts (`sandbox/`): they are development tools, not shipped.

@@ -38,12 +38,13 @@ pub use providers::{
 };
 pub use readiness::{BUILTIN_TOOLS, HERMES_TOOLS, readiness};
 pub use schema::{
-    AgentConfig, AgentMode, CONFIG_FILES, CONFIG_SCHEMA_VERSION, CommandConfig, CompactionConfig,
-    Config, DEFAULT_BASE_URL, DEFAULT_MODEL, Dialect, ExtensionsConfig, ForgeConfig, HookConfig,
-    HookEvent, KnowledgeConfig, KnowledgeModelConfig, LearnConfig, LspConfig, LspServerConfig,
-    McpCatalogConfig, McpOAuthConfig, McpServerConfig, McpServerOptions, ModelOverride,
-    PermissionConfig, PluginsConfig, ProviderConfig, ProviderEntry, SkillsConfig, TeamConfig,
-    ToolOutputConfig, TuiConfig, UiConfig, VerifyConfig, default_rules,
+    AgentConfig, AgentMode, CONFIG_FILES, CONFIG_SCHEMA_VERSION, ChatsConfig, CommandConfig,
+    CompactionConfig, Config, DEFAULT_BASE_URL, DEFAULT_MODEL, Dialect, ExtensionsConfig,
+    ForgeConfig, HookConfig, HookEvent, IsolationConfig, KnowledgeConfig, KnowledgeModelConfig,
+    LearnConfig, LspConfig, LspServerConfig, McpCatalogConfig, McpOAuthConfig, McpServerConfig,
+    McpServerOptions, ModelOverride, OnOff, PermissionConfig, PluginsConfig, ProviderConfig,
+    ProviderEntry, SkillsConfig, TeamChatsConfig, TeamConfig, ToolOutputConfig, TuiConfig,
+    UiConfig, VerifyConfig, default_rules,
 };
 pub use skills::{
     INSTALLED_STATUS, InstalledSkill, MAX_SKILLS, SkillInfo, discover_skills, read_skill_dir,

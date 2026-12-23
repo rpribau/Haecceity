@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 /// Format 4 (0.3.1, docs/design/notes/FIND.md): `nodes.parts` (the label's name parts) indexed in
 /// `nodes_fts`; an older file gets the column and a rebuilt FTS index on open, and its Rust files
 /// are read again on the next build (calls inside macros).
-pub const KC_FORMAT_VERSION: u32 = 4;
+/// Format 5 (0.3.1, docs/design/CHATS-IN-ONTOLOGY.md §10.2; CH1): `sessions_seen.form` (`-1`
+/// on every existing row, so the next build reads each chat again), the `forgotten` tombstones,
+/// the `edges_session` index and FTS5's `secure-delete` option; no row is rewritten.
+pub const KC_FORMAT_VERSION: u32 = 5;
 
 /// What a row is worth (KNOWLEDGE-CORE-2.md §3.4): `Structural` (read from a system of record:
 /// files, git, the forge, the roster), `Confirmed` (a named person said so; always has an
@@ -129,10 +132,16 @@ pub enum NodeKind {
     Branch,
     PullRequest,
     Issue,
+    // Chats in the ontology (CHATS-IN-ONTOLOGY.md §3.1; CH1). Level 2; none may be created by a
+    // model.
+    /// `mcp:<server name>`: an MCP server a chat's calls used (never its URL or arguments).
+    McpServer,
+    /// `web:<host><path>`: a page a chat's `webfetch` read (never its title or text).
+    WebPage,
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 36] = [
+    pub const ALL: [NodeKind; 38] = [
         Self::Package,
         Self::DocArea,
         Self::Conversations,
@@ -169,6 +178,8 @@ impl NodeKind {
         Self::Branch,
         Self::PullRequest,
         Self::Issue,
+        Self::McpServer,
+        Self::WebPage,
     ];
 
     pub fn level(self) -> u8 {
@@ -244,6 +255,8 @@ impl NodeKind {
             Self::Branch => "branch",
             Self::PullRequest => "pull_request",
             Self::Issue => "issue",
+            Self::McpServer => "mcp_server",
+            Self::WebPage => "web_page",
         }
     }
 
@@ -282,10 +295,13 @@ pub enum Relation {
     Authored,
     AppliesTo,
     Pinned,
+    /// `Session produced Commit` (CHATS-IN-ONTOLOGY.md §3.2; CH1): the commit holds the chat's
+    /// work; `extra.how` is a [`How`]. Never created by a model.
+    Produced,
 }
 
 impl Relation {
-    pub const ALL: [Relation; 25] = [
+    pub const ALL: [Relation; 26] = [
         Self::Contains,
         Self::Defines,
         Self::Calls,
@@ -311,6 +327,7 @@ impl Relation {
         Self::Authored,
         Self::AppliesTo,
         Self::Pinned,
+        Self::Produced,
     ];
 
     pub fn model_may_create(self) -> bool {
@@ -348,6 +365,7 @@ impl Relation {
             Self::Authored => "authored",
             Self::AppliesTo => "applies_to",
             Self::Pinned => "pinned",
+            Self::Produced => "produced",
         }
     }
 
@@ -466,6 +484,22 @@ pub enum Derive {
     /// `contains` edge of this derive that no longer holds expires. See
     /// [`crate::extract::doc_area_parent`].
     DocAreas,
+    /// CH2 (CHATS-IN-ONTOLOGY.md §3.2, `[A4]`): one change of `path` by call `seq` of the turn.
+    /// The call's older `touches` edge to the file without lines expires (a format-4 row, or the
+    /// `Call` observation's own), and the turn `touches` every live `Symbol` of the file whose
+    /// lines overlap one of `hunks` (`start..=end`, lines as the call left them).
+    Change {
+        session: String,
+        turn: u32,
+        seq: u32,
+        path: String,
+        hunks: Vec<(u32, u32)>,
+    },
+    /// CH2 (§4.1): the chat's `carried` and `probable` commits recomputed from its change edges'
+    /// blobs and the history's `Commit touches File` blobs ([`crate::prov::produced`]); a
+    /// `produced` edge of those two words that no longer holds expires. `None`: every chat
+    /// with a change (a build, after the history was read). `made` edges are not touched.
+    Produced { session: Option<String> },
 }
 
 /// Everything one extraction step produced, applied in one transaction.
@@ -745,4 +779,173 @@ pub struct MeLink {
     /// The shared repository key, dependency name or symbol name.
     pub label: String,
     pub count: u64,
+}
+
+// ---- Chats in the ontology (docs/design/CHATS-IN-ONTOLOGY.md §3, §4; CH1) ----
+
+/// How a commit holds a chat's work: the `extra.how` of a `Session produced Commit` edge (§4.1).
+/// `Made` and `Carried` are structural; `Probable` is a guess, stored `proposed`. `unknown` is
+/// no edge at all, said as a reason ([`Made::unknown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Made,
+    Carried,
+    Probable,
+}
+
+impl How {
+    pub const ALL: [How; 3] = [Self::Made, Self::Carried, Self::Probable];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Made => "made",
+            Self::Carried => "carried",
+            Self::Probable => "probable",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.as_str() == s)
+    }
+
+    /// The trust of a `produced` edge of this word (§3.2).
+    pub fn trust(self) -> Trust {
+        match self {
+            Self::Made | Self::Carried => Trust::Structural,
+            Self::Probable => Trust::Proposed,
+        }
+    }
+}
+
+/// What one change did to a file (§3.3): `changed` is a `bash` call's tree delta (no lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Edited,
+    Created,
+    Deleted,
+    Changed,
+}
+
+impl ChangeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Edited => "edited",
+            Self::Created => "created",
+            Self::Deleted => "deleted",
+            Self::Changed => "changed",
+        }
+    }
+}
+
+/// One run of added lines of a change, as the call left the file (§3.3, `[A3]`): `start..=end`,
+/// `lines` added (0: a pure deletion at `start`), `fp` the first 16 hex of the SHA-256 of the
+/// added lines (trailing white space removed, joined by `\n`), `None` for a deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Hunk {
+    pub start: u32,
+    pub end: u32,
+    pub lines: u32,
+    pub fp: Option<String>,
+}
+
+/// The edge `extra` key that marks a `Call touches File` edge as a change (CH1 contract for CH2,
+/// read by `made`): its value is the [`ChangeKind`] name; the edge's evidence `start`/`end` are
+/// the hunk's lines. A read's `touches` edge has no such key.
+pub const CHANGE_KEY: &str = "change";
+
+/// The fixed reasons of an `unknown` answer (§4.3): never an empty list, always one of these.
+/// The word "chat" comes from the one table (`crate::words`, CH3).
+pub mod unknown {
+    pub const NO_CHAT: &str = concat!(
+        "no ",
+        crate::chat_word!(chat),
+        " on this machine changed it"
+    );
+    pub const BEFORE_031: &str = "recorded before 0.3.1";
+    pub const HISTORY_NOT_READ: &str = "history not read";
+    pub const OLDER_THAN_READ: &str = "older than the commits read (the last 500)";
+    pub const CHATS_OFF: &str = concat!(
+        crate::chat_word!(chats),
+        " are off (knowledge.chats.enabled)"
+    );
+    pub const JOURNAL_FULL: &str =
+        concat!("the journal of that ", crate::chat_word!(chat), " is full");
+}
+
+/// `Query::Made` (§4.3): which chats made `subject` (a file, a symbol, a commit or a card),
+/// newest first, each with its word. `unknown` holds the reason when nothing is known (or for
+/// what is before the oldest chat); `now` compares the file as it is with the last change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Made {
+    pub subject: crate::query::NodeRef,
+    pub chats: Vec<MadeIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<String>,
+}
+
+/// One chat of a [`Made`] answer: its `Session` row, the day (`YYYY-MM-DD`), what each turn
+/// changed and the commits that hold its work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MadeIn {
+    pub session: crate::query::NodeRef,
+    pub day: String,
+    pub turns: Vec<MadeTurn>,
+    pub commits: Vec<MadeCommit>,
+    /// CH3: why this chat names no commit, one of [`unknown`]'s reasons (`None`: it names some,
+    /// or the reader did not ask).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<String>,
+}
+
+/// One turn's change of the subject; `kind` is a [`ChangeKind`] name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeTurn {
+    pub turn: u32,
+    pub kind: String,
+    pub hunks: Vec<MadeHunk>,
+}
+
+/// A hunk's lines as the call left them; `now` where they are in the file today (found by the
+/// fingerprint), `changed_since` when they are not there any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeHunk {
+    pub start: u32,
+    pub end: u32,
+    pub now: Option<(u32, u32)>,
+    pub changed_since: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MadeCommit {
+    pub commit: crate::query::NodeRef,
+    pub how: How,
+}
+
+/// What [`crate::Store::forget_session`] deleted (§9.4 step 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forgotten {
+    pub nodes: u64,
+    pub edges: u64,
+    pub notes_unlinked: u64,
+}
+
+/// The tombstone of a forgotten chat (§9.4 step 5): the hex SHA-256 of its id, so the store
+/// keeps no id of a chat the person forgot.
+pub fn forgotten_sha(session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(session.as_bytes()))
+}
+
+/// `sessions_seen.form` (§10.2): never read by format 5, short (300 + 300), long.
+pub mod form {
+    pub const UNREAD: i8 = -1;
+    pub const SHORT: i8 = 0;
+    pub const LONG: i8 = 1;
+    /// CH7 (§9.5): older than `knowledge.chats.retain_days`: labels and edges kept, turn text
+    /// emptied.
+    pub const AGED: i8 = 2;
 }

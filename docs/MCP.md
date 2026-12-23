@@ -128,6 +128,28 @@ before it expires, and sent only to that server's exact URL, by a client that fo
 - **Changed settings**: a sign-in is tied to the server's `oauth` client and scope; after you change them, sign in
   again (the old token is not used).
 
+## Servers and the isolation (macOS)
+
+On macOS a local server runs, like every command the agent runs, inside the isolation
+([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)): it cannot read the sign-in tokens in
+`<data_dir>/mcp-auth/`, the stored model keys or the other sign-ins, and cannot write `mcp.json`, `hae.jsonc` or
+the trust store. The server's program is looked up on Haecceity's own `PATH` (only the check that it exists uses the
+server's `PATH` and `cwd`), and it starts inside the isolation however it is found. Remote servers and `hae mcp
+login` are not affected: the sign-in runs in Haecceity itself. The browser is opened by `/usr/bin/open` outside the
+isolation, or, with `$BROWSER` set, by the program it names when that is an absolute path (or a name in
+`/usr/bin:/bin:/usr/sbin:/sbin`) whose file and folders your own commands cannot write; any other `$BROWSER` is
+started inside the isolation.
+
+A local server that must sign in through a browser by itself, or keep a token in a folder of Haecceity's, fails
+inside. Name it in `isolation.outside` in your own config (`"isolation": {"outside": ["mcp:<name>"]}`) and it
+starts with no policy, reading and writing as you; a project server of the same name does not get this. Give its
+`command` as an absolute path to a program in a folder the agent's commands cannot write (`/usr/bin/…`): a
+program found on your `PATH`, a relative path, a script in your home folder or the project, or one that starts with
+`#!/usr/bin/env` starts inside, and Haecceity says so at start. `npx`, `uvx` and `node server.js` act on files the
+agent can edit: they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
+that session with `HAE_ISOLATION=off`. On Linux and Windows there is no isolation in this release: servers run as
+they did.
+
 ## Importing servers from another tool
 
 `hae mcp import` reads the MCP servers you set up in another tool, lists them, asks `add N server(s) to

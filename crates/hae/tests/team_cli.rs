@@ -619,3 +619,23 @@ async fn git_follows_no_redirect_and_keeps_the_root_without_a_sign_in() {
     assert!(run.stderr.contains("redirect"), "{}", run.stderr);
     assert!(b.seen().is_empty(), "{:?}", b.seen());
 }
+
+/// TS1 (V0.3.1 §12.1, the gap): a session's child cannot run `hae team init` or `join`; nothing
+/// is cloned and no key is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn init_and_join_refuse_under_a_session() {
+    let p = Project::new();
+    let url = bare(&p);
+    for verb in ["init", "join"] {
+        let run = hae_env(
+            &p,
+            &json!({}),
+            &["team", verb, &url, "--as", "github.com/a"],
+            &[(hae_protocol::UNDER_SESSION, "1")],
+        )
+        .await;
+        assert!(!run.success, "{verb}: {run:?}");
+        assert!(run.stderr.contains("session"), "{verb}: {run:?}");
+    }
+    assert!(!p.home.path().join("data/hae/team").exists());
+}

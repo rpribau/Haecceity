@@ -49,6 +49,14 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         now(),
     )
     .map_err(|e| e.to_string())?;
+    let mut board = board;
+    if let Some(kc) = &ctx.knowledge {
+        for c in board.lanes.iter_mut().flat_map(|l| l.cards.iter_mut()) {
+            if let Some(mine) = from_note(&**kc.store(), &c.key) {
+                c.came_from = Some(mine);
+            }
+        }
+    }
     let mut out = vec![format!(
         "board of {}",
         board
@@ -94,4 +102,38 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     }
     let data = serde_json::to_value(&board).unwrap_or_default();
     Ok(Reply::plain(out.join("\n")).with_data(data))
+}
+
+/// CH6 (§7.3): the card's "came from" on this machine: the person's note that links it (`note
+/// links card`), the turn the note `records`, and that turn's chat. `None` when no note made it.
+fn from_note(store: &dyn hae_knowledge::Store, card: &str) -> Option<hae_team::CameFrom> {
+    use hae_knowledge::Relation;
+    let node = store.node(card).ok()??;
+    let edges = store.edges_of(node.id).ok()?;
+    let note = edges
+        .iter()
+        .filter(|e| e.relation == Relation::Links && e.dst == node.id && e.valid_to.is_none())
+        .filter_map(|e| store.node_by_id(e.src).ok().flatten())
+        .find(|n| n.live() && n.key.starts_with(hae_knowledge::observe::NOTE_PREFIX))?;
+    let turn = (store.edges_of(note.id).ok()?.iter())
+        .filter(|e| e.relation == Relation::Records && e.src == note.id && e.valid_to.is_none())
+        .find_map(|e| store.node_by_id(e.dst).ok().flatten());
+    let parsed = turn
+        .as_ref()
+        .and_then(|t| crate::chat_read::parse_turn_key(&t.key));
+    let chat = parsed.and_then(|(id, _)| store.node(&format!("ses:{id}")).ok().flatten());
+    Some(hae_team::CameFrom {
+        chat: chat.as_ref().map(|c| c.label.clone()).unwrap_or_default(),
+        day: chat
+            .as_ref()
+            .map(|c| crate::run::date(c.valid_from))
+            .unwrap_or_default(),
+        author: None,
+        note: Some(if note.text.is_empty() {
+            note.label.clone()
+        } else {
+            note.text.clone()
+        }),
+        turn: parsed.map(|(_, n)| n),
+    })
 }

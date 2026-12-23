@@ -1100,29 +1100,35 @@ fn usable(record: &Record) -> Result<Option<String>, AuthError> {
 }
 
 /// Opens `url` with `$BROWSER` (a program, given the URL as its one argument), else the
-/// system's opener. No shell. `false` when nothing could be started.
+/// system's opener. No shell. `false` when nothing could be started. SB0 (SANDBOX-CHILDREN.md
+/// §4.4): an opener starts a GUI application, so it runs outside the isolation, and the system's
+/// opener only by its fixed path (`/usr/bin/open`; `xdg-open` from `/usr/bin` or `/bin`).
 pub fn open_browser(url: &str) -> bool {
+    use hae_config::child::{Class, std_command_as};
     let program = std::env::var("BROWSER")
         .ok()
         .filter(|b| !b.trim().is_empty());
     let mut command = match program {
         Some(program) => {
-            let mut c = hae_config::child::std_command(program.trim());
+            let mut c = std_command_as(program.trim(), Class::Outside);
             c.arg(url);
             c
         }
         None if cfg!(target_os = "macos") => {
-            let mut c = hae_config::child::std_command("open");
+            let mut c = std_command_as("/usr/bin/open", Class::Outside);
             c.arg(url);
             c
         }
         None if cfg!(windows) => {
-            let mut c = hae_config::child::std_command("rundll32");
+            let mut c = std_command_as("rundll32", Class::Outside);
             c.args(["url.dll,FileProtocolHandler", url]);
             c
         }
         None => {
-            let mut c = hae_config::child::std_command("xdg-open");
+            let Some(opener) = hae_config::child::system_xdg_open() else {
+                return false;
+            };
+            let mut c = std_command_as(opener, Class::Outside);
             c.arg(url);
             c
         }

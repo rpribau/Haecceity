@@ -2,13 +2,16 @@
 // `stalled`, `pinned by …`, `PR #88`), the Unplanned rail per repository. Dragging a card to a lane, or "Move to" on
 // the card, sends `/card pin <n> <lane>`: a person's own gesture only (the drop's and the click's `isTrusted`). A card
 // opens in place to its history and what it connects to (Show in map).
-import { useState, type DragEvent } from "react";
+import { useState, type DragEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
 import { visible } from "../../text/visible";
 import { age, cardRef, LANE_NAME, LANES, login, pinArgs, repoLabel, statusBy, at, type Board as BoardData, type BoardCard, type Lane, type Role } from "./data";
 import { showTeam } from "./state";
 import { PersonLink } from "./Team";
 import { useAct } from "./useAct";
+import { BoardCameFrom } from "../knowledge/Chat";
+import { openSheet } from "../../dialogs/ChatSheets";
+import { W } from "../knowledge/chats";
 
 export function Board({ board, error, role, reload }: { board: BoardData | null; error: string | null; role: Role; reload: () => void }) {
   const pin = useAct(reload);
@@ -37,6 +40,14 @@ export function Board({ board, error, role, reload }: { board: BoardData | null;
         {board.repository ? visible(repoLabel(board.repository)) : "Every repository in the team's scope"} · {total === 1 ? "1 card" : `${total} cards`}
         {board.cached_age !== null ? ` · forge data cached ${age(board.cached_age)} ago` : ""}
         {canPin ? " · drag a card to pin its lane" : ""}
+        {canPin && (
+          <>
+            {" "}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => openSheet({ kind: "card", note: null, done: reload })}>
+              {W.newCard}
+            </button>
+          </>
+        )}
       </p>
       <div className="team-live visually-hidden" aria-live="polite">
         {pin.said}
@@ -74,6 +85,7 @@ export function Board({ board, error, role, reload }: { board: BoardData | null;
                   canPin={canPin && pinArgs(c, c.lane) !== null}
                   pin={pin.act}
                   busy={pin.busy}
+                  from={<BoardCameFrom came={c.came_from} />}
                 />
               ))}
             </ul>
@@ -122,6 +134,7 @@ function Card({
   canPin,
   pin,
   busy,
+  from,
 }: {
   c: BoardCard;
   open: boolean;
@@ -129,6 +142,7 @@ function Card({
   canPin: boolean;
   pin: (e: Event, name: string, args: string, done?: string) => boolean;
   busy: boolean;
+  from?: ReactNode;
 }) {
   const [to, setTo] = useState<Lane>(c.lane);
   const pinnedBy = c.status_by.startsWith("pin:") ? login(c.status_by.slice(4)) : null;
@@ -158,6 +172,7 @@ function Card({
         ))}
         {c.sessions > 0 && <span className="chip">{c.sessions === 1 ? "1 session" : `${c.sessions} sessions`}</span>}
       </div>
+      {from}
       {c.assignees.length > 0 && <div className="tcard-meta">{c.assignees.map((a) => visible(a)).join(", ")}</div>}
       {open && (
         <div className="tcard-more" id={id}>

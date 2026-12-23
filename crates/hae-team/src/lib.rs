@@ -9,6 +9,7 @@
 
 pub mod build;
 pub mod cards;
+pub mod chat;
 pub mod directive;
 mod history;
 pub mod identity;
@@ -18,11 +19,13 @@ pub mod proposer;
 pub mod repo;
 pub mod roster;
 pub mod sign;
+pub mod start;
 pub mod state;
 pub mod views;
 pub mod vocabulary;
 
 pub use cards::{CardFile, CardLine, CardLineKind, Withdrawn};
+pub use chat::{ChatPiece, PIECE_MAX_BYTES};
 pub use directive::{Directive, DirectiveFront, Priority};
 pub use identity::{Identity, KeyEntry};
 pub use packet::{Packet, PacketInput, Refusal};
@@ -55,6 +58,10 @@ pub enum TeamError {
     /// sentence for that kind, never the forge's words (T58-010).
     #[error("git {git}: {why}")]
     Network { git: &'static str, why: repo::Why },
+    /// T59-001: the forge has (or may have) the team's first commit, and a step after the push
+    /// failed. Never "nothing was written".
+    #[error("{0}")]
+    AfterPush(String),
     /// A file or packet is malformed or above a cap.
     #[error("{0}")]
     Invalid(String),
@@ -186,6 +193,12 @@ pub enum Verb {
     Roster(roster::RosterVerb),
     /// §5.4: a withdrawn packet.
     Withdraw { packet: String },
+    /// CHATS-IN-ONTOLOGY.md §7.3: a team-only card the person wrote (`cards/<id>.json`), built
+    /// by [`cards::build_card`]. CH1 the variant; CH4 the arm.
+    TeamCard(CardFile),
+    /// CHATS-IN-ONTOLOGY.md §8.3: a piece of a chat the person chose, built by
+    /// [`chat::build_piece`]. CH1 the variant; CH8 the arm.
+    ChatPiece(ChatPiece),
 }
 
 /// What [`run_verb`] did: the commit, or the queue when the push did not go through.
@@ -243,6 +256,7 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
                 let own = format!("/{packet}.json");
                 let mine = build::Reader::open(clone, head)?.files.iter().any(|f| {
                     (f.starts_with(&format!("people/{login}/{}/", packet::PACKETS_DIR))
+                        || f.starts_with(&format!("people/{login}/{}/", chat::CHAT_DIR))
                         || f.starts_with("cards/"))
                         && f.ends_with(&own)
                 });
@@ -372,6 +386,54 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
                     &mut paths,
                 )?;
             }
+            // CH4 (CHATS-IN-ONTOLOGY.md §7.3): the text was checked by `cards::build_card`, the
+            // one builder of the view and the write; here only what a reader would refuse.
+            Verb::TeamCard(card) => {
+                if card.author != author {
+                    return Err(TeamError::Invalid(
+                        "a team card is signed by its author".into(),
+                    ));
+                }
+                let plain = |s: &str| {
+                    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                };
+                if !plain(&card.id)
+                    || card.title.trim().is_empty()
+                    || card.title.chars().count() > cards::CARD_TITLE_MAX
+                    || card.body.chars().count() > cards::CARD_BODY_MAX
+                {
+                    return Err(TeamError::Invalid("not a card a reader would take".into()));
+                }
+                let path = format!("{}/{}.json", cards::CARDS_DIR, card.id);
+                if read(head, &path).is_some() {
+                    return Err(TeamError::Invalid(format!("card {} exists", card.id)));
+                }
+                repo::write_signed(clone, &path, &repo::json_bytes(card)?, &key, &mut paths)?;
+            }
+            // CH8 (CHATS-IN-ONTOLOGY.md §8.3): the text was checked by `chat::build_piece`, the
+            // one builder of the view and the write; here what a reader would refuse.
+            Verb::ChatPiece(piece) => {
+                if piece.author != author || piece.key != fp {
+                    return Err(TeamError::Invalid(
+                        "a piece is signed by its author with this machine's key".into(),
+                    ));
+                }
+                chat::piece_ok(piece).map_err(|why| {
+                    TeamError::Invalid(format!("not a piece a reader would take ({why})"))
+                })?;
+                let bytes = repo::json_bytes(piece)?;
+                if bytes.len() > chat::PIECE_MAX_BYTES {
+                    return Err(TeamError::Invalid(format!(
+                        "a piece's file is at most {} bytes",
+                        chat::PIECE_MAX_BYTES
+                    )));
+                }
+                let path = chat::piece_path(&login, &piece.id, piece.built_at);
+                if read(head, &path).is_some() {
+                    return Err(TeamError::Invalid(format!("piece {} exists", piece.id)));
+                }
+                repo::write_signed(clone, &path, &bytes, &key, &mut paths)?;
+            }
         }
         Ok(paths)
     })?;
@@ -398,11 +460,13 @@ fn verb_name(verb: &Verb) -> &'static str {
         Verb::Roster(roster::RosterVerb::RotateKey) => "rotate-key",
         Verb::Roster(_) => "roster",
         Verb::Withdraw { .. } => "withdraw",
+        Verb::TeamCard(_) => "card new",
+        Verb::ChatPiece(_) => "share",
     }
 }
 
 /// `now` as `2026-12-18T10:00:00Z`.
-fn rfc3339(now: u64) -> String {
+pub fn rfc3339(now: u64) -> String {
     chrono::DateTime::from_timestamp(i64::try_from(now).unwrap_or(0), 0)
         .unwrap_or_default()
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)

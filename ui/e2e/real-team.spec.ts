@@ -238,3 +238,157 @@ test("a team on a Gitea: the Team head and the board mirror the fake Gitea", asy
     rmSync(bob.home, { recursive: true, force: true });
   }
 });
+
+// TS2 (docs/design/V0.3.1.md §12): from the start page to the Team head, for real. alice has no team: the sidebar's
+// Team opens the start page with this clone's people (git history, names only); Look asks the fake GitHub about the
+// empty `acme/team-knowledge` (her role there: admin); the plan is read to its end and confirmed with a pointer; the
+// push lands in a bare repository (`url.<base>.insteadOf` in her `$HOME/.gitconfig`; any other https goes to a closed
+// loopback proxy), `team.repository` is written to her config file, and a new chat opens the team.
+test("start a team from the page: Look, the plan, the confirm, then the Team head", async ({ page, provider }) => {
+  test.setTimeout(120_000);
+  const root = mkdtempSync(join(tmpdir(), "hae-team-start-e2e-"));
+  const forge = await new FakeForge().start();
+  await forge.say("repo acme/team-knowledge alice admin");
+  const address = "https://github.com/acme/team-knowledge";
+  const bare = join(root, "team.git");
+  mkdirSync(bare);
+  git(bare, "init", "--bare", "-q", "-b", "main");
+  const project = join(root, "billing");
+  mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  git(project, "remote", "add", "origin", "https://github.com/acme/billing.git");
+  writeFileSync(join(project, "README.md"), "billing\n");
+  git(project, "add", ".");
+  execFileSync("git", ["-c", "user.name=Alice Moreau ✓ lead", "-c", "user.email=alice@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start"], {
+    cwd: project,
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root },
+  });
+  const alice = new Serve(provider, {
+    cwd: project,
+    config: { forge: { "github.com": { token_env: "E2E_FORGE_PAT" } } },
+    env: { HAE_FORGE_TEST_URL: forge.url, E2E_FORGE_PAT: ALICE_TOKEN },
+  });
+  writeFileSync(join(alice.home, ".gitconfig"), `[http]\n\tproxy = http://127.0.0.1:9\n[url "file://${bare}"]\n\tinsteadOf = ${address}\n`);
+  try {
+    await alice.start();
+    await pair(page, alice);
+    await page.getByRole("navigation", { name: "Chats and places" }).getByRole("button", { name: "Team" }).click();
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText("Start a team for acme/billing");
+    // the history's people: the name as git has it, as text; never the e-mail address
+    await expect(page.locator(".ts-people .row-main")).toHaveText("Alice Moreau ✓ lead");
+    await expect(page.locator(".ts-people")).not.toContainText("@");
+    await expect(page.getByLabel("Team repository")).toHaveValue(address);
+    await page.getByRole("button", { name: "Look at this repository" }).click();
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText("Start the team team-knowledge", { timeout: 30_000 });
+    await expect(page.locator(".ts-facts")).toContainText("empty; you are admin there");
+    await expect(page.locator(".ts-facts")).toContainText("github.com/acme/billing: its sessions build work records");
+    await page.getByText("End of the plan").scrollIntoViewIfNeeded();
+    const confirm = page.getByRole("button", { name: /^Start the team/ });
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText("Team team-knowledge started", { timeout: 30_000 });
+    await expect(page.locator(".ts-facts")).toContainText("team.repository");
+    // the push reached the team repository; the roster's scope is the one working repository
+    const roster = JSON.parse(git(bare, "show", "main:team/roster.json")) as { scope: { repositories: string[] } };
+    expect(roster.scope.repositories).toEqual(["repo:github.com/acme/billing"]);
+    // a new chat opens the team
+    await page.getByRole("main", { name: "Team" }).getByRole("button", { name: /^New chat/ }).click();
+    await page.getByRole("navigation", { name: "Chats and places" }).getByRole("button", { name: "Team" }).click();
+    await expect(page.locator(".team-name")).toHaveText("team-knowledge", { timeout: 30_000 });
+    for (const t of [ALICE_TOKEN, BOB_TOKEN]) expect(await page.content()).not.toContain(t);
+  } finally {
+    await alice.stop();
+    forge.stop();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(alice.home, { recursive: true, force: true });
+  }
+});
+
+// CH5 (CHATS-IN-ONTOLOGY.md §7.3, §8): a note from alice's turn becomes a team card and a shared piece, both from the
+// web page with a person's clicks, each shown as the exact file first. `team.chats.share: "notes"` is in alice's own
+// config file (`[A11]`: no other layer may set it). The lead's home syncs both with nothing withheld, and the team
+// repository holds the card and the piece with alice's words.
+test("CH5: a note from a turn becomes a team card and a shared piece; the lead's sync takes both", async ({ page, provider }) => {
+  test.setTimeout(120_000);
+  const root = mkdtempSync(join(tmpdir(), "hae-team-e2e-"));
+  const forge = await new FakeForge().start();
+  const bare = join(root, "team.git");
+  mkdirSync(bare);
+  git(bare, "init", "--bare", "-q", "-b", "main");
+  const url = `file://${bare}`;
+  const team = { team: { repository: url }, forge: { "github.com": { token_env: "E2E_FORGE_PAT" } } };
+  const project = join(root, "billing");
+  mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  git(project, "remote", "add", "origin", "https://github.com/acme/billing.git");
+  writeFileSync(join(project, "README.md"), "billing\n");
+  git(project, "add", ".");
+  git(project, "commit", "-q", "-m", "start");
+  const bob = new Serve(provider, { noGit: true, config: team, env: { HAE_FORGE_TEST_URL: forge.url, E2E_FORGE_PAT: BOB_TOKEN } });
+  const alice = new Serve(provider, { cwd: project, config: team, env: { HAE_FORGE_TEST_URL: forge.url, E2E_FORGE_PAT: ALICE_TOKEN } });
+  writeFileSync(join(alice.home, "config/hae/hae.jsonc"), JSON.stringify({ provider: { base_url: provider.url }, team: { chats: { share: "notes" } } }));
+  const as = async (who: Serve, ...args: string[]) => {
+    const run = await runBinary(["team", ...args], { cwd: who.project, env: who.env() });
+    expect(run.code, `${args.join(" ")}: ${run.stdout}${run.stderr}`).toBe(0);
+    for (const t of [ALICE_TOKEN, BOB_TOKEN]) expect(run.stdout + run.stderr).not.toContain(t);
+    return run.stdout;
+  };
+  try {
+    const init = await as(bob, "init", url, "--as", "github.com/bob");
+    await as(bob, "roster", "scope", "add", "repo:github.com/acme/billing");
+    await forge.say(`key bob ${/ssh-ed25519 \S+/.exec(init)![0]}`);
+    const leadKey = /your lead key: (SHA256:\S+)/.exec(init)![1]!;
+    const joined = await as(alice, "join", url, "--as", "github.com/alice", "--name", "Alice", "--lead-key", leadKey);
+    await as(bob, "roster", "add", "alice", "--key", /your publishing key \((SHA256:[^)]+)\)/.exec(joined)![1]!);
+
+    await alice.start();
+    await pair(page, alice);
+    await send(page, "/team");
+    await expect(page.locator(".team-meta").nth(1)).toContainText("Synced", { timeout: 30_000 });
+    await backToChat(page);
+    provider.push(answer("Retry three times with a doubling wait, then fail the export."));
+    await send(page, "how should the export retry");
+    await expect(transcript(page)).toContainText("doubling wait");
+
+    // A note from the turn's answer, selected: the box prefilled, saved by a person's click.
+    await transcript(page).locator("article.turn[data-turn='1'] .msg-assistant p").first().selectText();
+    await page.getByRole("toolbar", { name: "The selection" }).getByRole("button", { name: "Save a note from turn 1" }).click();
+    const sheet = page.locator(".ch-dlg");
+    await expect(sheet.locator("#ch-note-area")).toHaveValue("Retry three times with a doubling wait, then fail the export.");
+    await sheet.getByRole("button", { name: "Save the note" }).click();
+    await expect(sheet).toHaveCount(0);
+
+    // The note in the map: Put on the board, then Share with the team, each file read first.
+    await send(page, "/knowledge");
+    await page.getByRole("combobox", { name: "Find in the map" }).fill("doubling wait");
+    await page.getByRole("listbox", { name: "Results" }).getByRole("option").filter({ hasText: "Retry three times" }).first().click();
+    const inspector = page.getByRole("complementary", { name: "Selected" });
+    await expect(inspector.locator(".kind")).toHaveText("Note · yours");
+    await inspector.getByRole("button", { name: "Put on the board…" }).click();
+    await expect(sheet.locator(".ch-json")).toContainText('"author": "acct:github.com/alice"');
+    await sheet.getByRole("button", { name: "Put it on the board" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "Notifications" })).toContainText("on the board");
+    await inspector.getByRole("button", { name: "Share with the team…" }).click();
+    await expect(sheet.locator(".ch-json")).toContainText('"kind": "note"');
+    await expect(sheet.locator(".ch-json")).toContainText("Retry three times with a doubling wait");
+    await sheet.getByRole("button", { name: "Sign and share" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "Notifications" })).toContainText("shared piece");
+
+    // The lead's home: both read at its sync, nothing withheld; the team repository holds alice's words.
+    const sync = JSON.parse(await as(bob, "sync", "--json")) as { withheld?: unknown[] };
+    expect(sync.withheld ?? [], JSON.stringify(sync)).toEqual([]);
+    const files = git(bare, "log", "--name-only", "--format=", "main");
+    expect(files).toMatch(/^cards\/[0-9a-f-]+\.json$/m);
+    expect(files).toMatch(/^people\/alice\/chat\/\d{4}\/\d{2}\/[0-9a-f-]+\.json$/m);
+    const piece = files.split("\n").find((f) => f.startsWith("people/alice/chat/") && f.endsWith(".json"))!;
+    expect(git(bare, "show", `main:${piece}`)).toContain("Retry three times with a doubling wait");
+  } finally {
+    await alice.stop();
+    alice.remove();
+    bob.remove();
+    forge.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

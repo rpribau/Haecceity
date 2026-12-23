@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 40, 24, true)"
+---
+  tamarind >
+
+    retry.rs                      file
+    crates/tamarind-http/src/upload/re
+    try.rs, 212 lines, read from the
+    files
+
+    made in 3
+>     Retry budget for uploads       >
+        22 Dec, turn 3: lines 40-61
+        (still there: 44-65)
+        commits a41c09e made
+      Why does the upload client...  >
+        21 Dec, turn 2: line 52
+        (changed since)
+      Generate the fixture uploads   >
+        19 Dec, turn 9: lines 88-90
+        (still there: 92-94)
+      now: changed since the last chat
+      by something else (an editor,
+      git, another tool)
+
+  find - ? keys
+  manual - high                    hae

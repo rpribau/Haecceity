@@ -43,6 +43,8 @@ export interface KNode extends Omit<Ref, "score"> {
   /** `extra.language`, `extra.symbol_kind` when the extractor set them. */
   language: string | null;
   symbolKind: string | null;
+  /** CH4: `model` on a note kept from what the model named (`extra.suggested_by`). */
+  suggestedBy: string | null;
 }
 
 export interface Group {
@@ -61,6 +63,8 @@ export interface Opened {
   groups: Group[];
   evidence: Evidence[];
   notes: Ref[];
+  /** CH3: for a chat, the commits that hold its work, each with its word (`made`, `carried`, `probable`). */
+  commits: { commit: Ref; how: string }[];
 }
 
 export type Answer =
@@ -182,6 +186,7 @@ function node(n: unknown): KNode | null {
     added_session: optStr(n.added_session),
     language: optStr(extra.language),
     symbolKind: optStr(extra.symbol_kind),
+    suggestedBy: optStr(extra.suggested_by),
   };
 }
 
@@ -194,7 +199,11 @@ export function parseAnswer(v: unknown): Answer | null {
       if (!n) return null;
       const groups = (Array.isArray(v.groups) ? v.groups : []).filter(obj).map(group).filter((g): g is Group => g !== null);
       const ev = Array.isArray(v.evidence) ? v.evidence.filter(obj).map(evidence) : [];
-      return { kind: "opened", node: n, parents: refs(v.parents), groups, evidence: ev, notes: refs(v.notes) };
+      const commits = (Array.isArray(v.commits) ? v.commits : []).flatMap((c) => {
+        const r = obj(c) ? ref(c.commit) : null;
+        return r && obj(c) && str(c.how) ? [{ commit: r, how: c.how }] : [];
+      });
+      return { kind: "opened", node: n, parents: refs(v.parents), groups, evidence: ev, notes: refs(v.notes), commits };
     }
     case "found":
       return str(v.text) ? { kind: "found", text: v.text, hits: refs(v.hits), searched: orZero(v.searched) } : null;
@@ -350,6 +359,9 @@ export const KIND_NAME: Record<string, string> = {
   pull_request: "Pull request",
   issue: "Issue",
   project: "Project",
+  // CHATS-IN-ONTOLOGY §3.1 (CH1).
+  mcp_server: "MCP server",
+  web_page: "Web page",
 };
 
 export const kindName = (kind: string) => KIND_NAME[kind] ?? kind.replace(/_/g, " ");
@@ -382,6 +394,7 @@ const REL_NAME: Record<string, [string, string]> = {
   authored: ["authored", "authored by"],
   applies_to: ["applies to", "under directive"],
   pinned: ["pinned", "pinned by"],
+  produced: ["produced", "produced in"],
 };
 
 export function relWords(relation: string, outgoing: boolean): string {

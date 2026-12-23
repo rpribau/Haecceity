@@ -5,7 +5,7 @@
 
 use crate::map::MapFacts;
 use crate::query::{Answer, Overview, Query, Seeds};
-use crate::types::{Applied, Batch, Edge, FileSeen, KnowledgeError, Node, Stats};
+use crate::types::{Applied, Batch, Edge, FileSeen, Forgotten, KnowledgeError, Made, Node, Stats};
 use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, KnowledgeError>;
@@ -86,4 +86,109 @@ pub trait Store: Send + Sync {
     /// `limit` edges expired before `before` plus the expired edges of those nodes, and `limit`
     /// file rows; with them the nodes' unresolved refs. One transaction; the number deleted.
     fn purge_expired(&self, before: u64, limit: u64) -> Result<u64>;
+
+    // ---- Chats in the ontology (CHATS-IN-ONTOLOGY.md §10.1; CH1). Default bodies so every
+    // double compiles; `MemStore` holds the reference bodies, `SqliteStore` the store's. ----
+
+    /// CH3 (CHATS-IN-ONTOLOGY.md §5): this project's chats for `/knowledge chats`, newest first,
+    /// at most `limit`. The default (a store double) has none.
+    fn chats(&self, _limit: u32) -> Result<Vec<crate::query::ChatRow>> {
+        Ok(Vec::new())
+    }
+
+    /// §4.3: which chats made `name` (a file, a symbol, a commit or a card), newest first, at
+    /// most `limit` (5 by default, 20 at most). `Invalid` when the name does not resolve.
+    fn made(&self, name: &str, limit: u32) -> Result<Made> {
+        let _ = limit;
+        Err(KnowledgeError::Invalid(format!(
+            "{name}: which chat made it is not known to this store"
+        )))
+    }
+    /// §9.4 step 2: delete (not expire) every row of `session` and leave its tombstone.
+    fn forget_session(&self, session: &str, now: u64) -> Result<Forgotten> {
+        let _ = (session, now);
+        Err(KnowledgeError::Invalid(
+            "this store cannot forget a chat".into(),
+        ))
+    }
+    /// CH7 (§10.3 `knowledge.chats.enabled: false`): delete `session`'s rows as
+    /// [`Store::forget_session`] does, with no tombstone, so turning chats on again reads it again.
+    fn drop_session(&self, session: &str, now: u64) -> Result<Forgotten> {
+        let _ = (session, now);
+        Err(KnowledgeError::Invalid(
+            "this store cannot drop a chat's rows".into(),
+        ))
+    }
+    /// T61-005: rewrite the file and empty its write-ahead log, which still hold the pages that
+    /// first wrote text later dropped or aged (`knowledge.chats.enabled: false`, `retain_days`),
+    /// as forget does.
+    fn scrub_file(&self) -> Result<()> {
+        Ok(())
+    }
+    /// `true` when `session` was forgotten: `apply` drops its rows (§9.4 step 5).
+    fn forgotten(&self, session: &str) -> Result<bool> {
+        let _ = session;
+        Ok(false)
+    }
+    /// `[A1]` The re-read mark of §10.2 (`sessions_seen.form`): `None` never read, else
+    /// [`crate::types::form`]'s `-1`, `0` or `1`. `session_seen` and `mark_session` keep theirs.
+    fn session_form(&self, session: &str) -> Result<Option<i8>> {
+        let _ = session;
+        Ok(None)
+    }
+    /// Set the mark of a session already marked by `mark_session` (no row: nothing happens).
+    fn mark_session_form(&self, session: &str, form: i8) -> Result<()> {
+        let _ = (session, form);
+        Ok(())
+    }
+}
+
+/// The sessions a batch speaks for: its own and every node's and edge's evidence session.
+pub(crate) fn sessions_of(batch: &Batch) -> std::collections::BTreeSet<String> {
+    use crate::types::Derive;
+    (batch.session.iter())
+        .chain(
+            batch
+                .nodes
+                .iter()
+                .filter_map(|n| n.evidence.session.as_ref()),
+        )
+        .chain(
+            batch
+                .edges
+                .iter()
+                .filter_map(|e| e.evidence.session.as_ref()),
+        )
+        .chain(batch.derive.iter().filter_map(|d| match d {
+            Derive::About { session, .. } | Derive::Change { session, .. } => Some(session),
+            Derive::Produced { session } => session.as_ref(),
+            Derive::DocAreas => None,
+        }))
+        .cloned()
+        .collect()
+}
+
+/// §9.4 step 5 (CH1): what a forgotten chat would add is dropped before `apply` writes anything.
+/// A batch of a forgotten session is dropped whole; of a batch that mixes chats (the backfill's
+/// pages) only the rows whose evidence names a forgotten session. The number of items dropped.
+pub(crate) fn drop_forgotten(batch: &mut Batch, gone: &std::collections::BTreeSet<String>) -> u64 {
+    use crate::types::Derive;
+    if gone.is_empty() {
+        return 0;
+    }
+    if batch.session.as_ref().is_some_and(|s| gone.contains(s)) {
+        let n = batch.nodes.len() + batch.edges.len() + batch.refs.len();
+        *batch = Batch::default();
+        return n as u64;
+    }
+    let named = |s: &Option<String>| s.as_ref().is_some_and(|s| gone.contains(s));
+    let before = batch.nodes.len() + batch.edges.len();
+    batch.nodes.retain(|n| !named(&n.evidence.session));
+    batch.edges.retain(|e| !named(&e.evidence.session));
+    batch.derive.retain(|d| match d {
+        Derive::About { session, .. } | Derive::Change { session, .. } => !gone.contains(session),
+        Derive::Produced { session } => session.as_ref().is_none_or(|s| !gone.contains(s)),
+        Derive::DocAreas => true,
+    });
+    (before - batch.nodes.len() - batch.edges.len()) as u64
 }

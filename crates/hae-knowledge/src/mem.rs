@@ -6,14 +6,15 @@
 
 use crate::map::{DocAreaFact, Labelled, MapFacts, PackageFact};
 use crate::query::{
-    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MAX_LIMIT, NodeRef, Opened,
-    Overview, PATH_DEPTH, PathAnswer, Query, Recent, Seeds, disambiguate, group_of, more_of,
-    overview_of, path_keys, sort_groups, terms,
+    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT, MADE_MAX,
+    MAX_LIMIT, NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, Recent, Seeds,
+    disambiguate, group_of, more_of, overview_of, path_keys, sort_groups, terms,
 };
 use crate::store::{Result, Store};
 use crate::types::{
-    Applied, Batch, Derive, Edge, Evidence, FileSeen, NewEdge, Node, NodeKind, Origin, Relation,
-    Stats, UnresolvedRef,
+    Applied, Batch, CHANGE_KEY, Derive, Edge, Evidence, FileSeen, Forgotten, How, KnowledgeError,
+    Made, MadeCommit, MadeHunk, MadeIn, MadeTurn, NewEdge, Node, NodeKind, Origin, Relation, Stats,
+    UnresolvedRef, forgotten_sha,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -38,6 +39,10 @@ struct Inner {
     refs: Vec<UnresolvedRef>,
     files: BTreeMap<String, FileSeen>,
     sessions: BTreeMap<String, (u32, u32)>,
+    /// `sessions_seen.form` (format 5, CH1).
+    forms: BTreeMap<String, i8>,
+    /// The `forgotten` tombstones: hex SHA-256 of each forgotten session id (§9.4).
+    forgotten: BTreeSet<String>,
     budget: BTreeMap<String, (u64, u32)>,
     last_build_at: Option<u64>,
 }
@@ -141,8 +146,12 @@ impl Inner {
             .filter(|n| !keep_nodes.contains(n.key.as_str()))
             .map(|n| n.id)
             .collect();
+        // CH2: a chat's own edges (`source` `engine`: a change's hunks, `Turn touches Symbol`)
+        // name the file but are the chat's record, not the file's: a re-extraction keeps them.
         let edges: Vec<i64> = (self.edges.values())
-            .filter(|(e, _)| e.valid_to.is_none() && e.origin == Origin::Det)
+            .filter(|(e, source)| {
+                e.valid_to.is_none() && e.origin == Origin::Det && source != crate::observe::SOURCE
+            })
             .filter(|(e, _)| of_path(&e.evidence) && !keep_edges.contains(&edge_key(e)))
             .map(|(e, _)| e.id)
             .collect();
@@ -405,6 +414,174 @@ impl Inner {
         }
     }
 
+    /// `Derive::Change`, as the SQLite store's `derive_change`.
+    fn derive_change(
+        &mut self,
+        (session, turn, seq): (&str, u32, u32),
+        path: &str,
+        hunks: &[(u32, u32)],
+        now: u64,
+    ) {
+        let (Some(call), Some(file)) = (
+            self.live(&format!("call:{session}/{turn}/{seq}"))
+                .map(|n| n.id),
+            self.live(&format!("file:{path}")).map(|n| n.id),
+        ) else {
+            return;
+        };
+        let on = |e: &Edge| e.src == call && e.dst == file && e.relation == Relation::Touches;
+        if self
+            .live_edges()
+            .any(|e| on(e) && e.evidence.path.as_deref() == Some(path))
+        {
+            let plain: Vec<i64> = (self.live_edges())
+                .filter(|e| on(e) && e.evidence.path.is_none())
+                .map(|e| e.id)
+                .collect();
+            plain.into_iter().for_each(|id| self.expire_edge(id, now));
+        }
+        let Some(turn_key) = self
+            .live(&format!("turn:{session}/{turn}"))
+            .map(|n| n.key.clone())
+        else {
+            return;
+        };
+        let mut symbols: Vec<(String, u32, u32)> = (self.nodes.values())
+            .filter(|n| n.live() && n.kind == NodeKind::Symbol)
+            .filter(|n| n.evidence.path.as_deref() == Some(path))
+            .filter_map(|n| {
+                let start = n.evidence.start?;
+                Some((n.key.clone(), start, n.evidence.end.unwrap_or(start)))
+            })
+            .collect();
+        symbols.sort();
+        let mut sink = Applied::default();
+        for (key, start, end) in symbols {
+            for &(a, b) in hunks.iter().filter(|(a, b)| *a <= end && start <= *b) {
+                let evidence = Evidence {
+                    path: Some(path.to_owned()),
+                    start: Some(a),
+                    end: Some(b),
+                    session: Some(session.to_owned()),
+                    turn: Some(turn),
+                    ..Evidence::default()
+                };
+                let mut edge = det_edge(&turn_key, &key, Relation::Touches, evidence, now);
+                edge.source = crate::observe::SOURCE.into();
+                self.upsert_edge(&edge, &mut sink);
+            }
+        }
+    }
+
+    /// `Derive::Produced`, as the SQLite store's `derive_produced`.
+    fn derive_produced(&mut self, session: Option<&str>, now: u64) {
+        use crate::prov::{BLOB_KEY, BYTES_KEY, ChangeRow, CommitRow};
+        let change_edges: Vec<(String, ChangeRow)> = (self.edges.values())
+            .filter(|(e, source)| {
+                e.valid_to.is_none()
+                    && e.relation == Relation::Touches
+                    && source == crate::observe::SOURCE
+                    && e.evidence.path.is_some()
+                    && e.extra.get(CHANGE_KEY).is_some()
+            })
+            .filter_map(|(e, _)| {
+                let src = self
+                    .nodes
+                    .get(&e.src)
+                    .filter(|n| n.kind == NodeKind::Call)?;
+                let dst = self
+                    .nodes
+                    .get(&e.dst)
+                    .filter(|n| n.kind == NodeKind::File)?;
+                let session = e
+                    .evidence
+                    .session
+                    .clone()
+                    .or(src.evidence.session.clone())?;
+                Some((
+                    session,
+                    ChangeRow {
+                        path: dst.key.strip_prefix("file:")?.to_owned(),
+                        blob: e.extra[BLOB_KEY].as_str().map(str::to_owned),
+                        bytes: e.extra[BYTES_KEY].as_u64(),
+                        at: e.valid_from,
+                    },
+                ))
+            })
+            .collect();
+        let commits: Vec<CommitRow> = (self.live_edges())
+            .filter(|e| e.relation == Relation::Touches)
+            .filter_map(|e| {
+                let src = self
+                    .nodes
+                    .get(&e.src)
+                    .filter(|n| n.live() && n.kind == NodeKind::Commit)?;
+                let dst = self
+                    .nodes
+                    .get(&e.dst)
+                    .filter(|n| n.kind == NodeKind::File)?;
+                Some(CommitRow {
+                    sha: src.key.strip_prefix("commit:")?.to_owned(),
+                    time: src.valid_from,
+                    path: dst.key.strip_prefix("file:")?.to_owned(),
+                    blob: e.extra[BLOB_KEY].as_str().map(str::to_owned),
+                })
+            })
+            .collect();
+        let sessions: BTreeSet<String> = match session {
+            Some(s) => [s.to_owned()].into(),
+            None => change_edges.iter().map(|(s, _)| s.clone()).collect(),
+        };
+        let mut sink = Applied::default();
+        for session in sessions {
+            let Some(ses) = self.live(&format!("ses:{session}")).cloned() else {
+                continue;
+            };
+            let changes: Vec<ChangeRow> = (change_edges.iter())
+                .filter(|(s, _)| *s == session)
+                .map(|(_, c)| c.clone())
+                .collect();
+            let old: Vec<(i64, String, Option<How>)> = (self.live_edges())
+                .filter(|e| e.src == ses.id && e.relation == Relation::Produced)
+                .filter_map(|e| {
+                    let dst = self.nodes.get(&e.dst)?;
+                    Some((
+                        e.id,
+                        dst.key.clone(),
+                        e.extra["how"].as_str().and_then(How::parse),
+                    ))
+                })
+                .collect();
+            let made: BTreeSet<String> = (old.iter())
+                .filter(|(_, _, how)| *how == Some(How::Made))
+                .filter_map(|(_, key, _)| key.strip_prefix("commit:").map(str::to_owned))
+                .collect();
+            let want = crate::prov::produced(&changes, &commits, &made);
+            for (id, key, how) in &old {
+                let sha = key.strip_prefix("commit:").unwrap_or_default();
+                if how.is_some_and(|h| h != How::Made && want.get(sha) != Some(&h)) {
+                    self.expire_edge(*id, now);
+                }
+            }
+            let evidence = Evidence {
+                session: Some(session.clone()),
+                ..Evidence::default()
+            };
+            for (sha, how) in want.into_iter().take(crate::observe::COMMITS_MAX) {
+                let mut edge = det_edge(
+                    &ses.key,
+                    &format!("commit:{sha}"),
+                    Relation::Produced,
+                    evidence.clone(),
+                    now,
+                );
+                edge.trust = how.trust();
+                edge.extra = serde_json::json!({ "how": how.as_str() });
+                self.upsert_edge(&edge, &mut sink);
+            }
+        }
+    }
+
     fn parents_of_kind(&self, id: i64, kind: NodeKind) -> Vec<String> {
         (self.live_edges())
             .filter(|e| e.relation == Relation::Contains && e.dst == id)
@@ -521,6 +698,213 @@ impl Inner {
         }
     }
 
+    /// CHATS-IN-ONTOLOGY.md §4.3, the reference `SqliteStore` is tested against: the chats whose
+    /// changes (`Call touches File` with [`CHANGE_KEY`]) name a file, whose turns touch a symbol,
+    /// that produced a commit or link a card; per chat the turns with their hunks and the
+    /// `produced` commits that touch the subject's file (all of them for a card). Newest chat
+    /// first; `now` and the hunks' `now` are left to the reader (they need the file).
+    fn made(&self, subject: &Node, limit: u32) -> Made {
+        type Turns = BTreeMap<u32, (String, BTreeSet<(u32, u32)>)>;
+        let mut chats: BTreeMap<String, (Turns, Vec<MadeCommit>)> = BTreeMap::new();
+        let session_of = |n: &Node, e: &Edge| {
+            (e.evidence.session.clone()).or_else(|| n.evidence.session.clone())
+        };
+        let lines = |e: &Edge| e.evidence.start.map(|a| (a, e.evidence.end.unwrap_or(a)));
+        for e in self.live_edges().filter(|e| e.dst == subject.id) {
+            let Some(src) = self.nodes.get(&e.src).filter(|n| n.live()) else {
+                continue;
+            };
+            match (subject.kind, src.kind, e.relation) {
+                (NodeKind::File, NodeKind::Call, Relation::Touches)
+                | (NodeKind::Symbol, NodeKind::Turn, Relation::Touches) => {
+                    let kind = match (subject.kind, e.extra.get(CHANGE_KEY)) {
+                        (NodeKind::Symbol, _) => "edited".to_owned(),
+                        (_, Some(serde_json::Value::String(k))) => k.clone(),
+                        _ => continue,
+                    };
+                    let (Some(session), Some(turn)) = (session_of(src, e), e.evidence.turn) else {
+                        continue;
+                    };
+                    let turns = &mut chats.entry(session).or_default().0;
+                    let entry = turns.entry(turn).or_insert((kind, BTreeSet::new()));
+                    entry.1.extend(lines(e));
+                }
+                (NodeKind::Commit, NodeKind::Session, Relation::Produced) => {
+                    let Some(how) = e.extra["how"].as_str().and_then(How::parse) else {
+                        continue;
+                    };
+                    let Some(session) = src.key.strip_prefix("ses:") else {
+                        continue;
+                    };
+                    (chats.entry(session.to_owned()).or_default().1).push(MadeCommit {
+                        commit: NodeRef::of(subject, 0.0),
+                        how,
+                    });
+                }
+                (NodeKind::Card, NodeKind::Session, Relation::Links) => {
+                    if let Some(session) = src.key.strip_prefix("ses:") {
+                        chats.entry(session.to_owned()).or_default();
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The subject's file, for the commits that hold a chat's work on it.
+        let file = match subject.kind {
+            NodeKind::File => Some(subject.id),
+            NodeKind::Symbol => (subject.evidence.path.as_ref())
+                .and_then(|p| self.live(&format!("file:{p}")))
+                .map(|n| n.id),
+            _ => None,
+        };
+        let touches_file = |commit: i64| {
+            file.is_some_and(|f| {
+                self.live_edges()
+                    .any(|e| e.src == commit && e.dst == f && e.relation == Relation::Touches)
+            })
+        };
+        let mut out: Vec<(u64, MadeIn)> = Vec::new();
+        for (session, (turns, mut commits)) in chats {
+            let Some(ses) = self.live(&format!("ses:{session}")) else {
+                continue;
+            };
+            if subject.kind != NodeKind::Commit {
+                for e in self.live_edges() {
+                    if e.src != ses.id || e.relation != Relation::Produced {
+                        continue;
+                    }
+                    let (Some(commit), Some(how)) = (
+                        self.nodes.get(&e.dst).filter(|n| n.live()),
+                        e.extra["how"].as_str().and_then(How::parse),
+                    ) else {
+                        continue;
+                    };
+                    if subject.kind == NodeKind::Card || touches_file(commit.id) {
+                        commits.push(MadeCommit {
+                            commit: NodeRef::of(commit, 0.0),
+                            how,
+                        });
+                    }
+                }
+            }
+            let turns = (turns.into_iter())
+                .map(|(turn, (kind, hunks))| MadeTurn {
+                    turn,
+                    kind,
+                    hunks: (hunks.into_iter())
+                        .map(|(start, end)| MadeHunk {
+                            start,
+                            end,
+                            now: None,
+                            changed_since: false,
+                        })
+                        .collect(),
+                })
+                .collect();
+            let day = chrono::DateTime::from_timestamp(ses.valid_from as i64, 0)
+                .unwrap_or_default()
+                .format("%Y-%m-%d")
+                .to_string();
+            out.push((
+                ses.valid_from,
+                MadeIn {
+                    session: NodeRef::of(ses, 0.0),
+                    day,
+                    turns,
+                    commits,
+                    unknown: None,
+                },
+            ));
+        }
+        out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.session.key.cmp(&b.1.session.key)));
+        let chats: Vec<MadeIn> = (out.into_iter())
+            .take(limit.clamp(1, MADE_MAX) as usize)
+            .map(|(_, c)| c)
+            .collect();
+        Made {
+            subject: NodeRef::of(subject, 0.0),
+            unknown: chats
+                .is_empty()
+                .then(|| crate::types::unknown::NO_CHAT.to_owned()),
+            chats,
+            now: None,
+        }
+    }
+
+    /// §9.4 step 2, the reference: delete every row of `session` (its nodes by evidence and by
+    /// key, every edge whose evidence names it or that touches a deleted node), the model-made
+    /// nodes left with no `supports`/`groups` edge, the bookkeeping; a note that pointed into
+    /// the chat stays and is counted as unlinked; the tombstone is left.
+    fn forget_session(&mut self, session: &str, tombstone: bool) -> Forgotten {
+        let prefixes = ["turn:", "call:", "verdict:", "msg:"].map(|p| format!("{p}{session}/"));
+        let own = |n: &Node| {
+            n.evidence.session.as_deref() == Some(session)
+                || n.key == format!("ses:{session}")
+                || prefixes.iter().any(|p| n.key.starts_with(p))
+        };
+        let mut nodes: HashSet<i64> = (self.nodes.values())
+            .filter(|n| own(n))
+            .map(|n| n.id)
+            .collect();
+        let edge_gone = |e: &Edge, nodes: &HashSet<i64>| {
+            e.evidence.session.as_deref() == Some(session)
+                || nodes.contains(&e.src)
+                || nodes.contains(&e.dst)
+        };
+        let mut touched: HashSet<i64> = HashSet::new();
+        for (e, _) in self.edges.values().filter(|(e, _)| edge_gone(e, &nodes)) {
+            touched.extend([e.src, e.dst]);
+        }
+        let keeps_evidence = |id: i64, nodes: &HashSet<i64>| {
+            self.edges.values().any(|(e, _)| {
+                e.src == id
+                    && matches!(e.relation, Relation::Supports | Relation::Groups)
+                    && !edge_gone(e, nodes)
+            })
+        };
+        let orphans: Vec<i64> = (touched.iter())
+            .filter(|id| !nodes.contains(id))
+            .filter(|id| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|n| n.origin == Origin::Model)
+            })
+            .filter(|id| !keeps_evidence(**id, &nodes))
+            .copied()
+            .collect();
+        nodes.extend(orphans);
+        let notes_unlinked = (touched.iter())
+            .filter(|id| !nodes.contains(id))
+            .filter(|id| {
+                self.nodes.get(id).is_some_and(|n| {
+                    n.kind == NodeKind::MemoryEntry && n.key.starts_with("mem:note/")
+                })
+            })
+            .count() as u64;
+        let edges: HashSet<i64> = (self.edges.iter())
+            .filter(|(_, (e, _))| edge_gone(e, &nodes))
+            .map(|(id, _)| *id)
+            .collect();
+        let keys: HashSet<String> = nodes.iter().map(|id| self.nodes[id].key.clone()).collect();
+        self.refs.retain(|r| !keys.contains(&r.src_key));
+        self.nodes.retain(|id, _| !nodes.contains(id));
+        self.by_key.retain(|_, id| !nodes.contains(id));
+        self.edges.retain(|id, _| !edges.contains(id));
+        let kept = &self.edges;
+        self.edge_ids.retain(|_, id| kept.contains_key(id));
+        self.sessions.remove(session);
+        self.forms.remove(session);
+        self.budget.remove(session);
+        if tombstone {
+            self.forgotten.insert(forgotten_sha(session));
+        }
+        Forgotten {
+            nodes: nodes.len() as u64,
+            edges: edges.len() as u64,
+            notes_unlinked,
+        }
+    }
+
     fn not_resolved(name: &str, candidates: Vec<NodeRef>) -> Answer {
         if candidates.is_empty() {
             Answer::NotFound {
@@ -599,6 +983,7 @@ impl Inner {
             groups,
             evidence,
             notes,
+            commits: Vec::new(),
         }
     }
 
@@ -728,10 +1113,14 @@ impl Store for MemStore {
         })
     }
 
-    fn apply(&self, batch: Batch, now: u64) -> Result<Applied> {
+    fn apply(&self, mut batch: Batch, now: u64) -> Result<Applied> {
         let mut s = self.lock();
         let s = &mut *s;
         let mut a = Applied::default();
+        let gone: BTreeSet<String> = (crate::store::sessions_of(&batch).into_iter())
+            .filter(|id| s.forgotten.contains(&forgotten_sha(id)))
+            .collect();
+        a.rejected_items += crate::store::drop_forgotten(&mut batch, &gone);
         let empty_nodes = HashSet::new();
         let empty_edges = HashSet::new();
         for path in &batch.gone_files {
@@ -877,6 +1266,14 @@ impl Store for MemStore {
                     paths,
                 } => s.derive_about(session, *turn, paths, now),
                 Derive::DocAreas => s.derive_doc_areas(now),
+                Derive::Change {
+                    session,
+                    turn,
+                    seq,
+                    path,
+                    hunks,
+                } => s.derive_change((session, *turn, *seq), path, hunks, now),
+                Derive::Produced { session } => s.derive_produced(session.as_deref(), now),
             }
         }
         for f in &batch.seen_files {
@@ -963,6 +1360,7 @@ impl Store for MemStore {
                         .map(|(n, sc)| NodeRef::of(n, *sc as f32))
                         .collect(),
                     searched: s.nodes.values().filter(|n| n.live()).count() as u64,
+                    chats: Vec::new(),
                 })
             }
             Query::Path { from, to } => match (s.resolve(from), s.resolve(to)) {
@@ -986,7 +1384,18 @@ impl Store for MemStore {
                 Ok(node) => Answer::Recent(Recent {
                     name: name.clone(),
                     items: s.recent(node.id, limit(*l, DEFAULT_LIMIT)),
+                    // CH3: the chats that changed it come first (the model's "which chat made this").
+                    chats: match node.kind {
+                        NodeKind::File | NodeKind::Symbol | NodeKind::Commit | NodeKind::Card => {
+                            s.made(node, MADE_LIMIT).chats
+                        }
+                        _ => Vec::new(),
+                    },
                 }),
+                Err(c) => Inner::not_resolved(name, c),
+            },
+            Query::Made { name, limit: l } => match s.resolve(name) {
+                Ok(node) => Answer::Made(s.made(node, l.unwrap_or(MADE_LIMIT))),
                 Err(c) => Inner::not_resolved(name, c),
             },
         };
@@ -1150,6 +1559,7 @@ impl Store for MemStore {
         s.refs.clear();
         s.files.clear();
         s.sessions.clear();
+        s.forms.clear();
         if all {
             s.budget.clear();
         }
@@ -1205,6 +1615,47 @@ impl Store for MemStore {
             .filter(|e| e.dst == card && e.relation == Relation::Links)
             .cloned()
             .collect())
+    }
+
+    fn made(&self, name: &str, limit: u32) -> Result<Made> {
+        let s = self.lock();
+        match s.resolve(name) {
+            Ok(node) => Ok(s.made(node, limit)),
+            Err(c) if c.is_empty() => Err(KnowledgeError::Invalid(format!("not found: {name}"))),
+            Err(_) => Err(KnowledgeError::Invalid(format!(
+                "{name} is ambiguous; name it by key"
+            ))),
+        }
+    }
+
+    fn forget_session(&self, session: &str, _now: u64) -> Result<Forgotten> {
+        Ok(self.lock().forget_session(session, true))
+    }
+
+    fn drop_session(&self, session: &str, _now: u64) -> Result<Forgotten> {
+        Ok(self.lock().forget_session(session, false))
+    }
+
+    fn forgotten(&self, session: &str) -> Result<bool> {
+        Ok(self.lock().forgotten.contains(&forgotten_sha(session)))
+    }
+
+    fn session_form(&self, session: &str) -> Result<Option<i8>> {
+        let s = self.lock();
+        Ok(s.sessions.contains_key(session).then(|| {
+            s.forms
+                .get(session)
+                .copied()
+                .unwrap_or(crate::types::form::UNREAD)
+        }))
+    }
+
+    fn mark_session_form(&self, session: &str, form: i8) -> Result<()> {
+        let mut s = self.lock();
+        if s.sessions.contains_key(session) {
+            s.forms.insert(session.to_owned(), form);
+        }
+        Ok(())
     }
 }
 

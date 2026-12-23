@@ -75,6 +75,7 @@ async fn start(dir: &Path, config: LoadedConfig, script: Vec<Reply>, how: Start<
         trust_state_dir: how.state.map(Path::to_path_buf),
         commands: Vec::new(),
         trust_screen: true,
+        config_write: true,
         config_reload: None,
         web: None,
         knowledge: None,

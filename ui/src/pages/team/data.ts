@@ -4,6 +4,8 @@
 // malformed row is dropped, never shown. Every title, label, login, reason and path here came from a forge, a packet or
 // a lead: the views show it through `visible`, never as markup.
 
+import { parseCameFrom, type CameFrom } from "../knowledge/chats";
+
 export type Role = "lead" | "member" | "reader" | "none";
 export type Lane = "backlog" | "next" | "doing" | "review" | "done";
 export const LANES: readonly Lane[] = ["backlog", "next", "doing", "review", "done"];
@@ -102,6 +104,8 @@ export interface BoardCard {
   maybe: number;
   pull_requests: number[];
   history: LaneChange[];
+  /** CH6/CH5: where the card came from (`BoardCard.came_from`): your note, or its author's own chat. */
+  came_from: CameFrom | null;
 }
 export interface SessionRow {
   key: string;
@@ -292,6 +296,7 @@ function card(o: Obj): BoardCard | null {
     sessions: nat(o.sessions),
     maybe: nat(o.maybe),
     pull_requests: nums(o.pull_requests),
+    came_from: parseCameFrom(o.came_from),
     history: list(o.history, (h) => {
       const l = oneOf(h.lane, LANES);
       return l ? { lane: l, cause: str(h.cause) ?? "", at: nat(h.at) } : null;
@@ -441,3 +446,178 @@ export const triageNone = (g: TriageGroup) => `triage none ${g.repository} ${g.b
 /** `/card pin <n> <lane>`: only forge cards of the board's own repository have a number TK4 resolves. */
 /** `/card pin <card key> <lane>`: any card of any repository of the team (the key is the card's own). */
 export const pinArgs = (c: BoardCard, lane: Lane) => (c.key.startsWith("card:") ? `pin ${c.key} ${lane}` : null);
+
+// ---------------------------------------------------------------- before a team (V0.3.1 §12.4, TS1's frozen shapes)
+// `/team` with no team open, `/team start|join … --plan|--confirm`, `/team people --forge`
+// (crates/hae-team/src/start.rs, docs/design/notes/TS1.md). Every string here came from git, a forge or a roster, or
+// is the engine's own sentence about them: the start page shows it through `visible`, as text.
+
+export const START_STATES = ["no_repository", "no_remote", "unsupported_forge", "enterprise", "not_signed_in", "ready", "configured"] as const;
+export type StartState = (typeof START_STATES)[number];
+export interface Author {
+  name: string;
+  commits: number;
+  last: string;
+}
+export interface Authors {
+  people: Author[];
+  more: number;
+  commits: number;
+  capped: boolean;
+  shallow: boolean;
+}
+export interface TeamStart {
+  state: StartState;
+  project: string;
+  repository: string | null;
+  host: string | null;
+  kind: "github" | "gitea" | null;
+  signed_in: { account: string | null; token_env: string | null } | null;
+  sign_in: string | null;
+  configured: string | null;
+  suggested: string | null;
+  new_repository: string | null;
+  config_file: string;
+  authors: Authors;
+}
+export type Verb = "start" | "join";
+export type Found = "empty" | "team" | "not_empty" | "missing" | "no_access";
+export type StepPlace = "machine" | "forge" | "config";
+export interface Refused {
+  reason: string;
+  text: string;
+}
+export interface TeamPlan {
+  verb: Verb;
+  repository: string;
+  account: string;
+  branch: string | null;
+  found: Found;
+  role: string | null;
+  team: { name: string; leads: string[]; members: number } | null;
+  scope: string[] | null;
+  steps: { where: StepPlace; what: string; files: string[] }[];
+  not_done: string[];
+  blocked: Refused | null;
+  hash: string | null;
+}
+export interface TeamDone {
+  verb: Verb;
+  repository: string;
+  account: string;
+  branch: string;
+  commit: string;
+  config_file: string;
+  config_written: boolean;
+  next: { what: string; text: string | null; copy: string | null; link: string | null }[];
+}
+export interface Collaborators {
+  repository: string;
+  people: { login: string; role: string | null }[];
+  more: boolean;
+}
+
+/** The caps of §12.2 item 10, kept here too: the engine sends no more, and the page shows no more if it did. */
+export const NAME_MAX = 100;
+export const PEOPLE_MAX = 200;
+export const LEADS_MAX = 20;
+const capped = (s: string, n = NAME_MAX) => [...s].slice(0, n).join("");
+
+function refused(v: unknown): Refused | null {
+  const o = obj(v);
+  const reason = str(o?.reason);
+  const text = str(o?.text);
+  return reason && text !== null ? { reason, text } : null;
+}
+
+/** `{ "start": TeamStart }`, or null for any other shape. */
+export function parseStart(v: unknown): TeamStart | null {
+  const o = obj(obj(v)?.start);
+  const state = oneOf(o?.state, START_STATES);
+  if (!o || !state) return null;
+  const a = obj(o.authors);
+  const si = obj(o.signed_in);
+  return {
+    state,
+    project: str(o.project) ?? "",
+    repository: str(o.repository),
+    host: str(o.host),
+    kind: oneOf(o.kind, ["github", "gitea"] as const),
+    signed_in: si ? { account: str(si.account), token_env: str(si.token_env) } : null,
+    sign_in: str(o.sign_in),
+    configured: str(o.configured),
+    suggested: str(o.suggested),
+    new_repository: str(o.new_repository),
+    config_file: str(o.config_file) ?? "",
+    authors: {
+      people: list(a?.people, (p) => (str(p.name) !== null ? { name: capped(str(p.name)!), commits: nat(p.commits), last: str(p.last) ?? "" } : null)).slice(0, PEOPLE_MAX),
+      more: nat(a?.more),
+      commits: nat(a?.commits),
+      capped: a?.capped === true,
+      shallow: a?.shallow === true,
+    },
+  };
+}
+
+/** `{ "plan": TeamPlan }`, or null. */
+export function parsePlan(v: unknown): TeamPlan | null {
+  const o = obj(obj(v)?.plan);
+  const verb = oneOf(o?.verb, ["start", "join"] as const);
+  const found = oneOf(o?.found, ["empty", "team", "not_empty", "missing", "no_access"] as const);
+  if (!o || !verb || !found || str(o.repository) === null) return null;
+  const t = obj(o.team);
+  return {
+    verb,
+    repository: str(o.repository)!,
+    account: str(o.account) ?? "",
+    branch: str(o.branch),
+    found,
+    role: str(o.role),
+    team: t && str(t.name) !== null ? { name: capped(str(t.name)!), leads: strs(t.leads).slice(0, LEADS_MAX).map((l) => capped(l)), members: nat(t.members) } : null,
+    scope: Array.isArray(o.scope) ? strs(o.scope) : null,
+    steps: list(o.steps, (s) => {
+      const where = oneOf(s.where, ["machine", "forge", "config"] as const);
+      return where && str(s.what) !== null ? { where, what: str(s.what)!, files: strs(s.files) } : null;
+    }),
+    not_done: strs(o.not_done),
+    blocked: refused(o.blocked),
+    hash: str(o.hash),
+  };
+}
+
+/** A confirm's answer: `{ done }`, `{ refused }`, or both (`config_failed`: pushed, the config not written). */
+export function parseDone(v: unknown): { done: TeamDone | null; refused: Refused | null } | null {
+  const o = obj(v);
+  const d = obj(o?.done);
+  const verb = oneOf(d?.verb, ["start", "join"] as const);
+  const done: TeamDone | null =
+    d && verb && str(d.repository) !== null
+      ? {
+          verb,
+          repository: str(d.repository)!,
+          account: str(d.account) ?? "",
+          branch: str(d.branch) ?? "",
+          commit: str(d.commit) ?? "",
+          config_file: str(d.config_file) ?? "",
+          config_written: d.config_written === true,
+          next: list(d.next, (x) => (str(x.what) !== null ? { what: str(x.what)!, text: str(x.text), copy: str(x.copy), link: str(x.link) } : null)),
+        }
+      : null;
+  const r = refused(o?.refused);
+  return done || r ? { done, refused: r } : null;
+}
+
+/** `/team people --forge`: `{ collaborators }` or `{ refused }`. */
+export function parseCollaborators(v: unknown): { collaborators: Collaborators | null; refused: Refused | null } | null {
+  const o = obj(v);
+  const c = obj(o?.collaborators);
+  const collaborators: Collaborators | null = c
+    ? {
+        repository: str(c.repository) ?? "",
+        people: list(c.people, (p) => (str(p.login) !== null ? { login: capped(str(p.login)!), role: str(p.role) } : null)).slice(0, PEOPLE_MAX),
+        more: c.more === true,
+      }
+    : null;
+  const r = refused(o?.refused);
+  return collaborators || r ? { collaborators, refused: r } : null;
+}

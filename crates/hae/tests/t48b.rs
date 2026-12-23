@@ -17,14 +17,23 @@ const PAT: &str = "ghp_T48Bplanted000000000000000000000000";
 async fn t48_012_no_child_inherits_the_forge_token() {
     let p = Project::new();
     let dump = |file: &str| format!("echo ${{{VAR}-unset}} > '{}'", p.path(file).display());
+    // The MCP and language servers are started in the background and a headless run may end
+    // before they run, so the bash call (run before the run ends) waits for their files: the
+    // event itself, with a generous deadline as the hang guard.
+    let wait = format!(
+        "i=0; until [ -f '{}' ] && [ -f '{}' ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done; {}",
+        p.path("lsp.out").display(),
+        p.path("mcp.out").display(),
+        dump("bash.out")
+    );
     let server = MockNvidia::start(vec![
         calls(&[
-            ("b", "bash", json!({"command": dump("bash.out")})),
             (
                 "w",
                 "write",
                 json!({"filePath": p.path("a.fk").display().to_string(), "content": "x"}),
             ),
+            ("b", "bash", json!({"command": wait})),
         ]),
         answer("done"),
     ])

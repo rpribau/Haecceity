@@ -101,6 +101,7 @@ fn answer_json_shapes() {
         text: "run".into(),
         hits: vec![r.clone()],
         searched: 4,
+        chats: vec![],
     });
     assert_eq!(
         serde_json::to_value(&found).unwrap(),
@@ -131,6 +132,7 @@ fn answer_json_shapes() {
             Answer::Recent(Recent {
                 name: "x".into(),
                 items: vec![],
+                chats: vec![],
             }),
             json!({"kind": "recent", "name": "x", "items": []}),
         ),
@@ -180,6 +182,7 @@ fn answer_json_shapes() {
         ],
         evidence: vec![],
         notes: vec![],
+        commits: vec![],
     });
     let value = serde_json::to_value(&opened).unwrap();
     assert_eq!(value["kind"], "opened");
@@ -305,9 +308,10 @@ fn vocabulary_names_and_levels() {
 /// order after the old ones, their names and levels; none may be created by a model.
 #[test]
 fn team_vocabulary_names_and_levels() {
-    assert_eq!(NodeKind::ALL.len(), 36);
-    assert_eq!(Relation::ALL.len(), 25);
-    let kinds: Vec<(&str, u8)> = NodeKind::ALL[24..]
+    // 0.3.1 (CH1) appends the chat kinds and `produced` after these (see the next test).
+    assert_eq!(NodeKind::ALL.len(), 38);
+    assert_eq!(Relation::ALL.len(), 26);
+    let kinds: Vec<(&str, u8)> = NodeKind::ALL[24..36]
         .iter()
         .map(|k| (k.as_str(), k.level()))
         .collect();
@@ -328,7 +332,7 @@ fn team_vocabulary_names_and_levels() {
             ("issue", 2),
         ]
     );
-    let relations: Vec<&str> = Relation::ALL[14..].iter().map(|r| r.as_str()).collect();
+    let relations: Vec<&str> = Relation::ALL[14..25].iter().map(|r| r.as_str()).collect();
     assert_eq!(
         relations,
         [
@@ -375,7 +379,7 @@ fn trust_and_format_3_fields() {
     assert_eq!(Trust::of(Origin::User), Trust::Confirmed);
     assert_eq!(Trust::of(Origin::Model), Trust::Proposed);
     // Format 4 (0.3.1, FIND.md) adds the FTS name parts; the format-3 fields above are unchanged.
-    assert_eq!(KC_FORMAT_VERSION, 4);
+    assert_eq!(KC_FORMAT_VERSION, 5);
 
     let edge = json!({
         "src_key": "ses:s1", "dst_key": "card:github.com/acme/billing#42", "relation": "links",
@@ -418,6 +422,7 @@ fn for_model_frames_checks_and_caps() {
         text: "x".into(),
         hits: vec![r],
         searched: 1,
+        chats: vec![],
     });
     let out = for_model_text(&answer, 6000);
     assert!(out.starts_with(&frame()));
@@ -588,4 +593,216 @@ fn fake_tier_replies_in_order() {
     );
     assert_eq!(tier.calls().len(), 3);
     assert_eq!(tier.calls()[1].1, "u2");
+}
+
+/// CHATS-IN-ONTOLOGY.md §3.1, §3.2, §10.1 (CH1): the chat kinds and `produced`, after the team
+/// ones (every stored file uses the names); none may be created by a model; the words of
+/// `produced` and their trust; the format.
+#[test]
+fn chat_vocabulary_names_and_levels() {
+    let kinds: Vec<(&str, u8)> = NodeKind::ALL[36..]
+        .iter()
+        .map(|k| (k.as_str(), k.level()))
+        .collect();
+    assert_eq!(kinds, [("mcp_server", 2), ("web_page", 2)]);
+    assert!(NodeKind::ALL[36..].iter().all(|k| !k.model_may_create()));
+    assert_eq!(NodeKind::ALL[35], NodeKind::Issue);
+    assert_eq!(Relation::ALL[24], Relation::Pinned);
+    assert_eq!(Relation::ALL[25], Relation::Produced);
+    assert_eq!(Relation::Produced.as_str(), "produced");
+    assert!(!Relation::Produced.model_may_create());
+    let words: Vec<serde_json::Value> = How::ALL
+        .iter()
+        .map(|h| serde_json::to_value(h).unwrap())
+        .collect();
+    assert_eq!(words, [json!("made"), json!("carried"), json!("probable")]);
+    for h in How::ALL {
+        assert_eq!(How::parse(h.as_str()), Some(h));
+    }
+    assert_eq!(How::Made.trust(), Trust::Structural);
+    assert_eq!(How::Carried.trust(), Trust::Structural);
+    assert_eq!(How::Probable.trust(), Trust::Proposed);
+    assert_eq!(KC_FORMAT_VERSION, 5);
+    assert_eq!((form::UNREAD, form::SHORT, form::LONG), (-1, 0, 1));
+    // The tombstone is a hash of the id, never the id.
+    let sha = forgotten_sha("019b3c4e-0000-7000-8000-000000000001");
+    assert_eq!(sha.len(), 64);
+    assert!(!sha.contains("019b3c4e"));
+}
+
+/// §4.3 (CH1): `Query::Made` and `Answer::Made` as JSON (the `--json` of `/knowledge made`).
+#[test]
+fn made_json_shapes() {
+    let q: Query = serde_json::from_value(json!({"action": "made", "name": "src/a.rs"})).unwrap();
+    assert_eq!(
+        q,
+        Query::Made {
+            name: "src/a.rs".into(),
+            limit: None
+        }
+    );
+    let q = Query::Made {
+        name: "x".into(),
+        limit: Some(20),
+    };
+    let back = serde_json::to_value(&q).unwrap();
+    assert_eq!(back, json!({"action": "made", "name": "x", "limit": 20}));
+    assert_eq!(serde_json::from_value::<Query>(back).unwrap(), q);
+
+    let session = NodeRef {
+        id: 2,
+        key: "ses:s1".into(),
+        kind: NodeKind::Session,
+        label: "Fix the invoice export timeout".into(),
+        origin: Origin::Det,
+        evidence: Evidence {
+            session: Some("s1".into()),
+            ..Evidence::default()
+        },
+        score: 0.0,
+        display: None,
+    };
+    let commit = NodeRef {
+        id: 3,
+        key: "commit:3f9c1a2".into(),
+        kind: NodeKind::Commit,
+        label: "3f9c1a2".into(),
+        origin: Origin::Det,
+        evidence: Evidence::default(),
+        score: 0.0,
+        display: None,
+    };
+    let made = Answer::Made(Made {
+        subject: node_ref(),
+        chats: vec![MadeIn {
+            session,
+            day: "2026-12-20".into(),
+            turns: vec![MadeTurn {
+                turn: 3,
+                kind: ChangeKind::Edited.as_str().into(),
+                hunks: vec![MadeHunk {
+                    start: 40,
+                    end: 61,
+                    now: Some((44, 65)),
+                    changed_since: false,
+                }],
+            }],
+            commits: vec![MadeCommit {
+                commit,
+                how: How::Carried,
+            }],
+            unknown: None,
+        }],
+        now: None,
+        unknown: Some(unknown::BEFORE_031.into()),
+    });
+    let value = serde_json::to_value(&made).unwrap();
+    assert_eq!(value["kind"], "made");
+    assert_eq!(value["subject"]["key"], "sym:src/a.rs::run");
+    let chat = &value["chats"][0];
+    assert_eq!(chat["session"]["key"], "ses:s1");
+    assert_eq!(chat["day"], "2026-12-20");
+    assert_eq!(
+        chat["turns"][0],
+        json!({"turn": 3, "kind": "edited", "hunks": [
+            {"start": 40, "end": 61, "now": [44, 65], "changed_since": false}]})
+    );
+    assert_eq!(chat["commits"][0]["how"], "carried");
+    assert_eq!(chat["commits"][0]["commit"]["key"], "commit:3f9c1a2");
+    assert!(value.get("now").is_none(), "absent, not null");
+    assert_eq!(value["unknown"], "recorded before 0.3.1");
+    assert_eq!(serde_json::from_value::<Answer>(value).unwrap(), made);
+    // The two renderings name the words and the lines.
+    let human = hae_knowledge::query::for_human(&made);
+    assert!(human.contains("made in 1 chat\n"), "{human}");
+    assert!(human.contains("turn 3 edited lines 40-61"), "{human}");
+    assert!(human.contains("carried"), "{human}");
+    assert!(human.contains("unknown: recorded before 0.3.1"), "{human}");
+    assert_eq!(
+        serde_json::to_value(Forgotten::default()).unwrap(),
+        json!({"nodes": 0, "edges": 0, "notes_unlinked": 0})
+    );
+    assert_eq!(
+        serde_json::to_value(Hunk {
+            start: 80,
+            end: 80,
+            lines: 0,
+            fp: None
+        })
+        .unwrap(),
+        json!({"start": 80, "end": 80, "lines": 0, "fp": null})
+    );
+}
+
+/// §3.4 (CH1): the new observations' JSON; CH2 wrote the bodies of all but `Note` (CH4's), which
+/// still makes nothing.
+#[test]
+fn chat_observations_json_and_no_rows_yet() {
+    let change = Observation::Change {
+        session: "s1".into(),
+        turn: 3,
+        seq: 7,
+        path: "src/a.rs".into(),
+        kind: ChangeKind::Created,
+        hunks: vec![],
+        blob: None,
+        bytes: None,
+        at: 1,
+    };
+    assert_eq!(
+        serde_json::to_value(&change).unwrap(),
+        json!({"observation": "change", "session": "s1", "turn": 3, "seq": 7, "path": "src/a.rs",
+               "kind": "created", "hunks": [], "blob": null, "at": 1})
+    );
+    let note = Observation::Note {
+        id: "019b".into(),
+        text: "Retry three times".into(),
+        session: Some("s1".into()),
+        turn: Some(3),
+        suggested_by: None,
+        card: None,
+        at: 1,
+    };
+    // CH4: a note is a confirmed `mem:note/<id>` that `records` its turn.
+    let rows = observe(&note, &[]);
+    assert_eq!(rows.nodes[0].key, "mem:note/019b");
+    assert_eq!(rows.edges[0].dst_key, "turn:s1/3");
+    for o in [
+        change,
+        Observation::Head {
+            session: "s1".into(),
+            turn: 1,
+            made: vec!["3f9c1a2e00000000000000000000000000000000".into()],
+            at: 1,
+        },
+        Observation::Used {
+            session: "s1".into(),
+            turn: 1,
+            seq: 1,
+            server: "docs".into(),
+            at: 1,
+        },
+        Observation::Page {
+            session: "s1".into(),
+            turn: 1,
+            seq: 2,
+            host: "example.org".into(),
+            path: "/guide".into(),
+            at: 1,
+        },
+        Observation::Child {
+            session: "s1".into(),
+            turn: 1,
+            seq: 3,
+            child: "s2".into(),
+            agent: "explore".into(),
+            task: "find it".into(),
+            at: 1,
+        },
+    ] {
+        let back: Observation = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
+        assert_eq!(back, o);
+        let is_note = matches!(o, Observation::Note { .. });
+        assert_eq!(observe(&o, &[]).is_empty(), is_note, "{o:?}");
+    }
 }

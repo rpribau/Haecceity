@@ -349,6 +349,29 @@ impl Forge for GitHub {
     /// `GET /orgs/{org}/repos?type=all`, and for an owner that is no organization (404)
     /// `GET /users/{username}/repos?type=owner` (both `per_page` ≤ 100, `Link` pages;
     /// https://docs.github.com/en/rest/repos/repos, read 2026-12-19).
+    async fn collaborators(
+        &self,
+        slug: &RepoSlug,
+        cursor: Option<String>,
+    ) -> Result<Page<crate::Collaborator>, ForgeError> {
+        let page = crate::page_number(cursor)?;
+        let url = self.url(&format!(
+            "{}/collaborators?per_page={PER_PAGE}&page={page}",
+            self.rest.repo_path(slug)?
+        ));
+        let body = self
+            .rest
+            .uncached(&url, crate::COLLABORATORS_PAGE_MAX)
+            .await?;
+        let items = crate::collaborators_of(&body, |c| c["role_name"].as_str().map(str::to_owned));
+        let full = body
+            .as_array()
+            .is_some_and(|a| a.len() >= PER_PAGE as usize);
+        Ok(Page {
+            items,
+            next: full.then(|| (page + 1).to_string()),
+        })
+    }
     async fn repositories(
         &self,
         owner: &str,

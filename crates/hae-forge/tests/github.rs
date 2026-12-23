@@ -428,3 +428,56 @@ async fn repositories_of_an_organization_or_a_user() {
         Err(ForgeError::Failed(_))
     ));
 }
+
+/// TS1 (V0.3.1 §12.4): a repository's collaborators with their role, two pages of 100; a
+/// caller without push access is refused (403, GitHub's rule); an answer over the cap is an error.
+#[tokio::test]
+async fn collaborators_with_roles_two_pages_and_the_push_rule() {
+    let forge = FakeForge::start().await;
+    let slug = RepoSlug::parse("repo:github.com/acme/billing").unwrap();
+    forge.with(|s| {
+        for n in 0..120 {
+            s.roles
+                .insert(("acme/billing".into(), format!("u{n:03}")), "write".into());
+        }
+    });
+    let gh = adapter(&forge, ALICE_TOKEN, None);
+    let first = gh.collaborators(&slug, None).await.unwrap();
+    assert_eq!(first.items.len(), 100);
+    assert_eq!(first.items[0].login, "alice");
+    assert_eq!(first.items[0].role.as_deref(), Some("admin"));
+    let second = gh.collaborators(&slug, first.next.clone()).await.unwrap();
+    assert_eq!(second.items.len(), 25, "125 in all");
+    assert!(second.next.is_none());
+    // bob reads only: GitHub lists collaborators to people with push access.
+    let bob = adapter(&forge, BOB_TOKEN, None);
+    assert!(matches!(
+        bob.collaborators(&slug, None).await,
+        Err(ForgeError::Forbidden)
+    ));
+    assert!(matches!(
+        gh.collaborators(&slug, Some("https://evil.example/".into()))
+            .await,
+        Err(ForgeError::Failed(_))
+    ));
+    // A 3 MB answer is refused by the capped reader.
+    forge.with(|s| {
+        s.roles.retain(|(r, _), _| r != "acme/billing");
+        s.roles
+            .insert(("acme/billing".into(), "alice".into()), "admin".into());
+        for n in 0..100 {
+            s.roles.insert(
+                (
+                    "acme/billing".into(),
+                    format!("{n:03}{}", "x".repeat(30_000)),
+                ),
+                "write".into(),
+            );
+        }
+    });
+    let error = gh.collaborators(&slug, None).await.unwrap_err();
+    assert!(
+        matches!(&error, ForgeError::Failed(t) if t.contains("answered more than")),
+        "{error:?}"
+    );
+}

@@ -49,6 +49,8 @@ export const PROJECT_SET: ConceptSet = {
 
 export interface TNode {
   key: string;
+  /** CH6/CH5: a chat's pieces shared with the team (`open`'s `data.shared`, the piece ids). */
+  shared?: string[];
   /** The store kind, or `concept`, `bucket` (a package's dependencies), `more` (the rest of a ring). */
   kind: string;
   label: string;
@@ -446,6 +448,9 @@ export const LEVEL: Record<string, number> = {
   pull_request: 2,
   issue: 2,
   project: 0,
+  // CHATS-IN-ONTOLOGY §3.1 (CH1).
+  mcp_server: 2,
+  web_page: 2,
 };
 
 function uniq(keys: string[]): string[] {

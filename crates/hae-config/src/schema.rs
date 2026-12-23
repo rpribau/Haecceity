@@ -80,6 +80,53 @@ pub struct Config {
     /// Adding MCP servers from the registry's catalog (0.3.1 §4). Top-level, not under `mcp`,
     /// because every key of `mcp` is a server name. Never read from a project layer.
     pub mcp_catalog: McpCatalogConfig,
+    /// The isolation of the commands the agent runs (docs/design/SANDBOX-CHILDREN.md §4.5). Read
+    /// from the person's layers only: a project layer's is dropped with a warning.
+    pub isolation: IsolationConfig,
+}
+
+/// `isolation` (SB0): on by default wherever the system offers it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct IsolationConfig {
+    /// `"on"` (the default) or `"off"`: the policy for every child the engine starts.
+    pub children: OnOff,
+    /// Items that start with no policy (`mcp:<name>`, `lsp:<name>`, `hook:<id>`); SB4a reads it.
+    pub outside: Vec<String>,
+}
+
+impl IsolationConfig {
+    /// The prefixes of [`IsolationConfig::outside`]'s entries.
+    pub const KINDS: [&'static str; 3] = ["mcp", "lsp", "hook"];
+
+    /// SB4a: the items of `kind` among `names` that start with no policy: listed as
+    /// `<kind>:<name>` and not defined by a project layer (`project`). `[SA8]`: a project cannot
+    /// borrow a name from the person's list; its item of that name starts inside.
+    pub fn outside_of<'a>(
+        &self,
+        kind: &str,
+        names: impl IntoIterator<Item = &'a String>,
+        project: &std::collections::BTreeSet<String>,
+    ) -> Vec<String> {
+        names
+            .into_iter()
+            .filter(|name| {
+                !project.contains(*name)
+                    && (self.outside.iter())
+                        .any(|entry| entry.split_once(':') == Some((kind, name.as_str())))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// `"on"` or `"off"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnOff {
+    #[default]
+    On,
+    Off,
 }
 
 /// `mcp_catalog`: the web UI's "Add a server" (docs/design/V0.3.1.md §4).
@@ -703,6 +750,9 @@ pub struct KnowledgeConfig {
     /// message that names something on the map; 0 turns it off.
     pub retrieve_tokens: u32,
     pub model: KnowledgeModelConfig,
+    /// `knowledge.chats` (docs/design/CHATS-IN-ONTOLOGY.md §10.3): chats on the map. Every key
+    /// is the user's; a project layer cannot set any.
+    pub chats: ChatsConfig,
 }
 
 impl Default for KnowledgeConfig {
@@ -734,6 +784,47 @@ impl Default for KnowledgeConfig {
             hint: true,
             retrieve_tokens: 400,
             model: KnowledgeModelConfig::default(),
+            chats: ChatsConfig::default(),
+        }
+    }
+}
+
+/// `knowledge.chats` (CHATS-IN-ONTOLOGY.md §10.3): on by default, since a person working alone
+/// gets the chats in the map (the owner's ruling); nothing here leaves the machine.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ChatsConfig {
+    /// Chats on the map. `false`: no chat row is written, the rows there are deleted at the
+    /// next build (session files are not touched), the model tier does not run.
+    pub enabled: bool,
+    /// The long form of a turn, per side, in characters (300 to 4 000).
+    pub turn_chars: u32,
+    /// How many of the newest chats keep the long form (0: none, every chat as in 0.3.0).
+    pub long_chats: u32,
+    /// The "last changed in a chat on <day>" clause of the automatic retrieval block.
+    pub retrieve: bool,
+    /// 0 keeps; N empties the indexed text of chats older than N days (session files stay).
+    pub retain_days: u32,
+}
+
+impl ChatsConfig {
+    pub const TURN_CHARS_MIN: u32 = 300;
+    pub const TURN_CHARS_MAX: u32 = 4_000;
+
+    /// `turn_chars` inside its range.
+    pub fn turn_chars(&self) -> u32 {
+        (self.turn_chars).clamp(Self::TURN_CHARS_MIN, Self::TURN_CHARS_MAX)
+    }
+}
+
+impl Default for ChatsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            turn_chars: 1_200,
+            long_chats: 200,
+            retrieve: true,
+            retain_days: 0,
         }
     }
 }
@@ -799,6 +890,37 @@ pub struct TeamConfig {
     pub max_packets_per_day: u32,
     /// Mirror pinned lanes to the forge's board field (0.3.x; off).
     pub board_write: bool,
+    /// `team.chats` (CHATS-IN-ONTOLOGY.md §8.1): what of a chat the person may share.
+    pub chats: TeamChatsConfig,
+}
+
+/// `team.chats` (CHATS-IN-ONTOLOGY.md §8.1, §10.3, audit finding 11): off by default, since
+/// everything a team shares of a chat is off until the person turns it on. `share` counts only
+/// from the person's own config file: the loader drops it from every other layer (a project,
+/// a plugin, `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the CLI) and from every layer under a session.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TeamChatsConfig {
+    /// `"off"` (default), `"notes"`, `"excerpts"`: one gesture per piece, never automatic.
+    pub share: String,
+}
+
+impl TeamChatsConfig {
+    /// The level, `"off"` for any value that is not one of the three.
+    pub fn level(&self) -> &str {
+        match self.share.as_str() {
+            level @ ("notes" | "excerpts") => level,
+            _ => "off",
+        }
+    }
+}
+
+impl Default for TeamChatsConfig {
+    fn default() -> Self {
+        Self {
+            share: "off".to_owned(),
+        }
+    }
 }
 
 impl Default for TeamConfig {
@@ -827,6 +949,7 @@ impl Default for TeamConfig {
             max_clone_mib: 512,
             max_packets_per_day: 100,
             board_write: false,
+            chats: TeamChatsConfig::default(),
         }
     }
 }

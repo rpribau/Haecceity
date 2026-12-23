@@ -45,6 +45,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
+        env:
+          # SB1: on macOS a mode other than full fails the isolation tests instead of skipping them.
+          HAE_TEST_EXPECT_ISOLATION: ${{ runner.os == 'macOS' && 'full' || '' }}
         run: |
           df -h /
           cargo test --workspace --locked --no-fail-fast

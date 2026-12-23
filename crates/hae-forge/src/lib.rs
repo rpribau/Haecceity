@@ -158,6 +158,58 @@ pub trait Forge: Send + Sync {
     ) -> Result<Page<RepoSlug>, ForgeError> {
         Err(ForgeError::Unsupported)
     }
+    /// The collaborators of `slug` as the forge lists them to the caller, a page at a time
+    /// (`cursor`: the next page's number). TS1 (V0.3.1 §12), additive: the Team start page's
+    /// people of the forge, read only on the person's click; each page read through a capped
+    /// reader ([`COLLABORATORS_PAGE_MAX`]) and cached nowhere. A forge without one answers
+    /// `Unsupported`.
+    async fn collaborators(
+        &self,
+        _slug: &RepoSlug,
+        _cursor: Option<String>,
+    ) -> Result<Page<Collaborator>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+}
+
+/// One collaborator of a repository (TS1). Both fields are the forge's words: hostile data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collaborator {
+    pub login: String,
+    /// The forge's role name (GitHub's `role_name`); `None` where the forge gives none (Gitea).
+    pub role: Option<String>,
+}
+
+/// The most of one collaborators page read (T58-002's capped reader): a hundred entries are far
+/// below it.
+pub const COLLABORATORS_PAGE_MAX: usize = 1 << 20;
+
+/// The page number of a collaborators cursor (`None`: the first page).
+pub(crate) fn page_number(cursor: Option<String>) -> Result<u32, ForgeError> {
+    match cursor {
+        None => Ok(1),
+        Some(c) => c
+            .parse::<u32>()
+            .ok()
+            .filter(|p| (2..=1_000).contains(p))
+            .ok_or_else(|| ForgeError::Failed("not a page cursor of this forge".into())),
+    }
+}
+
+/// The collaborators of one JSON page: each entry's `login` (a plain login only) and `role`.
+pub(crate) fn collaborators_of(
+    body: &serde_json::Value,
+    role: fn(&serde_json::Value) -> Option<String>,
+) -> Vec<Collaborator> {
+    (body.as_array().into_iter().flatten())
+        .filter_map(|c| {
+            let login = c["login"].as_str()?;
+            (!login.is_empty() && login.chars().count() <= 100).then(|| Collaborator {
+                login: login.to_owned(),
+                role: role(c).filter(|r| r.chars().count() <= 40),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, thiserror::Error)]

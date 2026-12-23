@@ -280,6 +280,14 @@ impl Tool for BashTool {
             } else if let Some(signal) = run.signal {
                 output.push_str(&format!("\n<killed by signal {signal}>"));
             }
+            let under_policy = matches!(
+                hae_config::child::isolation(),
+                Some(hae_config::child::Mode::Full | hae_config::child::Mode::ProcessOnly(_))
+            );
+            if let Some(hint) = self_sandbox_hint(&output, under_policy) {
+                output.push('\n');
+                output.push_str(hint);
+            }
             Ok(ToolOutput {
                 title: args.description.unwrap_or_else(|| args.command.clone()),
                 output,
@@ -526,7 +534,8 @@ async fn syntax_error(command: &str) -> Option<String> {
     if cfg!(windows) {
         return None;
     }
-    // T54-017: the syntax check starts a program as well, so through the launcher.
+    // T54-017, `[SA3]` (SB0): the syntax check starts a program as well, so through the launcher
+    // and its policy, as the command itself.
     let mut check = hae_config::child::command(&shell);
     for name in crate::hidden_from_children() {
         check.env_remove(name);
@@ -542,6 +551,10 @@ async fn syntax_error(command: &str) -> Option<String> {
         .await
         .ok()?
         .ok()?;
+    // 126 and 127: the launcher could not start the shell, so the check did not run.
+    if matches!(out.status.code(), Some(126 | 127)) {
+        return None;
+    }
     (!out.status.success()).then(|| {
         let stderr = String::from_utf8_lossy(&out.stderr);
         stderr.lines().next().unwrap_or("").trim().to_string()
@@ -586,9 +599,36 @@ fn always_pattern(command: &str) -> Option<String> {
     (listed && program_ok && subcommands_ok).then(|| format!("{} *", prefix.join(" ")))
 }
 
+/// SB1 `[SA13]`: a program that sandboxes itself (SwiftPM, Chromium) fails inside the isolation
+/// with this text (M9); the result then says why and what to do, once. SwiftPM's macro plugins
+/// (`@Test` of swift-testing) fail without it: "external macro implementation type … could not be
+/// found" (measured, Swift 6.4: `swift test` inside, the same package passing outside).
+fn self_sandbox_hint(output: &str, under_policy: bool) -> Option<&'static str> {
+    let sandboxed = output.contains("sandbox_apply: Operation not permitted")
+        || (output.contains("external macro implementation type")
+            && output.contains("could not be found"));
+    (under_policy && sandboxed).then_some(
+        "This program tried to sandbox itself, which the isolation does not allow. Use its own \
+         switch (SwiftPM: `--disable-sandbox`; Chromium: `--no-sandbox`).",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_sandboxes_itself_gets_the_hint_only_under_the_policy() {
+        let failed = "error: sandbox-exec: sandbox_apply: Operation not permitted\n<exit code 1>";
+        let hint = self_sandbox_hint(failed, true).unwrap();
+        assert!(hint.contains("--disable-sandbox") && hint.contains("--no-sandbox"));
+        assert_eq!(self_sandbox_hint(failed, false), None);
+        assert_eq!(self_sandbox_hint("Build complete!", true), None);
+        let macro_failed = "error: external macro implementation type \
+            'TestingMacros.TestDeclarationMacro' could not be found for macro 'Test'; plugin for \
+            module 'TestingMacros' not found";
+        assert_eq!(self_sandbox_hint(macro_failed, true), Some(hint));
+    }
 
     /// T3-003: after the buffer is taken, a pipe is still read to EOF (no SIGPIPE) but nothing is kept.
     #[tokio::test]

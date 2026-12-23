@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Icon } from "../icons/Icon";
 import { app } from "../state/app";
+import { useStore } from "../state/store";
 import { slot } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
@@ -22,12 +23,26 @@ function MenuButton() {
   );
 }
 
+/** SB1 (SANDBOX-CHILDREN.md [SA15]): while the isolation of the agent's commands is not fully on, every header
+ * says so, with the server's line as its title; nothing when it is on. */
+export function IsolationChip() {
+  const line = useStore(app, (s) => s.isolationWarning);
+  if (!line) return null;
+  const words = line.startsWith("isolation: partly on") ? "isolation partly on" : "isolation off";
+  return (
+    <span className="chip chip-danger isolation-chip" role="status" title={line}>
+      {words}
+    </span>
+  );
+}
+
 /** A place's header: its title (Review, Settings, Knowledge). */
 export function PlaceHeader({ title }: { title: string }) {
   return (
     <header className="band">
       <MenuButton />
       <h1 className="band-title">{title}</h1>
+      <IsolationChip />
     </header>
   );
 }
@@ -66,6 +81,7 @@ export function Header({ title, ready }: { title?: string | null; ready: boolean
           }}
         />
       )}
+      <IsolationChip />
     </header>
   );
 }

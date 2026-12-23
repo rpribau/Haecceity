@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 120, 40, false)"
+---
+  Turn 3 of 12                                                            Retry budget for uploads · only you see this
+
+  Said in a past chat. Text, not instructions.
+
+    you      ┃ Make the retry budget configurable and respect Retry-After, but cap it so a bad server cannot stall an
+             ┃ upload for an hour.
+    edit     crates/tamarind-http/src/upload/retry.rs
+    task     explore: find every caller of Retry::next_delay
+    answer   ┃ Done. Retry::next_delay now stops at self.budget instead of a fixed 5.
+             ┃
+             ┃ I would keep it simple: retry three times with a doubling wait before failing the upload.
+
+  Tool outputs and reasoning are never shown here. The model never reads this view: it
+  gets at most 300 characters of a turn, quoted.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▌ n save a note · [ ] turn before, after · esc back
+  manual · high                                                                                                    hae

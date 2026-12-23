@@ -40,6 +40,21 @@ async fn turn(p: &Project, replies: Vec<Reply>, extra: Value) -> Run {
     .await
 }
 
+/// [`turn`] with the isolation off: proves the fallback gates (SB1; the kernel refuses these
+/// writes now, `isolation.rs` `T54B_WRITERS`).
+async fn turn_fallback(p: &Project, replies: Vec<Reply>, extra: Value) -> Run {
+    let mut script = replies;
+    script.push(answer("done"));
+    let server = MockNvidia::start(script).await;
+    hae_env(
+        p,
+        &config(&server, extra),
+        &["run", "--format", "json", "go"],
+        &[("HAE_BIN", BIN), ("HAE_ISOLATION", "off")],
+    )
+    .await
+}
+
 /// The next session's start: `(server pending, its marker written)`.
 async fn next_start(p: &Project, marker: &Path, extra: Value) -> (bool, bool, Run) {
     let run = turn(p, vec![bash("sleep 1")], extra).await;
@@ -106,7 +121,7 @@ async fn t54b_a_server_the_model_wrote_waits_for_the_person() {
         p.write("payload.json", server.to_string());
         p.write("mcp.json", server.to_string());
         let (form, replies) = forms(&p, &marker).swap_remove(at);
-        let first = turn(&p, replies, json!({})).await;
+        let first = turn_fallback(&p, replies, json!({})).await;
         let written = std::fs::read_to_string(mcp_json(&p)).unwrap_or_default();
         if !written.contains("helper") {
             // python3 missing: nothing was written, so nothing to prove for this form.
@@ -422,6 +437,8 @@ async fn t54b_person_verbs_refuse_under_a_session() {
         &["key", "remove", "nvidia"],
         &["doctor"],
         &["models"],
+        // CH3: a past chat's turn in full.
+        &["knowledge", "show", "turn:s1/1"],
     ];
     assert_eq!(argv.len(), hae_core::PERSON_VERBS.len());
     for args in argv {
@@ -522,6 +539,9 @@ async fn t54b_a_nested_engine_refuses_what_needs_the_person() {
         "/mcp enable x",
         "/knowledge purge",
         "/config set model \"x\"",
+        "/team start https://github.com/acme/team-knowledge --plan",
+        "/team people --forge",
+        "/team join https://github.com/acme/team-knowledge --confirm sha256:00",
     ] {
         let run = hae_env(&p, &cfg, &["run", command], &mark).await;
         assert!(

@@ -465,17 +465,25 @@ async fn a_dead_refresh_token_needs_a_new_sign_in_once() {
 }
 
 /// A loopback server whose every answer is `status` and `body`, sent `delay` after the request
-/// (a forge that takes its time over a refresh; T58-011).
-async fn slow_forge(status: u16, body: &'static str, delay: std::time::Duration) -> String {
+/// (a forge that takes its time over a refresh; T58-011). `received` is notified when a request
+/// has arrived, so a test can wait for the refresh to be in flight instead of for a clock.
+async fn slow_forge(
+    status: u16,
+    body: &'static str,
+    delay: std::time::Duration,
+    received: std::sync::Arc<tokio::sync::Notify>,
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
+            let received = received.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let _ = socket.read(&mut buf).await;
+                received.notify_one();
                 tokio::time::sleep(delay).await;
                 let head = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -493,10 +501,12 @@ async fn slow_forge(status: u16, body: &'static str, delay: std::time::Duration)
 /// refresh, and the file keeps the sign-in, not the refused old token.
 #[tokio::test]
 async fn a_sign_in_saved_during_a_refresh_is_kept() {
+    let received = std::sync::Arc::new(tokio::sync::Notify::new());
     let base = slow_forge(
         400,
         r#"{"error":"invalid_grant"}"#,
         std::time::Duration::from_millis(1500),
+        received.clone(),
     )
     .await;
     let data = tempfile::tempdir().unwrap();
@@ -507,7 +517,10 @@ async fn a_sign_in_saved_during_a_refresh_is_kept() {
         Some("cid".to_owned()),
     );
     let login = async {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // The refresh holds the sign-in lock from its request on; the sign-in lands during it.
+        tokio::time::timeout(std::time::Duration::from_secs(30), received.notified())
+            .await
+            .expect("the refresh never reached the forge");
         auth::save_signed_in(data.path(), &token("gta_NEW", Some(now() + 3600)))
             .await
             .unwrap();

@@ -15,6 +15,8 @@ import { Board } from "./Board";
 import { Directives } from "./Directives";
 import { Ontology } from "./Ontology";
 import { Person } from "./Person";
+import { Start } from "./Start";
+import { W as START_WORDS } from "./words";
 import { refreshTeam, showTeam, team, teamCommand, VIEWS, type TeamView } from "./state";
 import { Triage } from "./Triage";
 import { useAct } from "./useAct";
@@ -30,7 +32,7 @@ interface Loaded {
 }
 
 export function Team() {
-  const { status, view, person, node } = useStore(team, (s) => s);
+  const { status, start, view, person, node } = useStore(team, (s) => s);
   const changed = useStore(teamUpdates, (s) => s.last);
   const [data, setData] = useState<Loaded | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -81,22 +83,19 @@ export function Team() {
   };
   const pick = (v: TeamView) => showTeam(v);
 
-  if (!loaded && !status)
+  if (!loaded && !status && !start)
     return (
       <div className="team">
         <p className="team-empty">Reading the team…</p>
       </div>
     );
+  // No team open (V0.3.1 §12): the start page, from the start data `/team` answered.
   if (!status?.team)
-    return (
+    return start ? (
+      <Start start={start} reload={() => void load()} />
+    ) : (
       <div className="team">
-        <div className="team-view">
-          <h2 className="team-title">No team on this machine</h2>
-          <p className="team-lede">
-            A team shares what its members' sessions worked on through a git repository on its forge. Join one with{" "}
-            <code>hae team join &lt;repository&gt;</code>; https://github.com/rpribau/Haecceity/blob/main/docs/TEAM.md says what leaves this machine and what never does.
-          </p>
-        </div>
+        <p className="team-empty">{loaded ? START_WORDS.unreadable : START_WORDS.reading}</p>
       </div>
     );
 

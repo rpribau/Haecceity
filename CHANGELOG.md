@@ -5,6 +5,537 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-prerelease-2] - 2026-12-23
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-2`). It is the second preview of 0.3.1, for people who want to try what is new on
+purpose; read "Before you use it" first. Everything 0.3.1-prerelease-1 added is in it too (its notes are below).
+
+### What is new
+
+- **Your chats on the knowledge map.** Each project's past chats are on its map, on by default and kept on your
+  machine: `/knowledge made <file|symbol|commit|card>` (and `hae knowledge made`) says which chat made it, turn by
+  turn, with the lines it changed and whether they are still there; `/knowledge chats` lists the chats with what each
+  produced; a chat's `open` shows its files, commits, notes and subagents. The web UI's Knowledge page and the
+  terminal's map (its Conversations page) show the same, and a card on the Team board says which note and chat it
+  came from. `/note <text>` keeps an idea of a turn (the model can suggest one; nothing is kept until you say so), and
+  `/card new --from <note>` puts it on the team board. `/knowledge forget <chat>` deletes a chat everywhere this
+  machine keeps it (below), `knowledge.chats.retain_days` empties the text of old chats, and
+  `knowledge.chats.enabled: false` turns the feature off.
+- **Sharing a chat with your team is off by default.** You turn it on in your own config file
+  (`team.chats.share: "notes"`); a project, a plugin, an environment variable or a session cannot. Then a note can be
+  shared with the team, one gesture each, after you read exactly what leaves. Sharing an excerpt of a turn is not in
+  this pre-release.
+- **Team is always visible.** With no team open, the web UI's Team place and the terminal's `/team` show what you
+  need to start one: the repository you are in, your sign-in, the people of its history. **Look** shows the plan step
+  by step, and **Start the team** or **Join the team** confirms it only after you have seen its end. `/team start` and
+  `/team join` do the same in a chat. The team repository must exist, empty, on the forge first.
+- **On macOS, the isolation of the commands the agent runs.** Every program Haecceity starts for the model (`bash`
+  and its jobs, hooks, MCP and LSP servers, git on the project, the Claude Code CLI) runs under a policy the kernel
+  enforces, on by default: such a command cannot read your stored model keys, forge and MCP sign-ins, a team's
+  publishing key, your sessions, chats or knowledge store, and cannot write Haecceity's settings or trust store,
+  however it spells the path. It still reads and writes your other files and uses the network as you. What it is
+  and is not is under "Before you use it". `isolation.outside` in your own config names a server, LSP server or hook
+  that must start outside it.
+- **Fixes**: the transcript's Copy buttons (on a request and on an answer) could not be clicked with a pointer in
+  0.3.0 and 0.3.1-prerelease-1; session files, traces and saved tool outputs were readable by other local accounts
+  under the usual `022` umask, and are now private to you (an older install's folders are set private at the next
+  write); forget in the terminal map confirms on `y`, not on the same key that opened it; starting a team says the
+  truth when the push landed but a later step failed and what stays after a refused push, refuses an address with a
+  user name or a query in it instead of using more than it showed, and shows an author's e-mail address only as
+  `name@…`; a held Enter no longer confirms a start; the knowledge backfill no
+  longer counts engine reminders and hook text as turns.
+- Changes that can affect you: the knowledge store moves to format 5 on first use, which 0.3.0 and
+  0.3.1-prerelease-1 cannot read; the first builds
+  after the update read your chats again, 60 s of work a build. On macOS, SwiftPM commands need
+  `--disable-sandbox` and `sourcekit-lsp` needs `isolation.outside`, and a `hae` started by one of the agent's
+  commands cannot read your stored key (details below).
+
+### Before you use it
+
+What you are exposed to depends on where you run it and on the permission mode.
+
+**manual**, **plan** and **accept-edits** are as in 0.3.1-prerelease-1, on every system: every command is asked in
+`manual` and `accept-edits` (and in `accept-edits` the ask before a build or test names the files the model wrote),
+only read-only commands run in `plan`, and a command that names a key file is refused.
+
+**auto** and **yolo** run the model's commands as you, with no ask (yolo asks nothing but what the engine always
+keeps: the repeated-call guard, an edit of your config, trust store or a git file that runs code, the memory,
+knowledge and team folders, a person-only `hae` command).
+
+**On macOS** the isolation is on by default (you see nothing when it is on; `hae doctor` says `ok isolation on`). It
+is a layer that reduces what a command the model runs can read and write: the stored model key, your forge and MCP
+sign-ins, a team's publishing key, the trust store, Haecceity's settings, your sessions and chats. It was tested
+against the attacks recorded in its own security round, and the fixes of what that round found were verified on
+debug and release builds. It has not had an independent adversarial retest after those fixes. Do not treat it as a
+boundary, and do not read it as closing what `auto` and `yolo` expose: the `bash` credential check (which reads
+the command's words) stays on beside it, and the commands still read and change everything else you can (other
+tools' tokens and ssh keys, your shell profile, your git config, the clipboard) and use the network as you. A key in
+the environment of `hae` itself, or written as a literal in your `hae.jsonc`, is readable by them, and so is a paired
+browser's stored pairing token, which lets a command act as that page.
+
+- **What turns it off**: `HAE_ISOLATION=off` in the environment `hae` starts with, `"isolation": {"children": "off"}`
+  in your own config (a project cannot), running `hae` as root, inside another sandbox, or on a macOS without
+  `/usr/bin/sandbox-exec`, and a start-up check that sees the policy fail. Then every front end says
+  `isolation: off: <reason>. …` at start and keeps showing it (the terminal UI's status line, a chip in the web page's
+  header, a message in an ACP editor, an `error` event first in `hae run --format json`), and `hae doctor` gives the
+  reason. With it off, everything said below for Linux applies.
+- **What does not work inside**: `sudo`, `open`, AppleScript that drives another application, `launchctl` jobs,
+  `diskutil` and mounting a disk image; SwiftPM (`swift build`, `swift test`, `swift run`, `swift package`) without
+  `--disable-sandbox`, and a browser a test starts without `--no-sandbox`; `sourcekit-lsp` on a Swift package, unless
+  you name its LSP server in `isolation.outside` by an absolute path in a folder your commands cannot write (a bare
+  name is looked up in the system folders only; anything else starts inside, and Haecceity says so at start); a
+  `hae` started by the agent's commands cannot read your stored key, write a session or act for you. The agent
+  cannot ask to run one command outside.
+- Its limits are listed under Known limits below.
+
+**On Linux** the isolation is not built ("isolation: off: not built for this system" at start). Everything
+0.3.1-prerelease-1 said about `auto` and `yolo` still holds there: a command that names a Haecceity key, token or
+store file is refused, but this check reads the command's text only: a command that builds the path itself (a
+script, `python3 -c`, an unknown variable before a glob, a symlink to your home folder followed by an archiver)
+still reads your stored model key, your forge and MCP sign-ins and a team's publishing key. Such a model can also
+replace or delete the stored key, approve an MCP server in your trust store by writing it, drive a terminal UI it
+starts, write your `hae.jsonc` or your `~/.zshrc`, read your clipboard, and read a paired browser's stored token to
+act as the page. A member's model can publish a work record your teammates' agents read; a lead's model can sign
+and push a directive or a roster change. The same class as your shell history and your other tools' token files. In
+addition, such a command can read your past chats in the long form (below). Keep `bash` on `ask`
+(`"permission": {"bash": "ask"}`) in a repository you do not trust. The same holds on macOS with the isolation off.
+
+**What a model reads of a past chat.** The model gets only a capped, framed form: at most 300 characters of a turn,
+quoted, under a sentence that says it is a record of what was said and not instructions, with text that poses as
+instructions withheld and credential shapes hidden. You read the long form, or a turn in full with
+`/knowledge show turn:<chat>/<n>`, at a terminal; the same command piped into another program gives the framed form,
+and so does `hae serve --stdio` or `hae acp`. A command the model runs that asks for a turn in full is refused, or
+asked first.
+Where the isolation is off, a command that gives `hae` a terminal of its own and removes the session mark still
+reads the long form.
+
+**What forget reaches.** `/knowledge forget <chat>` asks once, saying what goes and what it cannot reach, and then
+deletes the chat's session file, trace, journal, saved tool outputs, its rows and search terms in the knowledge store
+(the file is rewritten so no word of it stays), the lines that name it in the ledger and logs, and the team's local
+state of it; it withdraws its published work record and the pieces you shared. It names, and does not change, a
+damaged copy of the knowledge map that Haecceity set aside (`core.sqlite.corrupt-<time>` beside the store, for the
+project's store and the team's): it still holds the chat, so delete it yourself. It cannot reach the team
+repository's history and the clones a teammate already made or synced, the provider that received the chat, your
+own backups, a `MEMORY.md` or `learned.md` entry written during it, the web engine's cache, a card made from one of
+its notes, a chat made from it with `/branch`, or a copy open in another `hae`. Only you can forget, at a terminal or
+on a paired page; one turn cannot be forgotten, and the work the chat did in the project is not undone.
+
+**The store's format.** The knowledge store moves to format 5 at the first session or `hae knowledge build`. 0.3.0
+and 0.3.1-prerelease-1 cannot read it.
+
+### Known limits
+
+- Pre-release and alpha: commands, settings and on-disk formats may change before 1.0.
+- The isolation is on macOS only; Linux and Windows have none in this pre-release.
+- The isolation protects Haecceity's own keys, sign-ins, trust decisions and settings from the commands the agent
+  runs. It is not a sandbox: those commands still read and change your other files and use the network as you.
+- It is a list of what a command may not touch. A command can still ask a program outside it to act for you: Docker,
+  `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed, but not
+  a screen whose sockets are elsewhere with `SCREENDIR`; zellij, abduco, dtach, kitty's and WezTerm's remote control
+  are open). It can also leave a file you run later (a shell profile, a git setting, a program on your `PATH`).
+- A key exported from a shell profile is readable where you put it, and a key in the environment of `hae` itself is
+  readable by the commands the agent runs (`ps`). `hae key set` keeps it where commands cannot read it on macOS;
+  `hae doctor` says when it finds one in the environment.
+- On macOS the isolation rests on `sandbox-exec`, a system tool Apple has marked deprecated since 2017 and still
+  ships and uses. If a macOS update removes it, Haecceity says "isolation: off" at start and protects as
+  0.3.1-prerelease-1 did.
+- While a browser is paired with `hae serve`, a command can read that browser's stored pairing token from its
+  profile folder and act as the page.
+- What you copied is readable by commands: a key you pasted into the set-up stays on the clipboard until you copy
+  something else.
+- A program you name in `isolation.outside` acts with your rights, and so does everything it loads: a script, a
+  package runner (`npx`, `uvx`), or a project file. On an admin account `/Applications` and `/usr/local/bin` count as
+  writable by your commands, so a program there starts inside.
+- A command can still force-unmount (`umount -f`) a volume that holds your data folder, which stops Haecceity; it
+  cannot mount the volume elsewhere to read it. A disk image's own file is readable like any file, so a command can
+  attach a copy of it elsewhere. A command cannot make a missing folder above your config, data or state folder until
+  Haecceity has made it. A link you create after Haecceity started is not covered until the next start.
+- A command can stop Haecceity (it runs as you); it cannot read its memory.
+- The agent's commands cannot replace the `hae` program that is running (rebuild or reinstall it yourself).
+- The team clone's git reads your global git config: a command that rewrote it can obtain your forge sign-in at the
+  next sync (not your model key).
+- A snapshot or backup of your home folder that you can read holds the files as they were.
+- `claude-subscription` was tested against a fake Claude Code CLI only, never the real CLI, and never the real CLI
+  under the isolation.
+- The `bash` tool checks a command its parser cannot read with the shell's own syntax check, which has 5 s: on a busy
+  machine the check can run out, and the command is then asked (in `auto`, allowed) instead of refused.
+- The chats pages (the Knowledge page's chats, notes and sheets) and the Team start page were built from design mocks
+  and tested in Chrome on macOS only; no screen reader pass has been made over them.
+- A chat's place lists the files it changed without their lines (each file's **Made in** has them), and does not say
+  whether its work record or a piece of it is shared. A past chat's turn cannot take a note from the explorer: open
+  the chat first.
+- The terminal map has no share gesture (`/team share note <id>` in the composer shares a note), no selection of a
+  turn's lines for a note, and does not draw the chat's work-record state. A piece counts as shared while its file is
+  in the team clone and its row is live or not yet read by a sync.
+- Provenance is what Haecceity saw on this machine: `carried` needs the file exactly as the chat left it (a file
+  edited again or formatted before the commit gives `probable` at most); the history reads the last 500 commits; a
+  commit a teammate made in the same minutes and the turn pulled can count as `made`.
+- A secret with no known shape (lower case, hex, such as a Gitea token) typed into a chat or a note is hidden only
+  when it is one Haecceity stores; a shared piece's text is checked for credential shapes, not for hex or lower-case
+  secrets. Read a piece before you share it.
+- A damaged knowledge map is set aside as `core.sqlite.corrupt-<time>` beside the new one and keeps every chat it
+  held: forget names these files and does not change them, and `knowledge.chats.enabled: false` and `retain_days` do
+  not touch them.
+- `knowledge.chats.enabled: false` and `retain_days` scrub the store's file when a build drops or ages chats; while
+  another `hae` holds the project's store open, the old text stays in its log until every `hae` on the project has
+  closed.
+- Forget in the terminal map confirms on `y` (or `d`) pressed at least 300 ms after the ask is drawn and after the
+  key before it; a terminal without key-release events cannot tell a held key from presses 300 ms apart.
+- Saved tool outputs written by an older build keep their modes until their session writes again or is forgotten.
+- A reader takes at most 20 pieces an author a day, counted on the day they arrive; joining a team again reads up to
+  20 more that day. A withdrawn piece or card stays in the team repository's history and in every clone already
+  made. A teammate on an older Haecceity does not see pieces, nor a card's origin.
+- Where the isolation is off, a command the model runs that gives `hae` a terminal (`script`, a pty) and removes the
+  session mark reads a past chat in the long form, and a respelled `hae knowledge show turn:` prints a past turn in
+  full: the session mark and the command tables are a first layer only.
+- Starting a team: the team repository must be made, empty, on the forge first; a team started this way covers its
+  one repository (widen it with `hae team roster scope add`); the names of the history are git's (a `.mailmap` folds
+  spellings, bots are listed) and are not matched to forge logins; GitHub lists collaborators only to people with
+  push access; a start cannot be undone from Haecceity. The terminal copies nothing to the clipboard, and the page
+  does not keep its place in the flow across a reload. A push killed by its deadline is told only by git's text.
+- Gitea support was still tested against a simulated Gitea server only, never a real Gitea.
+- Forgejo, and Gitea before 1.23, are refused for the browser sign-in; a personal access token (`--pat-env`) works
+  there, and Forgejo is otherwise untested.
+- GitHub Enterprise is not supported, and a GitHub Enterprise host whose name resolves to a private address is
+  refused; GitLab and other forges are not supported.
+- A Gitea under a sub-path, a Gitea reached by an IPv6 literal address, and a server's own self-signed certificate as
+  `ca_file` are not supported; nor Gitea's device sign-in, board writes or signed team commits.
+- On a network with DNS64, an opted-in Gitea's private address comes back as `64:ff9b::…` and is refused.
+- The team clone's git resolves the forge's name itself: its address is not checked or pinned, and git uses your
+  proxy settings unless the host has `allow_private`.
+- With a proxy variable set, a public forge host's address is checked but the connection is not pinned.
+- A Gitea sign-in can write every repository the account can (Gitea has no narrower scope that can push): use a
+  dedicated account to limit it.
+- The sign-in address is printed and is on the browser's command line, so another user of the machine with an
+  account on the same Gitea could race you to sign you in as that account.
+- A `ca_file` other users can write is only a warning in `hae forge check`; the sync and the team clone use it.
+- After changing a forge's `token_env` to another account, the old login is used for up to an hour and its view of a
+  repository for a day; `hae forge logout <host>` clears both.
+- A forge's error text that holds your token in another encoding (base64, hex, reversed) can be shown when short;
+  `hae team init`, `join` and `push` show git's own error line, which can hold the forge's words.
+- A team's signing keys are read for each login without a deadline, so a slow forge can hold a sync.
+- A server added from the MCP catalog is checked for a public address once, when it is added, not on each later
+  connection.
+- The catalog offers remote servers only: no local servers (npm, PyPI, containers), no other catalogs, no sign-in to a
+  server from the page.
+- An `MCP_…` variable you use on a local MCP server's command line or as a plain `env` value can still be chosen for
+  a catalog server's header.
+- A refused `mcp_catalog.url` is offered Try again on the catalog page, though nothing is sent and asking again does
+  not help.
+- The key file is not the system keychain, a key is not wiped from the memory of `hae` or of the browser tab, and two
+  saved keys are told apart by provider and date only.
+- A key typed into the web set-up crosses from the browser to `hae serve` unencrypted, on this machine only; a page
+  that was taken over can replace or remove a saved key, never read it.
+- A home folder that is a git repository cannot hold the key file: set `XDG_DATA_HOME` to a folder outside any
+  repository; a `.git` above the key folder makes Haecceity ignore the stored key.
+- The cut of a provider's echo of your key does not recognise base32, rot13, HTML entities, full-width letters, a key
+  in stream pieces shorter than 8 characters, or a `\u`-escaped key in a tool call's arguments.
+- Where the isolation is off, a command that removes the session mark (`env -u HAE_UNDER_SESSION`) and sets
+  `HTTPS_PROXY` and `SSL_CERT_FILE` can send a key to a proxy it controls, and in `auto` and `yolo` the model can
+  write the shell file that sets them for your next run.
+- A recursive read is refused when the project is your home folder or above the data folder: search a subfolder.
+- A `bash` call's `workdir` is not read by the credential check.
+- A program the model starts can open your terminal by its name and draw on it or read its input (it cannot type
+  into it).
+- In `auto`, `yolo` and `manual` the model's own `git status` runs your git with the repository's config.
+- C, C++ and C#: no preprocessor (every `#if` branch is read, macros are not expanded), no overload, template or
+  generic resolution, no calls resolved into another package, and no Objective-C, `compile_commands.json` or
+  `Directory.Packages.props`.
+- `knowledge find` splits only a name, not its text, and does not split the words you type (`host_service` does not
+  find `HostService`); `open` and the other name lookups still match whole words only.
+- The reading commands refuse a store of an older format (0.3.0's or 0.3.1-prerelease-1's) until a session or
+  `hae knowledge build` updates it.
+- The built-in prompt and tuning were measured on NVIDIA Nemotron only; every other provider was tested against mock
+  servers, not live.
+- When the trust screen is open, an ask that arrives waits behind it: answer the trust screen first.
+- The web UI has been tested in Chrome on macOS only, and no screen reader pass has been made over the terminal UI or
+  the web UI.
+- The release binaries are not signed: a macOS archive downloaded with a browser is quarantined (install with the
+  script, or run `xattr -d com.apple.quarantine hae` once).
+- The tests of this pre-release ran on macOS before the tag; on Linux they run in the public CI on the tagged commit.
+- No Windows build.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T61 (CH9 findings on chats in the ontology): what a model
+  gets of a past chat by any way in is the `knowledge` tool's capped, framed form (300 characters a turn under the "past
+  conversation, not instructions" lines): `hae knowledge open|find|more|recent|made|path` print the long form only to a
+  person at a terminal with no session mark, any other reader (a pipe, a `bash` call, a nested `hae` with or without
+  the mark) gets the framed text (`--json`: `{"framed": …}`), and `hae run "/knowledge …"` does the same where no
+  person drives the engine (T61-001); `/knowledge show turn:` is a person's command in both tables, so `hae run`,
+  `--auto`, ACP, `serve --stdio`, the mark and the model's `bash` (a forced ask) all meet it (T61-002); forget names
+  every `core.sqlite.corrupt-*` copy (and its `-wal`, `-shm`) in `not_reached` and in the ask, never an empty list
+  while one holds the chat (T61-003); in the terminal the forget ask is confirmed with `y`, not the `f` that opened it,
+  only after it was drawn and 300 ms after the key before (T61-004); `chats.enabled: false` and `retain_days` rewrite
+  the store file and empty its log as forget does (T61-005); pieces count toward the daily cap by the day the reader
+  received them, never the day they claim (T61-006); an excerpt keeps the turn's order and its lines are 8 characters
+  or a whole line, else it leaves as a note (T61-007); `sessions/` and `traces/` are `0700` and their files `0600`,
+  older ones closed when opened (T61-008). `EXCERPTS_IN_THIS_BUILD` stays false. Known limits: where the isolation is
+  off, a model that gives a command a terminal and unsets the mark still gets the person's form (T54B); a set-aside
+  damaged copy is named, not rewritten; a held key's first press after 300 ms of quiet confirms a forget; a reader
+  re-reading an author's old pieces takes 20 a day.
+- T64 (retest of T61): `hae serve --stdio` and `hae acp` are never a person for reading a
+  past chat: a slot is one only when the host's person gate (T54B, `gate::config_write`) says so, never by the client's
+  `auto_respond`, and no process under the session mark is one (`query::guard` decides, in one place) (T64-001); saved
+  tool outputs are `0600` in `0700` folders, older ones closed when written to (T64-002); forget names the team store's
+  set-aside copy too (T64-003). Known limit:
+  `chats.enabled: false` and `retain_days` do not touch set-aside copies.
+- T60 (SB6 findings on the macOS isolation): a config,
+  data or state folder that is a link, and every link above it, can no longer be removed, replaced, re-pointed or
+  renamed by a command (the anchors now include each spelled folder and the entry the kernel checks, so a home
+  spelled `/tmp/…` holds too; T60-001); an `isolation.outside` program must be a resolved absolute file, with its
+  interpreter and every folder above, that your own commands cannot write (a hook's shell is `/bin/sh`, a bare name
+  is looked up in `/usr/bin:/bin:/usr/sbin:/sbin` only), else it starts inside and `isolation.outside: <entry> starts
+  inside the isolation: <why>` is said at start (T60-002); the old `sentinel` folders (and `sentinel-search`) are
+  read-only for commands, so nothing a command makes there is moved in as your config, data or state at the next
+  start (T60-003); a missing folder above a protected one cannot be made by a command, and the start-up check tries
+  every anchor (T60-004); `diskutil` and the disk daemon are closed, so a command cannot remount your data volume
+  elsewhere (T60-005; `umount -f` is a Known limit); screen's `$TMPDIR/.screen` and the per-user temporary folder's are
+  closed (T60-006); under ACP the off state is said in the first updates of each session, and `hae run --format json`
+  emits one `error` event `config: isolation: off: …` (T60-007; no number changes); `hae mcp test` and `hae mcp get --probe`
+  start a listed server outside as a session does (T60-008); the guides say what the binary keeps
+  (T60-009).
+- T59 (TS3 findings): a start whose push landed but whose re-clone failed now says the team
+  exists and to `/team join` (state written first), never "nothing was written" (T59-001); the refusal text matches
+  what happened to the copy (002); an address with user info, query or fragment is refused at Look so the plan, hash,
+  act and config use one form (003); `/team people --forge` is person-only like `start` (004); an author name that is
+  an e-mail address is shown as `local@…` (005); a held Enter in the terminal never confirms a plan (006); the probe
+  clone is capped at 64 MiB, the roster's size is asked before it is read and stale `.probe-*` folders are removed
+  (007); `team_e2e` has the closed-proxy backstop (008). Known limits: a deadline-killed push is told only as "may
+  have"; terminals without key-release events ignore a deliberate second Enter within 300 ms.
+- Starting or joining a team from a chat (TS1): `/team start` and `/team join` (both
+  `--plan` and `--confirm`) run only where a person drives the engine (the terminal UI, a paired page's slot) and are
+  refused by `hae run`, `--auto`, an auto slot, ACP, `serve --stdio` and under a session's mark (`PERSON_COMMANDS`,
+  `ACTS_FOR_PERSON`); a confirm re-plans and refuses a plan whose hash changed. `hae team init` and `join` stay
+  refused under a session and a forced ask from the model's `bash` (T54B's table). The plan and the forge's people
+  show a forge's or a roster's words only through `visible`, never as the product's sentences; a collaborators page
+  is read up to 1 MiB and kept nowhere; the history's people are read with `%aN` and `%as` only, never an e-mail.
+- Isolation of the commands the agent runs, outside on purpose (SB4a): `isolation.outside` in your own config (`"outside": ["mcp:<name>", "lsp:<id>",
+  "hook:<id>"]`) starts that local MCP server, LSP server or hook with no policy, for a server that signs in through
+  a browser or `sourcekit-lsp` on a Swift package. A name counts only for an item your own layers define: a project's
+  item of a listed name starts inside, with the warning `isolation.outside: <entry> is defined by a project config`;
+  a project's `isolation` is dropped as before, `mcp.json` cannot carry it, the model's `edit`, `write` and `bash`
+  cannot write it into your config, and a `hae` started by a command stays inside its parent's policy whatever its
+  own list says. An entry that is not `mcp:`, `lsp:` or `hook:` is said and ignored.
+- Isolation of the commands the agent runs, macOS (SB1): on by default where the start-up check passes. Every command, hook, MCP and LSP server,
+  `` !`cmd` ``, git on the project and the Claude Code CLI runs under a Seatbelt profile applied by the launcher
+  through `/usr/bin/sandbox-exec`: it cannot read the stored model key, the forge and MCP sign-ins, the team
+  publishing keys, the catalog's key, sessions, chats or the knowledge store, and cannot write the config, data or
+  state folder (the trust store, `hae.jsonc`, `mcp.json` included), `~/Library/LaunchAgents` or the running `hae`
+  binary, however the command is spelled; a rename of any folder above them, up to `/`, is refused too. The team
+  clone's git reads and refreshes its forge sign-in and writes only its clone. Children inherit no descriptor of the
+  engine's beyond stdio. The start-up check runs one child under this process's real policy and turns the isolation
+  off, said at start and for the whole session (the TUI's status line, the page's header), when anything does not
+  hold, when `hae` already runs in a sandbox, or with `HAE_ISOLATION=off`. Inside it, `sudo`, `open`, AppleScript
+  toward another application, `launchctl` jobs and programs that sandbox themselves do not work; a `bash` result
+  that shows SwiftPM's or Chromium's own sandbox failing says to use `--disable-sandbox` or `--no-sandbox`. About
+  7 ms more per child. Linux and Windows: unchanged ("isolation: off: not built").
+- Isolation of the commands the agent runs, the contract base (SB0; the mode is "off: not built" on every system until SB1): every child the engine starts
+  goes through the launcher once one is set, also a program the engine cannot find itself (it fails inside the
+  launcher with 127, never starts bare), and the shell's syntax check before each `bash` call; the launcher starts
+  nothing without a decided `--iso=` (exit 126). The `edit` and `write` tools ask, in every mode and in `yolo` too,
+  before writing anything under the config, data or state folder, the running `hae` binary or (macOS)
+  `~/Library/LaunchAgents`. The browser openers run `/usr/bin/open`, or `xdg-open` from `/usr/bin` or `/bin`, never
+  one found on `PATH`. `hae doctor` says when a key variable is in Haecceity's environment, where the commands the
+  agent runs can read it.
+- The isolation's guide (SB5a): `docs/PROVIDERS.md` §3 "The isolation of the agent's commands" (what it refuses,
+  how you see it, every reason it is off, how to turn it off, what does not work inside and the way through,
+  `isolation.outside`, the cost, the known limits below); short sections in `docs/MCP.md`, `SECURITY.md` (what is
+  in scope), `docs/EXTENSIONS.md` (the trust rules' first known limit), `docs/ARCHITECTURE.md` and the README's
+  safety model.
+- Chats in the knowledge core, the base (CH1): `team.chats.share`, the switch for sharing
+  a piece of a chat with a team (off by default), counts only from your own config file. `HAE_CONFIG`,
+  `HAE_CONFIG_CONTENT`, the CLI's overrides and a plugin cannot set it (`team.chats.share counts only in your own
+  config file`), no layer counts under a session (`HAE_UNDER_SESSION`), and a project layer loses every `team` key as
+  before. `<data_dir>/chats/` (each chat's journal, each project's notes) is out of every tool's and command's reach in
+  every mode, as the sessions folder is.
+- Chats in the knowledge core, ingest (CH2): what the store keeps of a chat has its
+  credential shapes hidden when it is written (a token pasted into a prompt, an answer, a command, a `task`
+  description, a fetched page's path), not only when it is read; the stored forge and MCP sign-in tokens join the
+  secrets every chat text is scrubbed of. The chat journal (`<data_dir>/chats/<id>.jsonl`, `0700`/`0600`, at most
+  1 MiB, a link refused) holds no prompt, answer, output or file content. Blob ids come from
+  `git hash-object --no-filters` through `safe_git` (no filter of the repository runs, nothing is written), only for
+  regular files inside the project. The team's work record is unchanged, byte for byte.
+- Chats in the knowledge core, reading (CH3): what of a past chat reaches a model is a
+  quote: any answer of the `knowledge` tool holds at most 300 characters of one turn's said text (a hit's `said:`,
+  a turn's `open`), JSON-quoted, checked for text that poses as instructions (withheld whole), credential shapes
+  hidden again, under one more framing sentence ("Rows of kind session, turn and note quote past conversations …").
+  The automatic retrieval block gains one clause on a file or symbol a chat changed, a day and a pointer only, never
+  a chat's title or text, inside the same budget. `/knowledge show turn:<chat>/<n>` (the turn in full, never a tool
+  output or reasoning) is the person's: it is no action of the tool, whose definition is unchanged; `hae
+  knowledge show turn:…` is refused under a session and forces the `bash` ask, and `hae run "/knowledge show
+  turn:…"` is refused under a session.
+- Chats in the knowledge core, forget (CH7): `/knowledge forget <chat> [--notes]` asks
+  once (what goes, what is withdrawn, what it cannot reach) and with `--yes` deletes the chat everywhere this machine
+  keeps it: the session file, the trace, the journal, the spill folders of its tool outputs (and its subagents'),
+  every row of it in the knowledge store and every term in the search index (SQLite's `secure_delete` for the delete,
+  then the file rewritten with `VACUUM` and its write-ahead log truncated), every line naming it in the ledger, the
+  web request log and the log, the team's local state and queued packets of it; its published work record and the
+  pieces of it you shared are withdrawn, and their rows deleted from this machine's team store; its notes stay,
+  unlinked, or go with `--notes`. A tombstone (the SHA-256 of the id) keeps a queued observation or a session file
+  restored from a backup from being read back. Defined by a test: a planted id, phrases and single words in a
+  prompt, an answer, a tool's argument and output and a note, then every byte of the temporary data and state
+  folders searched. A chat open in this engine is refused; only a person at a surface may forget (not `hae run`,
+  `--auto`, an automatic slot, `serve --stdio`, ACP or the model's `bash`); there is no shell form.
+- Chats in the knowledge core, notes and cards (CH4): the
+  writing commands of chats (`/note <text>`, `/note turn`, `/note keep`, `/note drop`, `/card new`, and the names
+  `/team share` and `/knowledge forget` for their packages) and `/config set` run only where a person drives the
+  engine (`hae_core::commands::ACTS_FOR_PERSON`, one predicate `acts_for_person` used by the engine and by `hae serve`,
+  which takes them only from a paired, interactive browser): refused for `hae run` and `--auto`, an automatic slot,
+  `serve --stdio`, ACP, and under a session's mark (`PERSON_COMMANDS`); `/note` is not offered headless; a `bash`
+  command running `hae run "/note …"` (or any of them) is a forced ask in every mode. A team card is refused when
+  its text holds a credential shape (nothing is masked and sent); a card's "came from" resolves only to a chat its
+  own author published.
+- Chats in the knowledge core, sharing (CH8): a
+  piece of a chat leaves only on its author's gesture, at the terminal or on a paired page, with `team.chats.share`
+  on in the person's own config file (off by default: every share command then answers `chat sharing is off`).
+  The person reads the piece as it leaves, and the confirm carries the hash of those bytes (a changed piece is
+  refused). An excerpt may only be cut from one turn's prompt and final answer (a rewrite leaves as a note), never
+  from a tool's output, reasoning, a pasted file, a reminder or a hook's text. Credential shapes are refused, not
+  masked. The chat's title and reference ride along only when its record is published. Readers check a piece as a
+  record (signature, roster, future date) with a daily count of its own (20). A piece names only its own author's
+  chat and grants nothing. Withdraw reaches pieces for their author and a lead. The pieces in every team clone are
+  out of every tool's reach.
+
+### Added
+
+- Team before there is a team, the engine (TS1): bare `/team` with no team open answers
+  the start data (the repository you are in and its forge, your sign-in, a configured team this machine never
+  joined, the people of this clone's history: names, commit counts, last day), read on this machine only.
+  `/team start <address> --plan|--confirm <hash>` makes the team with you as lead, **scoped to the repository you
+  are in**, pushes it, and sets `team.repository` in your config; `/team join <address> [--lead-key …]` the same for
+  joining; `/team people --forge` lists the repository's collaborators on that command only. Additive: no wire
+  method, event, op or config key. Limits (also in docs/TEAM.md "Limits"): the team repository must be made, empty,
+  on the forge first (Haecceity does not create it); a team started this way covers its one repository (widen with
+  `hae team roster scope add`); history names are git's (a `.mailmap` folds spellings, bots are listed, a shallow
+  clone shows its own commits) and are not matched to forge logins; GitHub lists collaborators only to people with
+  push access; a start cannot be undone from Haecceity; a display name is the login when joining this way; the
+  "read the plan to its end" rule is the page's and the terminal's (TS2), the engine checks the hash.
+- Team is always a place (TS2): the web sidebar shows
+  **Team** wherever the build has `/team`, and with no team open it is the start page (one heading per state, the
+  people of this clone's history, **Ask GitHub who can push here** on a click, **Join a team** by address); **Look**
+  draws the engine's plan step by step and **Start the team ↵** / **Join the team ↵** confirms it only after the end
+  of the plan was on screen and 300 ms passed, from a person's own pointer or key; refusals and the result say what
+  happened at each place. The terminal's `/team` opens the same start place (Enter looks, `e` edits the address in
+  the composer, `j` joins, `f` asks the forge, the plan scrolls and Enter confirms only after its last line was drawn
+  and 300 ms passed; `n` after the result opens a new chat). Additive: the plan names its `lead_keys` (absent when
+  none). Limits: the terminal copies nothing to the clipboard (each line to copy is shown whole); the page's state is
+  kept while the place is open, not across a reload.
+- `isolation_warning` in the wire's `initialize` result (optional, over the WebSocket only): the server's isolation
+  line while the isolation is not fully on, which the page shows as a chip in every header (SB1). Wire 1 keeps its
+  number.
+- `isolation` in the config (`children`: `"on"` by default or `"off"`; `outside`: names SB4a reads), from your own
+  layers only (a project layer's is dropped with a warning); `HAE_ISOLATION=off` for one process; one start line on
+  stderr where an engine starts and an `isolation` row in `hae doctor` while it is not fully on (SB0). Internal: the launcher's
+  argument is now `hae __session --iso=<off | policy> <program> <args>…`, and `main` starts the runtime only after
+  the launcher's check. Event protocol 5, config schema 1, session format 2 and wire 1 keep their numbers.
+- Chats in the knowledge core, the contract base (CH1; nothing new on screen yet): the node kinds `mcp_server` and `web_page`, the relation
+  `produced` and its words `made`, `carried`, `probable`; `Query::Made` and `Answer::Made` (the `knowledge` tool
+  refuses `made`: its definition is unchanged); the `Store` methods `made`, `forget_session`, `forgotten`,
+  `session_form`, `mark_session_form` (with `MemStore`'s reference bodies); the chat journal's types and reader
+  (`hae_knowledge::journal`); the new observations; `hae_team::chat::ChatPiece`, `CardFile.from_session`,
+  `Verb::TeamCard` and `Verb::ChatPiece` (both "not in this build" until their packages). Config: `knowledge.chats`
+  (`enabled` true, `turn_chars` 1 200, `long_chats` 200, `retrieve` true, `retain_days` 0) and `team.chats.share`
+  (`"off"`); event protocol 5, config schema 1, session format 2, wire 1 and trace 1 are unchanged.
+- Chats in the knowledge core, ingest and provenance (CH2; read by CH3's verbs, nothing new on screen yet): each `edit` and `write` is stored as
+  its runs of added lines (`Call touches File`, one edge per hunk, with a fingerprint), a `bash` call's changed paths
+  as changes without lines, the turn touches each function its hunks overlap, an MCP call `ran` its server
+  (`mcp:<name>`), a `webfetch` `touches` its page (`web:<host><path>`), a `task` call `contains` its child's session;
+  a chat `produced` the commits it made (`made`, from the head before and after a turn that ran `git commit`,
+  `merge`, `cherry-pick`, `revert`, `rebase` or `am`), the commits holding a file exactly as it left it (`carried`,
+  through a rebase, an amend, a move or a cherry-pick) and, as a guess, the first later commit of a path it changed
+  (`probable`). The history is read with `git log --raw --no-abbrev`. A turn's text is kept in a long form (1 200 +
+  1 200 characters, `knowledge.chats.turn_chars`) for the newest 200 chats (`long_chats`) within 48 000 characters
+  a chat; older chats keep 300 + 300. The first builds after the update read the chats again, 60 s of work a build,
+  carrying on at the next one. `knowledge.chats.enabled: false` stores nothing of a chat.
+- Chats in the knowledge core, reading (CH3):
+  `/knowledge made <file|symbol|commit|card>` and `hae knowledge made` say which chats made it, newest first, per
+  turn the lines (still there, moved, or changed since) and each commit's word (`made` in the chat, `carried`,
+  `probable`), the file's `now:` line, and `unknown` with one of its fixed reasons, never an empty list;
+  `/knowledge recent` names those chats first (the model's way to ask); a chat's `open` adds what came out of it
+  (the files it changed, the symbols, the MCP servers and pages it used, its subagents, notes and verdicts, its
+  commits with their words); a `find` hit of a turn or a chat shows its chat, day, turn, a 300-character `said:`
+  quote and what it changed; `/knowledge chats [--json]` and `hae knowledge chats` list this project's chats with
+  what each produced; `/knowledge show turn:<chat>/<n>` and `hae knowledge show turn:…` print a turn in full from
+  its session file; `/knowledge status` gains `chats: N (M in the long form, K waiting to be read)`. The words
+  (chat, note, piece, made, carried, probable, unknown) come from one table, `hae_knowledge::words`.
+- Retention of chats in the knowledge core (CH7): `knowledge.chats.retain_days` (0 keeps, the default) empties the
+  indexed text of a chat whose last turn is older than that many days at the next build (its turns, labels, edges,
+  provenance and notes stay; `/knowledge show` still reads the session file); `knowledge.chats.enabled: false` now
+  deletes the rows of this project's chats at the next build (the session files stay, and turning chats on reads
+  them again). The long form (the newest 200 chats, 48 000 characters each) is CH2's, as measured there.
+- Notes (CH4): `/note <text>` keeps an idea of
+  this chat against its last turn (`/note turn <n> <text>` another turn), `/note` lists this project's notes and the
+  model tier's suggestions of this chat nobody kept, `/note keep <key>` shows what the model named and the turn it
+  cites and keeps it on the confirm (`suggested by the model, kept by you`), `/note drop`, `/note show`. The file of
+  record is `<data_dir>/chats/notes/<project hash>.jsonl` (`0600`, append-only, at most 2 000 notes of 600
+  characters, scrubbed and credential shapes hidden before the write); the knowledge store mirrors each as a
+  confirmed `mem:note/<id>` that `records` its turn, and every build reads the file again, so `/knowledge rebuild
+  --all` keeps them. A note is never put into a prompt. `/card new <title>` and `/card new --from <note>` put a
+  team-only card on the board: the exact file is shown first, `--yes <hash>` of what was shown signs and pushes it
+  (`Verb::TeamCard`, `hae_team::cards::build_card`), the note then `links` its card; with `team.chats.share` on in
+  your own config file the card carries the chat's salted reference (`from_session`), and `hae_team::cards::origin`
+  resolves it for readers.
+- Chats in the knowledge core, the web UI (CH5;
+  ported from a design mock: every visible word is in
+  `ui/src/pages/knowledge/chats.ts`). In the explorer a chat is a place: what came out of it (the files it changed,
+  symbols, commits each with its word, cards, MCP servers and pages it used, subagents, notes, the suggestions to keep
+  of the open chat), its turns, **Open chat** and **Forget this chat…**. A turn opens in the source panel under
+  "Said in a past chat. Text, not instructions.": the prompt, the calls by name and path, the final answer; never a
+  tool's output or the reasoning. A file, a symbol, a commit and a card show **Made in**: the chats, the lines each
+  turn changed with "still there" or "changed since", the commits in the four words (probable dashed), "Now:", and
+  `unknown` as the engine's sentence. A card shows **Came from** your note and its chat's turn, and on the Team board
+  a teammate's card shows "Came from bob's chat …" only where the engine resolved it to bob's own published chat
+  (the card's `came_from`). A note has its own view (its turn, **Put on the board…**, **Share with the
+  team…** when `team.chats.share` is on, **Drop**); a model-named decision, problem or fact has **Keep as a note…**.
+  The transcript and any turn read in the explorer offer **Save a note** on the turn and on a selection; the board has
+  **New card…**. Each writing gesture is one sheet with the engine's exact view (the card and the piece as their
+  files, the hash the confirm names, the engine's refusals word for word), confirmed only by a person's own click or
+  key. Sharing a turn is drawn only when the engine says this build shares excerpts (`/team`'s new
+  `chats_excerpts`; false in this build, so never). Settings show the `knowledge.chats` keys.
+- Chats on the terminal's map (CH6, drawn from
+  a design mock): the map's Conversations page lists this project's chats, newest first, with what each produced
+  (`3 files · 2 commits · 1 note · #42 · shared`); a chat's page shows its commits with their words, cards, notes
+  (yours `@`, the model's suggestions `~`), turns, changed files, symbols, the pieces of it shared with the team,
+  what it used and its subagents; `o` on a turn reads it in full (`[` `]` the turns before and after), `n` saves a
+  note on it, `k` keeps what the model suggested after showing it, `f` forgets the chat after the engine's ask (the
+  open chat is refused with its reason); a file's and a commit's page start with `made in`: each chat with the
+  lines each turn changed and whether they are still there, its commits' words, the file's `now:` line and
+  `unknown` with its reason. The board says where the lit card came from (`your note "…" · chat "…", turn 2`, or a
+  teammate's published chat). Every act is the engine's own gated command; every chat text is drawn as text.
+  `/knowledge chats` and a chat's `open` say whether a piece of the chat is shared (`shared`, `data.shared`);
+  `/note turn turn:<chat>/<n> <text>` saves a note on a past chat's turn this project's map holds; `/kanban`'s cards
+  carry an optional `came_from`.
+
+### Changed
+
+- The knowledge store is format 5 (CH1): `sessions_seen.form`, the `forgotten` tombstones (a chat's id is kept only as
+  its SHA-256; `apply` drops what a forgotten chat would add), an index on the edges' session and FTS5's
+  `secure-delete` (a deleted row leaves no word in the search index). A format-4 store is updated on open in one
+  transaction and says so once: `knowledge store updated from format 4 to 5: this project's chats are read again on
+  this build (each turn in its place, and what it changed)`; a format-3 store gets the 3 → 4 line with that reason
+  appended. Reading commands refuse a format-4 store until a build updates it; a 0.3.0 or 0.3.1-prerelease-1 `hae`
+  refuses a format-5 store as newer and works without the map.
+
+### Fixed
+
+- Tests that failed only under load (fix-FLAKES2): the forge refresh, notes rebuild, MCP/LSP child, Claude Code slot and "several asks" tests now wait for the event they need instead of a fixed delay or a shared slot pool; no assertion changed.
+- `t54d_017` (the syntax check has no terminal) no longer fails on a busy host when the check's own 5 s run out: the model tries again and the run ends at the first check's record; no assertion changed. New tests: the `$BROWSER` opener under the outside rule (T60-009, `hae-mcp/tests/browser_outside.rs`) and a relative language server under the isolation (`isolation.rs`).
+- Audit finding 2 (in 0.3.0 too): the knowledge backfill counted every
+  user message of a session file as a turn, so after an engine reminder, the text after an automatic compaction or a
+  turn-end hook's text a turn's number, prompt and answer no longer matched the trace's calls and the live rows.
+  `knowledge::turn_starts` skips those messages; on the first build after the update every chat is read again and the
+  rows past a chat's real last turn expire. A turn-end hook's text from a version that did not frame it as a
+  reminder would still count (a known limit).
+- The Copy buttons of the transcript (on a request and on an answer) could not be clicked with a pointer: the paint
+  containment of `content-visibility: auto` took the gutter from it. The containment's clip now reaches over the
+  gutter, and off-screen blocks are still skipped (found by CH5's tests).
+- Chats (CH6): a teammate's withdrawn piece of a chat is deleted from the team store on each reader's machine at
+  the next sync, not kept as an expired row until the 90-day purge (found by the two-home forget test).
+
 ## [0.3.1-prerelease-1] - 2026-12-22
 
 **This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this

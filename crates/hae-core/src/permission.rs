@@ -213,6 +213,10 @@ pub fn default_ruleset() -> Ruleset {
     Ruleset(rules)
 }
 
+/// The name of the credential place of the teammates' pieces in every team clone (CH8): the glob
+/// itself, since no plain word of a command can spell every clone.
+pub(crate) const PIECES: &str = "people/*/chat";
+
 /// A place under the data folder that no tool and no command reaches (MC6, T48-016, T49-019).
 pub(crate) struct Credential {
     /// The name a command spells it by (a folder or file name).
@@ -226,7 +230,8 @@ pub(crate) struct Credential {
 /// The one list of protected places (MC6, T48-016) under the person's data folder: the MCP
 /// sign-in tokens, the forge sign-in tokens, every team's private publishing key, and (T49-019)
 /// the knowledge folder (every project's store, the person's registry under `me/`) and the
-/// sessions folder (every project's conversations). The current project's store and sessions
+/// sessions folder (every project's conversations), and (CH1) the chats folder (each chat's
+/// journal, each project's notes). The current project's store and sessions
 /// are reached through the knowledge and session tools, other projects' only through their
 /// forced asks. The serve pairing secret lives in memory only and the web search keys are read
 /// from the environment, so neither has a file to list.
@@ -271,6 +276,24 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
         },
         folder("knowledge", under("knowledge"), "the knowledge folder"),
         folder("sessions", under("sessions"), "the sessions folder"),
+        // CHATS-IN-ONTOLOGY.md §3.4, `[A18]` (CH1): every chat's journal and every project's
+        // notes file, out of reach as the sessions are.
+        folder("chats", under("chats"), "the chats folder"),
+        // CHATS-IN-ONTOLOGY.md §8.3, `[A18]` (CH8): the teammates' shared pieces in every team
+        // clone, chat text that is hostile to a model, out of reach as the chats folder is. The
+        // name is the glob itself: no plain word of a command can spell every clone.
+        Credential {
+            name: PIECES.to_owned(),
+            label: "a team's shared chat pieces",
+            patterns: {
+                let dir = format!(
+                    "{}/*/repo/people/*/{}",
+                    hae_team::team_root(data).display(),
+                    hae_team::chat::CHAT_DIR
+                );
+                vec![dir.clone(), format!("{dir}/*")]
+            },
+        },
         // T54B: the key of the catalog's provenance lines (T54-004).
         Credential {
             name: crate::commands::mcp::CATALOG_KEY.to_owned(),
@@ -293,14 +316,16 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
 /// T54-002: the files of the user's folders that start servers or say where they came from:
 /// `<config_dir>/mcp.json` and `<data_dir>/mcp-catalog.json` (the name `hae_host::catalog` writes).
 fn user_config_files() -> Vec<String> {
+    user_config_files_in(hae_config::config_dir(), hae_config::data_dir())
+}
+
+/// [`user_config_files`] for the folders `config` and `data`.
+pub(crate) fn user_config_files_in(config: Option<PathBuf>, data: Option<PathBuf>) -> Vec<String> {
     let file = |dir: Option<PathBuf>, name: &str| dir.map(|d| d.join(name).display().to_string());
-    [
-        file(hae_config::config_dir(), "mcp.json"),
-        file(hae_config::data_dir(), "mcp-catalog.json"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    [file(config, "mcp.json"), file(data, "mcp-catalog.json")]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// `pattern` names one of [`user_config_files`], in any case: as spelled, through the links of
@@ -528,7 +553,10 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
 }
 
 /// An `edit` of the trust store or of a file that shapes future sessions
-/// ([`hae_config::CONFIG_FILES`]), in any case.
+/// ([`hae_config::CONFIG_FILES`]), in any case; `[SA7]` (SB0) or of any place the isolation
+/// keeps children from writing (`isolation::no_write_rows`: the config, data and state folders,
+/// the running binary, macOS's launch agents), so the in-engine `write` tool in yolo cannot write
+/// what a child cannot.
 pub(crate) fn guarded_edit(pattern: &str) -> bool {
     let lower = pattern.to_ascii_lowercase();
     in_store(pattern)
@@ -536,6 +564,22 @@ pub(crate) fn guarded_edit(pattern: &str) -> bool {
         || hae_config::CONFIG_FILES
             .iter()
             .any(|c| wildcard_match(&lower, c))
+        || no_write_place(pattern, &crate::isolation::no_write_rows())
+}
+
+/// `pattern` (absolute, in any case, as spelled or through its links) is at or under one of
+/// `rows`.
+fn no_write_place(pattern: &str, rows: &[PathBuf]) -> bool {
+    let spellings: Vec<String> = std::iter::once(pattern.to_owned())
+        .chain(resolved_spelling(pattern))
+        .map(|p| p.trim_end_matches('/').to_ascii_lowercase())
+        .collect();
+    rows.iter().any(|row| {
+        let row = row.to_string_lossy().to_ascii_lowercase();
+        spellings
+            .iter()
+            .any(|p| *p == row || p.starts_with(&format!("{row}/")))
+    })
 }
 
 /// A `read` the built-in rules ask for (a `.env` file), in any case.
@@ -1788,6 +1832,9 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
     ("knowledge", "me", None),
     ("knowledge", "forget", Some("--yes")),
     ("knowledge", "purge", None),
+    // CH3 (`[A13]`): a past chat's turn in full is the person's to read (the engine refuses the
+    // `hae run "/knowledge show turn:…"` spelling under a session itself).
+    ("knowledge", "show", Some("turn:")),
     ("team", "publish", Some("--yes")),
     ("team", "init", None),
     ("team", "join", None),
@@ -1842,7 +1889,22 @@ pub(crate) fn bash_beyond_project(patterns: &[String]) -> bool {
             .split(|c: char| c.is_whitespace() || "'\"`;&|()<>,[]{}\\".contains(c))
             .filter(|w| !w.is_empty())
             .collect();
-        person_verb(&words).is_some()
+        person_verb(&words).is_some() || person_run(&words)
+    })
+}
+
+/// `[A12]` (CHATS-IN-ONTOLOGY.md §7.2, CH4): `hae run "/note …"`, `"/card new …"`, `"/team share
+/// …"`, `"/knowledge forget …"`, `"/config set …"`: a word `/<command>` after a word `run` whose
+/// arguments make it one of [`crate::commands::ACTS_FOR_PERSON`]. The engine refuses them there
+/// anyway (no person drives `hae run`; under the mark, `PERSON_COMMANDS`); this is the ask.
+fn person_run(words: &[&str]) -> bool {
+    let Some(at) = words.iter().position(|w| *w == "run") else {
+        return false;
+    };
+    let rest = &words[at + 1..];
+    rest.iter().enumerate().any(|(i, w)| {
+        w.strip_prefix('/')
+            .is_some_and(|name| crate::commands::acts_for_person(name, &rest[i + 1..].join(" ")))
     })
 }
 
@@ -2003,6 +2065,9 @@ mod tests {
         let knowledge = data.join("knowledge").display().to_string();
         let sessions = data.join("sessions").display().to_string();
         let (knowledge_all, sessions_all) = (format!("{knowledge}/*"), format!("{sessions}/*"));
+        // CH1: the chats folder (journals and notes), after the sessions.
+        let chats = data.join("chats").display().to_string();
+        let chats_all = format!("{chats}/*");
         // FR5 [P1]: the model key folder.
         let model_keys = data.join("model-keys").display().to_string();
         let model_keys_all = format!("{model_keys}/*");
@@ -2089,6 +2154,11 @@ mod tests {
         };
         push(rows, &[&knowledge, &knowledge_all]);
         push(rows, &[&sessions, &sessions_all]);
+        push(rows, &[&chats, &chats_all]);
+        // CH8: the teammates' shared pieces in every team clone.
+        let pieces = format!("{}/team/*/repo/people/*/chat", data.display());
+        let pieces_all = format!("{pieces}/*");
+        push(rows, &[&pieces, &pieces_all]);
         // T54B: the catalog's provenance key, one file.
         let catalog_key = data.join("mcp-catalog.key").display().to_string();
         push(rows, &[&catalog_key]);
@@ -2603,6 +2673,36 @@ mod tests {
         }
     }
 
+    /// `[A12]`: a `bash` command that runs a writing command through a nested `hae run` is a
+    /// forced ask; the reading forms are not.
+    #[test]
+    fn hae_run_of_a_writing_command_asks() {
+        for cmd in [
+            "hae run \"/note retry three times\"",
+            "hae run '/note keep decision:x 0123'",
+            "hae run -c \"/card new Retry the export\"",
+            "env -u HAE_UNDER_SESSION hae run '/team share note 1'",
+            "hae run --format json \"/knowledge forget ses_1\"",
+            "hae run '/Note drop 019b'",
+            // T61-002: a past turn in full, by the slash spelling, with and without the mark.
+            "hae run '/knowledge show turn:ses_1/1'",
+            "env -u HAE_UNDER_SESSION hae run --auto '/knowledge show turn:ses_1/1'",
+            "sh -c 'hae run \"/config set model x\"'",
+        ] {
+            assert!(bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
+        }
+        for cmd in [
+            "hae run \"/note\"",
+            "hae run '/note show 019b'",
+            "hae run \"/card\"",
+            "hae run '/knowledge show src/main.rs'",
+            "hae run \"write a note about the export\"",
+            "cargo run -- /tmp/x",
+        ] {
+            assert!(!bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
+        }
+    }
+
     /// T54C (the matrix test under a linked temp HOME): the config folder, or a parent of it, is a
     /// link (`/tmp` → `/private/tmp`), the file does not exist yet, and the pattern is spelled in
     /// the other case or through the link's target: all name the file.
@@ -2659,6 +2759,8 @@ mod tests {
             "/opt/bin/hae mcp enable x",
             "HTTPS_PROXY=http://127.0.0.1:1 SSL_CERT_FILE=./ca.pem hae doctor",
             "/opt/bin/hae models nvidia",
+            // CH3 (`[A13]`): a past turn in full.
+            "hae knowledge show turn:s1/1",
         ] {
             assert!(bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
         }
@@ -2671,6 +2773,8 @@ mod tests {
             "hae forge status",
             "hae knowledge find parser",
             "hae team publish s1",
+            "hae knowledge show src/main.rs",
+            "hae knowledge made src/main.rs",
         ] {
             assert!(!bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
         }
@@ -3977,6 +4081,39 @@ mod mode_tests {
         let (m, _, _) = manager(Yolo, &[rule(keys::TEAM_FILE, "*", Deny)], &[]);
         assert_eq!(action(&m, keys::TEAM_FILE, &path), Deny);
         assert!(is_marked(keys::TEAM_FILE, &[]) && yolo_keeps(keys::TEAM_FILE, &[]));
+    }
+}
+
+/// CH8 (CHATS-IN-ONTOLOGY.md §8.3, `[A18]`): a teammate's piece in a team clone is a credential
+/// place, so no tool reads it raw; the rest of the clone is not.
+#[cfg(test)]
+mod ch8 {
+    use super::*;
+
+    #[test]
+    fn a_shared_piece_in_a_team_clone_is_out_of_reach() {
+        let data = Path::new("/home/u/.local/share/hae");
+        let places = credentials_in(data);
+        let hit = |file: &str| {
+            let path = data.join(file).display().to_string();
+            places
+                .iter()
+                .any(|c| c.patterns.iter().any(|p| wildcard_match(&path, p)))
+        };
+        for file in [
+            "team/0a1b2c3d/repo/people/bob/chat",
+            "team/0a1b2c3d/repo/people/bob/chat/2026/12/019b.json",
+            "team/0a1b2c3d/repo/people/bob/chat/2026/12/019b.json.sig",
+        ] {
+            assert!(hit(file), "{file}");
+        }
+        for file in [
+            "team/0a1b2c3d/repo/team/roster.json",
+            "team/0a1b2c3d/repo/people/bob/packets/2026/12/019b.json",
+            "team/0a1b2c3d/repo/cards/019b.json",
+        ] {
+            assert!(!hit(file), "{file}");
+        }
     }
 }
 

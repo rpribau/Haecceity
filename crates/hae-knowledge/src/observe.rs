@@ -2,8 +2,11 @@
 //! the wave); KC4 builds observations from `AgentEvent`, `Op::UserInput` and `TraceRecord`; KC3
 //! writes [`observe`].
 
-use crate::types::{Batch, Derive, Evidence, NewEdge, NewNode, NodeKind, Origin, Relation};
-use hae_protocol::text::scrub;
+use crate::types::{
+    Batch, ChangeKind, Derive, Evidence, Hunk, NewEdge, NewNode, NodeKind, Origin, Relation,
+};
+use crate::types::{CHANGE_KEY, How};
+use hae_protocol::text::{hide_credentials, scrub};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -72,15 +75,90 @@ pub enum Observation {
         session: String,
         title: String,
     },
+    // Chats in the ontology (CHATS-IN-ONTOLOGY.md §3, §7; CH1 fixed the shapes; the bodies are
+    // CH2's and, for `Note`, CH4's: until then [`observe`] makes nothing of them).
+    /// One change of one file by one call (§3.3): `path` project-relative and walk-accepted,
+    /// at most 64 hunks, `blob` the file's git blob id at the end of the turn when known.
+    Change {
+        session: String,
+        turn: u32,
+        seq: u32,
+        path: String,
+        kind: ChangeKind,
+        hunks: Vec<Hunk>,
+        blob: Option<String>,
+        /// CH2 (`[A7]`): the file's size when `blob` was taken; a file under
+        /// [`crate::prov::SMALL_FILE_BYTES`] is `carried` on its own path only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+        at: u64,
+    },
+    /// The commits a turn made (§3.4 `head`, `[A6]`): at most 50 ids.
+    Head {
+        session: String,
+        turn: u32,
+        made: Vec<String>,
+        at: u64,
+    },
+    /// A call of an MCP server's tool: the configured server name only.
+    Used {
+        session: String,
+        turn: u32,
+        seq: u32,
+        server: String,
+        at: u64,
+    },
+    /// A page a `webfetch` read: host and path only, each segment scrubbed (`[A9]`).
+    Page {
+        session: String,
+        turn: u32,
+        seq: u32,
+        host: String,
+        path: String,
+        at: u64,
+    },
+    /// A subagent the `task` call ran: its session, agent and task (80 characters, scrubbed).
+    Child {
+        session: String,
+        turn: u32,
+        seq: u32,
+        child: String,
+        agent: String,
+        task: String,
+        at: u64,
+    },
+    /// A note of the notes file (§7.1): `mem:note/<id>`, `records` its turn when it has one.
+    Note {
+        id: String,
+        text: String,
+        session: Option<String>,
+        turn: Option<u32>,
+        suggested_by: Option<String>,
+        card: Option<String>,
+        at: u64,
+    },
 }
 
 /// Caps of §2.1 (characters).
 pub const SESSION_LABEL_CHARS: usize = 100;
 pub const TURN_LABEL_CHARS: usize = 120;
 pub const TURN_TEXT_CHARS: usize = 300;
+/// A note (CHATS-IN-ONTOLOGY.md §7.1): its text, its label (characters), its key's prefix and
+/// the `source` of its rows.
+pub const NOTE_CHARS: usize = 600;
+pub const NOTE_LABEL_CHARS: usize = 60;
+pub const NOTE_PREFIX: &str = "mem:note/";
+pub const NOTE_SOURCE: &str = "person";
 pub const CALL_LABEL_CHARS: usize = 120;
 pub const CALL_TEXT_CHARS: usize = 256;
 pub const VERDICT_TEXT_CHARS: usize = 300;
+/// CHATS-IN-ONTOLOGY.md §3.1, §9.6 (CH2).
+pub const MCP_LABEL_CHARS: usize = 60;
+pub const PAGE_LABEL_CHARS: usize = 120;
+pub const CHILD_TASK_CHARS: usize = 80;
+/// Hunks kept per change; `produced` edges per chat (`COMMITS_MAX`, §9.6).
+pub const HUNKS_MAX: usize = 64;
+pub const COMMITS_MAX: usize = 50;
 /// The `source` of every node and edge `observe` makes.
 pub const SOURCE: &str = "engine";
 
@@ -102,12 +180,32 @@ pub const SOURCE: &str = "engine";
 /// - `MemoryChanged`: empty; the engine re-reads the memory files with `extract_memory` (KC2),
 ///   whose keys and expiry this function cannot reproduce from the texts alone.
 pub fn observe(o: &Observation, secrets: &[String]) -> Batch {
+    observe_with(o, secrets, TURN_TEXT_CHARS)
+}
+
+/// [`observe`] with a turn's text in the form of CHATS-IN-ONTOLOGY.md §9.6: `turn_chars` per
+/// side (300 is the short form, 0.3.0's; `knowledge.chats.turn_chars` the long one). Said text
+/// (a session's label, a turn's label and text, a child's task, a page's path) is scrubbed, then
+/// its credential shapes are hidden (`hide_credentials`, new at write in CH2), then capped.
+///
+/// CH2's bodies: `Change` is the call's `touches` edge to the file per hunk (evidence `path`,
+/// `start`, `end`; `extra` the [`crate::types::CHANGE_KEY`], the blob and the size when known)
+/// and a `Derive::Change`; `Head` a `produced` edge per made commit (`extra.how` `made`) and a
+/// stub `Commit` node the history restates; `Used` `call ran mcp:<server>`; `Page` `call touches
+/// web:<host><path>`; `Child` the child's `Session` node and `call contains` it.
+pub fn observe_with(o: &Observation, secrets: &[String], turn_chars: usize) -> Batch {
     let mut b = Batch::default();
     let clean = |text: &str, max: usize| cap(&scrub(text, secrets), max);
-    let label = |text: &str, max: usize| cap(&one_line(&scrub(text, secrets)), max);
+    let said = |text: &str, max: usize| cap(&hide_credentials(&scrub(text, secrets)), max);
+    let label =
+        |text: &str, max: usize| cap(&one_line(&hide_credentials(&scrub(text, secrets))), max);
     // A session's label is cut on a word boundary (A-K7).
-    let session_label =
-        |text: &str| cap_words(&one_line(&scrub(text, secrets)), SESSION_LABEL_CHARS);
+    let session_label = |text: &str| {
+        cap_words(
+            &one_line(&hide_credentials(&scrub(text, secrets))),
+            SESSION_LABEL_CHARS,
+        )
+    };
     match o {
         Observation::SessionStarted {
             session, title, at, ..
@@ -142,7 +240,7 @@ pub fn observe(o: &Observation, secrets: &[String]) -> Batch {
                 session,
                 *turn,
                 &label(prompt, TURN_LABEL_CHARS),
-                clean(prompt, TURN_TEXT_CHARS),
+                said(prompt, turn_chars),
                 json!({}),
                 *at,
             ));
@@ -204,9 +302,10 @@ pub fn observe(o: &Observation, secrets: &[String]) -> Batch {
                     &first.map_or_else(|| tool.clone(), |p| format!("{tool} {p}")),
                     CALL_LABEL_CHARS,
                 ),
+                // CH2 (§9.1): a command can hold a token a person typed; hidden at write too.
                 text: command
                     .as_deref()
-                    .map_or_else(String::new, |c| clean(c, CALL_TEXT_CHARS)),
+                    .map_or_else(String::new, |c| said(c, CALL_TEXT_CHARS)),
                 extra,
                 ..det_node(NodeKind::Call, ev_turn(session, *turn), *at)
             });
@@ -292,15 +391,12 @@ pub fn observe(o: &Observation, secrets: &[String]) -> Batch {
             at,
             prompt,
         } => {
-            // Prompt 300 + answer 300 (§2.1); the label stays the prompt's.
-            let text = [
-                clean(prompt, TURN_TEXT_CHARS),
-                clean(answer, TURN_TEXT_CHARS),
-            ]
-            .into_iter()
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+            // Prompt + answer, 300 each in the short form (§2.1); the label stays the prompt's.
+            let text = [said(prompt, turn_chars), said(answer, turn_chars)]
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
             b.nodes.push(turn_node(
                 session,
                 *turn,
@@ -311,6 +407,218 @@ pub fn observe(o: &Observation, secrets: &[String]) -> Batch {
             ));
         }
         Observation::MemoryChanged { .. } => {}
+        Observation::Change {
+            session,
+            turn,
+            seq,
+            path,
+            kind,
+            hunks,
+            blob,
+            bytes,
+            at,
+        } => {
+            let call = format!("call:{session}/{turn}/{seq}");
+            let mut extra = json!({ CHANGE_KEY: kind.as_str() });
+            if let Some(blob) = blob {
+                extra[crate::prov::BLOB_KEY] = json!(blob);
+            }
+            if let Some(bytes) = bytes {
+                extra[crate::prov::BYTES_KEY] = json!(bytes);
+            }
+            b.nodes.push(file_node(path, *at));
+            let lines = |start: Option<u32>, end: Option<u32>| Evidence {
+                path: Some(path.clone()),
+                start,
+                end,
+                ..ev_turn(session, *turn)
+            };
+            let kept: Vec<&Hunk> = hunks.iter().take(HUNKS_MAX).collect();
+            let evidence: Vec<Evidence> = match kept.is_empty() {
+                true => vec![lines(None, None)],
+                false => (kept.iter())
+                    .map(|h| lines(Some(h.start), Some(h.end)))
+                    .collect(),
+            };
+            for ev in evidence {
+                let mut e = edge(&call, &format!("file:{path}"), Relation::Touches, ev, *at);
+                e.extra = extra.clone();
+                b.edges.push(e);
+            }
+            b.derive.push(Derive::Change {
+                session: session.clone(),
+                turn: *turn,
+                seq: *seq,
+                path: path.clone(),
+                hunks: (kept.iter())
+                    .filter(|h| h.lines > 0)
+                    .map(|h| (h.start, h.end))
+                    .collect(),
+            });
+        }
+        Observation::Head {
+            session,
+            turn,
+            made,
+            at,
+        } => {
+            for sha in made.iter().filter(|s| is_sha(s)).take(COMMITS_MAX) {
+                let key = format!("commit:{sha}");
+                b.nodes.push(NewNode {
+                    key: key.clone(),
+                    label: sha.chars().take(12).collect(),
+                    ..det_node(
+                        NodeKind::Commit,
+                        Evidence {
+                            commit: Some(sha.clone()),
+                            ..Evidence::default()
+                        },
+                        *at,
+                    )
+                });
+                let mut e = edge(
+                    &format!("ses:{session}"),
+                    &key,
+                    Relation::Produced,
+                    ev_session(session),
+                    *at,
+                );
+                e.extra = json!({"how": How::Made.as_str(), "turn": turn});
+                e.trust = How::Made.trust();
+                b.edges.push(e);
+            }
+        }
+        Observation::Used {
+            session,
+            turn,
+            seq,
+            server,
+            at,
+        } => {
+            let name = label(server, MCP_LABEL_CHARS);
+            if !name.is_empty() {
+                let key = format!("mcp:{name}");
+                b.nodes.push(NewNode {
+                    key: key.clone(),
+                    label: name,
+                    ..det_node(NodeKind::McpServer, Evidence::default(), *at)
+                });
+                b.edges.push(edge(
+                    &format!("call:{session}/{turn}/{seq}"),
+                    &key,
+                    Relation::Ran,
+                    ev_turn(session, *turn),
+                    *at,
+                ));
+            }
+        }
+        Observation::Page {
+            session,
+            turn,
+            seq,
+            host,
+            path,
+            at,
+        } => {
+            let host = one_line(&hide_credentials(&scrub(host, secrets)));
+            let path = hide_segments(path, secrets);
+            if !host.is_empty() && !host.contains('/') {
+                let key = format!("web:{host}{path}");
+                b.nodes.push(NewNode {
+                    key: key.clone(),
+                    label: cap(&format!("{host}{path}"), PAGE_LABEL_CHARS),
+                    ..det_node(NodeKind::WebPage, Evidence::default(), *at)
+                });
+                b.edges.push(edge(
+                    &format!("call:{session}/{turn}/{seq}"),
+                    &key,
+                    Relation::Touches,
+                    ev_turn(session, *turn),
+                    *at,
+                ));
+            }
+        }
+        Observation::Child {
+            session,
+            turn,
+            seq,
+            child,
+            agent,
+            task,
+            at,
+        } => {
+            let call = format!("call:{session}/{turn}/{seq}");
+            let task = cap(&one_line(&said(task, usize::MAX)), CHILD_TASK_CHARS);
+            let agent = label(agent, 40);
+            let mut node = session_node(
+                child,
+                &cap(&format!("{agent}: {task}"), SESSION_LABEL_CHARS),
+                *at,
+            );
+            node.extra = json!({"parent_call": call});
+            b.nodes.push(node);
+            b.edges.push(edge(
+                &call,
+                &format!("ses:{child}"),
+                Relation::Contains,
+                ev_turn(session, *turn),
+                *at,
+            ));
+        }
+        // CH4 (§7.1): the person's note, `confirmed`, `records` its turn, `links` its card. Its
+        // text was scrubbed and hidden before the notes file was written; again here, since a
+        // rebuild reads that file back.
+        Observation::Note {
+            id,
+            text,
+            session,
+            turn,
+            suggested_by,
+            card,
+            at,
+        } => {
+            let key = format!("{NOTE_PREFIX}{id}");
+            let text = cap(&hide_credentials(&scrub(text, secrets)), NOTE_CHARS);
+            let evidence = match (session, turn) {
+                (Some(s), Some(t)) => ev_turn(s, *t),
+                (Some(s), None) => ev_session(s),
+                _ => Evidence::default(),
+            };
+            let mut extra = json!({"note": true});
+            if let Some(by) = suggested_by {
+                extra["suggested_by"] = json!(by);
+            }
+            let user = |mut e: NewEdge| {
+                e.origin = Origin::User;
+                e.source = NOTE_SOURCE.into();
+                e.trust = crate::Trust::Confirmed;
+                e
+            };
+            b.nodes.push(NewNode {
+                key: key.clone(),
+                label: cap(&one_line(&text), NOTE_LABEL_CHARS),
+                text,
+                origin: Origin::User,
+                source: NOTE_SOURCE.into(),
+                trust: crate::Trust::Confirmed,
+                extra,
+                ..det_node(NodeKind::MemoryEntry, evidence.clone(), *at)
+            });
+            if let (Some(s), Some(t)) = (session, turn) {
+                let dst = format!("turn:{s}/{t}");
+                b.edges.push(user(edge(
+                    &key,
+                    &dst,
+                    Relation::Records,
+                    evidence.clone(),
+                    *at,
+                )));
+            }
+            if let Some(card) = card {
+                b.edges
+                    .push(user(edge(&key, card, Relation::Links, evidence, *at)));
+            }
+        }
         Observation::TitleChanged { session, title } => {
             if !title.trim().is_empty() {
                 b.nodes
@@ -326,7 +634,13 @@ pub fn observe(o: &Observation, secrets: &[String]) -> Batch {
         | Observation::Call { session, .. }
         | Observation::Verdict { session, .. }
         | Observation::TurnFinished { session, .. }
-        | Observation::TitleChanged { session, .. } => Some(session.clone()),
+        | Observation::TitleChanged { session, .. }
+        | Observation::Change { session, .. }
+        | Observation::Head { session, .. }
+        | Observation::Used { session, .. }
+        | Observation::Page { session, .. }
+        | Observation::Child { session, .. } => Some(session.clone()),
+        Observation::Note { session, .. } => session.clone(),
         Observation::MemoryChanged { .. } => None,
     };
     dedup(&mut b);
@@ -381,6 +695,27 @@ pub(crate) fn dedup(b: &mut Batch) {
             e.evidence.identity(),
         ))
     });
+}
+
+/// `[A9]` A page's path with each `/` segment scrubbed and its credential shapes hidden: a
+/// segment that changes becomes `***` whole (a share link's or a signed path's token).
+pub fn hide_segments(path: &str, secrets: &[String]) -> String {
+    (path.split('/'))
+        .map(|seg| {
+            let clean = one_line(&hide_credentials(&scrub(seg, secrets)));
+            if clean == seg {
+                clean
+            } else {
+                "***".to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A full commit id (40 or 64 hex).
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// A program name worth a node: a plain word (no `<unparsed>`, no path, no shell syntax).

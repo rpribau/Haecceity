@@ -214,6 +214,80 @@ pub fn git_row() -> SetupCheck {
     }
 }
 
+/// SB0 (SANDBOX-CHILDREN.md §4.5): the isolation of the commands the agent runs, the reason when
+/// it is not fully on and the one thing that would change it; then (`[SA12]`) a row for each key
+/// variable in this process's environment (`keys_in_env`, names only), which those commands can
+/// read from Haecceity's own environment whatever the mode.
+pub fn isolation_rows(
+    mode: Option<&hae_config::child::Mode>,
+    keys_in_env: &[String],
+) -> Vec<SetupCheck> {
+    use SetupCheckLevel::*;
+    use hae_config::child::{Mode, Reason};
+    let what = "isolation";
+    let fix = |why: &Reason| match why {
+        Reason::Disabled => {
+            Some("remove \"isolation\": {\"children\": \"off\"} from your config".into())
+        }
+        Reason::Env => Some("start hae without HAE_ISOLATION=off".into()),
+        _ => None,
+    };
+    let mut rows = vec![match mode {
+        Some(Mode::Full) => row(
+            Ok,
+            what,
+            "on: the commands the agent runs cannot read your stored keys or change Haecceity's settings",
+            None,
+        ),
+        Some(Mode::ProcessOnly(why)) => row(
+            Warn,
+            what,
+            format!(
+                "partly on: {}; the commands the agent runs cannot reach other processes, but can read your stored keys",
+                why.sentence()
+            ),
+            fix(why),
+        ),
+        Some(Mode::Off(why)) => row(
+            Warn,
+            what,
+            format!(
+                "off: {}; the commands the agent runs can read your stored keys and change Haecceity's settings",
+                why.sentence()
+            ),
+            fix(why),
+        ),
+        None => row(Warn, what, "not decided", None),
+    }];
+    if !keys_in_env.is_empty() {
+        let stored = if mode == Some(&Mode::Full) {
+            Some("hae key set keeps it where those commands cannot read it".into())
+        } else {
+            None
+        };
+        rows.push(row(
+            Warn,
+            what,
+            format!(
+                "a key is in your environment ({}): the commands the agent runs can read it from Haecceity's own environment",
+                keys_in_env.join(", ")
+            ),
+            stored,
+        ));
+    }
+    rows
+}
+
+/// The key variables of `loaded` (its providers' and its `{env:}` names) that `env` sets.
+pub fn keys_in_env(loaded: &LoadedConfig, env: &BTreeMap<String, String>) -> Vec<String> {
+    let mut names = loaded.config.provider_key_names();
+    names.extend(loaded.key_names.iter().cloned());
+    names
+        .into_iter()
+        .filter(|n| env.get(n).is_some_and(|v| !v.is_empty()))
+        .collect()
+}
+
 /// Creates `dir` if needed and writes, then removes, a probe file in it.
 fn writable(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;

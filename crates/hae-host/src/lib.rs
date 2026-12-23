@@ -148,6 +148,10 @@ pub struct SpawnOptions {
     pub yolo: bool,
     /// A run without a person at a screen (`hae run`): ledger mode `run`, no trust screen.
     pub headless: bool,
+    /// The person gate (T54B) passed: this engine's commands may write for a person and read a
+    /// past chat in its long form (`CommandCtx::config_write`). A TUI is one; a stdio or ACP
+    /// client never is, whatever it declared.
+    pub person: bool,
     /// `ask_user` is offered in every mode (`EngineDeps::questions`).
     pub questions: bool,
 }
@@ -425,6 +429,7 @@ impl Host {
                 trust_state_dir: self.state.clone(),
                 commands: self.front_end.clone(),
                 trust_screen: !s.headless,
+                config_write: s.person,
                 knowledge: None,
                 team: None,
                 config_reload: self.reload.clone(),

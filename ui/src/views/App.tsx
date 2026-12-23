@@ -28,6 +28,7 @@ import { Sidebar } from "./Sidebar";
 import { StatusStack } from "./StatusStack";
 import { Toasts } from "./Toasts";
 import { Transcript } from "./Transcript";
+import { ChatSheetHost } from "../dialogs/ChatSheets";
 
 const WAITING: Record<ConnectionState["status"], string> = {
   unpaired: "Not paired.",
@@ -213,7 +214,15 @@ export function App() {
       <div className="stage" hidden={!chat}>
         <Header title={view.title} ready={ready} />
         <Connection />
-        <Transcript blocks={view.blocks} pending={view.pending} todos={view.todos} offline={!ready} card={view.busy ? null : view.card} empty={<Stage state={state} waiting={trustWaiting(view)} known={known} />} />
+        <Transcript
+          blocks={view.blocks}
+          pending={view.pending}
+          todos={view.todos}
+          offline={!ready}
+          card={view.busy ? null : view.card}
+          empty={<Stage state={state} waiting={trustWaiting(view)} known={known} />}
+          notes={!!view.sessionId && ui.commands.some((c) => c.name === "note")}
+        />
         <div className="dock">
           <div className="dock-inner">
             <StatusStack slot={view} />
@@ -246,6 +255,7 @@ export function App() {
       </div>
       {!chat && <Place key={open.page} page={open.page as Exclude<Page, "chat">} />}
       <Toasts />
+      <ChatSheetHost />
       {paletteOpen && <PaletteView commands={ui.commands} onClose={() => palette.setState({ open: false })} />}
       <div className="visually-hidden" aria-live="polite">
         {state.message ?? said}

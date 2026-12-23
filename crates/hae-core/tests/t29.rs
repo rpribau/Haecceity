@@ -148,6 +148,7 @@ async fn plan_write(global: Option<Value>, project: Value) -> (bool, bool) {
         trust_state_dir: None,
         commands: Vec::new(),
         trust_screen: true,
+        config_write: true,
         config_reload: None,
         web: None,
         knowledge: None,

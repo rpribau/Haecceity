@@ -68,9 +68,8 @@ pub fn migrate_user_dirs() -> Vec<String> {
     migrate_dirs([crate::config_dir(), crate::data_dir(), crate::state_dir()])
 }
 
-/// `new_dirs`: the config, data and state directories.
-fn migrate_dirs(new_dirs: [Option<PathBuf>; 3]) -> Vec<String> {
-    let mut said = Vec::new();
+/// The old name and the new one of each user directory the migration moves.
+fn dir_pairs(new_dirs: &[Option<PathBuf>; 3]) -> Vec<(PathBuf, PathBuf)> {
     let mut pairs: Vec<(PathBuf, PathBuf)> = new_dirs
         .iter()
         .flatten()
@@ -80,7 +79,24 @@ fn migrate_dirs(new_dirs: [Option<PathBuf>; 3]) -> Vec<String> {
     if let Some(data) = new_dirs[1].as_deref().and_then(Path::parent) {
         pairs.push((data.join("sentinel-search"), data.join("hae-search")));
     }
-    for (old, new) in pairs {
+    pairs
+}
+
+/// T60-003: the old names the migration would promote to the person's folders. The isolation of
+/// the agent's commands keeps them read-only (`hae_core::isolation`), so nothing a command made
+/// there can be moved into the person's config, data or state folder at the next start.
+pub fn old_user_dirs(config: &Path, data: &Path, state: &Path) -> Vec<PathBuf> {
+    let new_dirs = [config, data, state].map(|d| Some(d.to_owned()));
+    dir_pairs(&new_dirs)
+        .into_iter()
+        .map(|(old, _)| old)
+        .collect()
+}
+
+/// `new_dirs`: the config, data and state directories.
+fn migrate_dirs(new_dirs: [Option<PathBuf>; 3]) -> Vec<String> {
+    let mut said = Vec::new();
+    for (old, new) in dir_pairs(&new_dirs) {
         if new.symlink_metadata().is_ok() || !old.is_dir() {
             continue;
         }
@@ -168,6 +184,26 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// T60-003: the names the isolation keeps read-only are the ones the migration moves.
+    #[test]
+    fn the_old_names_are_the_ones_the_migration_moves() {
+        let old = old_user_dirs(
+            Path::new("/h/.config/hae"),
+            Path::new("/h/.local/share/hae"),
+            Path::new("/h/.local/state/hae"),
+        );
+        let old: Vec<&str> = old.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(
+            old,
+            [
+                "/h/.config/sentinel",
+                "/h/.local/share/sentinel",
+                "/h/.local/state/sentinel",
+                "/h/.local/share/sentinel-search"
+            ]
+        );
     }
 
     #[test]

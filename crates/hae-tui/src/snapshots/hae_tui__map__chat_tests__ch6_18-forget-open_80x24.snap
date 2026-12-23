@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+  Forget this chat                                                     refused
+
+  /knowledge forget: this chat is open in this window; close it first
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▌ esc back
+  manual · high                                                            hae

@@ -20,6 +20,7 @@ import { Inspector } from "./Inspector";
 import { layout, MAXK, moreKey } from "./layout";
 import { Outline } from "./Outline";
 import { Source } from "./Source";
+import { TurnReader } from "./Chat";
 import { KnowledgeTree, PROJECT_SET, type ConceptSet } from "./tree";
 
 export type Filters = Record<"files" | "git" | "conv" | "model", boolean>;
@@ -51,6 +52,14 @@ export interface ExplorerApi {
   project: string;
   /** The team store's map: nothing here changes a store, opens lines or loads a session of this machine. */
   team: boolean;
+  /** CH5: one `/knowledge <args>` through the page's queue. */
+  run: (args: string) => Promise<CommandReplyEvent>;
+  /** Read the map again, keeping the selection (a note saved or dropped, a card made). */
+  reload: () => void;
+  /** A turn of a chat read in full in the source panel (`/knowledge show turn:…`). */
+  openTurn: (session: string, n: number, total?: number) => void;
+  /** A chat was forgotten: back to Conversations, the map read again. */
+  forgotten: (said: string) => void;
 }
 
 /** Where a map's first screen comes from: the project's `/knowledge` (with the Me concept when `/knowledge me` lists more
@@ -93,6 +102,7 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
   const [filters, setFilters] = useState<Filters>({ files: true, git: true, conv: true, model: true });
   const [onlyNew, setOnlyNew] = useState(false);
   const [source, setSource] = useState<{ title: string; shown: Shown | null; error: string | null } | null>(null);
+  const [turnOpen, setTurnOpen] = useState<{ session: string; n: number; total: number | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [said, say] = useState("");
   const [undo, setUndo] = useState<{ key: string; label: string; id: number } | null>(null);
@@ -172,9 +182,14 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
 
   const openKey = useCallback(
     async (key: string, via?: string) => {
-      const a = answerOf(await run(`open ${key}`));
+      const reply = await run(`open ${key}`);
+      const a = answerOf(reply);
       const t = tree.current;
-      if (a?.kind === "opened" && t) t.applyOpened(a, via);
+      if (a?.kind === "opened" && t) {
+        const n = t.applyOpened(a, via);
+        const shared = (reply.data as { shared?: unknown } | null)?.shared;
+        n.shared = Array.isArray(shared) ? shared.filter((s): s is string => typeof s === "string") : undefined;
+      }
       else if (t?.get(key)) t.get(key)!.loaded = true; // nothing more to ask for
       return a;
     },
@@ -474,6 +489,7 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
 
   const openLines = useCallback(
     (key: string, title: string) => {
+      setTurnOpen(null);
       setSource({ title, shown: null, error: null });
       run(`show ${key}`).then(
         (reply) => setSource({ title, shown: parseShow(reply.data), error: null }),
@@ -725,6 +741,12 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
       canvasFocus();
       return;
     }
+    if (turnOpen && e.key === "Escape") {
+      e.preventDefault();
+      setTurnOpen(null);
+      canvasFocus();
+      return;
+    }
     if (typing) return;
     if (e.key === "/") {
       e.preventDefault();
@@ -782,6 +804,14 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
         path,
         project,
         team: !!t.set.team,
+        run,
+        reload: () => load(sel),
+        openTurn: (session, n, total) => (setSource(null), setTurnOpen({ session, n, total: total ?? null })),
+        forgotten: (s) => {
+          setTurnOpen(null);
+          say(s);
+          load("conv:.");
+        },
       }
     : null;
 
@@ -886,6 +916,7 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
             </div>
           </div>
           {source && <Source title={source.title} shown={source.shown} error={source.error} onClose={() => (setSource(null), canvasFocus())} />}
+          {turnOpen && api && !source && <TurnReader api={api} session={turnOpen.session} n={turnOpen.n} total={turnOpen.total} onClose={() => (setTurnOpen(null), canvasFocus())} />}
           <p className="visually-hidden" id="kg-live" aria-live="polite">
             {said}
           </p>

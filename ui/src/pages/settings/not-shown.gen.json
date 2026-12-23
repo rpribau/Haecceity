@@ -1,6 +1,7 @@
 [
   "agent.*.permission",
   "forge",
+  "isolation",
   "mcp_catalog",
   "permission",
   "team",

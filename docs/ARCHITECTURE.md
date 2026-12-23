@@ -1013,11 +1013,13 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `knowledge.retrieve_tokens` | 400 | the budget (bytes / 4) of the map hits attached to a user message (RETR A); 0 turns it off; a user key (a project layer's is dropped) |
 | `knowledge.languages` / `exclude` / `git` | `["rust","typescript","javascript","python","go","bash","swift","c","cpp","csharp","markdown"]` / `[]` / true | the walk's symbol languages (also named in the prompt's `## knowledge` part and the tool description), its extra skips, and the `git log` read (KC2) |
 | `knowledge.max_files` / `max_file_bytes` / `max_nodes` | 20 000 / 1 MiB / 200 000 | KC2's walk; `max_nodes`: KC4 cuts new nodes of an extractor batch beyond it, with one warning |
+| `knowledge.chats.enabled` / `turn_chars` / `long_chats` / `retrieve` / `retain_days` | true / 1 200 / 200 / true / 0 | chats in the map (docs/design/CHATS-IN-ONTOLOGY.md §10.3; CH1 the keys, the later CH packages what each does); every key the person's, a project layer's dropped by the `knowledge` rule of `load.rs` |
 | `team.repository` | null | the team (TK4 `RepoTeam::open`: only when the clone exists, i.e. after `hae team join`); no project layer sets any `team.*` or `forge.*` key (TK0) |
 | `team.publish` / `level` / `redact` / `redact_labels` | `"ask"` / `"work"` / the six globs / `[]` | TK4's session end: `ask` keeps the packet pending, `auto` publishes it, `off` builds none; the rest is the packet builder's (TK2) |
 | `team.sync_minutes` / `idle_minutes` | 10 / 30 | TK4's timer: background syncs while no turn runs; a session without a turn for that long ends (its packet) |
 | `team.directives_tokens` / `directives_unattended` | 400 / false | the `<team_directives>` block's budget (bytes / 4; 0: no block); the block in `yolo` and `auto` too |
 | `team.stalled_days` / `detail_days` | 7 / 90 | the kanban's `stalled` flag and rule 5's window; the retention pass after each sync |
+| `team.chats.share` | `"off"` | what of a chat the person may share with the team, one gesture per piece (`"notes"`, `"excerpts"`; CHATS-IN-ONTOLOGY.md §8.1). CH8: `/team share note <id>` and `share turn <n>` (a person's gesture, `ACTS_FOR_PERSON`; the view, then `--yes <hash>` of its bytes), built by `hae_team::chat::build_piece`, written by `Verb::ChatPiece`, read as `mem:team/<id>`; `"excerpts"` answers "not in this build" while `hae_team::chat::EXCERPTS_IN_THIS_BUILD` is false. Counts only from the person's own config file: `load.rs` drops it from `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the CLI and a plugin with `team.chats.share counts only in your own config file`, from every layer under a session (`HAE_UNDER_SESSION`), and a project layer loses all of `team` (audit finding 11) |
 | `knowledge.model.mode` / `model` / `max_tokens_per_turn` / `max_tokens_per_session` | `"turn_end"` / null / 4 000 / 60 000 | KC4 schedules KC3's tier: with a person present only, after a completed top-level turn outside plan mode; output ≤ 1 000 tokens of the per-turn budget; none over the session budget; another provider in `model` receives the turn text |
 | `verify.ignore` | `[]` | `run.rs::run_tool` → `trace.rs::scan_tree` (directory names the scan after each `bash` call skips, besides `.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.cache`, `dist`, `build/CMakeFiles`); a project layer cannot set it: dropped with a warning in `load.rs`, since it would hide directories from the scan (T38-004) |
 | `lsp.enabled` (false), `wait_ms` (5 000), `servers.<id>.{enabled, command, extensions, env, initialization}` | built-in table in `hae-lsp/src/servers.rs` | `hae-core/src/lsp.rs::Lsp::new`, `hae-lsp` |
@@ -1336,7 +1338,23 @@ go through `external_directory` as usual.
   `hae acp` (editors), both on `hae-host`'s slots; guide `docs/WEB-UI.md`, manual test
   `docs/UI-MANUAL-TEST.md`.
 
+- **Isolation of the commands the agent runs (0.3.1, macOS):** every child the engine starts goes through the
+  launcher `hae __session --iso=<off | policy>` (`crates/hae/src/launch.rs`); on macOS a policy is a Seatbelt
+  profile applied through `/usr/bin/sandbox-exec`, with paths passed only as `-D` parameters and inherited
+  descriptors closed. `hae_core::isolation` builds the policy from the same table as the credential gate
+  (`permission::credentials_in`; the config, data and state folders and the running binary unwritable, no folder
+  above them renamed, up to `/`), decides the mode once per process (`isolation.children`, then `HAE_ISOLATION` from the process
+  environment, then the system) and runs a start-up probe under the real policy; a mode that is not full is said at
+  start, in `hae doctor`, the TUI's status line and the page's header (`InitializeResult::isolation_warning`). The
+  lexical gates (`run.rs::credentials`, `guarded_edit`, `PERSON_VERBS`) are kept and still apply under a full
+  policy. User guide: `docs/PROVIDERS.md` §3, "The isolation of the agent's commands".
+
 ### Not implemented
+
+- Isolation on Linux (a mount namespace and Landlock) and Windows: the mode is `off: not built`. Also not built: the
+  engine's own environment and memory kept from children (a key variable of `hae` itself is readable through `ps`),
+  the model's request to run one command outside the isolation, and skipping the `bash` credential gate under a
+  full policy.
 
 - LSP beyond diagnostics after an edit (navigation tool, warnings, other files, file watching).
 - Markdown commands: namespaced command directories, `subtask` commands, argument hints and completion; Claude Code's

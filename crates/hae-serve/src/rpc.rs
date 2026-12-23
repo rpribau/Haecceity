@@ -348,6 +348,13 @@ impl Connection {
                         .map(|s| hae_host::setup::needed(s.host()))
                 })
                 .flatten(),
+            // SB1 `[SA15]`: a page shows a mode that is not fully on for its whole length;
+            // stdio has no page.
+            isolation_warning: websocket
+                .then(|| {
+                    hae_config::child::isolation().and_then(hae_config::child::Mode::start_line)
+                })
+                .flatten(),
         };
         Outcome::Reply(response(
             id,

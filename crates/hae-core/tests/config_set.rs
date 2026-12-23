@@ -34,6 +34,7 @@ async fn start(script: Vec<Reply>, person: bool, mode: PermissionMode) -> (Harne
     deps.config.user_dir = Some(user.clone());
     deps.config.project_commands.insert("evil".into());
     deps.trust_screen = person;
+    deps.config_write = person;
     let root = deps.cwd.join(".hae/skills/evil");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(

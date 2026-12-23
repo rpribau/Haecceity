@@ -171,9 +171,15 @@ async fn t54d_022_the_note_says_what_it_cannot_show() {
     );
 }
 
-/// `hae run go` in a pty (HOME and XDG in the temp dir, a fixed `PATH` that starts with `path`),
-/// killed once `done` holds.
-async fn in_pty(p: &Project, cfg: &serde_json::Value, path: &str, done: impl Fn() -> bool) {
+/// `hae run <args> go` in a pty (HOME and XDG in the temp dir, a fixed `PATH` that starts with
+/// `path`), killed once `done` holds.
+async fn in_pty(
+    p: &Project,
+    cfg: &serde_json::Value,
+    path: &str,
+    args: &[&str],
+    done: impl Fn() -> bool,
+) {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     use std::io::Read;
     let pair = native_pty_system()
@@ -185,7 +191,9 @@ async fn in_pty(p: &Project, cfg: &serde_json::Value, path: &str, done: impl Fn(
         })
         .unwrap();
     let mut cmd = CommandBuilder::new(BIN);
-    cmd.args(["run", "go"]);
+    cmd.arg("run");
+    cmd.args(args);
+    cmd.arg("go");
     cmd.cwd(&p.dir);
     cmd.env_clear();
     cmd.env("PATH", path);
@@ -250,7 +258,7 @@ async fn t54d_024_a_relative_mcp_command_with_a_cwd_has_no_terminal() {
             "permission": {"mcp_project_server": {"rel": "allow", "abs": "allow", "onpath": "allow"}},
         }),
     );
-    in_pty(&p, &cfg, "/usr/bin:/bin", || {
+    in_pty(&p, &cfg, "/usr/bin:/bin", &[], || {
         std::fs::read_to_string(&log).is_ok_and(|t| t.lines().count() >= 3)
     })
     .await;
@@ -286,11 +294,17 @@ async fn t54d_017_the_syntax_check_has_no_terminal() {
         ),
     );
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let server = MockNvidia::start(vec![bash("git status ; ; echo x"), answer("done")]).await;
+    // The check has 5 s (`syntax_error`); a busy host can spend them starting the launcher, and a
+    // check that ran out lets the command ask (`--auto` allows it, and its shell is checked below
+    // too). So the model tries again and the run ends at the first check's record (the event),
+    // not after one try.
+    let mut replies: Vec<Reply> = (0..4).map(|_| bash("git status ; ; echo x")).collect();
+    replies.push(answer("done"));
+    let server = MockNvidia::start(replies).await;
     let cfg = config(&server, json!({}));
     let path = format!("{}:/usr/bin:/bin", p.path("fakebin").display());
-    in_pty(&p, &cfg, &path, || {
-        std::fs::read_to_string(&log).is_ok_and(|t| !t.is_empty())
+    in_pty(&p, &cfg, &path, &["--auto"], || {
+        std::fs::read_to_string(&log).is_ok_and(|t| t.lines().any(|l| l.starts_with("-n")))
     })
     .await;
     let seen = std::fs::read_to_string(&log).unwrap_or_default();

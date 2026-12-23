@@ -5,16 +5,19 @@
 
 pub mod extract;
 pub mod fake;
+pub mod journal;
 pub mod map;
 pub mod mem;
 pub mod model;
 pub mod observe;
+pub mod prov;
 pub mod query;
 pub mod registry;
 pub mod safe_git;
 pub mod sqlite;
 pub mod store;
 pub mod types;
+pub mod words;
 
 pub use extract::{ExtractConfig, Language, extract_files, extract_memory, extract_project};
 pub use fake::FakeTier;
@@ -23,7 +26,7 @@ pub use mem::MemStore;
 pub use model::{
     Budget, CallSummary, ModelInput, ModelOutput, ModelTier, parse_output, should_run,
 };
-pub use observe::{Observation, observe};
+pub use observe::{Observation, observe, observe_with};
 pub use query::{
     Answer, Found, Group, Link, More, NodeRef, Opened, Overview, PathAnswer, Query, Recent, Scope,
     Seeds,
@@ -96,20 +99,22 @@ pub fn knowledge_dir(data_dir: &Path) -> PathBuf {
 /// `true` when `path` (absolute) is inside `<data_dir>/knowledge`, compared lexically after
 /// removing `.` and `..` components (the caller canonicalises what it can, as for `memory_file`).
 pub fn is_store_path(data_dir: &Path, path: &Path) -> bool {
-    fn normal(p: &Path) -> PathBuf {
-        let mut out = PathBuf::new();
-        for c in p.components() {
-            match c {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    out.pop();
-                }
-                c => out.push(c),
-            }
-        }
-        out
-    }
     normal(path).starts_with(normal(&knowledge_dir(data_dir)))
+}
+
+/// `path` with `.` and `..` components removed, lexically.
+pub(crate) fn normal(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -635,6 +635,39 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 warnings.push(format!("unknown config key `{key}` in {source} is ignored"));
             }
         }
+        // CHATS-IN-ONTOLOGY.md `[A11]` (audit finding 11): `team.chats.share` counts only from
+        // the person's own config file. A variable (`HAE_CONFIG`, `HAE_CONFIG_CONTENT`), the
+        // CLI and a plugin are what a script, a hook or a model's `bash` can hand a child `hae`;
+        // under a session even the file does not count. A project layer loses all of `team`
+        // below.
+        if origin != ConfigOrigin::Project
+            && let Some(chats) = value
+                .pointer_mut("/team/chats")
+                .and_then(|c| c.as_object_mut())
+        {
+            let own_file = origin == ConfigOrigin::Global
+                && plugin.is_none()
+                && path
+                    .as_deref()
+                    .and_then(Path::extension)
+                    .is_some_and(|e| e == "json" || e == "jsonc");
+            let under_session = options.env.contains_key(crate::UNDER_SESSION);
+            if (!own_file || under_session) && chats.remove("share").is_some() {
+                let source = match (&path, plugin) {
+                    (_, Some(p)) => format!("plugin '{}'", p.info.name),
+                    (Some(p), None) => shown(p),
+                    (None, None) => format!("{origin:?}"),
+                };
+                warnings.push(if own_file {
+                    format!(
+                        "{source}: team.chats.share is ignored under a session (only you, at a \
+                         surface, may share a chat)"
+                    )
+                } else {
+                    format!("{source}: team.chats.share counts only in your own config file")
+                });
+            }
+        }
         if origin == ConfigOrigin::Project {
             let source = path
                 .as_deref()
@@ -856,8 +889,9 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 }
             }
             // TK0 (KNOWLEDGE-CORE-2.md §13.2): a repository cannot make a person publish, join a
-            // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere.
-            for section in ["team", "forge", "mcp_catalog"] {
+            // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere; SB0: nor
+            // weaken the isolation of the commands the agent runs.
+            for section in ["team", "forge", "mcp_catalog", "isolation"] {
                 match object.remove(section) {
                     Some(serde_json::Value::Object(keys)) => {
                         for key in keys.keys() {
@@ -1241,6 +1275,27 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 });
             warnings.push(format!(
                 "{here}hooks.{id}.tools applies to pre_tool and post_tool hooks only; ignored"
+            ));
+        }
+    }
+    // SB4a `[SA8]`: a listed name that a project layer defines starts inside, said once.
+    for entry in &config.isolation.outside {
+        let clash = match entry.split_once(':') {
+            Some(("mcp", name)) => project_mcp_servers.contains(name),
+            Some(("lsp", name)) => project_lsp_servers.contains(name),
+            Some(("hook", name)) => project_hooks.contains(name),
+            _ => {
+                warnings.push(format!(
+                    "isolation.outside entry {entry:?} is not mcp:<name>, lsp:<id> or \
+                     hook:<id>; ignored"
+                ));
+                continue;
+            }
+        };
+        if clash {
+            warnings.push(format!(
+                "isolation.outside: {entry} is defined by a project config; it starts inside \
+                 the isolation (only your own config's items can run outside)"
             ));
         }
     }

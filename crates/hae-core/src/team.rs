@@ -1437,6 +1437,144 @@ impl TeamCore {
         }
     }
 
+    /// `/card new` (CHATS-IN-ONTOLOGY.md §7.3, CH4): the card exactly as it would leave, from
+    /// the person's typed or confirmed `title` and `body`, about this session's repository when
+    /// it has a forge one. `session`: the chat it came from; its salted reference rides along
+    /// only when `team.chats.share` is not `off`. `id` and `created` are placeholders until
+    /// [`Self::card_new`].
+    pub fn card_view(
+        &self,
+        title: &str,
+        body: &str,
+        session: Option<&str>,
+        id: &str,
+        created: &str,
+    ) -> Result<hae_team::cards::CardView, String> {
+        let me = self
+            .team
+            .me()
+            .ok_or("not joined to the team (hae team join)")?;
+        let roster = self
+            .team
+            .roster()
+            .ok_or("the team repository has no readable roster yet (hae team sync)")?;
+        let repository = self.repository().filter(|r| !r.starts_with("repo:local/"));
+        let reference = session
+            .filter(|_| self.opts.config.chats.level() != "off")
+            .map(|s| hae_team::packet::session_ref(&self.paths().hash, s));
+        hae_team::cards::build_card(
+            &hae_team::cards::CardDraft {
+                title,
+                body,
+                author: &me.account,
+                repository: repository.as_deref(),
+                from_session: reference.as_deref(),
+                scope: &roster.scope,
+                secrets: &self.opts.secrets,
+                redact_labels: &self.opts.config.redact_labels,
+            },
+            id,
+            created,
+        )
+    }
+
+    /// `/card new … <hash>`: the card is built again with its id and time, and written only when
+    /// it is the one the person saw (`hash`); signed and pushed (or queued) through
+    /// [`Self::run_verb`]. Answers the card's key and what the push did. Blocking (git).
+    pub fn card_new(
+        &self,
+        title: &str,
+        body: &str,
+        session: Option<&str>,
+        hash: &str,
+    ) -> Result<(String, String), String> {
+        let id = hae_team::cards::new_id();
+        let now = now_secs();
+        let view = self.card_view(title, body, session, &id, &hae_team::rfc3339(now))?;
+        if view.hash != hash {
+            return Err(
+                "the card changed since it was shown; run /card new again and read it".into(),
+            );
+        }
+        let done = self.run_verb(&Verb::TeamCard(view.file))?;
+        Ok((format!("card:{}/{id}", self.paths().hash), done))
+    }
+
+    /// `/team share` (CHATS-IN-ONTOLOGY.md §8.2, CH8): the piece exactly as it would leave, built
+    /// by the one builder (`hae_team::chat::build_piece`). With `team.chats.share: "off"` (the
+    /// default; it counts only from the person's own config file, `[A11]`) nothing is built.
+    /// `[A14]` rule 4: the chat's title and salted reference ride along only when its work record
+    /// is already published (a live session row of this person in the team store). `id` and
+    /// `now` are placeholders until [`Self::share_now`].
+    pub fn share_view(
+        &self,
+        share: &Share<'_>,
+        id: &str,
+        now: u64,
+    ) -> Result<hae_team::chat::PieceView, String> {
+        let cfg = &self.opts.config;
+        let level = cfg.chats.level();
+        if level == "off" {
+            return Err(hae_team::chat::SHARING_OFF.into());
+        }
+        let me = self
+            .team
+            .me()
+            .ok_or("not joined to the team (hae team join)")?;
+        let roster = self
+            .team
+            .roster()
+            .ok_or("the team repository has no readable roster yet (hae team sync)")?;
+        let repository = self.repository().filter(|r| !r.starts_with("repo:local/"));
+        let reference = share
+            .session
+            .map(|s| hae_team::packet::session_ref(&self.paths().hash, s));
+        let row = (reference.as_ref())
+            .and_then(|r| self.store().node(&format!("ses:{r}")).ok().flatten())
+            .filter(|n| n.live() && n.author.as_deref() == Some(me.account.as_str()));
+        let published = reference
+            .as_deref()
+            .zip(row.as_ref().map(|n| n.label.as_str()));
+        hae_team::chat::build_piece(
+            &hae_team::chat::PieceDraft {
+                level,
+                excerpts: hae_team::chat::EXCERPTS_IN_THIS_BUILD,
+                kind: share.kind,
+                text: share.text,
+                sources: share.sources,
+                author: &me.account,
+                key: &me.key_fingerprint,
+                day: share.day,
+                published,
+                keep_title: share.keep_title,
+                about: share.about,
+                repository: repository.as_deref(),
+                card: share.card,
+                scope: &roster.scope,
+                secrets: &self.opts.secrets,
+                redact: &cfg.redact,
+                redact_labels: &cfg.redact_labels,
+            },
+            id,
+            now,
+        )
+    }
+
+    /// `/team share … --yes <hash>`: the piece is built again with its id and hour, and signed
+    /// and pushed (or queued) only when it is the one the person saw (`[A14]` rule 3). Answers
+    /// the piece's id and what the push did. Blocking (git).
+    pub fn share_now(&self, share: &Share<'_>, hash: &str) -> Result<(String, String), String> {
+        let id = hae_team::cards::new_id();
+        let view = self.share_view(share, &id, now_secs())?;
+        if view.hash != hash {
+            return Err(
+                "the piece changed since it was shown; run /team share again and read it".into(),
+            );
+        }
+        let done = self.run_verb(&Verb::ChatPiece(view.piece))?;
+        Ok((id, done))
+    }
+
     /// Engine shutdown: the current session ends (the caller waited for the knowledge core).
     pub fn shutdown(&self) {
         let session = crate::run::lock(&self.now).session.clone();
@@ -1641,6 +1779,17 @@ impl TeamCore {
         crate::run::lock(&self.local).evaluation.clone()
     }
 
+    /// CH7 (§9.4 step 4): this machine's local state of the team forgets `session` (its pending
+    /// publish, its "no card" answer). `true` when something went.
+    pub fn forget_local(&self, session: &str) -> bool {
+        self.change(|l| {
+            let before = (l.pending.len(), l.no_card.len());
+            l.pending.retain(|p| p.session != session);
+            l.no_card.remove(session);
+            before != (l.pending.len(), l.no_card.len())
+        })
+    }
+
     /// The pending publish of `session`, or the newest one.
     pub fn pending_session(&self, session: &str) -> Option<String> {
         let local = crate::run::lock(&self.local);
@@ -1651,6 +1800,22 @@ impl TeamCore {
             .or(local.pending.last())
             .map(|p| p.session.clone())
     }
+}
+
+/// What a person chose to share ([`TeamCore::share_view`]): the box, the text it may come from,
+/// the chat, and the files they added.
+#[derive(Debug, Clone)]
+pub struct Share<'a> {
+    pub kind: hae_team::chat::PieceKind,
+    pub text: &'a str,
+    pub sources: &'a [(hae_team::chat::SaidBy, &'a str)],
+    /// The chat's id (never leaves; only its salted reference may).
+    pub session: Option<&'a str>,
+    /// The chat's day, `YYYY-MM-DD`.
+    pub day: &'a str,
+    pub keep_title: bool,
+    pub about: &'a [hae_team::chat::PieceAbout],
+    pub card: Option<&'a str>,
 }
 
 /// A forge write a person typed (`/card close`, `/card comment`), queued as JSON in the outbox.
@@ -1893,9 +2058,10 @@ pub struct TeamKnowledgeTool {
 /// a path between two team keys.
 pub fn to_team(query: &Query) -> bool {
     match query {
-        Query::Open { name, .. } | Query::Recent { name, .. } | Query::More { name, .. } => {
-            routes_to_team(name)
-        }
+        Query::Open { name, .. }
+        | Query::Recent { name, .. }
+        | Query::More { name, .. }
+        | Query::Made { name, .. } => routes_to_team(name),
         Query::Find { scope, .. } => *scope == Scope::Team,
         Query::Path { from, to } => routes_to_team(from) && routes_to_team(to),
     }
@@ -1949,6 +2115,9 @@ impl Tool for TeamKnowledgeTool {
         Box::pin(async move {
             let query: Query = serde_json::from_value(args.clone())
                 .map_err(|e| ToolError::InvalidArguments(format!("knowledge: {e}")))?;
+            if let Some(refused) = crate::knowledge::tool_refuses(&query) {
+                return Err(refused);
+            }
             ctx.permissions
                 .ask(crate::knowledge::tool_ask(&query, &args))
                 .await?;

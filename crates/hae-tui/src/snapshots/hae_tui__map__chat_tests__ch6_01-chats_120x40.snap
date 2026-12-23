@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 120, 40, false)"
+---
+  tamarind ›                                                                                       project · me · team
+
+    Conversations                                                                                              concept
+    the chats of tamarind, newest first, and what each produced; the text stays in each session file
+
+▌   Retry budget for uploads                                                                                    22 Dec
+    12 turns · 4 files · 2 commits · 1 note · #42 · shared
+    Why does the upload client hang on 429?                                                                     21 Dec
+    3 turns · 1 file · #42
+    Where uploads stop retrying                                                                                 21 Dec
+    2 turns · changed nothing
+    Generate the fixture uploads                                                                                19 Dec
+    64 turns · 2 files · 1 commit
+    Flaky http::timeout test                                                                                    14 Dec
+    7 turns · 2 files · 1 commit · 1 note
+    Port the upload client to the new HTTP stack                                                                10 Dec
+    200 turns · 3 files · #40
+    Rename Backoff to Retry                                                                                      2 Dec
+    3 turns · 1 file · 1 commit
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  enter open · o read its first turn · / find
+  manual · high                                                                                                    hae

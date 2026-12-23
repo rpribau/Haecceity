@@ -78,6 +78,7 @@ async fn start_with_state(
         trust_state_dir: state.map(Path::to_path_buf),
         commands: Vec::new(),
         trust_screen: true,
+        config_write: true,
         config_reload: None,
         web: None,
         knowledge: None,

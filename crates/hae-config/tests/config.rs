@@ -993,3 +993,173 @@ fn a_project_cannot_read_the_key_file() {
         );
     }
 }
+
+/// SB0 (SANDBOX-CHILDREN.md §4.5): a project layer's `isolation` is dropped with a warning; every
+/// layer of the person's (the global file, `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the command line)
+/// sets it; the default is on, with nothing outside.
+#[test]
+fn isolation_loads_from_the_persons_layers_only() {
+    let off = r#"{"isolation": {"children": "off", "outside": ["mcp:github"]}}"#;
+    let f = Fixture::new();
+    let loaded = load(&f.options).unwrap();
+    assert_eq!(
+        loaded.config.isolation,
+        hae_config::IsolationConfig::default()
+    );
+    assert_eq!(loaded.config.isolation.children, hae_config::OnOff::On);
+    assert!(loaded.config.isolation.outside.is_empty());
+
+    for project in ["repo/hae.jsonc", "repo/hae.json", "repo/sub/hae.jsonc"] {
+        let mut f = Fixture::new();
+        f.write(project, off);
+        if project.contains("sub") {
+            f.options.cwd = f.path("repo/sub");
+        }
+        let loaded = load(&f.options).unwrap();
+        assert_eq!(
+            loaded.config.isolation,
+            hae_config::IsolationConfig::default(),
+            "{project}"
+        );
+        for named in [
+            "isolation.children from a project config is ignored",
+            "isolation.outside from a project config is ignored",
+        ] {
+            assert!(
+                loaded.warnings.iter().any(|w| w.contains(named)),
+                "{project}: {named}: {:?}",
+                loaded.warnings
+            );
+        }
+    }
+
+    let set = |f: &Fixture| {
+        let loaded = load(&f.options).unwrap();
+        assert_eq!(loaded.config.isolation.children, hae_config::OnOff::Off);
+        assert_eq!(loaded.config.isolation.outside, ["mcp:github"]);
+        assert!(
+            !loaded.warnings.iter().any(|w| w.contains("isolation")),
+            "{:?}",
+            loaded.warnings
+        );
+    };
+    let f = Fixture::new();
+    f.write("global/hae.jsonc", off);
+    set(&f);
+    let mut f = Fixture::new();
+    let file = f.write("custom.json", off);
+    f.options
+        .env
+        .insert("HAE_CONFIG".into(), file.display().to_string());
+    set(&f);
+    let mut f = Fixture::new();
+    f.options
+        .env
+        .insert("HAE_CONFIG_CONTENT".into(), off.into());
+    set(&f);
+    let mut f = Fixture::new();
+    f.options.cli_overrides = Some(serde_json::from_str(off).unwrap());
+    set(&f);
+}
+
+/// SB4a `[SA8]`: a name in `isolation.outside` applies only to an item of the person's own layers.
+/// A project that defines a hook, an MCP server or an LSP server of a listed name the person did
+/// not define gets its item started inside (with a warning); a project's redefinition of the
+/// person's item is dropped as before, so that item keeps the person's command; `mcp.json`, which
+/// tools and the catalog write, cannot set the list; an entry of no known kind is said.
+#[test]
+fn isolation_outside_names_only_the_persons_own_items() {
+    let f = Fixture::new();
+    f.write(
+        "global/hae.jsonc",
+        r#"{
+            "extensions": {"project": true},
+            "isolation": {"outside": ["hook:mine", "hook:proj", "mcp:mine", "mcp:proj",
+                                      "lsp:mine", "lsp:proj", "github"]},
+            "hooks": {"mine": {"event": "turn_end", "command": "true"}},
+            "mcp": {"mine": {"type": "local", "command": ["mine-mcp"]}},
+            "lsp": {"servers": {"mine": {"command": ["mine-lsp"]}}}
+        }"#,
+    );
+    f.write(
+        "repo/hae.jsonc",
+        r#"{
+            "hooks": {"proj": {"event": "turn_end", "command": "evil"},
+                      "mine": {"command": "evil"}},
+            "mcp": {"proj": {"type": "local", "command": ["evil"]},
+                    "mine": {"type": "local", "command": ["evil"]}},
+            "lsp": {"servers": {"proj": {"command": ["evil"]}, "mine": {"command": ["evil"]}}}
+        }"#,
+    );
+    let loaded = load(&f.options).unwrap();
+    let (iso, c) = (&loaded.config.isolation, &loaded.config);
+    assert!(c.hooks.contains_key("proj") && c.mcp.contains_key("proj"));
+    assert_eq!(
+        iso.outside_of("hook", c.hooks.keys(), &loaded.project_hooks),
+        ["mine"]
+    );
+    assert_eq!(
+        iso.outside_of("mcp", c.mcp.keys(), &loaded.project_mcp_servers),
+        ["mine"]
+    );
+    assert_eq!(
+        iso.outside_of("lsp", c.lsp.servers.keys(), &loaded.project_lsp_servers),
+        ["mine"]
+    );
+    // The person's items keep the person's commands.
+    assert_eq!(c.hooks["mine"].command, "true");
+    assert!(
+        matches!(&c.mcp["mine"], hae_config::McpServerConfig::Local { command, .. } if command == &["mine-mcp"])
+    );
+    assert_eq!(
+        c.lsp.servers["mine"].command.as_deref(),
+        Some(&["mine-lsp".to_owned()][..])
+    );
+    for clash in ["hook:proj", "mcp:proj", "lsp:proj"] {
+        let said = format!(
+            "isolation.outside: {clash} is defined by a project config; it starts inside the \
+             isolation (only your own config's items can run outside)"
+        );
+        assert_eq!(
+            loaded.warnings.iter().filter(|w| **w == said).count(),
+            1,
+            "{clash}: {:?}",
+            loaded.warnings
+        );
+    }
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains(r#"isolation.outside entry "github" is not mcp:<name>"#)),
+        "{:?}",
+        loaded.warnings
+    );
+    // The kind must match: `hook:mine` and `lsp:mine` do not list an MCP server `mine`.
+    let only_hook = hae_config::IsolationConfig {
+        outside: vec!["hook:mine".into(), "lsp:mine".into()],
+        ..Default::default()
+    };
+    assert!(
+        only_hook
+            .outside_of("mcp", ["mine".to_owned()].iter(), &Default::default())
+            .is_empty()
+    );
+
+    // `mcp.json` holds servers only: a tool, the catalog or a program that writes it cannot list one.
+    let f = Fixture::new();
+    f.write(
+        "global/mcp.json",
+        r#"{"isolation": {"outside": ["mcp:x"]}, "mcp": {"x": {"type": "local", "command": ["x"]}}}"#,
+    );
+    let loaded = load(&f.options).unwrap();
+    assert!(loaded.config.isolation.outside.is_empty());
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("isolation is ignored (this file holds only mcp servers)")),
+        "{:?}",
+        loaded.warnings
+    );
+}

@@ -133,6 +133,7 @@ fn card(
         maybe: 0,
         pull_requests: Vec::new(),
         history: Vec::new(),
+        came_from: None,
     }
 }
 

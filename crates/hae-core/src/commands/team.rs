@@ -1,7 +1,11 @@
 //! `/team`: the team's status and the person's controls (docs/design/KNOWLEDGE-CORE-2.md §10.1):
 //! `sync`, `publish [--view]`, `withdraw <packet>`, `show <id>`, `mute|unmute|allow <id>`,
 //! `distrust|trust <account>`, `triage [--evaluate]`; `--json` puts the view in `data` (the
-//! shapes of `hae_team::views`). Every text from the team passes `visible`.
+//! shapes of `hae_team::views`). Every text from the team passes `visible`. CH8
+//! (CHATS-IN-ONTOLOGY.md §8.2): `share note <id>` and `share turn <n>` show a piece of a chat
+//! exactly as it would leave, and with `--yes <hash>` of what was shown sign and push it; off
+//! unless `team.chats.share` is on in the person's own config, a person's gesture only
+//! (`commands::ACTS_FOR_PERSON`), no shell form (`[A13]`).
 
 use hae_knowledge::{Batch, Evidence, NewEdge, NewNode, NodeKind, Origin, Relation, Trust};
 use hae_protocol::Op;
@@ -16,8 +20,8 @@ use crate::team::{TEAM_OFF, TeamCore};
 pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "team",
-        summary: "your team: status, sync, publish this session's work record, directives, triage",
-        args: "[sync | publish [--view] | withdraw <packet> | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo> <branch|-> <card> | triage none <repo> <branch|->] [--json]",
+        summary: "your team: status, sync, publish this session's work record, share a piece of a chat, directives, triage",
+        args: "[start|join <remote> --plan|--confirm <hash> | people --forge | sync | publish [--view] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo> <branch|-> <card> | triage none <repo> <branch|->] [--json]",
         group: Group::Context,
         takes_args: true,
         ..CommandDef::DEFAULT
@@ -25,7 +29,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /team [sync | publish [--view] | withdraw <packet> | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo key> <branch|-> <card key> | triage none <repo key> <branch|->] [--json]";
+const USAGE: &str = "usage: /team [sync | publish [--view] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo key> <branch|-> <card key> | triage none <repo key> <branch|->] [--json]";
 
 /// The team, or the line that says there is none.
 pub(super) fn core(ctx: &CommandCtx) -> Result<&TeamCore, String> {
@@ -40,8 +44,20 @@ pub(super) fn now() -> u64 {
 }
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
-    let team = core(ctx)?;
+    // The box of `share … --text` keeps its spacing and its lines: read before the split.
+    if let Some(rest) = args.trim_start().strip_prefix("share")
+        && rest.is_empty() | rest.starts_with(char::is_whitespace)
+    {
+        return share(ctx, core(ctx)?, rest.trim());
+    }
     let words: Vec<&str> = args.split_whitespace().filter(|w| *w != "--json").collect();
+    match words.first() {
+        Some(&("start" | "join")) => return start_verb(ctx, &words),
+        Some(&"people") => return people(ctx, &words),
+        None if ctx.team.is_none() => return start_data(ctx),
+        _ => {}
+    }
+    let team = core(ctx)?;
     match words.as_slice() {
         [] => Ok(status(team)),
         ["sync"] => Ok(Reply::plain("syncing the team…").then(Op::TeamSync {})),
@@ -80,10 +96,482 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     }
 }
 
+/// TS1 (V0.3.1 §12): the reads and writes of a team not open yet, over this engine's config,
+/// data folder and project.
+fn start_env(ctx: &CommandCtx) -> Result<crate::team_start::Env<'_>, String> {
+    let data_dir = (ctx.store.as_ref())
+        .and_then(|s| s.dir.parent())
+        .ok_or("no data folder for a team on this machine")?;
+    Ok(crate::team_start::Env {
+        config: &ctx.loaded.config,
+        data_dir,
+        project_root: &ctx.loaded.project_root,
+        user_file: ctx
+            .loaded
+            .user_dir
+            .as_deref()
+            .map(hae_config::write::user_file),
+    })
+}
+
+const START_USAGE: &str = "usage: /team start <remote> --plan | --confirm <hash>; /team join <remote> [--lead-key SHA256:…] --plan | --confirm <hash>; /team people --forge";
+
+/// `/team` with no team open: the start page's data (local reads only).
+fn start_data(ctx: &CommandCtx) -> Result<Reply, String> {
+    let start = crate::team_start::start_data(&start_env(ctx)?);
+    Ok(Reply::plain("no team yet · /team start <remote> --plan")
+        .with_data(serde_json::json!({ "start": start })))
+}
+
+/// `/team start|join <remote> … --plan | --confirm <hash>` (§12.2 item 4). Both forms write
+/// toward the forge and the person's config, so they run only where a person drives the engine
+/// (S2's gate, T54B §4.3 rule 1); `hae serve` takes them only from a paired page.
+fn start_verb(ctx: &CommandCtx, words: &[&str]) -> Result<Reply, String> {
+    use hae_team::start::Verb;
+    if !ctx.config_write {
+        return Err(format!(
+            "/team {} writes to a forge and your config file, so only a person can use it: in \
+             the terminal or on the web page (not hae run, an editor or a model)",
+            words[0]
+        ));
+    }
+    if ctx.team.is_some() {
+        return Err(
+            "a team is open on this machine: one team per person (team.repository in your config)"
+                .into(),
+        );
+    }
+    let verb = if words[0] == "start" {
+        Verb::Start
+    } else {
+        Verb::Join
+    };
+    let (mut remote, mut lead_keys, mut mode) = (None, Vec::new(), None);
+    let mut rest = words[1..].iter();
+    while let Some(w) = rest.next() {
+        match *w {
+            "--plan" => mode = Some(None),
+            "--confirm" => mode = Some(Some(*rest.next().ok_or(START_USAGE)?)),
+            "--lead-key" if verb == Verb::Join => {
+                let fp = rest.next().ok_or(START_USAGE)?;
+                if !fp.starts_with("SHA256:") {
+                    return Err("--lead-key takes a SHA256:… fingerprint".into());
+                }
+                lead_keys.push((*fp).to_owned());
+            }
+            w if remote.is_none() && !w.starts_with('-') => remote = Some(w),
+            _ => return Err(START_USAGE.into()),
+        }
+    }
+    let (Some(remote), Some(mode)) = (remote, mode) else {
+        return Err(START_USAGE.into());
+    };
+    let env = start_env(ctx)?;
+    let Some(hash) = mode else {
+        let plan = crate::team_start::plan(&env, verb, remote, &lead_keys);
+        return Ok(Reply::plain(plan_text(&plan)).with_data(serde_json::json!({ "plan": plan })));
+    };
+    use crate::team_start::Confirmed;
+    Ok(
+        match crate::team_start::confirm(&env, verb, remote, &lead_keys, hash) {
+            Confirmed::Done(done) => {
+                Reply::plain(done_text(&done)).with_data(serde_json::json!({ "done": done }))
+            }
+            Confirmed::DoneWithoutConfig(done, refused) => {
+                Reply::plain(format!("{}\nrefused: {}", done_text(&done), refused.text))
+                    .with_data(serde_json::json!({ "done": done, "refused": refused }))
+            }
+            Confirmed::Refused(refused) => Reply::plain(format!("refused: {}", refused.text))
+                .with_data(serde_json::json!({ "refused": refused })),
+        },
+    )
+}
+
+fn plan_text(p: &hae_team::start::TeamPlan) -> String {
+    use hae_team::start::Where;
+    let mut out = vec![format!(
+        "{} {} as {} · found {}",
+        if p.verb == hae_team::start::Verb::Start {
+            "start"
+        } else {
+            "join"
+        },
+        p.repository,
+        p.account,
+        serde_json::to_value(p.found)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    )];
+    if let Some(t) = &p.team {
+        out.push(format!(
+            "team {} · leads {} · {} members (named in the roster, not yet verified on this machine)",
+            t.name,
+            t.leads.join(", "),
+            t.members
+        ));
+    }
+    for s in &p.steps {
+        let place = match s.place {
+            Where::Machine => "on this machine",
+            Where::Forge => "on the forge",
+            Where::Config => "in your config",
+        };
+        out.push(format!("- {place}: {}", s.what));
+    }
+    for n in &p.not_done {
+        out.push(format!("- not done: {n}"));
+    }
+    match (&p.blocked, &p.hash) {
+        (Some(b), _) => out.push(format!("refused: {}", b.text)),
+        (None, Some(h)) => out.push(format!(
+            "end of the plan · /team {} {} --confirm {h}",
+            if p.verb == hae_team::start::Verb::Start {
+                "start"
+            } else {
+                "join"
+            },
+            p.repository
+        )),
+        (None, None) => {}
+    }
+    out.join("\n")
+}
+
+fn done_text(d: &hae_team::start::TeamDone) -> String {
+    let mut out = vec![format!(
+        "{} on {} ({})",
+        if d.verb == hae_team::start::Verb::Start {
+            "team started"
+        } else {
+            "joined"
+        },
+        d.repository,
+        d.branch
+    )];
+    out.extend(d.next.iter().map(|n| match &n.copy {
+        Some(c) => format!("- {} {c}", n.what),
+        None => format!("- {}", n.what),
+    }));
+    out.join("\n")
+}
+
+/// `/team people --forge`: the working repository's collaborators, asked on the click only.
+fn people(ctx: &CommandCtx, words: &[&str]) -> Result<Reply, String> {
+    if words != ["people", "--forge"] {
+        return Err(START_USAGE.into());
+    }
+    Ok(match crate::team_start::collaborators(&start_env(ctx)?) {
+        Ok(c) => {
+            let mut text = vec![format!("collaborators of {}:", c.repository)];
+            text.extend(c.people.iter().map(|p| match &p.role {
+                Some(r) => format!("  {} ({r})", p.login),
+                None => format!("  {}", p.login),
+            }));
+            if c.more {
+                text.push("  … more on the forge".into());
+            }
+            Reply::plain(text.join("\n")).with_data(serde_json::json!({ "collaborators": c }))
+        }
+        Err(refused) => Reply::plain(format!("refused: {}", refused.text))
+            .with_data(serde_json::json!({ "refused": refused })),
+    })
+}
+
 fn status(team: &TeamCore) -> Reply {
     let s = team.status();
-    let data = serde_json::to_value(&s).unwrap_or_default();
-    Reply::plain(status_text(&s)).with_data(data)
+    let mut data = serde_json::to_value(&s).unwrap_or_default();
+    // CH8: the chat sharing level, in words (`excerpts` in capitals, as `auto` is).
+    let level = team.config().chats.level();
+    if let Some(o) = data.as_object_mut() {
+        o.insert("chats_share".into(), level.into());
+        // CH5: whether this build shares excerpts at all, so a surface draws the share-turn
+        // gesture only where the engine would answer it.
+        o.insert(
+            "chats_excerpts".into(),
+            hae_team::chat::EXCERPTS_IN_THIS_BUILD.into(),
+        );
+    }
+    let mut text = status_text(&s);
+    if s.team.is_some() {
+        text.push('\n');
+        text.push_str(&share_line(level));
+    }
+    Reply::plain(text).with_data(data)
+}
+
+/// The `/team` line of `team.chats.share`.
+fn share_line(level: &str) -> String {
+    match level {
+        "excerpts" if hae_team::chat::EXCERPTS_IN_THIS_BUILD => "chat sharing: EXCERPTS (a \
+             note or a passage of a chat can leave, one gesture each, read in full first)"
+            .into(),
+        "excerpts" => "chat sharing: excerpts (notes only: excerpts are not in this build)".into(),
+        "notes" => {
+            "chat sharing: notes (a note can leave, one gesture each, read in full first)".into()
+        }
+        _ => "chat sharing: off (nothing said in a chat leaves; team.chats.share in your own \
+             config)"
+            .into(),
+    }
+}
+
+const SHARE_USAGE: &str = "usage: /team share note <id> | /team share turn <n> [--from <a>] \
+     [--to <b>] [--about <path>[:<a>-<b>]]… [--no-title] [--yes <hash>] [--text <the box>]";
+
+/// `/team share note <id>` and `/team share turn <n> [--from <a> --to <b>]` (§8.2): without
+/// `--yes`, the piece as it would leave; with the hash of what was shown, the write. `--text`
+/// (last, to the end) is the box as the person left it; else the note, or the turn's lines
+/// `a..=b` of its prompt and final answer.
+fn share(ctx: &CommandCtx, team: &TeamCore, rest: &str) -> Result<Reply, String> {
+    use hae_team::chat::{PieceKind, SaidBy};
+    // Nothing is read with sharing off: no note, no session file.
+    if team.config().chats.level() == "off" {
+        return Err(hae_team::chat::SHARING_OFF.into());
+    }
+    let (head, boxed) = match rest.find("--text") {
+        Some(i) => (&rest[..i], Some(rest[i + "--text".len()..].trim())),
+        None => (rest, None),
+    };
+    let mut words = head.split_whitespace();
+    let what = words.next().ok_or(SHARE_USAGE)?;
+    let which = words.next().ok_or(SHARE_USAGE)?;
+    let (mut from, mut to, mut yes, mut keep_title, mut about) =
+        (None, None, None, true, Vec::new());
+    let mut echo = vec![what.to_owned(), which.to_owned()];
+    while let Some(w) = words.next() {
+        let mut value = || words.next().map(str::to_owned).ok_or(SHARE_USAGE);
+        match w {
+            "--from" => from = Some(value()?.parse::<usize>().map_err(|_| SHARE_USAGE)?),
+            "--to" => to = Some(value()?.parse::<usize>().map_err(|_| SHARE_USAGE)?),
+            "--yes" => {
+                yes = Some(value()?);
+                continue;
+            }
+            "--no-title" => keep_title = false,
+            "--about" => about.push(about_of(ctx, &value()?)?),
+            _ => return Err(SHARE_USAGE.into()),
+        }
+        echo.push(w.to_owned());
+        if w != "--no-title" {
+            echo.push(match w {
+                "--from" => from.unwrap_or_default().to_string(),
+                "--to" => to.unwrap_or_default().to_string(),
+                _ => about.last().map(about_word).unwrap_or_default(),
+            });
+        }
+    }
+    let saved = |id: &str| (ctx.store.as_ref()).and_then(|s| s.load(id).ok());
+    let (kind, session, sources, default, card, day, numbered);
+    match what {
+        "note" => {
+            let file = (ctx.store.as_ref())
+                .and_then(|s| s.dir.parent())
+                .map(|d| crate::notes::path(d, &ctx.loaded.project_root))
+                .ok_or("no data folder with notes")?;
+            let all = crate::notes::read(&file);
+            let note = crate::notes::find(&all, which)?.clone();
+            let who = if note.said_by == "model" {
+                SaidBy::Model
+            } else {
+                SaidBy::Person
+            };
+            kind = PieceKind::Note;
+            day = hae_team::day_of(
+                (note.session.as_deref())
+                    .and_then(saved)
+                    .map_or(note.at, |s| s.created_at),
+            );
+            default = note.text.clone();
+            sources = vec![(who, note.text.clone())];
+            session = note.session.clone();
+            card = note.card.clone();
+            numbered = Vec::new();
+        }
+        "turn" => {
+            // Level 3 is refused before the session file is read (the builder checks again).
+            if !hae_team::chat::EXCERPTS_IN_THIS_BUILD {
+                return Err(hae_team::chat::EXCERPTS_OFF.into());
+            }
+            if team.config().chats.level() != "excerpts" {
+                return Err(
+                    "sharing a turn needs team.chats.share: \"excerpts\" in your own config".into(),
+                );
+            }
+            let n: u32 = which.parse().map_err(|_| SHARE_USAGE)?;
+            let chat = super::saved_session(ctx)?;
+            let (prompt, answer) =
+                turn_text(ctx, &chat, n).ok_or_else(|| format!("this chat has no turn {n}"))?;
+            let lines: Vec<(SaidBy, &str)> = (prompt.lines().map(|l| (SaidBy::Person, l)))
+                .chain(answer.lines().map(|l| (SaidBy::Model, l)))
+                .collect();
+            let (a, b) = (from.unwrap_or(1), to.unwrap_or(lines.len()));
+            if a == 0 || a > b || b > lines.len() {
+                return Err(format!(
+                    "turn {n} has {} lines (its prompt and final answer); choose with --from <a> \
+                     --to <b>",
+                    lines.len()
+                ));
+            }
+            kind = PieceKind::Excerpt;
+            day = hae_team::day_of(chat.created_at);
+            default = (lines[a - 1..b].iter().map(|(_, l)| *l))
+                .collect::<Vec<_>>()
+                .join("\n");
+            numbered = (lines.iter().enumerate())
+                .map(|(i, (who, l))| {
+                    serde_json::json!({"n": i + 1, "said_by": who, "text": visible(l)})
+                })
+                .collect();
+            sources = vec![(SaidBy::Person, prompt), (SaidBy::Model, answer)];
+            session = Some(chat.id.clone());
+            card = None;
+        }
+        _ => return Err(SHARE_USAGE.into()),
+    }
+    let text = boxed.map_or(default, str::to_owned);
+    let sources: Vec<(SaidBy, &str)> = sources.iter().map(|(w, s)| (*w, s.as_str())).collect();
+    let share = crate::team::Share {
+        kind,
+        text: &text,
+        sources: &sources,
+        session: session.as_deref(),
+        day: &day,
+        keep_title,
+        about: &about,
+        card: card.as_deref(),
+    };
+    let Some(hash) = yes else {
+        let view = team.share_view(&share, "<made at the confirm>", now())?;
+        let repo = crate::commands::safe_url(&team.paths().remote);
+        let mut lines = vec![
+            "This piece would go to the team repository, signed as you:".to_owned(),
+            String::new(),
+            view.bytes.clone(),
+        ];
+        lines.extend(view.lines.iter().map(|l| visible(l)));
+        lines.push(format!(
+            "Everyone who can read {} will read it. A withdrawn piece stays in that \
+             repository's history and in every clone already made.",
+            visible(&repo)
+        ));
+        if !view.piece.session.title.is_empty() {
+            lines.push("The chat's title rides along; --no-title blanks it.".into());
+        }
+        if what == "turn" {
+            lines.push(format!(
+                "Turn {which} has {} lines (its prompt, then its final answer); --from and --to \
+                 choose them, /knowledge show reads the turn.",
+                numbered.len()
+            ));
+        }
+        let text_part = boxed.map(|t| format!(" --text {t}")).unwrap_or_default();
+        lines.push(format!(
+            "To share it: /team share {} --yes {}{text_part}",
+            echo.join(" "),
+            view.hash
+        ));
+        return Ok(Reply::plain(lines.join("\n")).with_data(serde_json::json!({
+            "piece": serde_json::from_str::<serde_json::Value>(&view.bytes).unwrap_or_default(),
+            "lines": view.lines,
+            "hash": view.hash,
+            "turn_lines": numbered,
+        })));
+    };
+    let (id, done) = team.share_now(&share, &hash)?;
+    Ok(Reply::plain(format!(
+        "shared piece {id} with the team: {done} · /team withdraw {id} takes it back (it stays in \
+         the history)"
+    ))
+    .with_data(serde_json::json!({ "id": id })))
+}
+
+/// `[A14]` rule 1: turn `n`'s prompt (`raw_prompt` of its starting message: no pasted `@file`,
+/// no knowledge block, no reminder) and its final answer (the last assistant text before the
+/// next turn), numbered as the journal's `turn` lines say, else as `turn_starts`. A subagent's
+/// text is not in the chat's session file.
+fn turn_text(
+    ctx: &CommandCtx,
+    session: &crate::session::Session,
+    n: u32,
+) -> Option<(String, String)> {
+    use hae_protocol::Message;
+    let data = ctx.store.as_ref()?.dir.parent()?.to_path_buf();
+    let journal = hae_knowledge::journal::journal_path(&data, &session.id)
+        .map(|p| hae_knowledge::journal::read(&p))
+        .unwrap_or_default();
+    let mut starts: Vec<(u32, usize)> = (journal.iter())
+        .filter_map(|l| match l {
+            hae_knowledge::journal::Line::Turn { turn, message } => {
+                Some((*turn, *message as usize))
+            }
+            _ => None,
+        })
+        .collect();
+    if starts.is_empty() {
+        starts = (crate::knowledge::turn_starts(session).into_iter())
+            .zip(1..)
+            .map(|(i, t)| (t, i))
+            .collect();
+    }
+    starts.sort();
+    let at = starts.iter().position(|(t, _)| *t == n)?;
+    let start = starts[at].1;
+    let end = starts.get(at + 1).map_or(session.messages.len(), |s| s.1);
+    let prompt = match session.messages.get(start)? {
+        Message::User { content } => crate::knowledge::raw_prompt(content).trim().to_owned(),
+        _ => return None,
+    };
+    let answer = (session.messages.get(start + 1..end)?.iter().rev())
+        .find_map(|m| match m {
+            Message::Assistant {
+                content: Some(text),
+                ..
+            } if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    Some((prompt, answer))
+}
+
+/// `--about <path>[:<a>-<b>]`: a file of the project the walk accepts (`.env`, an ignored file
+/// or a path outside the project is refused).
+fn about_of(ctx: &CommandCtx, word: &str) -> Result<hae_team::chat::PieceAbout, String> {
+    let (path, lines) = match word.rsplit_once(':') {
+        Some((p, l)) if l.contains('-') || l.chars().all(|c| c.is_ascii_digit()) => (p, Some(l)),
+        _ => (word, None),
+    };
+    let (start, end) = match lines {
+        Some(l) => {
+            let (a, b) = l.split_once('-').unwrap_or((l, l));
+            let num = |s: &str| s.parse::<u32>().map_err(|_| SHARE_USAGE.to_owned());
+            (Some(num(a)?), Some(num(b)?))
+        }
+        None => (None, None),
+    };
+    let extract = crate::knowledge::extract_config(
+        &ctx.loaded.config.knowledge,
+        &ctx.loaded.project_root,
+        super::secrets_of(&ctx.loaded),
+    );
+    if !extract.accepts(path) {
+        return Err(format!(
+            "{} is not a file of this project the map reads",
+            visible(path)
+        ));
+    }
+    Ok(hae_team::chat::PieceAbout {
+        path: path.trim_start_matches("./").to_owned(),
+        start,
+        end,
+    })
+}
+
+fn about_word(a: &hae_team::chat::PieceAbout) -> String {
+    match (a.start, a.end) {
+        (Some(s), Some(e)) => format!("{}:{s}-{e}", a.path),
+        _ => a.path.clone(),
+    }
 }
 
 fn status_text(s: &TeamStatus) -> String {

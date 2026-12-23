@@ -43,6 +43,8 @@ pub struct LspConfig {
     pub servers: BTreeMap<String, LspServerConfig>,
     /// Variables removed from every server's environment (`provider.api_key_env`).
     pub hidden_env: Vec<String>,
+    /// SB4a: server ids the person runs outside the isolation (`isolation.outside`, `lsp:<id>`).
+    pub outside: Vec<String>,
 }
 
 impl Default for LspConfig {
@@ -51,6 +53,7 @@ impl Default for LspConfig {
             wait_ms: 5_000,
             servers: BTreeMap::new(),
             hidden_env: Vec::new(),
+            outside: Vec::new(),
         }
     }
 }
@@ -88,6 +91,7 @@ struct Inner {
     specs: BTreeMap<String, ServerSpec>,
     wait: Duration,
     hidden_env: Vec<String>,
+    outside: Vec<String>,
     root: PathBuf,
     approve: Approve,
     slots: Mutex<BTreeMap<String, Slot>>,
@@ -111,6 +115,7 @@ impl LspManager {
                 specs: servers::resolve(&config.servers),
                 wait: Duration::from_millis(config.wait_ms),
                 hidden_env: config.hidden_env,
+                outside: config.outside,
                 root,
                 approve,
                 slots: Mutex::new(BTreeMap::new()),
@@ -299,7 +304,12 @@ async fn start(inner: Arc<Inner>, id: String, cancel: CancellationToken) {
     if cancel.is_cancelled() {
         return;
     }
-    match Server::start(spec, &inner.root, &inner.hidden_env).await {
+    let class = if inner.outside.contains(&id) {
+        hae_config::child::Class::Outside
+    } else {
+        hae_config::child::Class::Model
+    };
+    match Server::start(spec, &inner.root, &inner.hidden_env, class).await {
         Ok(server) => {
             let server = Arc::new(server);
             {
@@ -338,7 +348,12 @@ struct Server {
 
 impl Server {
     /// Spawn, `initialize`, `initialized`.
-    async fn start(spec: &ServerSpec, root: &Path, hidden_env: &[String]) -> Result<Self, String> {
+    async fn start(
+        spec: &ServerSpec,
+        root: &Path,
+        hidden_env: &[String],
+        class: hae_config::child::Class,
+    ) -> Result<Self, String> {
         let (program, args) = spec.command.split_first().ok_or("empty command")?;
         let root_uri = path_to_uri(root).ok_or("project root is not an absolute UTF-8 path")?;
         if let Some(kind) = hae_config::child::missing(
@@ -351,7 +366,7 @@ impl Server {
                 std::io::Error::from(kind)
             ));
         }
-        let mut cmd = hae_config::child::command_in(program, Some(root));
+        let mut cmd = hae_config::child::command_in_as(program, Some(root), class);
         cmd.args(args)
             .current_dir(root)
             .stdin(std::process::Stdio::piped())

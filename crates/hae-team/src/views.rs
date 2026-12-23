@@ -270,6 +270,28 @@ pub struct BoardCard {
     pub pull_requests: Vec<u64>,
     /// The last status changes, newest first (at most 20).
     pub history: Vec<LaneChange>,
+    /// CH6 (CHATS-IN-ONTOLOGY.md §7.3): where a team card came from, when that is known: the
+    /// author's published chat (`[A17]`, `cards::origin`), or this person's own note. Absent
+    /// otherwise, and from older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came_from: Option<CameFrom>,
+}
+
+/// A card's "came from" (§7.3). Every string is other people's or said text: a reader escapes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameFrom {
+    /// The chat's title.
+    pub chat: String,
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    /// `acct:<host>/<login>` of the chat's author; `None` for this person's own chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// This person's note the card was made from (its text), with the turn the note points at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

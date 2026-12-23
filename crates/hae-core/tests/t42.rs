@@ -73,6 +73,7 @@ async fn start_with(
         trust_state_dir: Some(dir.join("state")),
         commands: Vec::new(),
         trust_screen,
+        config_write: trust_screen,
         config_reload: None,
         web: None,
         knowledge: None,

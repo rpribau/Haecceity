@@ -1,4 +1,4 @@
-//! `hae knowledge build|status|map|open <name>|more <name> <relation>|show <name>|find
+//! `hae knowledge build|status|map|open <name>|more <name> <relation>|show <name>|made <name>|chats|find
 //! [--all] <text> [--json]|purge [--yes]` (purge: KRET) (KC1, KNOWLEDGE-CORE.md §9; `map`, `more`, `show` UID-W4; `find
 //! --all` TK1, KNOWLEDGE-CORE-2.md §4):
 //! the project's knowledge store from the command line, for scripts and the e2e tests. Dispatched
@@ -67,8 +67,24 @@ pub enum KnowledgeCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Which chats made a file, a symbol, a commit or a card (`/knowledge made`): each chat with
+    /// its turns, lines and commits, and `unknown` with its reason when nothing is known.
+    Made {
+        #[arg(required = true, num_args = 1..)]
+        name: Vec<String>,
+        /// Print the answer as JSON (`{"kind": "made", …}`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// This project's chats, newest first, with what each produced (`/knowledge chats`).
+    Chats {
+        /// Print the rows as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// The lines a node's evidence names (at most 200, scrubbed; what the map does not read,
-    /// outside the project or in the knowledge store is refused).
+    /// outside the project or in the knowledge store is refused). `show turn:<chat>/<n>`: that
+    /// turn of a past chat in full, from its session file (refused when a session runs it).
     Show {
         #[arg(required = true, num_args = 1..)]
         name: Vec<String>,
@@ -200,6 +216,9 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
     let command = match command {
         KnowledgeCommand::Me { json } => return me(loaded, &data_dir, json, now),
         KnowledgeCommand::Forget { key, yes } => return forget(&data_dir, &key, yes),
+        KnowledgeCommand::Show { name } if name.join(" ").starts_with("turn:") => {
+            return show_turn(loaded, &data_dir, &name.join(" "));
+        }
         command => command,
     };
     let root = &loaded.project_root;
@@ -287,6 +306,66 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
             };
             print_answer(&store, &q, json)?;
         }
+        KnowledgeCommand::Made { name, json } => {
+            let q = Query::Made {
+                name: name.join(" "),
+                limit: None,
+            };
+            let mut answer = store.answer(&q, &Seeds::default())?;
+            if let Answer::NotFound { name } = &answer
+                && hae_core::chat_read::is_commit_id(name)
+            {
+                // Unknown is a sentence with its reason, never "not found" alone (§4.3).
+                let why = match config.git {
+                    true => hae_knowledge::unknown::OLDER_THAN_READ,
+                    false => hae_knowledge::unknown::HISTORY_NOT_READ,
+                };
+                println!(
+                    "commit {}: {}: {why}",
+                    visible(name),
+                    hae_knowledge::words::UNKNOWN
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Answer::Made(made) = &mut answer {
+                hae_core::chat_read::fill_made(
+                    made,
+                    Some(&data_dir),
+                    root,
+                    config.max_file_bytes,
+                    config.git,
+                    config.chats.enabled,
+                );
+            }
+            print_found(&answer, json)?;
+        }
+        KnowledgeCommand::Chats { json } => {
+            let rows = store.chats(200)?;
+            if json {
+                println!("{}", serde_json::to_string(&rows)?);
+            } else if rows.is_empty() {
+                println!(
+                    "no {} of this project on the map yet",
+                    hae_knowledge::words::CHATS
+                );
+            }
+            for r in rows.iter().filter(|_| !json) {
+                println!(
+                    "{}  \"{}\" ({}) · {} turns · {} files · {} {} · {} {} · {} {}",
+                    visible(&r.day),
+                    visible(&r.session.label),
+                    visible(&r.session.key),
+                    r.turns,
+                    r.files,
+                    r.made,
+                    hae_knowledge::words::MADE,
+                    r.carried,
+                    hae_knowledge::words::CARRIED,
+                    r.notes,
+                    hae_knowledge::words::NOTES,
+                );
+            }
+        }
         KnowledgeCommand::Show { name } => {
             let q = Query::Open {
                 name: name.join(" "),
@@ -331,6 +410,21 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
             unreachable!("answered before the store opens")
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `hae knowledge show turn:<chat>/<n>` (CHATS-IN-ONTOLOGY.md §5): the turn in full from its
+/// session file; main.rs refuses it under a session (`PERSON_VERBS`, `[A13]`). Needs no store.
+fn show_turn(loaded: &LoadedConfig, data_dir: &Path, key: &str) -> Result<ExitCode> {
+    let mut secrets = hae_core::commands::secrets_of(loaded);
+    secrets.extend(hae_core::commands::sign_in_secrets(data_dir));
+    let sessions = hae_core::SessionStore {
+        dir: data_dir.join("sessions"),
+    };
+    let shown =
+        hae_core::chat_read::show_turn(&sessions, data_dir, &loaded.project_root, key, &secrets)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    println!("{}", shown.text);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -529,8 +623,20 @@ fn print_answer(store: &SqliteStore, q: &Query, json: bool) -> Result<()> {
     print_found(&store.answer(q, &Seeds::default())?, json)
 }
 
+/// T61-001: the long form of a past chat is for a person at a terminal with no session mark;
+/// any other reader (a model's `bash`, a pipe, a nested `hae` with or without the mark) gets the
+/// `knowledge` tool's capped, framed text ([`hae_knowledge::query::guard`]).
 fn print_found(answer: &Answer, json: bool) -> Result<()> {
-    if json {
+    use std::io::IsTerminal;
+    let person =
+        std::io::stdout().is_terminal() && std::env::var_os(hae_config::UNDER_SESSION).is_none();
+    if let Some(framed) = hae_knowledge::query::guard(answer, person) {
+        if json {
+            println!("{}", serde_json::json!({"framed": framed}));
+        } else {
+            print!("{framed}");
+        }
+    } else if json {
         println!("{}", serde_json::to_string(answer)?);
     } else {
         // `for_human` escapes every stored string; its newlines are the tree's.

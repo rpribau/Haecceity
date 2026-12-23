@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hae_config::child::Class;
 use hae_config::{Config, HookConfig, HookEvent};
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -61,6 +62,8 @@ pub(crate) struct Hooks {
     /// The key's variables (`LoadedConfig::key_names`): removed from every hook's environment
     /// (a hook never needs the key).
     hidden_env: Vec<String>,
+    /// SB4a: hook ids the person runs outside the isolation (`isolation.outside`, `hook:<id>`).
+    outside: Vec<String>,
 }
 
 impl Hooks {
@@ -104,6 +107,7 @@ impl Hooks {
             dir: dir.to_path_buf(),
             session_id: Mutex::new(session_id.to_owned()),
             hidden_env: hidden_env.iter().cloned().collect(),
+            outside: (config.isolation).outside_of("hook", config.hooks.keys(), project_hooks),
         }
     }
 
@@ -181,6 +185,33 @@ impl Hooks {
         input: &serde_json::Value,
         cancel: &CancellationToken,
     ) -> HookRun {
+        self.run_as(Class::Model, hook, input, cancel).await
+    }
+
+    /// [`Hooks::run`] for the configured hook `id`: outside the isolation when the person listed
+    /// it in `isolation.outside` (SB4a).
+    pub async fn run_id(
+        &self,
+        id: &str,
+        hook: &HookConfig,
+        input: &serde_json::Value,
+        cancel: &CancellationToken,
+    ) -> HookRun {
+        let class = if self.outside.iter().any(|o| o == id) {
+            Class::Outside
+        } else {
+            Class::Model
+        };
+        self.run_as(class, hook, input, cancel).await
+    }
+
+    async fn run_as(
+        &self,
+        class: Class,
+        hook: &HookConfig,
+        input: &serde_json::Value,
+        cancel: &CancellationToken,
+    ) -> HookRun {
         let started = Instant::now();
         let finish = |outcome, exit_code, timed_out, signal, stdout| HookRun {
             outcome,
@@ -191,7 +222,7 @@ impl Hooks {
             stdout,
         };
         // shortcut: POSIX `sh` only, as `command.rs::run_shell`; add `cmd /C` with Windows.
-        let mut cmd = CommandWrap::from(hae_config::child::command("sh"));
+        let mut cmd = CommandWrap::from(hae_config::child::command_as("sh", class));
         {
             let c = cmd.command_mut();
             c.arg("-c")
@@ -354,6 +385,24 @@ mod tests {
         let h = hooks(dir.path(), json!({}), &[]);
         h.run(&hook(command), &json!({"a": 1}), &CancellationToken::new())
             .await
+    }
+
+    /// SB4a `[SA8]`: only a listed hook of the person's own layers runs outside.
+    #[test]
+    fn outside_names_the_persons_listed_hooks_only() {
+        let config: Config = serde_json::from_value(json!({
+            "isolation": {"outside": ["hook:mine", "hook:proj", "lsp:other"]},
+            "hooks": {
+                "mine": {"event": "turn_end", "command": "true"},
+                "proj": {"event": "turn_end", "command": "true"},
+                "other": {"event": "turn_end", "command": "true"},
+            }
+        }))
+        .unwrap();
+        let project = ["proj".to_owned()].into();
+        let dir = tempfile::tempdir().unwrap();
+        let h = Hooks::from_config(&config, &project, false, &BTreeSet::new(), dir.path(), "s");
+        assert_eq!(h.outside, ["mine"]);
     }
 
     #[tokio::test]

@@ -614,6 +614,19 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     assert!(!error && view.contains("src/fix.rs"), "{view}");
     let (text, error, _) = engine.command("team", "publish").await;
     assert!(!error && text.starts_with("published "), "{text}");
+    // CH8 (CHATS-IN-ONTOLOGY.md §8.2): sharing a piece of a chat is a person's gesture on a
+    // paired page; `serve --stdio` (an editor, a script) is refused before the engine.
+    let slot = engine.slot.clone();
+    let op = json!({"type": "command", "name": "team", "args": "share note 019b0000"});
+    let r = engine
+        .call("session/op", json!({"slot": slot, "op": op}))
+        .await;
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("comes only from a paired browser")),
+        "{r}"
+    );
     engine.stop().await;
     assert!(
         f.seen().iter().any(

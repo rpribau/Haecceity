@@ -52,7 +52,7 @@ make_release() { # version, mode (good|bad|noline)
 make_release 9.9.9 good
 make_release 9.9.8 bad
 make_release 9.9.7 noline
-make_release 9.9.10-prerelease-1 good
+make_release 9.9.10-prerelease-2 good
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
     -addext subjectAltName=IP:127.0.0.1 -keyout "$W/key.pem" -out "$W/cert.pem" >/dev/null 2>&1
@@ -136,8 +136,8 @@ if [ "$st" = 1 ] && has 'has no line' && ! leftover; then pass "missing checksum
 else fail "missing checksum line: status $st: $(cat "$W/out")"; fi
 
 # 3b. A pre-release is never "latest": it installs only when named, hyphens in the archive and SHA256SUMS names.
-HAE_VERSION=v9.9.10-prerelease-1 run Darwin arm64
-if [ "$st" = 0 ] && [ "$("$BIN")" = "hae 9.9.10-prerelease-1 (fake)" ] && has 'checksum ok' && ! leftover; then
+HAE_VERSION=v9.9.10-prerelease-2 run Darwin arm64
+if [ "$st" = 0 ] && [ "$("$BIN")" = "hae 9.9.10-prerelease-2 (fake)" ] && has 'checksum ok' && ! leftover; then
     pass "a named pre-release installs, checksum verified"
 else fail "pre-release: status $st: $(cat "$W/out")"; fi
 HAE_VERSION= run Darwin arm64 # (sh keeps an assignment before a function call: clear it)

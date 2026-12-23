@@ -390,6 +390,13 @@ impl Adapter {
         for (kind, id) in fresh {
             session.say(trust_notice(kind, &id));
         }
+        // T60-007 (`[SA15]`): an isolation that is not fully on is said in the editor too, where a
+        // server's stderr is rarely read.
+        if let Some(line) =
+            hae_config::child::isolation().and_then(hae_config::child::Mode::start_line)
+        {
+            session.say(format!("\n\n⚠ {line}\n\n"));
+        }
     }
 
     async fn new_session(

@@ -275,6 +275,9 @@ pub struct AppState {
     pub(crate) card_ask: Option<CardAsk>,
     /// TD6: the card this session was linked to from the card question (the status line's `#42`).
     pub(crate) linked_card: Option<String>,
+    /// SB1 `[SA15]`: the isolation of the agent's commands in words while it is not fully on
+    /// (`isolation off`), shown in the status line for the whole session.
+    pub(crate) isolation_off: Option<&'static str>,
     /// TD6: the open `/team` or `/kanban` place (`team.rs`).
     pub(crate) team_place: Option<crate::team::TeamPlace>,
     /// TD7: `TeamUpdated` came while the place was open; the tick asks for its view again.
@@ -375,6 +378,7 @@ impl AppState {
             capped_said: false,
             card_ask: None,
             linked_card: None,
+            isolation_off: isolation_words(hae_config::child::isolation()),
             team_place: None,
             team_stale: false,
             map_then: None,
@@ -597,12 +601,13 @@ impl AppState {
                 data,
                 ..
             } => {
-                // TD5: the map's own replies, and the bare `/knowledge` opening it
+                // TD5: the map's own replies (CH6: also of `/note`), and the bare `/knowledge`
+                // opening it
+                if let Some(map) = self.map.as_mut().filter(|m| m.waits_for(name)) {
+                    map.reply(text, *is_error, data);
+                    return;
+                }
                 if name == "knowledge" {
-                    if let Some(map) = self.map.as_mut().filter(|m| m.waiting()) {
-                        map.reply(text, *is_error, data);
-                        return;
-                    }
                     let then = self.map_then.take();
                     let project = self.project.as_ref().map_or("this project", |p| &p.name);
                     if !is_error
@@ -1905,7 +1910,7 @@ pub struct Project {
     pub knows: Option<String>,
 }
 
-fn new_input() -> TextArea<'static> {
+pub(crate) fn new_input() -> TextArea<'static> {
     let mut input = TextArea::default();
     input.set_cursor_line_style(ratatui::style::Style::new());
     input.set_wrap_mode(WrapMode::WordOrGlyph);
@@ -1948,5 +1953,16 @@ impl CardAsk {
             "On card #{n} \"{}\"? /card {n} links this session; otherwise it stays a \"maybe\".",
             hae_protocol::visible(&self.title)
         )
+    }
+}
+
+/// SB1 `[SA15]`: the status line's words for a mode that is not fully on; `None` when it is, or
+/// when this process decided nothing (a library's own tests).
+pub(crate) fn isolation_words(mode: Option<&hae_config::child::Mode>) -> Option<&'static str> {
+    use hae_config::child::Mode;
+    match mode? {
+        Mode::Full => None,
+        Mode::ProcessOnly(_) => Some("isolation partly on"),
+        Mode::Off(_) => Some("isolation off"),
     }
 }

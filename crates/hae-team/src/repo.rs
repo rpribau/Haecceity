@@ -68,6 +68,11 @@ pub enum Git {
         rev: String,
         path: String,
     },
+    /// `cat-file -s <rev>:<path>`: a blob's size in bytes, without reading it (T59-007).
+    BlobSize {
+        rev: String,
+        path: String,
+    },
     /// `cat-file --batch`: many files' bytes from the object store in one process (TK6: a sync
     /// read two `show`s per packet, 33 ms each); the `<rev>:<path>` lines go on its stdin.
     CatFileBatch,
@@ -115,6 +120,15 @@ pub enum Git {
     LsRemote {
         remote: String,
     },
+    /// TS1 (V0.3.1 §12.5), additive: `clone --depth 1 --single-branch --no-checkout` of the
+    /// default branch into a temporary folder, only to read the roster a repository holds before
+    /// the person starts or joins a team there ([`probe`]).
+    ProbeClone {
+        remote: String,
+        dir: String,
+        /// Bytes the clone may write before it is killed (T59-007).
+        max: u64,
+    },
 }
 
 impl Git {
@@ -155,6 +169,9 @@ impl Git {
                 v
             }
             Git::Show { rev, path } => vec!["show".into(), format!("{rev}:{path}")],
+            Git::BlobSize { rev, path } => {
+                vec!["cat-file".into(), "-s".into(), format!("{rev}:{path}")]
+            }
             Git::CatFileBatch => own(&["cat-file", "--batch"]),
             Git::DiffNames { from, to } => {
                 let mut v = own(&["diff", "--name-only", "--no-renames"]);
@@ -205,6 +222,19 @@ impl Git {
             Git::LsRemote { remote } => {
                 let mut v = own(&["ls-remote", "--heads", "--"]);
                 v.push(remote.clone());
+                v
+            }
+            Git::ProbeClone { remote, dir, .. } => {
+                let mut v = own(&[
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--single-branch",
+                    "--no-checkout",
+                    "--no-recurse-submodules",
+                    "--",
+                ]);
+                v.extend([remote.clone(), dir.clone()]);
                 v
             }
         });
@@ -357,7 +387,7 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
     // project whose config git would read on the way).
     let cwd = match (dir, git) {
         (Some(dir), _) => dir.to_path_buf(),
-        (None, Git::Clone { dir, .. }) => std::path::Path::new(dir)
+        (None, Git::Clone { dir, .. } | Git::ProbeClone { dir, .. }) => std::path::Path::new(dir)
             .parent()
             .map(std::path::Path::to_path_buf)
             .ok_or_else(|| refuse("a clone needs a folder"))?,
@@ -369,7 +399,11 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
     let mut host = None;
     if matches!(
         git,
-        Git::Clone { .. } | Git::Fetch | Git::Push { .. } | Git::LsRemote { .. }
+        Git::Clone { .. }
+            | Git::Fetch
+            | Git::Push { .. }
+            | Git::LsRemote { .. }
+            | Git::ProbeClone { .. }
     ) && let Some(a) = ASKPASS.read().ok().and_then(|a| a.clone())
     {
         if let (Some(program), Some(tickets)) = (&a.program, &a.tickets) {
@@ -419,7 +453,17 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() < Duration::from_secs(deadline_secs) => {
-                std::thread::sleep(Duration::from_millis(10))
+                std::thread::sleep(Duration::from_millis(10));
+                // T59-007: the probe clone's bytes are capped, whatever size the forge reported.
+                if let Git::ProbeClone { dir, max, .. } = git
+                    && folder_bytes(std::path::Path::new(dir)) > *max
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(crate::TeamError::Git(
+                        "the repository's head is larger than a look reads".into(),
+                    ));
+                }
             }
             Ok(None) => {
                 let _ = child.kill();
@@ -585,7 +629,7 @@ impl Git {
     /// The subcommand's name, for messages (never the arguments: a remote may hold a token).
     pub fn name(&self) -> &'static str {
         match self {
-            Git::Clone { .. } => "git clone",
+            Git::Clone { .. } | Git::ProbeClone { .. } => "git clone",
             Git::Fetch => "git fetch",
             Git::MergeFfOnly { .. } => "git merge --ff-only",
             Git::Rebase { .. } => "git rebase",
@@ -593,7 +637,7 @@ impl Git {
             Git::Add { .. } => "git add",
             Git::Commit { .. } => "git commit",
             Git::Show { .. } => "git show",
-            Git::CatFileBatch => "git cat-file",
+            Git::CatFileBatch | Git::BlobSize { .. } => "git cat-file",
             Git::DiffNames { .. } => "git diff",
             Git::LsTree { .. } | Git::LsTreeBlobs { .. } => "git ls-tree",
             Git::Log { .. } => "git log",
@@ -904,6 +948,20 @@ pub fn init(
     now: u64,
     kind: Option<&str>,
 ) -> crate::Result<Vec<String>> {
+    init_scoped(team, lead, now, kind, None)
+}
+
+/// [`init`] with the first roster's scope (TS1, V0.3.1 §12.2 item 3: a team started from the
+/// page covers the one repository it was started from). `None` is [`init`]'s scope, byte for
+/// byte (the owner of the team repository). A refused push leaves nothing pushed and removes the
+/// clone of the empty repository (its local commit cannot be reused); the key stays.
+pub fn init_scoped(
+    team: &crate::TeamPaths,
+    lead: &str,
+    now: u64,
+    kind: Option<&str>,
+    scope: Option<crate::Scope>,
+) -> crate::Result<Vec<String>> {
     let (host, login) = account_parts(lead)?;
     ensure_clone(team)?;
     let clone = team.clone_dir();
@@ -949,14 +1007,14 @@ pub fn init(
         organization: (owner.as_ref())
             .filter(|o| !o.starts_with("file/"))
             .map(|o| format!("org:{o}")),
-        scope: crate::Scope {
+        scope: scope.unwrap_or_else(|| crate::Scope {
             organizations: owner
                 .iter()
                 .filter(|o| !o.starts_with("file/"))
                 .cloned()
                 .collect(),
             repositories: Vec::new(),
-        },
+        }),
         leads: vec![crate::Member {
             account: lead.to_owned(),
             status: crate::MemberStatus::Active,
@@ -1014,28 +1072,46 @@ pub fn init(
         },
         LOCAL_DEADLINE_SECS,
     )?;
-    run(
+    if let Err(e) = run(
         Some(&clone),
         &Git::Push {
             branch: branch.clone(),
         },
         SYNC_BUDGET_SECS,
-    )?;
-    // A clone of an empty repository tracks no branch (no fetch refspec, no `origin/HEAD`):
-    // clone again now that the remote has one, so this clone fetches like every member's.
-    std::fs::remove_dir_all(&clone).map_err(|source| crate::TeamError::Io {
-        path: clone.clone(),
-        source,
-    })?;
-    ensure_clone(team)?;
-    let mut state = crate::state::State::load(team)?;
+    ) {
+        let _ = std::fs::remove_dir_all(&clone);
+        // A push killed by the deadline may have reached the remote: say so, not "refused".
+        return Err(match e {
+            crate::TeamError::Git(m) if m.contains("did not finish") => crate::TeamError::AfterPush(
+                "the push did not finish; the forge may already have the team's first commit: look again".into(),
+            ),
+            e => e,
+        });
+    }
+    // T59-001: the push landed. Whatever fails from here says so, and the state is written first,
+    // so this machine is the lead it just became even if the copy cannot be made.
+    let after = |e: crate::TeamError| {
+        crate::TeamError::AfterPush(format!(
+            "the push landed, but this machine's copy could not be made ({e}): run /team join <address> to finish"
+        ))
+    };
+    let mut state = crate::state::State::load(team).map_err(after)?;
     state.branch = Some(branch.clone());
     state.account = Some(lead.to_owned());
     // The creator's own key anchors the first roster on this machine (§5.2).
     if !state.anchors.contains(&fingerprint) {
         state.anchors.push(fingerprint.clone());
     }
-    state.save(team)?;
+    state.save(team).map_err(after)?;
+    // A clone of an empty repository tracks no branch (no fetch refspec, no `origin/HEAD`):
+    // clone again now that the remote has one, so this clone fetches like every member's.
+    std::fs::remove_dir_all(&clone)
+        .map_err(|source| crate::TeamError::Io {
+            path: clone.clone(),
+            source,
+        })
+        .and_then(|()| ensure_clone(team))
+        .map_err(after)?;
     let mut lines = vec![
         format!("team repository ready: {} (branch {branch})", hae_protocol::text::safe_url(&team.remote)),
         format!("your lead key: {fingerprint}"),
@@ -1062,6 +1138,140 @@ pub fn init(
         lines.insert(5, format!("on GitHub: the team repository › Settings › Branches › Add branch protection rule for {branch}: tick \"Require linear history\", leave \"Allow force pushes\" off"));
     }
     Ok(lines)
+}
+
+/// What a repository holds, read before starting or joining a team there (TS1, V0.3.1 §12.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    /// No branch at all.
+    pub empty: bool,
+    /// The default branch, when there is one.
+    pub branch: Option<String>,
+    /// `team/roster.json` at the default branch's head as read: **unverified**, hostile text.
+    pub roster: Option<crate::Roster>,
+}
+
+/// The most of a roster the probe reads.
+const PROBE_ROSTER_MAX: usize = 1 << 20;
+
+/// The most the probe's clone may write (T59-007); a roster is 1 MiB at most.
+const PROBE_CLONE_MAX: u64 = 64 << 20;
+
+/// Bytes under `dir` (files only; unreadable entries count as nothing).
+fn folder_bytes(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => folder_bytes(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// `git ls-remote --heads` of `remote`, then (not empty) a depth-1 fetch of its default branch
+/// into `<data_dir>/team/.probe-<random>/`, removed before this returns, to read the roster. The
+/// same runner, flags, overrides and askpass as the team clone; nothing written elsewhere.
+pub fn probe(data_dir: &std::path::Path, remote: &str) -> crate::Result<Probe> {
+    probe_with(data_dir, remote, PROBE_CLONE_MAX)
+}
+
+/// [`probe`] with its clone limited to `max_bytes` (the tests use a small one).
+pub fn probe_with(
+    data_dir: &std::path::Path,
+    remote: &str,
+    max_bytes: u64,
+) -> crate::Result<Probe> {
+    let base = data_dir.join("team");
+    std::fs::create_dir_all(&base).map_err(|source| crate::TeamError::Io {
+        path: base.clone(),
+        source,
+    })?;
+    // A probe killed with the process leaves its folder: remove those older than an hour.
+    for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 3600));
+        if old && e.file_name().to_string_lossy().starts_with(".probe-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let heads = run(
+        Some(&base),
+        &Git::LsRemote {
+            remote: remote.to_owned(),
+        },
+        SYNC_BUDGET_SECS,
+    )?;
+    if lines(&heads).is_empty() {
+        return Ok(Probe {
+            empty: true,
+            branch: None,
+            roster: None,
+        });
+    }
+    let mut seed = [0u8; 8];
+    getrandom::fill(&mut seed)
+        .map_err(|e| crate::TeamError::Invalid(format!("no random bytes: {e}")))?;
+    let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = base.join(format!(".probe-{hex}"));
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(dir.clone());
+    run(
+        None,
+        &Git::ProbeClone {
+            remote: remote.to_owned(),
+            dir: dir.to_string_lossy().into_owned(),
+            max: max_bytes,
+        },
+        SYNC_BUDGET_SECS,
+    )?;
+    // A clone that finished between two looks of the loop above is checked once more.
+    if folder_bytes(&dir) > max_bytes {
+        return Err(crate::TeamError::Git(
+            "the repository's head is larger than a look reads".into(),
+        ));
+    }
+    let branch = run(Some(&dir), &Git::DefaultBranch, LOCAL_DEADLINE_SECS)
+        .ok()
+        .map(|out| {
+            String::from_utf8_lossy(&out)
+                .trim()
+                .trim_start_matches("origin/")
+                .to_owned()
+        })
+        .filter(|b| !b.is_empty());
+    // The size first: a roster above the limit is never read into memory.
+    let small = run(
+        Some(&dir),
+        &Git::BlobSize {
+            rev: "HEAD".into(),
+            path: crate::roster::ROSTER_FILE.into(),
+        },
+        LOCAL_DEADLINE_SECS,
+    )
+    .ok()
+    .and_then(|o| String::from_utf8_lossy(&o).trim().parse::<usize>().ok())
+    .is_some_and(|n| n <= PROBE_ROSTER_MAX);
+    let roster = small
+        .then(|| show(&dir, "HEAD", crate::roster::ROSTER_FILE).ok())
+        .flatten()
+        .filter(|bytes| bytes.len() <= PROBE_ROSTER_MAX)
+        .and_then(|bytes| serde_json::from_slice::<crate::Roster>(&bytes).ok());
+    Ok(Probe {
+        empty: false,
+        branch,
+        roster,
+    })
 }
 
 const README: &str = "# Team knowledge\n\nThis repository is a Haecceity team knowledge repository \

@@ -1,0 +1,505 @@
+/* Chats in the map (CHATS-IN-ONTOLOGY.md, CH5), ported from the CH0 mock's chats.css (docs/design/ui-mock-3): the
+   chat's place in the inspector, the "Made in" and "Came from" blocks, the four provenance words, a turn read in full,
+   and the sheets of the gestures. Tokens of theme.css only. Blue (--conv) is "came from a conversation", dashed is "a
+   guess", violet is the model's words only, red only for what deletes. */
+/* ── A chat's place ── */
+.ch-what {
+  margin: 22px 0 0;
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+}
+.ch-what + .sec {
+  margin-top: 8px;
+}
+.ch-verdict {
+  margin: 0 0 4px;
+  color: var(--ink-2);
+}
+.ch-verdict.ch-ok b {
+  color: var(--ok);
+}
+.ch-verdict.ch-fail b {
+  color: var(--fail);
+}
+.ch-verdict.ch-attn b {
+  color: var(--attn);
+}
+.ch-plain {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+}
+.ch-pick {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-2);
+}
+
+/* A two-line row: what (a path, a commit), then where (turns, lines, the word). */
+.ch-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 5px 6px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+  text-align: left;
+}
+.ch-row:hover {
+  background: var(--hover);
+}
+.ch-row > .dot {
+  align-self: center;
+  grid-row: 1;
+}
+.ch-row-t {
+  overflow-wrap: anywhere;
+}
+.ch-row-t.mono {
+  font-size: 12px;
+}
+.ch-row-m {
+  grid-column: 2;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+
+/* The four words: made and carried in ink (structural), probable dashed (proposed), unknown as a sentence. */
+.ch-how {
+  height: 18px;
+  padding: 0 6px;
+  vertical-align: 1px;
+}
+.ch-made.chip,
+.ch-carried.chip {
+  background: var(--press);
+  color: var(--ink);
+}
+.ch-probable.chip {
+  color: var(--ink-2);
+}
+.ch-unknown {
+  margin: 6px 0 0;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+/* What the model named, waiting to be kept: quiet, one line each, violet only on its words. */
+.ch-sugg {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.ch-sugg-h {
+  margin: 0 0 2px;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+.ch-sugg-r {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+.ch-sugg-r .ref {
+  width: calc(100% + 6px);
+}
+.ch-model {
+  color: var(--model);
+  font-style: italic;
+}
+
+.ch-turns {
+  margin: 0 -6px;
+  padding: 0;
+  list-style: none;
+}
+.ch-turn {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 4px;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+  text-align: left;
+}
+.ch-turn:hover {
+  background: var(--hover);
+}
+.ch-turn-n {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.ch-turn-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ins-acts .grow,
+.ch-reader-acts .grow {
+  flex: 1;
+}
+.ch-danger {
+  color: var(--fail);
+}
+
+/* ── Made in, on a file, a symbol, a commit (blue: it came from a conversation) ── */
+.ch-in {
+  padding: 4px 0 6px;
+}
+.ch-in + .ch-in {
+  border-top: 1px solid var(--line);
+}
+.ch-in .ev {
+  padding-bottom: 0;
+}
+.ch-in-t {
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.ch-in-l {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+.ch-in-acts {
+  margin-top: 2px;
+  font-size: var(--t-meta);
+}
+.ch-quiet {
+  color: var(--ink-3);
+}
+.ch-more {
+  margin-top: 4px;
+  font-size: var(--t-meta);
+}
+.ch-now {
+  margin: 10px 0 0;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+/* Nothing is known: the neutral edge, not the blue one. */
+.prov.ch-none .pv-head {
+  color: var(--ink-2);
+}
+/* A guess: the edge dashed in ink, never in the model's violet (a rule of Haecceity guessed it, not a model). */
+.prov.ch-probably {
+  border-left: 3px dashed var(--ink-3);
+}
+.prov.ch-probably .pv-head {
+  color: var(--ink-2);
+}
+.n.ch-dashed > circle:not(.hit),
+.n.ch-dashed > rect {
+  stroke-dasharray: 3 2;
+}
+
+/* ── Came from, on a card ── */
+.ch-cf {
+  padding: 8px 12px;
+}
+.ch-cf-l {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ch-cf-l .team-person {
+  color: inherit;
+}
+.ch-cf-k {
+  color: var(--conv);
+  font-weight: var(--weight-semibold);
+}
+.tcard-meta.ch-cf-l {
+  color: var(--ink-2);
+}
+.ch-note-text {
+  white-space: pre-wrap;
+}
+.ch-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ── One turn, read in full: the product's source view, with the said-text line first ── */
+.ch-reader {
+  z-index: var(--z-popover);
+}
+.srcview .t.ch-reader-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-reader .bar .ch-step {
+  display: flex;
+  margin-left: auto;
+}
+.ch-reader .bar .ch-step + button {
+  margin-left: 0;
+}
+.ch-reader-body {
+  position: relative;
+  flex: 1;
+  padding: 14px 20px 20px;
+  overflow: auto;
+}
+.ch-said {
+  margin: 0 0 14px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--conv);
+  border-radius: 0 var(--r-s) var(--r-s) 0;
+  background: var(--conv-bg);
+  color: var(--conv);
+  font-weight: var(--weight-medium);
+}
+.ch-side {
+  margin: 14px 0 4px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-medium);
+}
+.ch-said-text {
+  max-width: 68ch;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ch-prompt {
+  font-weight: var(--weight-medium);
+}
+.ch-answer p {
+  margin: 0 0 10px;
+}
+/* Names and paths only; a selection cannot start here ([A14]: only a prompt or a final answer is eligible). */
+.ch-calls {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  user-select: none;
+}
+.ch-calls li {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+.ch-call-v {
+  width: 52px;
+  flex: none;
+  color: var(--ink-3);
+}
+.ch-reader-fine {
+  max-width: 68ch;
+  margin-top: 16px;
+}
+.ch-selbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  width: max-content;
+  margin-top: 10px;
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow);
+}
+.ch-reader-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* ── The sheets: one gesture at a time over the place, the exact text inside ── */
+.ch-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  align-items: start;
+  justify-items: center;
+  padding: 6vh 16px 16px;
+  overflow: auto;
+  background: var(--scrim);
+}
+.ch-dlg {
+  width: min(640px, 100%);
+  padding: 20px 22px 16px;
+  border-left: 3px solid var(--edge-strong);
+  border-radius: 0 var(--r-l) var(--r-l) 0;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+}
+.ch-dlg-danger {
+  border-left-color: var(--fail);
+}
+.ch-dlg-h {
+  margin: 0 0 6px;
+  font-size: var(--t-title);
+  font-weight: var(--weight-semibold);
+  line-height: var(--lh-title);
+  overflow-wrap: anywhere;
+}
+.ch-dlg-h:focus {
+  outline: none;
+}
+.ch-dlg-sub {
+  margin: 16px 0 4px;
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+}
+.ch-dlg .field {
+  width: 100%;
+}
+.ch-area {
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  font: inherit;
+  line-height: var(--lh-ui);
+  resize: vertical;
+}
+.ch-count {
+  font-variant-numeric: tabular-nums;
+}
+.ch-refuse {
+  margin-top: 8px;
+}
+.ch-keep-q {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ch-json {
+  max-height: 34vh;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  font: 12px / 1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ch-findings {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+.ch-findings:empty {
+  display: none;
+}
+.ch-facts {
+  margin-top: 14px;
+  grid-template-columns: 110px minmax(0, 1fr);
+}
+.ch-facts dd {
+  font-family: var(--font-sans);
+  font-size: var(--t-ui);
+}
+.ch-kind {
+  margin-top: 4px;
+}
+.ch-fs {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.field-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.ch-about .mono {
+  font-size: 12px;
+}
+.ch-hash {
+  overflow-wrap: anywhere;
+}
+.ch-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.ch-list li {
+  margin: 3px 0;
+}
+.ch-said-hit {
+  grid-column: 2 / 4;
+  font-family: var(--font-sans);
+  white-space: normal;
+}
+
+/* Narrow: the sheet is the screen; the reader covers the explorer (the canvas is not drawn there). */
+@media (max-width: 860px) {
+  .ch-sheet {
+    padding: 0;
+  }
+  .ch-dlg {
+    min-height: 100%;
+    border-left: 0;
+    border-radius: 0;
+  }
+  .kg > .ch-reader {
+    inset: 0;
+    border-radius: 0;
+  }
+  .ch-reader-body {
+    padding: 12px 14px 16px;
+  }
+  .ch-reader .bar .muted {
+    display: none;
+  }
+  .ch-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── CH5's own: what the mock borrowed from team.css (not loaded outside the Team place), and the transcript's bar ── */
+.ch-how.ch-probable {
+  border: 1px dashed var(--ink-3);
+  background: transparent;
+}
+.ch-label {
+  display: block;
+  margin: var(--space-3) 0 var(--space-1);
+  font-weight: var(--weight-medium);
+}
+.ch-dlg-a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.ch-dlg-a .grow {
+  flex: 1;
+}
+.ch-said-p {
+  margin: 0 0 10px;
+}
+.transcript .ch-selbar {
+  margin-left: auto;
+  margin-right: auto;
+}
+.msg-actions .ch-note-btn {
+  margin-left: 4px;
+}

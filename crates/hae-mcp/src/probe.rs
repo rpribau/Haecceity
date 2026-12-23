@@ -25,20 +25,23 @@ pub struct Probe {
 
 /// Start `server` (enabled, whatever its config says: the user named it), wait for its first
 /// final status within its startup timeout, then shut it down. `hidden_env` is removed from a
-/// local server's environment as in a session (the API keys).
+/// local server's environment as in a session (the API keys). `outside`: the names the person
+/// listed in `isolation.outside`, started as the session would (T60-008).
 pub async fn probe(
     name: &str,
     mut server: McpServerConfig,
     hidden_env: Vec<String>,
+    outside: Vec<String>,
     root: PathBuf,
 ) -> Probe {
     server.set_enabled(true);
     let (startup, _) = timeouts(&server);
     let (tx, mut rx) = mpsc::unbounded_channel();
     // Your own sign-in is used (a project server is never probed).
-    let manager = McpManager::start_with_auth(
+    let manager = McpManager::start_outside(
         BTreeMap::from([(name.to_owned(), server)]),
         hidden_env,
+        outside,
         vec![root],
         tx,
         None,

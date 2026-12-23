@@ -264,6 +264,7 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
         mode: PermissionMode::Manual,
         yolo: false,
         headless: false,
+        person: true,
         questions: true,
     });
     let mut direct = Vec::new();

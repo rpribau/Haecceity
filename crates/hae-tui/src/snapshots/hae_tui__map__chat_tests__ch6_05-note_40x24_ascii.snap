@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 40, 24, true)"
+---
+  Save a note
+
+    from
+      turn 3 of the chat Retry budget
+      for uploads
+
+> Retry three times with a doubling
+  wait before failing the upload.
+  65 of 600 characters
+
+  Your words. Kept on this machine,
+  linked to this turn, never put into
+  a prompt. Secrets Haecceity knows
+  and anything shaped like a
+  credential are hidden before it is
+  written.
+
+
+
+
+
+
+  enter save - esc cancel
+  manual - high                    hae

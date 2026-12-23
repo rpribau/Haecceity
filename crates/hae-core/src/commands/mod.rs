@@ -36,6 +36,7 @@ pub mod mcp;
 mod memory;
 mod mode;
 mod new;
+mod note;
 mod ontology;
 mod permissions;
 mod plan;
@@ -56,7 +57,7 @@ mod usage;
 mod version;
 pub mod web;
 
-pub use config::{mcp_line, safe_url, scrub, secrets_of, writes_config};
+pub use config::{mcp_line, safe_url, scrub, secrets_of, sign_in_secrets};
 pub use version::version_lines;
 
 /// The registration list: one line per command file, sorted by name.
@@ -81,6 +82,7 @@ const BUILTINS: &[Builtin] = &[
     memory::COMMAND,
     mode::COMMAND,
     new::COMMAND,
+    note::COMMAND,
     ontology::COMMAND,
     permissions::COMMAND,
     plan::COMMAND,
@@ -172,6 +174,8 @@ pub(crate) struct CommandCtx {
     pub(crate) reload: Option<hae_config::LoadOptions>,
     /// WE12: the process's web engine (`/web`); `None` when the engine has none.
     pub(crate) web: Option<Arc<crate::web::WebStack>>,
+    /// CH7: where `/knowledge forget` deletes beside the data folder (spill, state).
+    pub(crate) forget: crate::chat_forget::Places,
 }
 
 /// `/knowledge` and `Op::KnowledgeRebuild` without a core.
@@ -323,7 +327,9 @@ pub(crate) fn saved_session(ctx: &CommandCtx) -> Result<Session, String> {
 /// CLI's, this is the first layer only (docs/design/notes/T54B.md).
 pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
     ("directive", &["new"]),
-    ("card", &["close", "comment", "pin"]),
+    ("card", &["close", "comment", "pin", "new"]),
+    // CH4: every form of `/note` but reading (`*`, see [`person_command`]).
+    ("note", &["*"]),
     (
         "team",
         &[
@@ -336,6 +342,12 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
             "trust",
             "triage confirm",
             "triage none",
+            "share",
+            // TS1 (V0.3.1 §12): starting or joining a team writes the forge and the config.
+            "start",
+            "join",
+            // T59-004: the forge's collaborators are asked as the person.
+            "people",
         ],
     ),
     (
@@ -347,20 +359,62 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
     ),
     ("mcp", &["enable", "disable", "login"]),
     ("memory", &["approve"]),
-    ("knowledge", &["purge"]),
+    // T61-002: a past turn in full, as the CLI's `PERSON_VERBS` row `knowledge show turn:`.
+    ("knowledge", &["purge", "forget", "show turn:"]),
     ("config", &["set"]),
 ];
 
-/// `/<name> <args>` is one of [`PERSON_COMMANDS`].
-pub fn person_command(name: &str, args: &str) -> bool {
+/// The reading forms of a command whose [`PERSON_COMMANDS`] row is `*`: `/note` alone lists,
+/// `/note show <id>` prints one.
+const READING: &[(&str, &[&str])] = &[("note", &["show"])];
+
+/// `[A12]` (docs/design/CHATS-IN-ONTOLOGY.md §7.2): the writing commands that run only where a
+/// person drives the engine (`CommandCtx::config_write`: the TUI, a paired page's slot; never
+/// `hae run`, `--auto`, an auto slot, `serve --stdio` or ACP), and that `hae serve` takes only
+/// from a connection passing `gate::config_write`. Each is also a [`PERSON_COMMANDS`] row (the
+/// refusal under a session's mark). Final: CH7 (`forget`) and CH8 (`share`) add no name.
+pub const ACTS_FOR_PERSON: &[(&str, &[&str])] = &[
+    ("config", &["set"]),
+    ("note", &["*"]),
+    ("card", &["new"]),
+    ("team", &["share", "start", "join", "people"]),
+    ("knowledge", &["forget", "show turn:"]),
+];
+
+/// `/<name> <args>` (a name or an alias) is one of [`ACTS_FOR_PERSON`].
+pub fn acts_for_person(name: &str, args: &str) -> bool {
+    builtin(name).is_some_and(|b| in_table(ACTS_FOR_PERSON, b.def.name, args))
+}
+
+fn in_table(table: &[(&str, &[&str])], name: &str, args: &str) -> bool {
     let words: Vec<&str> = args.split_whitespace().collect();
-    PERSON_COMMANDS.iter().any(|(command, verbs)| {
+    table.iter().any(|(command, verbs)| {
         *command == name
-            && verbs.iter().any(|verb| {
-                let verb: Vec<&str> = verb.split(' ').collect();
-                words.starts_with(&verb)
+            && verbs.iter().any(|verb| match *verb {
+                "*" => words.first().is_some_and(|first| {
+                    !READING
+                        .iter()
+                        .any(|(c, reads)| *c == name && reads.contains(first))
+                }),
+                verb => {
+                    // A last word ending in `:` is a prefix (`show turn:<chat>/<n>`).
+                    let verb: Vec<&str> = verb.split(' ').collect();
+                    let (last, init) = verb.split_last().unwrap_or((&"", &[]));
+                    words.len() > init.len()
+                        && words.starts_with(init)
+                        && match last.ends_with(':') {
+                            true => words[init.len()].starts_with(last),
+                            false => words[init.len()] == *last,
+                        }
+                }
             })
     })
+}
+
+/// `/<name> <args>` is one of [`PERSON_COMMANDS`]. A verb `*` is any arguments but the
+/// command's reading forms ([`READING`]); no arguments is reading.
+pub fn person_command(name: &str, args: &str) -> bool {
+    in_table(PERSON_COMMANDS, name, args)
 }
 
 /// The one reply to `Op::Command { name, args }`, and the ops it asks the engine to run next.
@@ -375,6 +429,20 @@ pub(crate) fn answer(ctx: &CommandCtx, name: &str, args: &str) -> (AgentEvent, V
             Err(format!(
                 "/{command} {} acts for you, and a Haecceity session started this engine; run \
                  it in your own terminal or on your paired page",
+                args.split_whitespace().next().unwrap_or_default()
+            )),
+        );
+    }
+    // `[A12]`: a writing command needs a person at this engine's front end.
+    if let Some(command) = canonical
+        && acts_for_person(command, args)
+        && !ctx.config_write
+    {
+        return event(
+            command.to_owned(),
+            Err(format!(
+                "/{command} {} acts for you, so only a person can use it: in the terminal or on \
+                 the paired web page (not hae run, an editor, an automatic slot or a model)",
                 args.split_whitespace().next().unwrap_or_default()
             )),
         );
@@ -480,6 +548,7 @@ pub(crate) mod test_support {
             config_write: false,
             reload: None,
             web: None,
+            forget: Default::default(),
         }
     }
 
@@ -519,6 +588,68 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted, "keep BUILTINS sorted by name");
+    }
+
+    /// `[A12]` (CH4): the writing commands of chats are person-only and need a person at the
+    /// engine; their reading forms are neither; every `ACTS_FOR_PERSON` row is a
+    /// `PERSON_COMMANDS` row.
+    #[test]
+    fn acts_for_person_is_the_writing_forms_only() {
+        for (name, args) in [
+            ("note", "Retry three times"),
+            ("note", "turn 2 x"),
+            ("note", "keep decision:x"),
+            ("note", "drop 019b"),
+            ("Note", "x"),
+            ("card", "new A title"),
+            ("team", "share note 019b"),
+            ("team", "start https://github.com/acme/t --plan"),
+            ("team", "join https://github.com/acme/t --confirm sha256:00"),
+            ("team", "people --forge"),
+            ("team", "people --json --forge"),
+            ("knowledge", "forget ses_1"),
+            // T61-002
+            ("knowledge", "show turn:ses_1/1"),
+            ("config", "set model x"),
+        ] {
+            assert!(acts_for_person(name, args), "/{name} {args}");
+            let canonical = builtin(name).unwrap().def.name;
+            assert!(person_command(canonical, args), "/{name} {args}");
+        }
+        for (name, args) in [
+            ("note", ""),
+            ("note", "show 019b"),
+            ("card", ""),
+            ("card", "4"),
+            ("team", ""),
+            ("knowledge", "find x"),
+            ("knowledge", "show src/main.rs"),
+            ("knowledge", "show turn"),
+            ("config", ""),
+        ] {
+            assert!(!acts_for_person(name, args), "/{name} {args}");
+        }
+        assert!(!person_command("note", "show 019b") && !person_command("note", ""));
+        for (command, verbs) in ACTS_FOR_PERSON {
+            for verb in *verbs {
+                let args = if *verb == "*" { "x" } else { verb };
+                assert!(person_command(command, args), "/{command} {verb}");
+            }
+        }
+        // The engine's gate: no person at the front end, no write; reading still answers.
+        let ctx = ctx();
+        let (text, error) = reply(&ctx, "/card new A title");
+        assert!(error && text.contains("only a person can use it"), "{text}");
+        for line in [
+            "/team start https://github.com/acme/t --plan",
+            "/team join https://github.com/acme/t --confirm sha256:00",
+        ] {
+            let (text, error) = reply(&ctx, line);
+            assert!(
+                error && text.contains("only a person can use it"),
+                "{line}: {text}"
+            );
+        }
     }
 
     #[test]

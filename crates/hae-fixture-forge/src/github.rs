@@ -355,6 +355,28 @@ fn api(
                 None => message(404, &format!("{u} is not a user")),
             }
         }
+        // TS1: listed only to a caller with push access (GitHub's rule), from `roles`.
+        ("GET", ["repos", o, r, "collaborators"]) => {
+            let repo = format!("{o}/{r}");
+            if !s.repos.contains_key(&repo) {
+                return message(404, "Not Found");
+            }
+            let own = s
+                .roles
+                .get(&(repo.clone(), who.clone()))
+                .map(String::as_str);
+            if !matches!(own, Some("write" | "maintain" | "admin")) {
+                return message(
+                    403,
+                    "Must have push access to view repository collaborators.",
+                );
+            }
+            let list: Vec<Value> = (s.roles.iter())
+                .filter(|((name, _), _)| *name == repo)
+                .map(|((_, login), role)| json!({"login": login, "role_name": role}))
+                .collect();
+            paged(s, headers, list, &query, uri, base)
+        }
         ("GET", ["orgs", org, "teams", team, "memberships", login]) => {
             match s
                 .memberships

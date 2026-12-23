@@ -861,3 +861,35 @@ async fn the_cache_is_pruned_on_write() {
         .sum();
     assert!(total <= 32 << 20, "{total} bytes cached");
 }
+
+/// TS1 (V0.3.1 §12.4): a repository's collaborators (no role on Gitea); a caller who is no
+/// collaborator is refused; a repository the caller cannot see is not found.
+#[tokio::test]
+async fn collaborators_without_roles_and_the_rule_for_others() {
+    let forge = FakeForge::start_gitea().await;
+    let alice = adapter(&forge, Some(GITEA_ALICE_TOKEN), None);
+    let page = alice
+        .collaborators(&slug("acme/billing"), None)
+        .await
+        .unwrap();
+    let logins: Vec<&str> = page.items.iter().map(|c| c.login.as_str()).collect();
+    assert!(
+        logins.contains(&"alice") && logins.contains(&"bob"),
+        "{logins:?}"
+    );
+    assert!(page.items.iter().all(|c| c.role.is_none()));
+    assert!(page.next.is_none());
+    forge.with(|s| {
+        s.roles
+            .insert(("acme/billing".into(), "bob".into()), "read".into());
+    });
+    let bob = adapter(&forge, Some(GITEA_BOB_TOKEN), None);
+    assert!(matches!(
+        bob.collaborators(&slug("acme/billing"), None).await,
+        Err(ForgeError::Forbidden)
+    ));
+    assert!(matches!(
+        alice.collaborators(&slug("acme/nothing"), None).await,
+        Err(ForgeError::NotFound)
+    ));
+}

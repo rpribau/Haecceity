@@ -40,6 +40,10 @@ pub struct EngineDeps {
     /// `hae run` and any other client leave it false and every decision is refused with an
     /// `Error` (design §8, T42-007): items stay pending unless remembered or allowed by a rule.
     pub trust_screen: bool,
+    /// A person at a surface the front end's gate vouches for (`CommandCtx::config_write`: the
+    /// writing commands and a past chat's long form, `[A19]`). Not the same as `trust_screen`: a
+    /// `serve --stdio` client may answer asks and still is not one (T64-001).
+    pub config_write: bool,
     /// The knowledge store to use instead of the project's own (KNOWLEDGE-CORE.md §13 KC4): tests
     /// hand in a `MemStore`; `None` (every front end) lets the engine open the project's store.
     pub knowledge: Option<Arc<dyn hae_knowledge::Store>>,

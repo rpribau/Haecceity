@@ -4,7 +4,7 @@
 //! the store. Every label shown passes `visible`.
 
 use hae_knowledge::map::Labelled;
-use hae_knowledge::query::{for_human, label_folders};
+use hae_knowledge::query::{for_human, guard, label_folders};
 use hae_knowledge::{Answer, MeView, NodeKind, NodeRef, Query, Relation, Scope};
 use hae_protocol::Op;
 use hae_protocol::commands::{Busy, CommandDef, Group};
@@ -17,8 +17,8 @@ use crate::knowledge::{KnowledgeCore, TierState};
 pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "knowledge",
-        summary: "the project's knowledge map: open, more, show, find, path, recent, me, status, reject, rebuild, purge",
-        args: "[open <name> | more <name> <relation> | show <name> | find [--all] <text> | path <a> -> <b> | recent <name> | me | status | reject <id> | rebuild [--all] | purge]",
+        summary: "the project's knowledge map: open, more, show, find, path, recent, made, chats, forget, me, status, reject, rebuild, purge",
+        args: "[open <name> | more <name> <relation> | show <name> | find [--all] <text> | path <a> -> <b> | recent <name> | made <name> | chats [--json] | forget <chat> [--notes] [--yes] | me | status | reject <id> | rebuild [--all] | purge]",
         group: Group::Memory,
         // Reads are answered at once; `rebuild` runs through its op, after a running turn.
         busy: Busy::Now,
@@ -27,7 +27,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /knowledge [open <name> | more <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>] | show <name> | find [--all] <text> | path <a> -> <b> | recent <name> | me | status | reject <id> | rebuild [--all] | purge]";
+const USAGE: &str = "usage: /knowledge [open <name> | more <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>] | show <name> | show turn:<chat>/<n> | find [--all] <text> | path <a> -> <b> | recent <name> | made <name> | chats [--json] | forget <chat> [--notes] [--yes] | me | status | reject <id> | rebuild [--all] | purge]";
 const MORE_USAGE: &str =
     "usage: /knowledge more <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>]";
 
@@ -44,7 +44,13 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         ("rebuild", "--all") => return Ok(rebuild(true)),
         ("reject", id) => return reject(core, id),
         ("purge", "") => return purge(core),
+        // CH3 (CHATS-IN-ONTOLOGY.md §5): a turn in full, for the person (never the model's).
+        ("show", name) if name.starts_with("turn:") => return show_turn(core, name),
         ("show", name) if !name.is_empty() => return show(core, name),
+        ("made", name) if !name.is_empty() => return made(ctx, core, name),
+        ("chats", "" | "--json") => return chats(core, ctx.team.as_deref()),
+        // CH7 (§9.4): a person's act only (`acts_for_person` gates it before this runs).
+        ("forget", rest) if !rest.is_empty() => return forget(ctx, core, rest),
         ("more", rest) => parse_more(rest).ok_or(MORE_USAGE)?,
         ("open", name) if !name.is_empty() => Query::Open {
             name: name.to_owned(),
@@ -126,9 +132,27 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     match (answer, lines) {
         // `for_human` escapes its own output (KC1); `visible` over it would escape twice.
         (Ok(answer), lines) => {
-            let mut text = for_human(&answer);
-            let mut out = json!({ "answer": answer });
-            if let Some(page) = page_of(store.map(|s| &**s), &answer) {
+            // T61-001: the long form of a past chat is for a person; the model's `hae run` gets
+            // the tool's capped, framed text, in the reply and its data alike.
+            let framed = guard(&answer, ctx.config_write);
+            let mut text = framed.clone().unwrap_or_else(|| for_human(&answer));
+            let mut out = match &framed {
+                Some(f) => json!({ "answer": null, "framed": f }),
+                None => json!({ "answer": answer }),
+            };
+            // CH6 (CH3's deviation 5): whether a piece of this chat is shared with the team.
+            if let (Answer::Opened(o), Some(team), Some(_)) = (&answer, ctx.team.as_deref(), store)
+                && let Some(id) = o.node.key.strip_prefix("ses:")
+            {
+                let shared = crate::chat_forget::pieces_of(team, id);
+                if !shared.is_empty() {
+                    text = format!("{}\n{}", text.trim_end(), shared_line(shared.len()));
+                }
+                out["shared"] = json!(shared);
+            }
+            if framed.is_none()
+                && let Some(page) = page_of(store.map(|s| &**s), &answer)
+            {
                 out["page"] = page;
             }
             if let Some(lines) = lines {
@@ -321,6 +345,143 @@ fn show(core: &KnowledgeCore, name: &str) -> Result<Reply, String> {
         "truncated": shown.truncated,
     }})))
 }
+
+/// `/knowledge show turn:<id>/<n>` (§5): [`crate::chat_read::show_turn`].
+fn show_turn(core: &KnowledgeCore, key: &str) -> Result<Reply, String> {
+    // `[A13]`: never for a run a session started (`hae run "/knowledge show turn:…"` from a
+    // model's `bash`): the turn in full is the person's, and only at their own surface.
+    if std::env::var_os(hae_protocol::UNDER_SESSION).is_some() {
+        return Err(
+            "/knowledge show turn: a Haecceity session started this run; read a past turn in your own terminal".into(),
+        );
+    }
+    let (data, sessions, root, secrets) = core.chat_context();
+    let (Some(data), Some(sessions)) = (data, sessions) else {
+        return Err("/knowledge show: this session has no session files to read".into());
+    };
+    let shown = crate::chat_read::show_turn(sessions, data, root, key, secrets)
+        .map_err(|e| format!("/knowledge show: {e}"))?;
+    Ok(Reply::plain(shown.text.clone()).with_data(json!({ "turn": shown })))
+}
+
+/// `/knowledge made <name>` (§4.3): which chats made a file, a symbol, a commit or a card.
+fn made(ctx: &CommandCtx, core: &KnowledgeCore, name: &str) -> Result<Reply, String> {
+    let answer = crate::chat_read::made_answer(core, name)?;
+    if let Some(framed) = guard(&answer, ctx.config_write) {
+        return Ok(
+            Reply::plain(framed.clone()).with_data(json!({ "answer": null, "framed": framed }))
+        );
+    }
+    Ok(Reply::plain(for_human(&answer)).with_data(json!({ "answer": answer })))
+}
+
+/// `/knowledge chats` (§5): this project's chats, newest first, with what each produced.
+fn chats(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Result<Reply, String> {
+    use hae_knowledge::words;
+    if !core.config().chats.enabled {
+        return Ok(Reply::plain(format!(
+            "{}: {}",
+            words::UNKNOWN,
+            hae_knowledge::unknown::CHATS_OFF
+        ))
+        .with_data(json!({ "chats": [] })));
+    }
+    let rows = core.store().chats(CHATS_SHOWN).map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(Reply::plain(format!(
+            "no {} of this project on the map yet",
+            words::CHATS
+        ))
+        .with_data(json!({ "chats": [] })));
+    }
+    let mut lines = vec![format!(
+        "{} of this project, newest first ({})",
+        words::CHATS,
+        rows.len()
+    )];
+    let mut data = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let id = r.session.key.strip_prefix("ses:").unwrap_or_default();
+        let shared = team.map_or(0, |t| crate::chat_forget::pieces_of(t, id).len());
+        let mut row = serde_json::to_value(r).unwrap_or_default();
+        row["shared"] = json!(shared);
+        data.push(row);
+        let mut what = vec![format!("{} turns", r.turns)];
+        if r.files > 0 {
+            what.push(format!("{} files", r.files));
+        }
+        for (n, word) in [
+            (r.made, words::MADE),
+            (r.carried, words::CARRIED),
+            (r.probable, words::PROBABLE),
+        ] {
+            if n > 0 {
+                what.push(format!("{n} {word}"));
+            }
+        }
+        if r.notes > 0 {
+            what.push(format!("{} {}", r.notes, words::NOTES));
+        }
+        for c in &r.cards {
+            what.push(format!("card \"{}\"", visible(&c.label)));
+        }
+        if shared > 0 {
+            what.push(SHARED.to_owned());
+        }
+        lines.push(format!(
+            "  {}  \"{}\" ({}) · {}",
+            visible(&r.day),
+            visible(&r.session.label),
+            visible(&r.session.key),
+            what.join(" · ")
+        ));
+    }
+    Ok(Reply::plain(lines.join("\n")).with_data(json!({ "chats": data })))
+}
+
+/// The mark of a chat a piece of which is shared with the team (`/knowledge chats`).
+const SHARED: &str = "shared";
+
+/// A chat's `open`: how many of its pieces are shared, and how one is taken back.
+fn shared_line(n: usize) -> String {
+    let what = if n == 1 {
+        "1 piece".to_owned()
+    } else {
+        format!("{n} pieces")
+    };
+    format!("{SHARED} with the team: {what} of this chat (/team withdraw <id> takes one back)")
+}
+
+/// `/knowledge forget <chat> [--notes] [--yes]` (§9.4): without `--yes` the ask (what goes, what
+/// is withdrawn, what cannot be reached); with it, [`crate::chat_forget::forget`].
+fn forget(ctx: &CommandCtx, core: &KnowledgeCore, rest: &str) -> Result<Reply, String> {
+    let mut name = None;
+    let (mut notes, mut yes) = (false, false);
+    for w in rest.split_whitespace() {
+        match w {
+            "--notes" => notes = true,
+            "--yes" => yes = true,
+            _ if name.is_none() => name = Some(w),
+            _ => return Err(FORGET_USAGE.into()),
+        }
+    }
+    let name = name.ok_or(FORGET_USAGE)?;
+    let chat = crate::chat_forget::resolve(core, name, &ctx.live.session_id)
+        .map_err(|e| format!("/knowledge forget: {e}"))?;
+    let team = ctx.team.as_deref();
+    if !yes {
+        let (text, data) = crate::chat_forget::ask(core, team, &chat, notes);
+        return Ok(Reply::plain(text).with_data(data));
+    }
+    let report = crate::chat_forget::forget(core, team, &ctx.forget, &chat, notes, now_secs());
+    let text = crate::chat_forget::said(&chat, &report);
+    Ok(Reply::plain(text).with_data(json!({ "forgot": report })))
+}
+
+const FORGET_USAGE: &str = "usage: /knowledge forget <chat> [--notes] [--yes]";
+
+/// Chats `/knowledge chats` lists at most.
+const CHATS_SHOWN: u32 = 200;
 
 /// `a -> b` or `a to b`.
 fn split_path(pair: &str) -> Option<(String, String)> {
@@ -591,6 +752,7 @@ fn status(core: &KnowledgeCore, session: &str, (provider, model): (String, Strin
             last.as_deref().map_or("none".to_owned(), visible)
         ),
         format!("  this session: {tokens} tokens in {calls} calls"),
+        chats_line(core),
         match core.git_skipped() {
             Some(why) => visible(&why),
             None if core.reads_git() => "git history: read".to_owned(),
@@ -643,6 +805,23 @@ fn status(core: &KnowledgeCore, session: &str, (provider, model): (String, Strin
             "provider": provider, "model": model,
         },
     }))
+}
+
+/// §10.4 (CH2 left it to CH3): `chats: N (M in the long form, K waiting to be read)`.
+fn chats_line(core: &KnowledgeCore) -> String {
+    use hae_knowledge::words;
+    if !core.config().chats.enabled {
+        return format!("{}: off (knowledge.chats.enabled: false)", words::CHATS);
+    }
+    let (_, sessions, root, _) = core.chat_context();
+    let Some(sessions) = sessions else {
+        return format!("{}: no session files in this session", words::CHATS);
+    };
+    let (total, long, waiting) = crate::chat_read::chat_counts(&**core.store(), sessions, root);
+    format!(
+        "{}: {total} ({long} in the long form, {waiting} waiting to be read)",
+        words::CHATS
+    )
 }
 
 /// S1: `(provider, model)` the tier sends the turn text to: `knowledge.model.model`, else the

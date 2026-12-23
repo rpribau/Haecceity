@@ -317,3 +317,58 @@ async fn config_set_is_refused_headless() {
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "{}\n");
     assert!(server.requests().is_empty());
 }
+
+/// CH4 `[A12]`: `hae run "/<writing command>"` never saves a note, a card, a share or a forget:
+/// `/note` is not offered headless, the others meet the engine's person gate, and under a
+/// session's mark the person-only table refuses first. No model request is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_commands_of_chats_are_refused_headless() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![answer("never")]).await;
+    let cfg = config(&server, json!({}));
+    for line in [
+        "/note keep this",
+        "/note turn 1 keep this",
+        "/note keep decision:x 0123456789ab",
+        "/note drop 019b0000-0000",
+        "/card new A card --yes 0123456789ab",
+        "/team share note 019b0000",
+        "/knowledge forget ses_1",
+        // T61-002: a past turn in full is the person's too.
+        "/knowledge show turn:ses_1/1",
+        // TS1 (V0.3.1 §12): a team is started or joined only by a person.
+        "/team start https://github.com/acme/team-knowledge --plan",
+        "/team people --forge",
+        "/team join https://github.com/acme/team-knowledge --confirm sha256:00",
+    ] {
+        for (args, mark) in [
+            (&["run", "--format", "json", line][..], false),
+            (&["run", "--auto", "--format", "json", line], false),
+            (&["run", "--format", "json", line], true),
+        ] {
+            // T56-014: a `hae` under the mark uses no key written in a config; the key is in its
+            // environment, so the refusal is what stops it.
+            let env: &[(&str, &str)] = if mark {
+                &[
+                    (hae_protocol::UNDER_SESSION, "1"),
+                    ("NVIDIA_API_KEY", "test-key"),
+                ]
+            } else {
+                &[]
+            };
+            let run = hae_env(&p, &cfg, args, env).await;
+            assert_ne!(run.code, Some(0), "{line} {args:?}: {run:?}");
+            let refused = match reply(&run) {
+                Some((_, text, error)) => {
+                    error
+                        && (text.contains("only a person can use it")
+                            || text.contains("a Haecceity session started this engine"))
+                }
+                None => run.stderr.contains("needs the TUI"),
+            };
+            assert!(refused, "{line} {args:?}: {run:?}");
+        }
+    }
+    assert!(!p.home.path().join("data/hae/chats/notes").exists());
+    assert!(server.requests().is_empty());
+}

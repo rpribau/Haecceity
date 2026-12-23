@@ -600,6 +600,7 @@ async fn an_engine_of_the_set_up_host_saves_the_model() {
         mode: PermissionMode::Manual,
         yolo: false,
         headless: false,
+        person: true,
         questions: false,
     });
     handle

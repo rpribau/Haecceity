@@ -272,6 +272,7 @@ fn t48_015_a_member_takes_over_a_team_card() {
         repository: None,
         labels: vec![],
         assignees: vec![],
+        from_session: None,
     };
     let path = format!("cards/{id}.json");
     push_signed(
@@ -379,6 +380,7 @@ fn t48_019_a_merge_rolls_a_lead_edit_back_for_a_new_reader() {
         repository: None,
         labels: vec![],
         assignees: vec![],
+        from_session: None,
     };
     let path = format!("cards/{id}.json");
     push_signed(

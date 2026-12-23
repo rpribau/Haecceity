@@ -159,3 +159,37 @@ fn capture_holds_a_bounded_amount_however_much_is_printed() {
     let file = spill_file(&got.text);
     assert_eq!(std::fs::metadata(&file).unwrap().len() as usize, total);
 }
+
+/// T64-002: a saved output (both ways of saving) is `0600` in a `0700` session folder under a
+/// `0700` root, new or already there with the modes of an older build.
+#[cfg(unix)]
+#[test]
+fn saved_outputs_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("tool-output");
+    let session = root.join("ses_1");
+    std::fs::create_dir_all(&session).unwrap();
+    for d in [&root, &session] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let limits = OutputLimits {
+        max_lines: 3,
+        max_bytes: 1024,
+    };
+    let text: String = (1..=10).map(|i| format!("line{i}\n")).collect();
+    let out = truncate_output(&text, &limits, TruncateDirection::Head, &session).unwrap();
+    let mut capture = Capture::new(&limits, &session);
+    for _ in 0..10 {
+        capture.push(b"a line\n");
+    }
+    let captured = capture.finish(10).unwrap();
+    assert!(captured.truncated);
+    assert_eq!((mode(&root), mode(&session)), (0o700, 0o700));
+    let files: Vec<_> = std::fs::read_dir(&session).unwrap().flatten().collect();
+    assert_eq!(files.len(), 2, "{out}");
+    for f in files {
+        assert_eq!(mode(&f.path()), 0o600, "{:?}", f.path());
+    }
+}

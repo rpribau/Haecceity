@@ -364,6 +364,19 @@ pub fn board(
             maybe: facts.maybe,
             pull_requests: facts.pull_requests,
             history,
+            came_from: match crate::cards::origin(team, card) {
+                Some(row) => {
+                    let (row, _) = session_row(team, &row)?;
+                    Some(crate::views::CameFrom {
+                        chat: row.title,
+                        day: row.day,
+                        author: Some(row.author).filter(|a| !a.is_empty()),
+                        note: None,
+                        turn: None,
+                    })
+                }
+                None => None,
+            },
         });
     }
     let mut unplanned: BTreeMap<String, Vec<SessionRow>> = BTreeMap::new();

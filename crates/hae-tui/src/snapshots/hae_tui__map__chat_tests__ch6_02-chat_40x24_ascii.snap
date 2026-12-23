@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 40, 24, true)"
+---
+  tamarind > Conversations >
+
+    Retry budget for uploads      chat
+    22 Dec 2026 - 12 turns - 1 piece
+    shared with the team
+
+    commits 2
+>     a41c09e Retry: honour Retry... >
+      3f9c1a2 Docs: upload.retry_... >
+
+    cards 1
+      #42 Retry budget for uploads   >
+
+    notes 2
+    @ Retry three times with a do... >
+    ~ Retry-After wins over the b... >
+
+    turns 12
+      Uploads give up after 5 tri... >
+      What does the server send w... >
+      Make the retry budget confi... >
+
+  o turn - n note - ? keys
+  manual - high                    hae

@@ -1,12 +1,13 @@
 // TK5: the Team place (KNOWLEDGE-CORE-2 §10.3, §12 row "Web UI"). The hand-written readers against TK0's pinned JSON
 // (crates/hae-team/tests/contract.rs, copied here verbatim), the command text the place sends (`/card pin`,
 // `/team triage confirm|none`, `/directive new`), the team map's concept set and the Me concept, and the place against
-// the mock wire: the sidebar entry only with a team, hostile titles and bodies as text, a script's click or drop
+// the mock wire: the sidebar entry where the build has /team, hostile titles and bodies as text, a script's click or drop
 // sending nothing.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { HOSTILE_BODY, HOSTILE_TITLE, teamFixture } from "../e2e/team-fixtures";
+import { startFixture } from "../e2e/team-start-fixtures";
 import { classify } from "../src/commands";
 import type { CommandInfo } from "../src/gen";
 import { parseAnswer } from "../src/pages/knowledge/data";
@@ -432,7 +433,7 @@ describe("the Team place against the mock wire", () => {
     localStorage.clear();
     slot.setState(emptySlot);
     teamUpdates.setState({ last: null });
-    team.setState({ status: null, view: "map", person: null, node: null });
+    team.setState({ status: null, start: null, view: "map", person: null, node: null });
   });
   afterEach(() => {
     controller?.stop();
@@ -440,7 +441,7 @@ describe("the Team place against the mock wire", () => {
     document.body.innerHTML = "";
   });
 
-  it("the sidebar has no Team without a team", async () => {
+  it("the sidebar has no Team in a build without /team (with /team it is always there: team-start.test.tsx)", async () => {
     await connect({});
     const bare = await mount(<Sidebar ready project="p" />);
     await settle();
@@ -545,11 +546,11 @@ describe("the Team place against the mock wire", () => {
     expect(mock.team!.sent.length).toBe(before);
   });
 
-  it("no team: the place says how to join", async () => {
-    await connect({});
+  it("no team: the place is the start page (V0.3.1 §12; its states in team-start.test.tsx)", async () => {
+    await connect({ teamStart: startFixture() });
     const root = await mount(<Team />);
     await settle(4);
-    expect(root.textContent).toContain("No team on this machine");
+    expect(root.querySelector("h2")!.textContent).toBe("Start a team for acme/tamarind");
   });
 });
 

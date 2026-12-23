@@ -3186,6 +3186,33 @@ fn mode_cycle_does_nothing_while_a_dialog_the_feedback_editor_or_the_picker_is_o
     assert_eq!(s.mode, PermissionMode::Manual);
 }
 
+/// SB1 `[SA15]`: a session whose isolation is not fully on says so in the status line for its
+/// whole length, at any width; a full one (and a process that decided nothing) shows nothing.
+#[test]
+fn the_status_line_says_when_the_isolation_is_not_on() {
+    use crate::app::isolation_words;
+    use hae_config::child::{Mode, Reason};
+    assert_eq!(isolation_words(None), None);
+    assert_eq!(isolation_words(Some(&Mode::Full)), None);
+    assert_eq!(
+        isolation_words(Some(&Mode::Off(Reason::Env))),
+        Some("isolation off")
+    );
+    for width in [80, 48] {
+        let mut s = state();
+        session(&mut s);
+        assert!(
+            !screen(&mut s, width, 24)
+                .backend()
+                .to_string()
+                .contains("isolation")
+        );
+        s.isolation_off = isolation_words(Some(&Mode::Off(Reason::Env)));
+        let shown = format!("{}", screen(&mut s, width, 24).backend());
+        assert!(shown.contains("isolation off"), "{width}: {shown}");
+    }
+}
+
 #[test]
 fn mode_status_line_per_mode() {
     use PermissionMode::*;

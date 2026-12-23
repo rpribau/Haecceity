@@ -27,10 +27,16 @@ pub(crate) async fn run(cwd: PathBuf, model: Option<&str>) -> ExitCode {
     use SetupCheckLevel::*;
     let mut rows: Vec<SetupCheck> = Vec::new();
     let mut secrets = Vec::new();
+    let mut keys_in_env = Vec::new();
 
     match hae_host::load_config(cwd, model, None, None) {
-        Err(e) => rows.push(doctor::config_error(&e)),
+        Err(e) => {
+            hae_core::isolation::set_for_process(None);
+            rows.push(doctor::config_error(&e));
+        }
         Result::Ok((options, loaded)) => {
+            hae_core::isolation::set_for_process(Some(&loaded.config.isolation));
+            keys_in_env = doctor::keys_in_env(&loaded, &options.env);
             secrets = hae_core::commands::secrets_of(&loaded);
             rows.extend(doctor::config_rows(&loaded));
             let set = hae_host::providers(&loaded, &options);
@@ -42,6 +48,10 @@ pub(crate) async fn run(cwd: PathBuf, model: Option<&str>) -> ExitCode {
         hae_config::state_dir(),
     ));
     rows.push(doctor::git_row());
+    rows.extend(doctor::isolation_rows(
+        hae_config::child::isolation(),
+        &keys_in_env,
+    ));
     let web = |level, detail: String, fix: Option<&str>| SetupCheck {
         level,
         what: "web bundle".into(),

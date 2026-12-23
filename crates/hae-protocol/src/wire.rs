@@ -269,6 +269,11 @@ pub struct InitializeResult {
     /// Absent: not known (a 0.3.0 server, or a host that does not say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_needed: Option<bool>,
+    /// 0.3.1 SB1: the isolation of the agent's commands is not fully on; the line the server
+    /// printed at start (`isolation: off: …`), which the page shows for the whole session.
+    /// Absent: fully on, or not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]

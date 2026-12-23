@@ -1991,6 +1991,13 @@
             "null"
           ],
           "description": "0.3.1: no provider is usable yet; the page opens the guided set-up (`setup/status`).\nAbsent: not known (a 0.3.0 server, or a host that does not say)."
+        },
+        "isolation_warning": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "0.3.1 SB1: the isolation of the agent's commands is not fully on; the line the server\nprinted at start (`isolation: off: …`), which the page shows for the whole session.\nAbsent: fully on, or not known."
         }
       },
       "required": [

@@ -7,6 +7,10 @@ import { visible, visibleLines } from "../../text/visible";
 import { count, kindName, plural, PROV_NAME, provOf, relWords, when, whereText, type Group, type Ref } from "./data";
 import { linesTitle, type ExplorerApi } from "./Explorer";
 import { MAXK } from "./layout";
+import { CardCameFrom, ChatPlace, isNote, KEEPABLE, KeepButton, MadeBlock, NoteView } from "./Chat";
+
+/** The kinds a chat can have made (`/knowledge made`, §4.3). */
+const MADE_KINDS = new Set(["file", "symbol", "commit", "card"]);
 
 const SHOWN = 8;
 
@@ -18,6 +22,9 @@ export function Inspector({ api }: { api: ExplorerApi }) {
   else if (sel.startsWith("more:")) body = <MoreView api={api} owner={sel.slice(5)} />;
   else if (api.tree.isConcept(sel)) body = <ConceptView api={api} k={sel} />;
   else if (tree.get(sel)?.kind === "bucket") body = <ConceptView api={api} k={sel} />;
+  // CH5: a chat's place and a note's own view (this machine's map only).
+  else if (!api.team && tree.get(sel)?.kind === "session") body = <ChatPlace api={api} k={sel} />;
+  else if (!api.team && isNote(sel)) body = <NoteView api={api} k={sel} />;
   else body = <NodeView api={api} k={sel} />;
   return (
     <aside className="kg-inspect" aria-label="Selected">
@@ -217,6 +224,7 @@ function NodeView({ api, k }: { api: ExplorerApi; k: string }) {
               it is wrong.
             </p>
             <div className="pv-acts">
+              {KEEPABLE.has(t.kind) && <KeepButton api={api} k={k} />}
               <button type="button" className="btn btn-secondary btn-sm" onClick={(e) => api.reject(k, e.nativeEvent)}>
                 Reject
               </button>
@@ -230,6 +238,8 @@ function NodeView({ api, k }: { api: ExplorerApi; k: string }) {
           </p>
         )}
       </div>
+      {!api.team && t.kind === "card" && <CardCameFrom api={api} k={k} />}
+      {!api.team && MADE_KINDS.has(t.kind) && <MadeBlock api={api} k={k} />}
       <Inside api={api} k={k} />
       {deps.length > 0 && (
         <Section title={`Depends on ${deps.length}`}>
@@ -290,7 +300,8 @@ function Inside({ api, k }: { api: ExplorerApi; k: string }) {
     const word = g.kind === "dependency" ? "dependency" : kinds.size === 1 ? kindName([...kinds][0]!).toLowerCase() : "part";
     parts.push(`${count(g.total)} ${plural(word, g.total)}`);
   }
-  if (o.notes.length) parts.push(`${o.notes.length} ${o.notes.length === 1 ? "note" : "notes"} the model named`);
+  // CH0: "note" is the person's saved idea; what the model named is a suggestion.
+  if (o.notes.length) parts.push(`${o.notes.length} ${o.notes.length === 1 ? "suggestion" : "suggestions"} the model named`);
   if (!parts.length) return null;
   return (
     <Section title="Inside">

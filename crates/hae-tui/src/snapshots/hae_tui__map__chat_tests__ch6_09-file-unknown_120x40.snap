@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 120, 40, false)"
+---
+  tamarind ›                                                                                       project · me · team
+
+    retry.rs                                                file      Retry
+    crates/tamarind-http/src/upload/retry.rs, 212 lines, read
+    from the files
+
+    made in 0
+      unknown: no chat on this machine changed it
+
+    defines 2
+▌     Retry              symbol :12                            ›
+      Retry::next_delay  symbol :40                            ›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  find a thing by name · → open · ← back · p path · ? keys                                                    esc chat
+  manual · high                                                                                                    hae

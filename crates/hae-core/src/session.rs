@@ -50,6 +50,32 @@ pub struct Session {
     pub updated_at: u64,
 }
 
+/// T61-008: `path` (an existing file or folder) set to `mode`, `0700` or `0600`: the transcript
+/// is the person's own, as the store, the journals and the notes are. Best effort, unix only.
+pub(crate) fn private(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o777 != mode) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+/// `bytes` written to `path` (created `0600` when new, and set to it when it existed).
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)?;
+    private(path, 0o600);
+    Ok(())
+}
+
 fn default_provider() -> String {
     hae_config::DEFAULT_PROVIDER.to_owned()
 }
@@ -97,16 +123,33 @@ impl SessionStore {
             source,
         };
         std::fs::create_dir_all(&self.dir).map_err(io)?;
+        private(&self.dir, 0o700);
         let mut value = serde_json::to_value(session).map_err(|e| io(e.into()))?;
         value["format_version"] = SESSION_FORMAT_VERSION.into();
         let json = serde_json::to_vec(&value).map_err(|e| io(e.into()))?;
         let tmp = self.dir.join(format!(".{}.json.tmp", session.id));
-        std::fs::write(&tmp, json).map_err(io)?;
+        write_private(&tmp, &json).map_err(io)?;
         std::fs::rename(&tmp, &path).map_err(io)
+    }
+
+    /// CH7 (§9.4 step 4): remove `<id>.json` and a temporary file a save left. `Ok(false)` when
+    /// there was no file.
+    pub fn delete(&self, id: &str) -> Result<bool, CoreError> {
+        let path = self.path(id)?;
+        let tmp = self.dir.join(format!(".{id}.json.tmp"));
+        let _ = std::fs::remove_file(&tmp);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(CoreError::Io { path, source }),
+        }
     }
 
     pub fn load(&self, id: &str) -> Result<Session, CoreError> {
         let path = self.path(id)?;
+        // T61-008: a file and folder an older build made world-readable are closed on open.
+        private(&self.dir, 0o700);
+        private(&path, 0o600);
         let text = std::fs::read_to_string(&path).map_err(|source| match source.kind() {
             std::io::ErrorKind::NotFound => CoreError::SessionNotFound(id.to_owned()),
             _ => CoreError::Io {
@@ -258,5 +301,42 @@ impl SessionStore {
             }
         }
         Ok((found, skipped))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// T61-008: `sessions/` is `0700` and its files `0600`; what an older build left `0644` is
+    /// closed when the file is saved or read.
+    #[test]
+    fn sessions_are_private() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = SessionStore { dir: dir.clone() };
+        let session = |id: &str| Session {
+            id: id.into(),
+            ..Session::default()
+        };
+        store.save(&session("ses_a")).unwrap();
+        assert_eq!((mode(&dir), mode(&dir.join("ses_a.json"))), (0o700, 0o600));
+        // an older build's file and folder, only read
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old = dir.join("ses_a.json");
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.load("ses_a").unwrap();
+        assert_eq!((mode(&dir), mode(&old)), (0o700, 0o600));
+        // a save over a `0644` file
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.save(&session("ses_a")).unwrap();
+        assert_eq!(mode(&old), 0o600);
     }
 }

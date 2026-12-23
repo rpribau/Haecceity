@@ -5,7 +5,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PermissionRequest, Todo } from "../gen";
 import { Icon } from "../icons/Icon";
-import { Blocks } from "../render/Blocks";
+import { Blocks, TurnNumbers } from "../render/Blocks";
+import { openSheet } from "../dialogs/ChatSheets";
+import { turnNumbers, W } from "../pages/knowledge/chats";
 import { AsksContext, type Asks } from "../render/ToolRow";
 import { toolIds } from "../render/turns";
 import { pages } from "../state/dialogs";
@@ -28,9 +30,30 @@ export interface TranscriptProps {
   /** TKL: the proposer's open card question (`SlotState.card`), at the live end while no turn runs. */
   card?: CardProposed | null;
   empty?: ReactNode;
+  /** CH5: a chat is open here, so its turns take Save a note (on a turn, and on a selection of a prompt or answer). */
+  notes?: boolean;
 }
 
-export function Transcript({ blocks, pending = [], todos = [], offline = false, card = null, empty }: TranscriptProps) {
+export function Transcript({ blocks, pending = [], todos = [], offline = false, card = null, empty, notes = false }: TranscriptProps) {
+  const numbers = useMemo(() => (notes ? turnNumbers(blocks) : new Map<string, number>()), [blocks, notes]);
+  const [sel, setSel] = useState<{ text: string; turn: number } | null>(null);
+  useEffect(() => {
+    if (!notes) return;
+    const on = () => {
+      const s = getSelection();
+      const text = s && !s.isCollapsed ? s.toString().trim() : "";
+      const node = s?.anchorNode ?? null;
+      const el = node ? (node.nodeType === 1 ? (node as Element) : node.parentElement) : null;
+      // Only a prompt or an answer, never a tool's output (the rule of [A14], kept for notes too).
+      const said = el?.closest(".request, .msg-assistant");
+      const turn = Number(said?.closest("article.turn")?.getAttribute("data-turn") ?? "");
+      // The request's heading starts with a visually hidden "You: " for screen readers: not the person's words.
+      const words = text.replace(/^You:\s*/, "");
+      setSel(words && said && main.current?.contains(said) && turn > 0 ? { text: words, turn } : null);
+    };
+    document.addEventListener("selectionchange", on);
+    return () => document.removeEventListener("selectionchange", on);
+  }, [notes]);
   const [shown, setShown] = useState(WINDOW);
   const mine = useStore(pages, (s) => s.mine);
   // Which ask was about which call: kept after the ask closes, so a call this window answered says "by you".
@@ -84,7 +107,9 @@ export function Transcript({ blocks, pending = [], todos = [], offline = false, 
           </button>
         )}
         <AsksContext.Provider value={asks}>
-          <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} />
+          <TurnNumbers.Provider value={numbers}>
+            <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} />
+          </TurnNumbers.Provider>
         </AsksContext.Provider>
         {loose.map((r) => (
           <div key={r.id} className="work">
@@ -94,6 +119,13 @@ export function Transcript({ blocks, pending = [], todos = [], offline = false, 
         {card && !pending.length && (
           <div className="work">
             <CardQuestion key={card.request_id} ask={card} offline={offline} />
+          </div>
+        )}
+        {sel && (
+          <div className="ch-selbar" role="toolbar" aria-label={W.selection}>
+            <button type="button" className="btn btn-primary btn-sm" onMouseDown={(e) => e.preventDefault()} onClick={() => openSheet({ kind: "note", turn: sel.turn, prefill: sel.text })}>
+              {W.saveNote} from turn {sel.turn}
+            </button>
           </div>
         )}
       </div>

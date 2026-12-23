@@ -258,6 +258,7 @@ async fn run(config: LoadedConfig, decision: Option<TrustDecision>) -> Vec<Agent
         trust_state_dir: None,
         commands: Vec::new(),
         trust_screen: true,
+        config_write: true,
         config_reload: None,
         web: None,
         knowledge: None,

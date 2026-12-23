@@ -83,14 +83,18 @@ pub(crate) fn commits(cfg: &ExtractConfig, walked: &HashSet<&str>, batch: &mut B
             ));
         }
         for path in c.files.iter().filter(|p| walked.contains(p.as_str())) {
-            batch.edges.push(det_edge(
+            let mut edge = det_edge(
                 &key,
                 &format!("file:{path}"),
                 Relation::Touches,
                 "git",
                 evidence.clone(),
                 c.time,
-            ));
+            );
+            if let Some(blob) = c.blobs.get(path) {
+                edge.extra = serde_json::json!({ crate::prov::BLOB_KEY: blob });
+            }
+            batch.edges.push(edge);
         }
     }
 }
@@ -327,7 +331,10 @@ pub(crate) fn run(program: &str, root: &Path, deadline: Duration) -> Option<Stri
         "log",
         "--no-show-signature",
         "--format=%H%x00%at%x00%an%x00%s%x00%b%x1e",
-        "--name-only",
+        // CH2 (CHATS-IN-ONTOLOGY.md §4.1): each file's new blob, for `carried`. A merge's own
+        // changes are not listed (`log` shows no diff of a merge without `-m`).
+        "--raw",
+        "--no-abbrev",
         "-n",
         &commits,
     ];
@@ -388,6 +395,137 @@ pub(crate) fn output(
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// TS1 (V0.3.1 §12.4): the people of this clone's history, for the Team start page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Authors {
+    /// At most [`AUTHORS_MAX`], by the last day then commits, newest first.
+    pub people: Vec<Author>,
+    /// Authors left out past [`AUTHORS_MAX`].
+    pub more: u32,
+    /// Commits read (at most [`AUTHOR_COMMITS`]).
+    pub commits: u32,
+    /// [`AUTHOR_COMMITS`] were read: older history was not.
+    pub capped: bool,
+    /// The clone is shallow: only its own commits are counted.
+    pub shallow: bool,
+}
+
+/// One author as git writes the name (`%aN`, so `.mailmap` applies); never an e-mail address.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Author {
+    /// At most [`AUTHOR_NAME_MAX`] characters, as written (hostile: shown through `visible`).
+    pub name: String,
+    pub commits: u32,
+    /// The day of the last commit, `YYYY-MM-DD` (`%as`).
+    pub last: String,
+}
+
+pub const AUTHORS_MAX: usize = 200;
+pub const AUTHOR_COMMITS: u32 = 20_000;
+pub const AUTHOR_NAME_MAX: usize = 100;
+/// The one format `authors` reads: the name and the day. No `%ae`/`%aE` (a test checks).
+pub(crate) const AUTHORS_FORMAT: &str = "--format=%aN%x00%as";
+
+/// T59-005: a word of `name` that is an e-mail address (`x@y.z`, with or without `<>`) is kept
+/// as its local part plus `@…`: people come by name, never by address. Only the address is
+/// promised; any other free text in a name stays as written.
+fn hide_address(name: &str) -> String {
+    name.split(' ')
+        .map(|w| match w.trim_matches(['<', '>']).split_once('@') {
+            Some((local, domain))
+                if !local.is_empty()
+                    && domain
+                        .split_once('.')
+                        .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()) =>
+            {
+                format!("{local}@…")
+            }
+            _ => w.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// TS1: the authors of `HEAD`'s history in `root` (no merges, the last [`AUTHOR_COMMITS`]), read
+/// on this machine only; `None` outside a repository (or `git` absent, refused, past 2 s). A
+/// repository with no commit yet is `Some` and empty.
+pub fn authors(root: &Path) -> Option<Authors> {
+    authors_with("git", root, DEADLINE)
+}
+
+pub(crate) fn authors_with(program: &str, root: &Path, deadline: Duration) -> Option<Authors> {
+    let start = Instant::now();
+    let left = || deadline.checked_sub(start.elapsed());
+    let shallow = output(
+        program,
+        root,
+        &["rev-parse", "--is-shallow-repository"],
+        left()?,
+    )?;
+    let shallow = shallow.trim() == "true";
+    let head = output(
+        program,
+        root,
+        &["rev-parse", "-q", "--verify", "HEAD"],
+        left()?,
+    );
+    if head.is_none() {
+        return Some(Authors {
+            shallow,
+            ..Authors::default()
+        });
+    }
+    let n = AUTHOR_COMMITS.to_string();
+    let args = [
+        "log",
+        "--no-merges",
+        "--no-show-signature",
+        AUTHORS_FORMAT,
+        "-n",
+        &n,
+        "HEAD",
+        "--",
+    ];
+    let out = output(program, root, &args, left()?)?;
+    let mut by: std::collections::HashMap<String, (u32, String)> = Default::default();
+    let mut commits = 0u32;
+    for line in out.split('\n').filter(|l| !l.is_empty()) {
+        let Some((name, day)) = line.rsplit_once('\0') else {
+            continue;
+        };
+        commits += 1;
+        let name = hide_address(&cap(name, AUTHOR_NAME_MAX));
+        let day = cap(day, 10);
+        let e = by.entry(name).or_insert((0, String::new()));
+        e.0 += 1;
+        if day > e.1 {
+            e.1 = day;
+        }
+    }
+    let mut people: Vec<Author> = by
+        .into_iter()
+        .map(|(name, (commits, last))| Author {
+            name,
+            commits,
+            last,
+        })
+        .collect();
+    people.sort_by(|a, b| {
+        (b.last.cmp(&a.last))
+            .then(b.commits.cmp(&a.commits))
+            .then(a.name.cmp(&b.name))
+    });
+    let more = people.len().saturating_sub(AUTHORS_MAX) as u32;
+    people.truncate(AUTHORS_MAX);
+    Some(Authors {
+        people,
+        more,
+        commits,
+        capped: commits >= AUTHOR_COMMITS,
+        shallow,
+    })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Commit {
     pub sha: String,
@@ -396,6 +534,95 @@ pub(crate) struct Commit {
     pub subject: String,
     pub body: String,
     pub files: Vec<String>,
+    /// CH2: the blob each file was left with (`--raw`); absent for a deletion.
+    pub blobs: std::collections::BTreeMap<String, String>,
+}
+
+/// One `--raw` line, `:<mode> <mode> <old> <new> <status>\t<path>[\t<new path>]`: the path the
+/// commit leaves and its new blob (`None` for a deletion's zero id).
+fn raw_line(line: &str) -> Option<(&str, Option<&str>)> {
+    let (meta, paths) = line.strip_prefix(':')?.split_once('\t')?;
+    let new = meta.split_whitespace().nth(3)?;
+    let path = paths.rsplit('\t').next()?;
+    let blob = (new.len() >= 40
+        && new.chars().all(|c| c.is_ascii_hexdigit())
+        && new.chars().any(|c| c != '0'))
+    .then_some(new);
+    Some((path, blob))
+}
+
+/// CH2 (§3.3, `[A8]`): the git blob id of each of `paths` (project-relative, already checked to
+/// be regular files inside the project) as `git hash-object --no-filters` gives it, through
+/// [`crate::safe_git`]'s isolated command: nothing is written to the object store and no filter
+/// of the repository runs. At most 64 paths; any failure (no repository, a refused config, past
+/// the deadline) gives nothing.
+pub fn blobs(root: &Path, paths: &[String]) -> std::collections::BTreeMap<String, String> {
+    let paths: Vec<&str> = paths.iter().map(String::as_str).take(64).collect();
+    if paths.is_empty() {
+        return Default::default();
+    }
+    let mut args = vec!["hash-object", "--no-filters", "--"];
+    args.extend(&paths);
+    let Some(out) = output("git", root, &args, DEADLINE) else {
+        return Default::default();
+    };
+    let ids: Vec<&str> = out.lines().map(str::trim).collect();
+    if ids.len() != paths.len() || !ids.iter().all(|id| is_id(id)) {
+        return Default::default();
+    }
+    paths
+        .into_iter()
+        .zip(ids)
+        .map(|(p, id)| (p.to_owned(), id.to_owned()))
+        .collect()
+}
+
+/// CH2: `HEAD`'s commit id, or `None` (no repository, no commit yet, refused).
+pub fn head(root: &Path) -> Option<String> {
+    output(
+        "git",
+        root,
+        &["rev-parse", "-q", "--verify", "HEAD"],
+        DEADLINE,
+    )
+    .map(|s| s.trim().to_owned())
+    .filter(|s| is_id(s))
+}
+
+/// CH2 (§3.4 `head`, `[A6]`): the commits of `before..after` (all of `after`'s history when
+/// `before` is `None`) whose committer time is at or after `since`, newest first, at most `max`.
+pub fn made_between(
+    root: &Path,
+    before: Option<&str>,
+    after: &str,
+    since: u64,
+    max: usize,
+) -> Vec<String> {
+    if !is_id(after) || before.is_some_and(|b| !is_id(b)) {
+        return Vec::new();
+    }
+    let range = before.map_or_else(|| after.to_owned(), |b| format!("{b}..{after}"));
+    let n = max.to_string();
+    let args = [
+        "log",
+        "--no-show-signature",
+        "--format=%H %ct",
+        "-n",
+        &n,
+        &range,
+    ];
+    let Some(out) = output("git", root, &args, DEADLINE) else {
+        return Vec::new();
+    };
+    out.lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(sha, t)| is_id(sha) && t.trim().parse::<u64>().is_ok_and(|t| t >= since))
+        .map(|(sha, _)| sha.to_owned())
+        .collect()
+}
+
+fn is_id(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Records end with `\x1e`; the file names of a commit follow its separator, before the next
@@ -408,12 +635,16 @@ pub(crate) fn parse(out: &str) -> Vec<Commit> {
             None => chunk.len(),
         };
         if let Some(last) = commits.last_mut() {
-            last.files = chunk[..header_start]
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned)
-                .collect();
+            for line in chunk[..header_start].lines().map(str::trim) {
+                if line.is_empty() {
+                    continue;
+                }
+                let (path, blob) = raw_line(line).unwrap_or((line, None));
+                last.files.push(path.to_owned());
+                if let Some(blob) = blob {
+                    last.blobs.insert(path.to_owned(), blob.to_owned());
+                }
+            }
         }
         let header = &chunk[header_start..];
         let mut fields = header.splitn(5, '\0');
@@ -437,6 +668,7 @@ pub(crate) fn parse(out: &str) -> Vec<Commit> {
             subject: subject.to_owned(),
             body: body.to_owned(),
             files: Vec::new(),
+            blobs: Default::default(),
         });
     }
     commits
@@ -463,6 +695,27 @@ mod tests {
         assert_eq!(commits[1].files, ["src/y.rs"]);
         assert!(parse("").is_empty());
         assert!(parse("garbage\x1e").is_empty());
+    }
+
+    #[test]
+    fn raw_lines_give_each_file_its_new_blob() {
+        let (a, b0, b1, z) = (
+            "a".repeat(40),
+            "1".repeat(40),
+            "2".repeat(40),
+            "0".repeat(40),
+        );
+        let out = format!(
+            "{a}\x001700000000\x00Ann\x00first\x00\x1e\n\n\
+             :100644 100644 {b0} {b1} M\tsrc/x.rs\n\
+             :100644 100644 {b0} {b1} R100\told/y.rs\tnew/y.rs\n\
+             :100644 000000 {b0} {z} D\tgone.rs\n"
+        );
+        let c = &parse(&out)[0];
+        assert_eq!(c.files, ["src/x.rs", "new/y.rs", "gone.rs"]);
+        assert_eq!(c.blobs.get("src/x.rs"), Some(&b1));
+        assert_eq!(c.blobs.get("new/y.rs"), Some(&b1));
+        assert_eq!(c.blobs.get("gone.rs"), None);
     }
 
     #[test]
@@ -602,6 +855,160 @@ mod tests {
             repo.unwrap().extra,
             serde_json::json!({ "remote": "github.com/Acme/billing" })
         );
+    }
+
+    fn email(name: &str) -> String {
+        let local: String = name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(20)
+            .collect();
+        format!("{}@example.com", local.to_ascii_lowercase())
+    }
+
+    /// A repository in `dir` with one commit per `(name, day)`, oldest first.
+    fn history_of(dir: &Path, commits: &[(&str, &str)]) {
+        let git = |args: &[&str], name: &str, day: &str| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .env("HOME", dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", name)
+                .env("GIT_AUTHOR_EMAIL", email(name))
+                .env("GIT_COMMITTER_NAME", "c")
+                .env("GIT_COMMITTER_EMAIL", "c@example.com")
+                .env("GIT_AUTHOR_DATE", format!("{day}T12:00:00Z"))
+                .env("GIT_COMMITTER_DATE", format!("{day}T12:00:00Z"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"], "x", "2026-01-01");
+        for (name, day) in commits {
+            git(&["commit", "-q", "--allow-empty", "-m", "c"], name, day);
+        }
+    }
+
+    #[test]
+    fn an_author_name_that_is_an_address_is_not_kept() {
+        for (name, shown) in [
+            ("ci@corp.example", "ci@…"),
+            ("Ann <ann@corp.example>", "Ann ann@…"),
+            ("Ann Lee", "Ann Lee"),
+            ("a@b", "a@b"),
+        ] {
+            assert_eq!(hide_address(name), shown);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        history_of(
+            tmp.path(),
+            &[("ci@corp.example", "2026-12-01"), ("Ann", "2026-12-02")],
+        );
+        let a = authors_with("git", tmp.path(), Duration::from_secs(30)).unwrap();
+        let names: Vec<_> = a.people.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Ann", "ci@…"]);
+        assert!(!format!("{a:?}").contains("corp.example"));
+    }
+
+    #[test]
+    fn authors_of_a_history() {
+        let generous = Duration::from_secs(30);
+        let tmp = tempfile::tempdir().unwrap();
+        // No commits yet: an empty list; not a repository: nothing.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        history_of(&empty, &[]);
+        assert_eq!(
+            authors_with("git", &empty, generous),
+            Some(Authors::default())
+        );
+        let none = tmp.path().join("none");
+        std::fs::create_dir_all(&none).unwrap();
+        assert_eq!(authors_with("git", &none, generous), None);
+        // One author.
+        let one = tmp.path().join("one");
+        std::fs::create_dir_all(&one).unwrap();
+        history_of(&one, &[("Ann", "2026-12-01"), ("Ann", "2026-12-19")]);
+        let a = authors_with("git", &one, generous).unwrap();
+        assert_eq!(
+            a.people,
+            [Author {
+                name: "Ann".into(),
+                commits: 2,
+                last: "2026-12-19".into()
+            }]
+        );
+        assert_eq!(
+            (a.commits, a.more, a.capped, a.shallow),
+            (2, 0, false, false)
+        );
+        // Forty, by the last day then commits; a `.mailmap` folds two spellings; a hostile name.
+        let many = tmp.path().join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        let names: Vec<String> = (0..40).map(|i| format!("Person {i:02}")).collect();
+        let hostile = format!("Eve\u{202e}gnp.exe {}", "x".repeat(300));
+        let mut commits: Vec<(&str, &str)> =
+            names.iter().map(|n| (n.as_str(), "2026-11-01")).collect();
+        commits.extend([
+            ("Bob Old", "2026-12-02"),
+            ("Bob", "2026-12-03"),
+            (hostile.as_str(), "2026-12-04"),
+            ("Person 07", "2026-11-01"),
+        ]);
+        history_of(&many, &commits);
+        std::fs::write(
+            many.join(".mailmap"),
+            "Bob <bob@example.com> <bobold@example.com>\n",
+        )
+        .unwrap();
+        let a = authors_with("git", &many, generous).unwrap();
+        assert_eq!(a.people.len(), 42, "{:?}", a.people);
+        assert!(a.people[0].name.starts_with("Eve\u{202e}"));
+        assert_eq!(a.people[0].name.chars().count(), AUTHOR_NAME_MAX);
+        assert_eq!((a.people[1].name.as_str(), a.people[1].commits), ("Bob", 2));
+        assert_eq!(
+            (a.people[2].name.as_str(), a.people[2].commits),
+            ("Person 07", 2)
+        );
+        assert!(
+            a.people
+                .iter()
+                .all(|p| !p.name.contains('\n') && !p.name.contains('@'))
+        );
+        let text = serde_json::to_string(&a).unwrap();
+        assert!(!text.contains("example.com"), "{text}");
+        // A shallow clone says so and counts only its own commits.
+        let shallow = tmp.path().join("shallow");
+        let out = std::process::Command::new("git")
+            .args(["clone", "-q", "--depth", "1"])
+            .arg(format!("file://{}", one.display()))
+            .arg(&shallow)
+            .env("HOME", tmp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let a = authors_with("git", &shallow, generous).unwrap();
+        assert!(a.shallow);
+        assert_eq!(a.commits, 1);
+    }
+
+    /// The e-mail is never asked of git: no placeholder for it in the one format.
+    #[test]
+    fn the_authors_format_holds_no_email() {
+        for p in ["%ae", "%aE", "%ce", "%cE", "%al", "%aL"] {
+            assert!(!AUTHORS_FORMAT.contains(p), "{p}");
+        }
     }
 
     #[test]

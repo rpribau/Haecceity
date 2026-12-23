@@ -440,3 +440,134 @@
     grid-row: auto;
   }
 }
+
+/* Team before there is a team (V0.3.1 §12, TS2): the rules of the mock's mock.css (TS0), as they are; tokens only. */
+.ts {
+  max-width: 760px;
+}
+
+.ts .team-title {
+  margin-top: var(--space-2);
+}
+
+.ts-back {
+  margin-left: calc(-1 * var(--space-2));
+}
+
+.ts-facts {
+  margin: 0 0 var(--space-6);
+}
+
+.ts-label {
+  display: block;
+  margin: var(--space-3) 0 var(--space-1);
+  font-weight: var(--weight-medium);
+}
+
+.ts-field {
+  width: 100%;
+  max-width: 560px;
+}
+
+.ts-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-10);
+}
+
+.ts-sub4 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-6) 0 var(--space-2);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.ts-ask {
+  margin-top: var(--space-4);
+}
+
+.ts-ask .fine2,
+.ts-said {
+  margin-top: var(--space-1);
+}
+
+.ts-working {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+  color: var(--ink-2);
+}
+
+.ts-steps,
+.ts-next {
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-6);
+}
+
+.ts-step,
+.ts-next > li {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.ts-step > p,
+.ts-next > li > p {
+  margin: 0;
+}
+
+.ts-where {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-medium);
+}
+
+.ts-files {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+
+.ts-next .turn-error-cmd {
+  margin-top: var(--space-2);
+}
+
+.ts-not {
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+  color: var(--ink-2);
+}
+
+.ts-found {
+  margin: 0 0 var(--space-6);
+}
+
+.ts-found .facts {
+  margin: 0;
+}
+
+.ts-why {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-align: right;
+}
+
+@media (max-width: 860px) {
+  .ts-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0 var(--space-4);
+  }
+  .ts-facts dd {
+    margin-bottom: var(--space-2);
+  }
+}
+

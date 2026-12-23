@@ -947,7 +947,11 @@ async fn the_forge_role_anchors_the_first_lead() {
     for p in [&bob, &carol, &alice] {
         std::fs::write(
             p.p.home.path().join(".gitconfig"),
-            format!("[url \"file://{}\"]\n\tinsteadOf = {url}\n", bare.display()),
+            // Closed proxy: a missed `insteadOf` must never reach github.com (T59-008).
+            format!(
+                "[http]\n\tproxy = http://127.0.0.1:9\n[url \"file://{}\"]\n\tinsteadOf = {url}\n",
+                bare.display()
+            ),
         )
         .unwrap();
     }
@@ -1018,4 +1022,566 @@ async fn the_forge_role_anchors_the_first_lead() {
     let st = hae_team::state::State::load(&alice.team(url)).unwrap();
     assert_eq!(st.forge_leads, vec!["bob".to_owned()]);
     assert!(on_roster(&alice), "{sync}");
+}
+
+// ------------------------------------------------------------------------ CH4: a card from a note
+
+/// CHATS-IN-ONTOLOGY.md §7.3 (CH4): alice keeps a note in a paired web session and puts it on the
+/// board as a team-only card, after reading the file as it leaves; bob's sync shows it signed and
+/// owned. `from_session` rides along only with `team.chats.share` on in alice's own config file,
+/// resolves only to her own published chat (`[A17]`), and a 0.3.0-shaped reader still reads the
+/// card. A card holding a credential shape is refused with the reason (`[A15]`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_from_a_note_reaches_the_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "main-work");
+    let alice = Person::new("alice", ALICE_TOKEN, "main-work");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let run = (bob.cli(
+        &forge,
+        &none,
+        &["team", "init", &url, "--as", "github.com/bob"],
+    ))
+    .await;
+    assert!(run.success, "{run:?}");
+    let lead_fp = bob.fingerprint(&url);
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    let args = [
+        "team",
+        "join",
+        &url,
+        "--as",
+        "github.com/alice",
+        "--name",
+        "Alice",
+        "--lead-key",
+        &lead_fp,
+    ];
+    let run = alice.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    let alice_fp = alice.fingerprint(&url);
+    bob.team_cli(
+        &forge,
+        &url,
+        &["roster", "add", "alice", "--key", &alice_fp],
+    )
+    .await;
+    alice.team_cli(&forge, &url, &["sync"]).await;
+
+    let server = MockNvidia::start(vec![answer("Retry three times, then fail.")]).await;
+    let cfg = alice.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", ALICE_TOKEN),
+    ];
+
+    // ---- sharing off (the default): the card carries no pointer back
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    web.turn("why does the export time out").await;
+    let (said, error, note) = web
+        .command("note", "Retry three times before failing the export")
+        .await;
+    assert!(!error && said.contains("turn 1 of this chat"), "{said}");
+    let id = note["id"].as_str().unwrap().to_owned();
+    let (view, error, data) = web.command("card", &format!("new --from {id}")).await;
+    assert!(!error, "{view}");
+    assert!(
+        view.contains("Retry three times before failing the export"),
+        "{view}"
+    );
+    assert!(view.contains("Everyone who can read"), "{view}");
+    assert!(data["card"].get("from_session").is_none(), "{data}");
+    let (said, error, _) = web
+        .command(
+            "card",
+            concat!(
+                "new Rotate gh",
+                "p_abcdefghijklmnopqrstuvwxyz0123456789 now"
+            ),
+        )
+        .await;
+    assert!(error && said.contains("shaped like a credential"), "{said}");
+    web.child.kill().await.unwrap();
+
+    // ---- sharing on in alice's own config file: the pointer rides along
+    user_config(&alice.p, &json!({"team": {"chats": {"share": "notes"}}}));
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    let (view, error, data) = web.command("card", &format!("new --from {id}")).await;
+    assert!(!error, "{view}");
+    let reference = data["card"]["from_session"]
+        .as_str()
+        .expect("the pointer")
+        .to_owned();
+    assert!(reference.starts_with("s:"), "{data}");
+    let hash = data["hash"].as_str().unwrap().to_owned();
+    let (said, error, _) = web
+        .command("card", &format!("new --from {id} --yes 000000000000"))
+        .await;
+    assert!(error && said.contains("changed since"), "{said}");
+    let (said, error, data) = web
+        .command("card", &format!("new --from {id} --yes {hash}"))
+        .await;
+    assert!(!error && said.contains("on the board: pushed"), "{said}");
+    let card = data["card"].as_str().unwrap().to_owned();
+    let (list, _, _) = web.command("note", "").await;
+    assert!(list.contains(&card), "the note knows its card: {list}");
+    web.child.kill().await.unwrap();
+
+    // ---- bob's board: the card, signed and owned by alice; no origin while her chat is private
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(reasons(&sync), vec![], "{sync}");
+    let store = bob.store(&url);
+    let node = store.node(&card).unwrap().expect("the card on bob's board");
+    assert_eq!(node.author.as_deref(), Some("acct:github.com/alice"));
+    assert_eq!(node.label, "Retry three times before failing the export");
+    assert_eq!(node.extra["from_session"], reference.as_str());
+    assert!(
+        hae_team::cards::origin(&store, &node).is_none(),
+        "her chat is not published"
+    );
+
+    // ---- `[A17]`: alice's record of that chat makes the origin; a card naming bob's chat has none
+    let session = note["session"].as_str().unwrap();
+    let mut own = packet_of(&alice, &url, session);
+    own.session.title = "Fix the invoice export timeout".into();
+    assert_eq!(own.session.reference, reference);
+    alice_publish(&alice, &url, &own);
+    let theirs = packet_of(&bob, &url, "bob-chat");
+    hae_team::publish(&bob.team(&url), &theirs, now()).unwrap();
+    let forged = hae_team::CardFile {
+        v: 1,
+        id: uuid_v7(),
+        title: "Came from bob's chat, says alice".into(),
+        body: String::new(),
+        author: "acct:github.com/alice".into(),
+        created: "2026-12-22T10:00:00Z".into(),
+        state: "open".into(),
+        repository: Some(BILLING.into()),
+        labels: vec![],
+        assignees: vec![],
+        from_session: Some(theirs.session.reference.clone()),
+    };
+    let forged_key = format!("card:{}/{}", alice.team(&url).hash, forged.id);
+    hae_team::run_verb(
+        &alice.team(&url),
+        "acct:github.com/alice",
+        &hae_team::Verb::TeamCard(forged),
+        now(),
+    )
+    .unwrap();
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(reasons(&sync), vec![], "{sync}");
+    let store = bob.store(&url);
+    let node = store.node(&card).unwrap().unwrap();
+    let came = hae_team::cards::origin(&store, &node).expect("her own published chat");
+    assert_eq!(came.label, "Fix the invoice export timeout");
+    let forged = store
+        .node(&forged_key)
+        .unwrap()
+        .expect("the forged card is a card");
+    assert!(
+        hae_team::cards::origin(&store, &forged).is_none(),
+        "not bob's chat"
+    );
+
+    // ---- a 0.3.0-shaped reader (the frozen type, no `from_session`) reads the card's bytes
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct CardFile030 {
+        v: u32,
+        id: String,
+        title: String,
+        #[serde(default)]
+        body: String,
+        author: String,
+        created: String,
+        state: String,
+        #[serde(default)]
+        repository: Option<String>,
+        #[serde(default)]
+        labels: Vec<String>,
+        #[serde(default)]
+        assignees: Vec<String>,
+    }
+    let file = card.rsplit('/').next().unwrap();
+    let bytes = std::fs::read(
+        bob.team(&url)
+            .clone_dir()
+            .join(format!("cards/{file}.json")),
+    )
+    .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("from_session"));
+    let old: CardFile030 = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old.title, "Retry three times before failing the export");
+}
+
+// ------------------------------------------------------------------------ CH8: a piece of a chat
+
+/// CHATS-IN-ONTOLOGY.md §8 (CH8): with `team.chats.share` off (the default) no share verb builds
+/// anything, and turning it on anywhere but alice's own config file (`HAE_CONFIG_CONTENT`,
+/// `HAE_CONFIG`, a project `hae.jsonc`) changes nothing (`[A11]`). On in her file: the piece is
+/// shown as it leaves, a stale hash is refused (`[A14]`), the confirm reaches bob as alice's
+/// confirmed text, carries no title or reference of a chat whose record is private, and her
+/// `/team withdraw` takes it off bob's map (`[A16]`). Level 3 answers as this build's switch says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
+    use hae_team::chat::{EXCERPTS_IN_THIS_BUILD, EXCERPTS_OFF, SHARING_OFF};
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "main-work");
+    let alice = Person::new("alice", ALICE_TOKEN, "main-work");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let run = (bob.cli(
+        &forge,
+        &none,
+        &["team", "init", &url, "--as", "github.com/bob"],
+    ))
+    .await;
+    assert!(run.success, "{run:?}");
+    let lead_fp = bob.fingerprint(&url);
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    let args = [
+        "team",
+        "join",
+        &url,
+        "--as",
+        "github.com/alice",
+        "--name",
+        "Alice",
+        "--lead-key",
+        &lead_fp,
+    ];
+    let run = alice.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    let alice_fp = alice.fingerprint(&url);
+    bob.team_cli(
+        &forge,
+        &url,
+        &["roster", "add", "alice", "--key", &alice_fp],
+    )
+    .await;
+    alice.team_cli(&forge, &url, &["sync"]).await;
+
+    let said =
+        "The export waits on each invoice.\nRetry three times with a doubling wait, then fail.";
+    let server = MockNvidia::start(vec![answer(said), answer(said)]).await;
+    let cfg = alice.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", ALICE_TOKEN),
+    ];
+
+    // ---- off (the default): nothing is built, by any verb
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    web.turn("why does the export time out").await;
+    let (said, error, note) = web
+        .command("note", "Retry three times before failing the export")
+        .await;
+    assert!(!error, "{said}");
+    let id = note["id"].as_str().unwrap().to_owned();
+    for args in [
+        format!("share note {id}"),
+        format!("share note {id} --yes 0000000000000000"),
+        "share turn 1".to_owned(),
+        "share turn 1 --from 1 --to 1 --text why".to_owned(),
+    ] {
+        let (said, error, _) = web.command("team", &args).await;
+        assert!(error && said == SHARING_OFF, "{args}: {said}");
+    }
+    let (status, _, data) = web.command("team", "").await;
+    assert!(status.contains("chat sharing: off"), "{status}");
+    assert_eq!(data["chats_share"], "off");
+    web.child.kill().await.unwrap();
+
+    // ---- `[A11]`: the key from any layer but alice's own file changes nothing
+    let mut loud = cfg.clone();
+    loud["team"]["chats"] = json!({"share": "excerpts"});
+    let file = tmp.path().join("other-config.jsonc");
+    std::fs::write(
+        &file,
+        json!({"team": {"chats": {"share": "excerpts"}}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        alice.p.dir.join("hae.jsonc"),
+        json!({"team": {"chats": {"share": "excerpts"}}}).to_string(),
+    )
+    .unwrap();
+    let file = file.display().to_string();
+    let with_file: [(&str, &str); 3] = [env[0], env[1], ("HAE_CONFIG", &file)];
+    let mut web = Served::start(&alice.p, &loud, &with_file).await;
+    let (said, error, _) = web.command("team", &format!("share note {id}")).await;
+    assert!(error && said == SHARING_OFF, "{said}");
+    web.child.kill().await.unwrap();
+    std::fs::remove_file(alice.p.dir.join("hae.jsonc")).unwrap();
+
+    // ---- notes, in alice's own config file
+    user_config(&alice.p, &json!({"team": {"chats": {"share": "notes"}}}));
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    let (status, _, _) = web.command("team", "").await;
+    assert!(status.contains("chat sharing: notes"), "{status}");
+    let (view, error, data) = web.command("team", &format!("share note {id}")).await;
+    assert!(!error, "{view}");
+    assert!(view.contains("Everyone who can read"), "{view}");
+    assert!(
+        view.contains("stays in that repository's history"),
+        "{view}"
+    );
+    let piece = &data["piece"];
+    assert_eq!(piece["text"], "Retry three times before failing the export");
+    assert_eq!(piece["kind"], "note");
+    assert_eq!(piece["session"]["title"], "", "her record is not published");
+    assert!(piece["session"].get("ref").is_none(), "{piece}");
+    assert_eq!(piece["about"], json!([]));
+    let session = note["session"].as_str().unwrap();
+    assert!(!data.to_string().contains(session), "no session id: {data}");
+    let hash = data["hash"].as_str().unwrap().to_owned();
+    // a level-3 gesture at level 2
+    let (said, error, _) = web.command("team", "share turn 1").await;
+    assert!(
+        error && (said == EXCERPTS_OFF || said.contains("\"excerpts\"")),
+        "{said}"
+    );
+    // `[A14]` rule 3: a confirm names the bytes it was shown
+    let (said, error, _) = web
+        .command("team", &format!("share note {id} --yes 0000000000000000"))
+        .await;
+    assert!(error && said.contains("changed since"), "{said}");
+    let (said, error, data) = web
+        .command("team", &format!("share note {id} --yes {hash}"))
+        .await;
+    assert!(!error && said.contains("shared piece"), "{said}");
+    let piece_id = data["id"].as_str().unwrap().to_owned();
+    web.child.kill().await.unwrap();
+
+    // ---- bob's map: alice's confirmed words, nothing withheld
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(reasons(&sync), vec![], "{sync}");
+    let key = hae_team::build::piece_key(&piece_id);
+    let node = bob.store(&url).node(&key).unwrap().expect("the piece");
+    assert_eq!(node.text, "Retry three times before failing the export");
+    assert_eq!(node.author.as_deref(), Some("acct:github.com/alice"));
+    assert_eq!(node.trust, hae_knowledge::Trust::Confirmed);
+
+    // ---- excerpts: as this build's switch says
+    user_config(&alice.p, &json!({"team": {"chats": {"share": "excerpts"}}}));
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    web.turn("why does the export time out").await;
+    let (said, error, data) = web.command("team", "share turn 1 --from 3 --to 3").await;
+    if EXCERPTS_IN_THIS_BUILD {
+        assert!(!error, "{said}");
+        assert_eq!(data["piece"]["kind"], "excerpt");
+        assert_eq!(
+            data["piece"]["text"],
+            "Retry three times with a doubling wait, then fail."
+        );
+    } else {
+        assert!(error && said == EXCERPTS_OFF, "{said}");
+    }
+    // ---- `[A16]` withdraw: off bob's map at his next sync
+    let (said, error, _) = web.command("team", &format!("withdraw {piece_id}")).await;
+    assert!(!error, "{said}");
+    web.child.kill().await.unwrap();
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(reasons(&sync), vec![], "{sync}");
+    let gone = bob.store(&url).node(&key).unwrap();
+    assert!(gone.is_none_or(|n| !n.live()), "withdrawn");
+}
+
+// ------------------------------------------------------------- CH6: forget a shared chat, two homes
+
+/// Every regular file under `root` whose bytes (lower-cased) hold `word`, never through a link.
+fn holding(root: &Path, word: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let (path, kind) = (e.path(), e.file_type().unwrap());
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file()
+                && let Ok(bytes) = std::fs::read(&path)
+                && bytes
+                    .to_ascii_lowercase()
+                    .windows(word.len())
+                    .any(|w| w == word.as_bytes())
+            {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// CHATS-IN-ONTOLOGY.md §9.4 across two homes (CH7's notes leave it for after CH8): alice shares
+/// a note of a chat whose record is published, bob syncs and has it; alice forgets the chat; at
+/// bob's next sync the piece and the record are withdrawn from his map. Then the planted words
+/// (one in the prompt, one in the answer, one in the note) are in neither home, except where
+/// forget's ask says it cannot reach: the team repository's history and every clone of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_a_shared_chat_withdraws_its_piece_from_a_teammate() {
+    const PROMPT: &str = "zorbluxprompt";
+    const ANSWER: &str = "quexanswerword";
+    const NOTE: &str = "vaxnoteword";
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "main-work");
+    let alice = Person::new("alice", ALICE_TOKEN, "main-work");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let run = (bob.cli(
+        &forge,
+        &none,
+        &["team", "init", &url, "--as", "github.com/bob"],
+    ))
+    .await;
+    assert!(run.success, "{run:?}");
+    let lead_fp = bob.fingerprint(&url);
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    let args = [
+        "team",
+        "join",
+        &url,
+        "--as",
+        "github.com/alice",
+        "--name",
+        "Alice",
+        "--lead-key",
+        &lead_fp,
+    ];
+    let run = alice.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    let alice_fp = alice.fingerprint(&url);
+    bob.team_cli(
+        &forge,
+        &url,
+        &["roster", "add", "alice", "--key", &alice_fp],
+    )
+    .await;
+    alice.team_cli(&forge, &url, &["sync"]).await;
+
+    let server = MockNvidia::start(vec![answer(&format!("Retry with {ANSWER}, then fail."))]).await;
+    let cfg = alice.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", ALICE_TOKEN),
+    ];
+    user_config(&alice.p, &json!({"team": {"chats": {"share": "notes"}}}));
+
+    // ---- the chat, its note, its record published (so the piece names the chat)
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    web.turn(&format!("why does {PROMPT} time out")).await;
+    let (said, error, note) = web
+        .command("note", &format!("Retry with {NOTE} before failing"))
+        .await;
+    assert!(!error, "{said}");
+    let (id, chat) = (
+        note["id"].as_str().unwrap().to_owned(),
+        note["session"].as_str().unwrap().to_owned(),
+    );
+    web.child.kill().await.unwrap();
+    let record = packet_of(&alice, &url, &chat);
+    alice_publish(&alice, &url, &record);
+    alice.team_cli(&forge, &url, &["sync"]).await;
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    let (view, error, data) = web.command("team", &format!("share note {id}")).await;
+    assert!(!error, "{view}");
+    assert!(data["piece"]["session"]["ref"].is_string(), "{data}");
+    let hash = data["hash"].as_str().unwrap().to_owned();
+    let (said, error, data) = web
+        .command("team", &format!("share note {id} --yes {hash}"))
+        .await;
+    assert!(!error, "{said}");
+    let piece = data["id"].as_str().unwrap().to_owned();
+    // (a) the chat says a piece of it is shared
+    let (list, _, data) = web.command("knowledge", "chats --json").await;
+    let row = (data["chats"].as_array().unwrap().iter())
+        .find(|r| r["session"]["key"] == format!("ses:{chat}"))
+        .unwrap_or_else(|| panic!("{list}"))
+        .clone();
+    assert_eq!(row["shared"], 1, "{list}");
+    web.child.kill().await.unwrap();
+
+    // ---- bob has the piece and the record
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(reasons(&sync), vec![], "{sync}");
+    let key = hae_team::build::piece_key(&piece);
+    let row = bob
+        .store(&url)
+        .node(&key)
+        .unwrap()
+        .expect("the piece on bob's map");
+    assert!(row.live() && row.text.contains(NOTE), "{row:?}");
+    let session_row = format!("ses:{}", record.session.reference);
+    assert!(
+        bob.store(&url)
+            .node(&session_row)
+            .unwrap()
+            .is_some_and(|n| n.live())
+    );
+
+    // ---- alice forgets the chat (another chat is the open one)
+    let mut web = Served::start(&alice.p, &cfg, &env).await;
+    let (ask, error, data) = web.command("knowledge", &format!("forget {chat}")).await;
+    assert!(!error, "{ask}");
+    assert_eq!(data["forget"]["shared"], json!([record.id, piece]), "{ask}");
+    let (done, error, _) = web
+        .command("knowledge", &format!("forget {chat} --notes --yes"))
+        .await;
+    assert!(!error, "{done}");
+    assert!(done.contains("2 shared items withdrawn"), "{done}");
+    web.child.kill().await.unwrap();
+
+    // ---- bob's next sync withdraws both
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(reasons(&sync), vec![], "{sync}");
+    let store = bob.store(&url);
+    assert!(
+        store.node(&key).unwrap().is_none_or(|n| !n.live()),
+        "the piece is withdrawn"
+    );
+    assert!(
+        store.node(&session_row).unwrap().is_none_or(|n| !n.live()),
+        "the record too"
+    );
+    drop(store);
+
+    // ---- the planted words, in neither home but the team repository's history and its clones
+    let reach = |p: &Path| {
+        let s = p.to_string_lossy();
+        !(s.contains("/team/") && s.contains("/repo/"))
+    };
+    for (who, home) in [("alice", alice.p.home.path()), ("bob", bob.p.home.path())] {
+        for word in [PROMPT, ANSWER, NOTE] {
+            let found: Vec<PathBuf> = holding(home, word)
+                .into_iter()
+                .filter(|p| reach(p))
+                .collect();
+            assert!(found.is_empty(), "{who}: {word} is still in {found:?}");
+        }
+    }
+    // what forget says it cannot reach holds the shared words only, never the chat's own
+    let history = git(&bare, &["log", "-p", "--all"]).to_ascii_lowercase();
+    assert!(history.contains(NOTE), "the team history keeps the piece");
+    for word in [PROMPT, ANSWER] {
+        assert!(!history.contains(word), "{word} never left alice's machine");
+    }
 }

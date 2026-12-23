@@ -467,6 +467,8 @@ impl Slots {
                 yolo: self.config.yolo_allowed,
                 // An auto slot approves nothing: no trust screen, the headless ledger mode.
                 headless: auto,
+                // T64-001: a person only where the person gate (T54B) says so, never stdio or ACP.
+                person: gate::config_write(&info, auto),
                 questions: !auto,
             },
         );
@@ -762,14 +764,19 @@ impl Slots {
                     None,
                 ));
             }
-            // S2: writing your config file is a person's act on a paired page.
+            // S2, `[A12]`: writing your config file, a note, a card, a share or a forget is a
+            // person's act on a paired page (`hae_core::commands::ACTS_FOR_PERSON`).
             Op::Command { name, args }
-                if hae_core::commands::writes_config(name, args)
+                if hae_core::commands::acts_for_person(name, args)
                     && !gate::config_write(&info, slot.auto_owner.is_some()) =>
             {
                 return Err(error(
                     codes::OP_NOT_ALLOWED,
-                    "/config set comes only from a paired browser a person uses, or the terminal",
+                    format!(
+                        "/{} {} comes only from a paired browser a person uses, or the terminal",
+                        visible(name),
+                        visible(args.split_whitespace().next().unwrap_or_default())
+                    ),
                     None,
                 ));
             }

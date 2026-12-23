@@ -32,6 +32,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+use hae_config::child::Class;
+
 /// Whose configuration besides the command line git reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -292,6 +294,12 @@ pub struct Repository {
 /// itself. `Ok(None)`: no `.git`, so no repository (git is then pinned to the missing
 /// `<dir>/.git` and fails, whatever the folders around hold).
 pub fn locate(dir: &Path, climb: bool) -> Result<Option<Repository>, String> {
+    locate_as(dir, climb, Class::Model)
+}
+
+/// [`locate`], reading the repository's config with a child of `class` (T60: the team clone is
+/// unreadable to a `Model` child, so the team's own checks read it as `EngineGit`).
+fn locate_as(dir: &Path, climb: bool, class: Class) -> Result<Option<Repository>, String> {
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let mut folders = dir.ancestors();
     let found = if climb {
@@ -324,7 +332,7 @@ pub fn locate(dir: &Path, climb: bool) -> Result<Option<Repository>, String> {
         .map_err(|_| format!("{} names a repository that is not there", dot.display()))?;
     let top = top.to_path_buf();
     // T49-011: the object store read must be the project's, or one git itself linked here.
-    if !git_dir.starts_with(&top) && !linked_by_git(&dot, &git_dir, &top) {
+    if !git_dir.starts_with(&top) && !linked_by_git(&dot, &git_dir, &top, class) {
         return Err(format!(
             "`.git` names a repository outside the project ({}); hae reads only a \
              repository inside it, or a worktree or submodule git linked to it",
@@ -358,8 +366,8 @@ pub fn locate(dir: &Path, climb: bool) -> Result<Option<Repository>, String> {
     .flatten()
     .collect();
     let within = |p: &Path| roots.iter().any(|r| p.starts_with(r));
-    if let Some(worktree) = config_value(&git_dir.join("config"), "core", "worktree")
-        .or_else(|| config_value(&git_dir.join("config.worktree"), "core", "worktree"))
+    if let Some(worktree) = config_value(&git_dir.join("config"), "core", "worktree", class)
+        .or_else(|| config_value(&git_dir.join("config.worktree"), "core", "worktree", class))
         && git_dir.join(&worktree).canonicalize().ok().as_deref() != Some(top.as_path())
     {
         return Err(format!(
@@ -412,13 +420,13 @@ pub fn locate(dir: &Path, climb: bool) -> Result<Option<Repository>, String> {
 /// worktree (`<git dir>/gitdir` names this `.git` and a `commondir` leads to the main repository)
 /// or a submodule (the module's `core.worktree` is this folder). The other repository says so,
 /// and a folder that only names it cannot write there.
-fn linked_by_git(dot: &Path, git_dir: &Path, top: &Path) -> bool {
+fn linked_by_git(dot: &Path, git_dir: &Path, top: &Path, class: Class) -> bool {
     let dot = dot.canonicalize().ok();
     let back = std::fs::read_to_string(git_dir.join("gitdir"))
         .ok()
         .and_then(|t| git_dir.join(t.trim()).canonicalize().ok());
     let worktree = dot.is_some() && back == dot && git_dir.join("commondir").is_file();
-    let submodule = config_value(&git_dir.join("config"), "core", "worktree")
+    let submodule = config_value(&git_dir.join("config"), "core", "worktree", class)
         .and_then(|w| git_dir.join(w).canonicalize().ok())
         .is_some_and(|w| w == top);
     worktree || submodule
@@ -467,9 +475,14 @@ pub struct Prepared {
 pub fn prepare(dir: &Path, scope: Scope, also: &[(&str, &str)]) -> Result<Prepared, String> {
     git_version()?;
     let allowed: Vec<(&str, &str)> = NEUTRALISED.iter().chain(also).copied().collect();
-    let repository = locate(dir, scope != Scope::Team)?;
+    // SB0: the team clone's git (and the check of its config) is the one child of class `EngineGit`.
+    let class = match scope {
+        Scope::Team => Class::EngineGit,
+        _ => Class::Model,
+    };
+    let repository = locate_as(dir, scope != Scope::Team, class)?;
     let named = match &repository {
-        Some(found) => config_check(found, &allowed).map_err(|key| {
+        Some(found) => config_check(found, &allowed, class).map_err(|key| {
             format!(
                 "the repository's git config sets `{key}`, which can run a program; \
                  hae does not run git here"
@@ -569,7 +582,12 @@ pub fn command_with(
     also: &[(&str, &str)],
 ) -> Result<Command, String> {
     let prepared = prepare(dir, scope, also)?;
-    let mut command = hae_config::child::std_command(program);
+    // SB0: the team clone's git (and the askpass it runs) is the one child of class `EngineGit`.
+    let class = match scope {
+        Scope::Team => Class::EngineGit,
+        _ => Class::Model,
+    };
+    let mut command = hae_config::child::std_command_as(program, class);
     command.current_dir(dir);
     if scope == Scope::Isolated {
         command.env_clear();
@@ -618,7 +636,7 @@ pub fn repository_runs_program(dir: &Path, allowed: &[(&str, &str)]) -> Option<S
 }
 
 fn config_runs_program(found: &Repository, allowed: &[(&str, &str)]) -> Option<String> {
-    config_check(found, allowed).err()
+    config_check(found, allowed, Class::Model).err()
 }
 
 /// [`classify`] over every config file of the repository [`locate`] found: the overrides its
@@ -626,6 +644,7 @@ fn config_runs_program(found: &Repository, allowed: &[(&str, &str)]) -> Option<S
 fn config_check(
     found: &Repository,
     allowed: &[(&str, &str)],
+    class: Class,
 ) -> Result<Vec<(String, String)>, String> {
     // [`locate`] has checked `core.worktree` (this folder, or refused); `--work-tree` outranks it.
     let allowed: Vec<(&str, &str)> = allowed
@@ -649,7 +668,7 @@ fn config_check(
         if !path.exists() {
             continue;
         }
-        let entries = listed(&path, None)?;
+        let entries = listed(&path, None, class)?;
         for pair in classify(&entries, &allowed)? {
             if !overrides.contains(&pair) {
                 overrides.push(pair);
@@ -700,7 +719,7 @@ fn module_configs(modules: &Path) -> Vec<PathBuf> {
 /// git names it (`section.key`, `section.<subsection>.key`), or git's own reason it does not read
 /// the text.
 pub fn unsafe_key(text: &str, allowed: &[(&str, &str)]) -> Option<String> {
-    match listed(Path::new("-"), Some(text)) {
+    match listed(Path::new("-"), Some(text), Class::Model) {
         Err(why) => Some(why),
         Ok(entries) => classify(&entries, allowed).err(),
     }
@@ -729,9 +748,9 @@ impl Entry {
 /// `config --list -z --no-includes --file`, NUL-separated so a name with any character is exact,
 /// on a cleared environment with no system or global config. `git config` runs no program. `Err`
 /// says why git does not read the file (and so why nothing is run with it).
-fn listed(path: &Path, input: Option<&str>) -> Result<Vec<Entry>, String> {
+fn listed(path: &Path, input: Option<&str>, class: Class) -> Result<Vec<Entry>, String> {
     use std::io::Write;
-    let mut command = hae_config::child::std_command("git");
+    let mut command = hae_config::child::std_command_as("git", class);
     command
         .args(["--no-pager", "config", "--list", "-z", "--show-origin"])
         .args(["--show-scope", "--no-includes", "--file"])
@@ -843,11 +862,11 @@ fn classify(entries: &[Entry], allowed: &[(&str, &str)]) -> Result<Vec<(String, 
 }
 
 /// The value of `section.key` (no subsection) in the git config at `path`, as git reads it.
-fn config_value(path: &Path, section: &str, key: &str) -> Option<String> {
+fn config_value(path: &Path, section: &str, key: &str, class: Class) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    listed(path, None)
+    listed(path, None, class)
         .ok()?
         .into_iter()
         .rfind(|e| e.section == section && e.sub.is_none() && e.key == key)
@@ -882,7 +901,7 @@ mod tests {
         );
         // git's reading, not a guess at it: a quoted `]` is part of the name.
         let text = "[filter \"lfs]evil\"]\n\tclean = evil\n[x \"q\\\"]\"]\n\tk = v\n";
-        let entries = listed(Path::new("-"), Some(text)).unwrap();
+        let entries = listed(Path::new("-"), Some(text), Class::Model).unwrap();
         let names: Vec<String> = entries.iter().map(Entry::name).collect();
         assert_eq!(names, ["filter.lfs]evil.clean", "x.q\"].k"]);
         assert_eq!(

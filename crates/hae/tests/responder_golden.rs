@@ -43,6 +43,12 @@ fn normalise(text: &str, p: &Project) -> String {
     ] {
         out = out.replace(&spelling, "<HOME>");
     }
+    // SB1: the isolation's start line is printed where the mode is not full (Linux, until SB2)
+    // and not on macOS; `tests/isolation.rs` proves it. The golden files are the same on both.
+    let out: String = out
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("isolation: "))
+        .collect();
     // macOS resolves /etc to /private/etc; the golden files are the same on Linux.
     let out = out.replace("/private/etc/", "/etc/");
     // A message that names a path and, after it, the path it resolves to (macOS: /var -> /private/var)

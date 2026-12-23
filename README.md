@@ -5,7 +5,7 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.0 (stable) · 0.3.1-prerelease-1 (preview) · MIT · macOS and Linux
+Alpha · 0.3.0 (stable) · 0.3.1-prerelease-2 (preview) · MIT · macOS and Linux
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
@@ -42,15 +42,16 @@ newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
 picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
 
-**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-1 is a preview**,
+**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-2 is a preview**,
 published as a GitHub pre-release: the script never picks it by itself, only when you name it:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-1 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-2 sh
 ```
 
 Read its release notes first: they say what is new and, under "Before you use it", what it exposes you to. This page
-describes the preview (the guided set-up and the stored key are new in it); 0.3.0's own page is the README at the tag
+describes the preview (new since 0.3.0: the guided set-up and the stored key, chats on the knowledge map, Team
+before there is a team, and on macOS the isolation of the agent's commands); 0.3.0's own page is the README at the tag
 `v0.3.0`.
 
 ### Building from source
@@ -239,14 +240,16 @@ repository's.<br><br>
 - **Knowledge core**: modules, files, symbols, documents, config keys, dependencies, commits and your past sessions,
   each fact with its evidence and where it came from. Symbols come from Rust, TypeScript, JavaScript, Python, Go,
   Bash, Swift, C, C++ and C#; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make and .NET projects. Secrets the harness knows of are scrubbed before anything is
-  stored.
+  stored. Your past chats are on the map too (preview): which chat made a file or a commit, your notes, forget; a
+  model reads of them only a short, framed quote.
   [`docs/KNOWLEDGE.md`](docs/KNOWLEDGE.md).
 - **Web engine**: the model gets `web_search` and `webfetch`, answered by asking public sites' own search interfaces
   at query time; no search company and no hosted index. Requests say who they are (`Haecceity-Fetch`), honour
   `robots.txt` and are never disguised as a browser. [`docs/WEB.md`](docs/WEB.md), [`docs/BOT.md`](docs/BOT.md).
 - **Teams (experimental)**: members share what their sessions worked on (repository, branch, files, the card), never
   prompts, answers or file contents, as signed records in a git repository the team owns, by default only when you say yes.
-  A lead's directives reach every member's agent. GitHub only. [`docs/TEAM.md`](docs/TEAM.md).
+  A lead's directives reach every member's agent. GitHub, or your own Gitea in the preview (tested against a
+  simulated Gitea only). [`docs/TEAM.md`](docs/TEAM.md).
 - **MCP**: `hae mcp add <name> -- <command>`, `hae mcp login <server>` for OAuth, `hae mcp import` to copy the servers
   other tools use. [`docs/MCP.md`](docs/MCP.md).
 - **Skills, agents, commands, hooks, plugins**: markdown files in your project or config folder, including the
@@ -264,6 +267,10 @@ repository's.<br><br>
   store, and a shell command it cannot parse safely.
 - `bash` is not confined to the project: once a command is allowed it runs as you. For a repository you do not trust,
   keep `"bash": "ask"` and avoid auto mode (the default of `hae run`), `--auto` and `--yolo`.
+- In the preview, on macOS, every command the agent runs is under an OS policy that keeps it from Haecceity's own
+  stored keys, sign-ins and settings (it still reads and writes your other files). It is a layer beside the other
+  checks, not a guarantee. Linux and Windows have no such isolation yet.
+  [`docs/PROVIDERS.md`](docs/PROVIDERS.md#the-isolation-of-the-agents-commands).
 
 ## Status and limits
 
@@ -275,7 +282,7 @@ Haecceity is **alpha**: commands, settings and on-disk formats may change before
 | OpenRouter, OpenAI, Anthropic, local servers | Tested against mock servers, not measured live |
 | Web UI | Alpha; tested in Chrome on macOS only |
 | Knowledge core, web engine | Alpha; web search quality not measured with a real model |
-| Teams | Experimental; GitHub (github.com) only; tested with local fixtures and a fake GitHub |
+| Teams | Experimental; GitHub (github.com), and your own Gitea in the preview; tested with local fixtures, a fake GitHub and a simulated Gitea |
 | `claude-subscription` provider | Experimental; uses your Claude Code CLI; tested against a fake CLI only |
 | Windows | Not supported |
 

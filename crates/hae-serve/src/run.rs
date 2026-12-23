@@ -56,7 +56,12 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         max_sessions: opts.max_sessions,
         version: opts.version.clone(),
     };
+    // SB0 (SANDBOX-CHILDREN.md §4.5): never silent; the isolation's line when it is not full.
+    let isolation = hae_config::child::isolation().and_then(hae_config::child::Mode::start_line);
     if opts.stdio {
+        if let Some(line) = &isolation {
+            eprintln!("{line}");
+        }
         let server = Server::with_slots(options, notice, slots.clone());
         let stdin = tokio::io::BufReader::new(tokio::io::stdin());
         let result = serve_stdio(server, stdin, tokio::io::stdout()).await;
@@ -90,6 +95,9 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
     eprintln!(
         "Press p then Enter for a new link. Ctrl+C stops the server and saves every session."
     );
+    if let Some(line) = &isolation {
+        eprintln!("{line}");
+    }
     if opts.open {
         open_browser(&link);
     }
@@ -122,15 +130,20 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
 
 /// Hands `link` to the default browser. The link is on that command line for an instant: the
 /// trust design's limit 1 (UI.md §3.2).
+/// SB0 (SANDBOX-CHILDREN.md §4.4): outside the isolation, the opener by its fixed path only.
 fn open_browser(link: &str) {
+    use hae_config::child::{Class, std_command_as};
     let mut command = if cfg!(target_os = "macos") {
-        hae_config::child::std_command("open")
+        std_command_as("/usr/bin/open", Class::Outside)
     } else if cfg!(target_os = "windows") {
-        let mut c = hae_config::child::std_command("cmd");
+        let mut c = std_command_as("cmd", Class::Outside);
         c.args(["/c", "start", ""]);
         c
+    } else if let Some(opener) = hae_config::child::system_xdg_open() {
+        std_command_as(opener, Class::Outside)
     } else {
-        hae_config::child::std_command("xdg-open")
+        eprintln!("hae: no xdg-open in /usr/bin or /bin; open the link above yourself");
+        return;
     };
     command
         .arg(link)
