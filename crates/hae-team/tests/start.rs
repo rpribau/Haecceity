@@ -401,3 +401,69 @@ fn a_roster_above_the_limit_is_not_read() {
     assert!(!p.empty && p.roster.is_none());
     let _ = bare;
 }
+
+/// T78-001: a card an older build stored with no edge is on no board; the next sync connects it,
+/// though nothing changed in the repository.
+#[test]
+fn a_sync_connects_a_card_stored_with_no_edge() {
+    use hae_knowledge::{Batch, MemStore, Store};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (_bare, url) = bare(tmp.path());
+    let team = hae_team::TeamPaths::new(&tmp.path().join("data"), &url);
+    let me = "acct:github.com/alice";
+    repo::init(&team, me, NOW, None).unwrap();
+    let card: hae_team::CardFile = serde_json::from_value(serde_json::json!({
+        "v": 1, "id": "019b-card", "title": "Ship it", "author": me,
+        "created": "2026-12-20T00:00:00Z", "state": "open",
+        "repository": "repo:github.com/alice/site"
+    }))
+    .unwrap();
+    hae_team::run_verb(&team, me, &hae_team::Verb::TeamCard(card), NOW).unwrap();
+    let fresh = MemStore::new();
+    hae_team::sync(&team, &fresh, NOW).unwrap();
+    let key = format!("card:{}/019b-card", team.hash);
+    let on_board = |s: &MemStore| {
+        hae_team::kanban::board(s, None, 7, NOW)
+            .unwrap()
+            .lanes
+            .iter()
+            .any(|l| l.cards.iter().any(|c| c.key == key))
+    };
+    assert!(on_board(&fresh));
+
+    // The older build's rows: the team and the card, no edge between them.
+    let old = MemStore::new();
+    let nodes = [team.key(), key.clone()]
+        .iter()
+        .map(|k| {
+            let n = fresh.node(k).unwrap().unwrap();
+            hae_knowledge::NewNode {
+                key: n.key,
+                kind: n.kind,
+                label: n.label,
+                text: n.text,
+                origin: n.origin,
+                source: n.source,
+                confidence: n.confidence,
+                evidence: n.evidence,
+                valid_from: n.valid_from,
+                extra: n.extra,
+                trust: n.trust,
+                author: n.author,
+                packet: n.packet,
+            }
+        })
+        .collect();
+    old.apply(
+        Batch {
+            nodes,
+            ..Batch::default()
+        },
+        NOW,
+    )
+    .unwrap();
+    assert!(!on_board(&old));
+    hae_team::sync(&team, &old, NOW).unwrap();
+    assert!(on_board(&old));
+}

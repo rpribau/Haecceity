@@ -81,6 +81,9 @@ pub struct TeamStatus {
     /// The team history holds a merge commit (T48-019; [`MERGED_NOTE`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    /// The repositories in the team's scope that the team store knows (`repo:<repo id>`, T78-001).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
 }
 
 /// What `/team status` and the Team place say while the team history holds a merge commit

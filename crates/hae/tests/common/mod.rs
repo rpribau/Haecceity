@@ -229,6 +229,21 @@ pub fn calls(list: &[(&str, &str, Value)]) -> Reply {
 
 // ---- the binary ----
 
+/// Runs `hae` once per test binary. Cargo puts a new file at `target/debug/hae` on every
+/// invocation, and macOS takes seconds to check it on its first launch; without this a pty test
+/// types its keys before the TUI reads them (T79-001).
+fn first_launch(home: &Path) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let out = Command::new(BIN)
+            .arg("--version")
+            .env_clear()
+            .env("HOME", home)
+            .output();
+        assert!(out.is_ok_and(|o| o.status.success()), "hae --version");
+    });
+}
+
 /// A tempdir HOME with a `project/` working directory (canonical path, so macOS `/var` →
 /// `/private/var` links do not make project files look external).
 pub struct Project {
@@ -264,6 +279,7 @@ impl Project {
         let web = home.path().join("data/hae/web");
         std::fs::create_dir_all(&web).unwrap();
         std::fs::write(web.join("notice-shown"), "").unwrap();
+        first_launch(home.path());
         Self { home, dir }
     }
 

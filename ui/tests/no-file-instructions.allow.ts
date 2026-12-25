@@ -106,8 +106,8 @@ export const ALLOWED: Allowed[] = [
     },
   },
   {
-    why: "What hae team init and hae team join print in a shell, which never write the settings; Team in the page and /team start do it by themselves.",
-    in: { "crates/hae/src/team_cmd.rs": ["in your settings file so hae uses this team"] },
+    why: "What hae team init and hae team join print in a shell: the line to add, or (init at a terminal, T78-001) the line it just wrote and where; Team in the page and /team start do it by themselves.",
+    in: { "crates/hae/src/team_cmd.rs": ["in your settings file so hae uses this team", "restart a running hae to use the team"] },
   },
   {
     why: "D5, §12: a project's own file is shared through git; the page never writes it.",

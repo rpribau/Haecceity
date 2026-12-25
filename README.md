@@ -5,7 +5,7 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.0 (stable) · 0.3.1-prerelease-3 (preview) · MIT · macOS and Linux
+Alpha · 0.3.0 (stable) · 0.3.1-prerelease-4 (preview) · MIT · macOS and Linux
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
@@ -42,11 +42,11 @@ newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
 picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
 
-**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-3 is a preview**,
+**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-4 is a preview**,
 published as a GitHub pre-release: the script never picks it by itself, only when you name it:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-3 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-4 sh
 ```
 
 Read its release notes first: they say what is new and, under "Before you use it", what it exposes you to. This page
@@ -80,6 +80,22 @@ before and wins over a saved one:
 export NVIDIA_API_KEY=<your key>     # the default provider; others are below
 hae doctor                           # checks config, folders, the key (by name), git and the web UI
 ```
+
+The web UI (`hae serve`) has the same set-up:
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-setup-dark.png">
+  <img alt="The set-up's first step in the web UI: Choose how to talk to a model, with a row for NVIDIA, OpenAI, Anthropic, OpenRouter, a local server and the Claude plan, each with its state." src="docs/assets/web-setup-light.png" width="420">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-setup-key-dark.png">
+  <img alt="The set-up's key step for OpenAI: where keys are made, an empty key field, a line saying the key is not shown and where it is kept, and a Next button." src="docs/assets/web-setup-key-light.png" width="420">
+</picture>
+</p>
+<p align="center"><img alt="An animated capture of a first run in the web UI: choosing NVIDIA, giving a key, checking it, choosing a model, then a first question and its answer." src="docs/assets/web-first-run.png" width="760"></p>
+
+<sub>A first run on scripted data, one step every 1.5 s; the key is not a real one.</sub>
 
 `hae doctor` needs no key (home folders shortened to `~` here):
 
@@ -163,6 +179,15 @@ symbol export_csv (sym:src/export.rs::export_csv)  src/export.rs:4-6  #16
 
 (The `store` path is shortened; the numbers are those of the sample.) The agent gets the same answers through its
 `knowledge` tool, and `/knowledge` shows them in the terminal and the browser.
+
+**Past chats** (preview). The Knowledge page shows what a chat produced:
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-past-chat-dark.png">
+  <img alt="The Knowledge page on a past chat: its two turns in the graph and the tree, and on the right what came out of it, a changed file, a commit and a note." src="docs/assets/web-past-chat-light.png" width="760">
+</picture>
+</p>
 
 **A turn in the web UI.** The agent reads, searches, edits and runs the tests; the harness then reports what it
 observed. This is the interface playing a scripted turn, one frame every 0.7 s:
@@ -253,9 +278,27 @@ repository's.<br><br>
 - **Teams (experimental)**: members share what their sessions worked on (repository, branch, files, the card), never
   prompts, answers or file contents, as signed records in a git repository the team owns, by default only when you say yes.
   A lead's directives reach every member's agent. GitHub, or your own Gitea in the preview (tested against a
-  simulated Gitea only). [`docs/TEAM.md`](docs/TEAM.md).
+  simulated Gitea only). [`docs/TEAM.md`](docs/TEAM.md). Before there is a team (preview), the web UI's Team place shows
+  what starting one needs:
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-team-start-dark.png">
+  <img alt="The Team place with no team: Start a team for a repository, the signed-in account, a field for the team repository, a Look at this repository button, and the people in the clone's history." src="docs/assets/web-team-start-light.png" width="760">
+</picture>
+</p>
+
 - **MCP**: `hae mcp add <name> -- <command>`, `hae mcp login <server>` for OAuth, `hae mcp import` to copy the servers
-  other tools use. [`docs/MCP.md`](docs/MCP.md).
+  other tools use. [`docs/MCP.md`](docs/MCP.md). The web UI adds remote servers from the MCP Registry under Settings,
+  Connections (preview):
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-connections-dark.png">
+  <img alt="Settings, Connections: a server from the MCP Registry, with where requests go, what the publisher says, its name, the exact entry that will be written, and an Add this server button." src="docs/assets/web-connections-light.png" width="760">
+</picture>
+</p>
+
 - **Skills, agents, commands, hooks, plugins**: markdown files in your project or config folder, including the
   `.claude/` and `.opencode/` layouts and hermes-agent store skills. [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md).
 - **Memory and session search**: the agent proposes a note, nothing is saved until you approve it; `/search` finds

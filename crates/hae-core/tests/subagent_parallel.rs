@@ -526,12 +526,14 @@ async fn a_tool_a_server_adds_during_the_run_does_not_reach_a_shared_child() {
         permission[format!("fx_{tool}")] = "deny".into();
     }
     extra["agent"] = json!({"reader": {"mode": "subagent", "permission": permission}});
+    // The server adds its tool once the child runs (`go`): a call of the parent's step could not,
+    // it waits for the `task` before it (T75-005).
+    let signal = tempfile::tempdir().unwrap();
+    let go = signal.path().join("go");
+    extra["mcp"]["fx"]["environment"]["HAE_FIXTURE_ADD_ON"] = go.display().to_string().into();
     let args = json!({"subagent_type": "reader", "prompt": ALPHA}).to_string();
     let mut s = start_with(
-        vec![
-            calls(&[("t1", "task", &args), ("add", "fx_add_tool", "{}")]),
-            text("done"),
-        ],
+        vec![calls(&[("t1", "task", &args)]), text("done")],
         vec![(
             "alpha",
             vec![
@@ -548,7 +550,6 @@ async fn a_tool_a_server_adds_during_the_run_does_not_reach_a_shared_child() {
     )
     .await;
     connected(&mut s).await;
-    let go = s.h.dir.path().join("go");
     let events = turn_until_connected(&mut s, 7, &go).await;
     assert_no_mcp(&s, "alpha", "fx_extra");
     let parent = s.h.provider.requests();

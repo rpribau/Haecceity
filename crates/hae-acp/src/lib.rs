@@ -366,7 +366,7 @@ impl Adapter {
         });
         (
             map::modes(mode),
-            map::config_options(&settings, mode, &self.slots.host().catalogs().models),
+            map::config_options(&settings, mode, &self.slots.host().models()),
         )
     }
 
@@ -587,7 +587,7 @@ impl Adapter {
             .as_value_id()
             .ok_or_else(|| invalid("value"))?
             .to_string();
-        let models = &self.slots.host().catalogs().models;
+        let models = &self.slots.host().models();
         let (settings, mode) = {
             let view = lock(&session.view);
             (

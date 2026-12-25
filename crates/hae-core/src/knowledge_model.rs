@@ -8,11 +8,12 @@ use futures::StreamExt;
 use hae_config::DEFAULT_PROVIDER;
 use hae_knowledge::ModelTier;
 use hae_protocol::Message;
-use hae_protocol::text::scrub_urls;
 use hae_provider::{ChatRequest, Provider, ProviderError, ProviderEvent};
 
+type OnError = Box<dyn Fn(&str) + Send + Sync>;
+
 /// One non-streaming completion per call: the streamed reply collected, no tools, `model` is the
-/// resolved model id (`knowledge.model.model` or the session's).
+/// resolved model id (`knowledge.model.model`, else the finished turn's).
 pub struct ProviderTier {
     provider: Arc<dyn Provider>,
     model: String,
@@ -20,6 +21,8 @@ pub struct ProviderTier {
     route: String,
     /// Body fields the model's profile says it rejects (`ModelProfile::rejects`).
     rejects: Vec<String>,
+    /// Told the short reason of a call that failed (the engine's trace note).
+    on_error: Option<OnError>,
 }
 
 impl ProviderTier {
@@ -29,7 +32,13 @@ impl ProviderTier {
             model,
             route: String::new(),
             rejects: Vec::new(),
+            on_error: None,
         }
+    }
+
+    pub fn on_error(mut self, told: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.on_error = Some(Box::new(told));
+        self
     }
 
     /// The provider id to route to (`""`: the default) and the fields the resolved profile
@@ -111,7 +120,39 @@ impl ModelTier for ProviderTier {
             } else {
                 Err(error)
             };
-            result.map_err(|e| scrub_urls(&e.to_string()))
+            result.map_err(|e| {
+                let route = match self.route.as_str() {
+                    "" => String::new(),
+                    r if self.model.starts_with(&format!("{r}/")) => String::new(),
+                    r => format!("{r}/"),
+                };
+                let why = format!("{route}{}: {}", self.model, short_reason(&e));
+                if let Some(told) = &self.on_error {
+                    told(&why);
+                }
+                why
+            })
         })
+    }
+}
+
+/// The failure in our words and the status: never the provider's text, which may name the
+/// account (T75-002).
+fn short_reason(error: &ProviderError) -> String {
+    use ProviderError as E;
+    match error {
+        E::MissingApiKey { .. } => "no API key".into(),
+        E::Config { .. } => "the provider is misconfigured".into(),
+        E::Redirected { status, .. } => format!("redirected ({status})"),
+        E::Auth { status, .. } => format!("authentication failed ({status})"),
+        E::ModelUnavailable { status, .. } => format!("model unavailable ({status})"),
+        E::BadRequest { .. } | E::UnsupportedParam { .. } => "request refused".into(),
+        E::ContextOverflow { .. } => "context length exceeded".into(),
+        E::RateLimited { .. } => "rate limited".into(),
+        E::Refused { status, .. } => format!("request refused ({status})"),
+        E::Server { status, .. } => format!("server error ({status})"),
+        E::Transport(_) => "connection failed".into(),
+        E::FirstByteTimeout { .. } | E::StreamIdle { .. } => "no response in time".into(),
+        E::Decode(_) => "unreadable response".into(),
     }
 }

@@ -81,6 +81,11 @@ pub trait PermissionGate: Send + Sync {
     /// [`ToolError::PermissionDenied`] or [`ToolError::Rejected`].
     fn ask(&self, request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>>;
 
+    /// The session's model reads images, so `read` may attach one to its result (T76-001).
+    fn reads_images(&self) -> bool {
+        false
+    }
+
     /// Environment changes for every process the call starts once its asks are through
     /// (`None`: removed): plan mode's git hardening (T49-009), the session mark (T49-014).
     fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {

@@ -337,13 +337,13 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
   const toolIndex = (id: string | null | undefined) =>
     id == null ? -1 : blocks.findIndex((x) => x.kind === "tool" && x.id === id);
   /** Applies `e` inside the first child `has` picks (an ask, or its answer, on one of the child's calls). */
-  const inChild = (has: (c: Child) => boolean) => {
+  const inChild = (has: (c: Child) => boolean, event: AgentEvent = e) => {
     for (let i = 0; i < blocks.length; i++) {
       const t = blocks[i]!;
       const at = t.kind === "tool" ? (t.subagents ?? []).findIndex(has) : -1;
       if (at < 0) continue;
       const list = (t as ToolBlock).subagents!.slice();
-      const inner = applyBlocks(list[at]!.blocks, b.next, e);
+      const inner = applyBlocks(list[at]!.blocks, b.next, event);
       b.next = inner.next;
       list[at] = { ...list[at]!, blocks: inner.blocks };
       replace(i, { ...(t as ToolBlock), subagents: list });
@@ -395,10 +395,16 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
       break;
     }
     case "permission_requested": {
-      const i = toolIndex(e.request.tool_call_id);
+      // T82-006: a child's ask never marks the parent's row, whatever its call id.
+      const i = e.request.child ? -1 : toolIndex(e.request.tool_call_id);
       if (i >= 0) replace(i, { ...(blocks[i] as ToolBlock), waiting: true, askId: e.request.id });
       // A child's ask arrives unwrapped (its manager sends on the session's channel): it marks the child's own row.
-      else inChild((c) => c.blocks.some((x) => x.kind === "tool" && x.id === e.request.tool_call_id));
+      else
+        inChild(
+          (c) => (!e.request.child || c.sessionId === e.request.session_id) && c.blocks.some((x) => x.kind === "tool" && x.id === e.request.tool_call_id),
+          // Inside the child the ask is its own: without `child`, so its row is found.
+          { ...e, request: { ...e.request, child: undefined } },
+        );
       break;
     }
     case "permission_resolved": {

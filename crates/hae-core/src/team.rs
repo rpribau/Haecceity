@@ -488,7 +488,14 @@ impl TeamStore for RepoTeam {
 
     fn run_verb(&self, verb: &Verb, now: u64) -> hae_team::Result<VerbOutcome> {
         let me = self.me().ok_or(hae_team::TeamError::NoTeam)?;
-        hae_team::run_verb(&self.paths, &me.account, verb, now)
+        let outcome = hae_team::run_verb(&self.paths, &me.account, verb, now)?;
+        // The board and the map read the store: the write is there before the reply (T78-001).
+        if matches!(outcome, VerbOutcome::Pushed { .. })
+            && let Err(e) = hae_team::apply_written(&self.paths, &*self.store, now)
+        {
+            tracing::warn!(error = %e, "team: the write reaches the board at the next sync");
+        }
+        Ok(outcome)
     }
 
     fn forge(&self) -> Option<Arc<dyn hae_forge::Forge>> {
@@ -1712,6 +1719,11 @@ impl TeamCore {
                 })
                 .unwrap_or_default();
         let outbox = std::fs::read_dir(paths.outbox()).map_or(0, |d| d.count() as u64);
+        let repositories = roster.as_ref().map_or_else(Vec::new, |r| {
+            crate::team_forge::scope_repositories(&*store, &r.scope)
+                .into_iter()
+                .collect()
+        });
         let status = TeamStatus {
             team: Some(TeamInfo {
                 key: paths.key(),
@@ -1736,6 +1748,7 @@ impl TeamCore {
             unplanned,
             evaluation: local.evaluation.clone(),
             people: hae_team::views::people(roster.as_ref()),
+            repositories,
             merged: hae_team::state::State::load(&paths).is_ok_and(|s| s.merged),
         };
         let keys: Vec<String> = status.directives.iter().map(|d| d.key.clone()).collect();

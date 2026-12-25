@@ -2748,3 +2748,78 @@ fn the_standalone_build_ends_done_and_a_disabled_core_is_off() {
     assert!(off.is_err());
     assert_eq!(progress.snapshot().phase, P::Off);
 }
+
+/// T75-002: the tier follows the session's model (it kept the one the session was opened on),
+/// and a failed call is one plain trace note, with none of the provider's body.
+#[tokio::test]
+async fn the_tier_follows_the_model_and_says_a_failure_once_without_the_body() {
+    const PICKED: &str = "openrouter/picked-model";
+    let echo = r#"{"text": "looked"}"#;
+    let refused = || {
+        Reply::Error(hae_provider::ProviderError::ModelUnavailable {
+            model: "picked-model".into(),
+            status: 404,
+            message: "Function not found for account ACCT-SECRET".into(),
+        })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![
+        calls(&[("c1", "echo", echo)]),
+        text("done"),
+        refused(),
+        calls(&[("c2", "echo", echo)]),
+        text("done"),
+        refused(),
+    ]);
+    let mut deps = deps(dir.path(), provider.clone(), fake_tools(), json!({}));
+    deps.knowledge = Some(Arc::new(MemStore::new()));
+    deps.questions = true;
+    let mut handle = spawn_with_mode(deps, PermissionMode::Manual, false);
+    let session_id = match recv(&mut handle).await {
+        AgentEvent::SessionStarted { session_id, .. } => session_id,
+        other => panic!("{other:?}"),
+    };
+    let mut h = Harness {
+        handle,
+        provider,
+        dir,
+        session_id,
+    };
+    h.send(Op::SetModel {
+        model: PICKED.into(),
+        thinking: None,
+        reasoning_budget: None,
+    })
+    .await;
+    for turn in 1..=2 {
+        h.turn_with("go", |e| match e {
+            AgentEvent::PermissionRequested { request } => vec![Op::PermissionReply {
+                request_id: request.id.clone(),
+                reply: PermissionReply::Once,
+            }],
+            _ => Vec::new(),
+        })
+        .await;
+        until("the tier request", || tier_requests(&h) == turn).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for request in h.provider.requests() {
+        assert_eq!(
+            (request.provider.as_str(), request.model.as_str()),
+            ("openrouter", "picked-model")
+        );
+    }
+    let (status, ..) = command(&mut h, "status").await;
+    let why = "openrouter/picked-model: model unavailable (404)";
+    assert!(status.contains(why), "{status}");
+    let trace = std::fs::read_to_string(
+        h.dir
+            .path()
+            .join("traces")
+            .join(format!("{}.jsonl", h.session_id)),
+    )
+    .unwrap();
+    let note = format!("knowledge: naming step failed: {why}");
+    assert_eq!(trace.matches(&note).count(), 1, "{trace}");
+    assert!(!trace.contains("ACCT-SECRET") && !status.contains("ACCT-SECRET"));
+}

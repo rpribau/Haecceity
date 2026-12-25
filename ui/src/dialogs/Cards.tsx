@@ -217,7 +217,8 @@ const waitingNote = (index: number, total: number) => `${index + 1} of ${total} 
 
 /** A subagent's label as the ask shows it: model text, quoted, one line, cut at 60 (SUBAGENTS.md §7.2). */
 export function childLabel(label: string): string {
-  const v = visible(label);
+  // T82-007: a label cannot close its own quotes.
+  const v = visible(label).replace(/["“”„‟＂]/g, "'");
   return `“${v.length > 60 ? `${v.slice(0, 59)}…` : v}”`;
 }
 

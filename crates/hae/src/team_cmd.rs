@@ -374,7 +374,9 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
             before_clone(&team, &remote, loaded)?;
             let out = repo::init(&team, &account(&who), now, forge_kind(&remote, loaded))?;
             lines(&out, json);
-            hint(loaded, &remote, json);
+            if !configure(loaded, &remote, json) {
+                hint(loaded, &remote, json);
+            }
         }
         TeamCommand::Join {
             remote,
@@ -574,6 +576,38 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// After `init` by a person at a terminal (a session's child is refused in `main`): writes
+/// `team.repository` to the user config, as the page's start does, and says what it wrote. Only
+/// when no team is configured: it never replaces one. `false`: the person adds the line.
+fn configure(loaded: &LoadedConfig, remote: &str, json: bool) -> bool {
+    use std::io::IsTerminal;
+    let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let Some(dir) = loaded.user_dir.as_deref() else {
+        return false;
+    };
+    // An address holding a credential is not copied into a file.
+    if json || !at_terminal || loaded.config.team.repository.is_some() || safe_url(remote) != remote
+    {
+        return false;
+    }
+    let path = hae_config::write::user_file(dir);
+    let value = serde_json::Value::String(remote.to_owned());
+    match hae_config::write::set_key(&path, &["team", "repository"], &value) {
+        Ok(_) => {
+            println!(
+                "wrote `\"team\": {{\"repository\": \"{}\"}}` to {}; restart a running hae to use the team",
+                visible(remote),
+                visible(&path.display().to_string())
+            );
+            true
+        }
+        Err(e) => {
+            println!("your user config was not written: {e}");
+            false
+        }
+    }
+}
+
 /// After `init`/`join`: the one line that makes the other commands find the team.
 fn hint(loaded: &LoadedConfig, remote: &str, json: bool) {
     if !json && loaded.config.team.repository.as_deref() != Some(remote) {
@@ -612,6 +646,7 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
         unplanned: Vec::new(),
         evaluation: None,
         people: Vec::new(),
+        repositories: Vec::new(),
     };
     let Some(remote) = config.repository.as_deref() else {
         return Ok(empty);

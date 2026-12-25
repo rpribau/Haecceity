@@ -68,9 +68,9 @@ export function batchItems(t: ToolBlock): ToolBlock[] | null {
 /** Whether `r` is asked by, or about, the row `t`. Of a batch: the item whose child asks (its session), else the item
  * the `task` ask is about (its agent and brief), else the first, so no ask is ever left undrawn. */
 export function asksHere(t: ToolBlock, r: PermissionRequest): boolean {
-  if (!t.batch) return r.tool_call_id === t.id || r.child?.call_id === t.id || (isTask(t.name) && ownCall(t, r));
+  if (!t.batch) return r.child ? r.child.call_id === t.id : r.tool_call_id === t.id;
   const { of, index } = t.batch;
-  if (r.tool_call_id !== of.id && r.child?.call_id !== of.id && !ownCall(of, r)) return false;
+  if ((r.child ? r.child.call_id : r.tool_call_id) !== of.id) return false;
   const child = of.subagents?.find((c) => c.sessionId === r.session_id)?.start?.item;
   if (child !== undefined) return child === index;
   const { agent, brief } = (r.metadata ?? {}) as { agent?: unknown; brief?: unknown };
@@ -80,6 +80,3 @@ export function asksHere(t: ToolBlock, r: PermissionRequest): boolean {
   return Math.max(at, 0) === index;
 }
 
-/** `r` waits on a call one of `t`'s children made. */
-const ownCall = (t: ToolBlock, r: PermissionRequest): boolean =>
-  (t.subagents ?? []).some((c) => c.blocks.some((b) => b.kind === "tool" && b.id === r.tool_call_id));

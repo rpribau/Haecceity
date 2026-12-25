@@ -8,7 +8,7 @@
 //! each response in memory, keyed by the response's tool call ids (or its text when it has no
 //! calls), and puts them back when that assistant message is sent again.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -124,6 +124,49 @@ fn thinking(req: &ChatRequest) -> Option<Value> {
     }
 }
 
+/// Pictures sent with one request: above 20 the API lowers the size it takes, and a request
+/// has a size limit, so the newest stay.
+const MAX_IMAGES: usize = 20;
+const MAX_IMAGE_DATA: usize = 20_000_000;
+
+/// The history indices of the tool results whose picture is sent.
+fn sent_images(history: &[Message]) -> HashSet<usize> {
+    let mut total = 0;
+    history
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, m)| match m {
+            Message::Tool { metadata, .. } => Some((i, metadata["image"]["data"].as_str()?.len())),
+            _ => None,
+        })
+        .take(MAX_IMAGES)
+        .take_while(|(_, len)| {
+            total += len;
+            total <= MAX_IMAGE_DATA
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A tool result's content: its text, followed by its picture when one is sent (T76-001).
+fn result_content(content: &str, metadata: &Value, send: bool) -> Value {
+    let image = &metadata["image"];
+    if !image.is_object() {
+        return json!(content);
+    }
+    if !send {
+        return json!(format!(
+            "{content}\n(The picture is no longer sent; read the file again to see it.)"
+        ));
+    }
+    json!([
+        { "type": "text", "text": content },
+        { "type": "image", "source": {
+            "type": "base64", "media_type": image["media_type"], "data": image["data"] } },
+    ])
+}
+
 /// History as alternating `user`/`assistant` messages of content blocks. Tool results join the
 /// next user message (all results of one step in one message, results first); same-role
 /// neighbours are merged, as the API would do anyway; empty text blocks are dropped (the API
@@ -139,19 +182,23 @@ pub(crate) fn messages(history: &[Message], turns: &HashMap<String, Turn>) -> Ve
             _ => out.push((role, blocks)),
         }
     };
-    for m in history {
+    let images = sent_images(history);
+    for (i, m) in history.iter().enumerate() {
         match m {
             Message::System { .. } => {}
             Message::User { content } => push("user", text_block(content).into_iter().collect()),
             Message::Tool {
                 tool_call_id,
                 content,
+                metadata,
                 ..
             } => push(
                 "user",
-                vec![
-                    json!({ "type": "tool_result", "tool_use_id": tool_call_id, "content": content }),
-                ],
+                vec![json!({
+                    "type": "tool_result",
+                    "tool_use_id": tool_call_id,
+                    "content": result_content(content, metadata, images.contains(&i)),
+                })],
             ),
             Message::Assistant {
                 content,
@@ -712,6 +759,27 @@ mod tests {
         }
         let turn = acc.finish(&mut out);
         (out.into(), turn)
+    }
+
+    /// T76-001: a tool result's picture is an image block; only the newest 20 are sent.
+    #[test]
+    fn tool_result_pictures_become_image_blocks() {
+        let result = |i: usize| Message::Tool {
+            tool_call_id: format!("t{i}"),
+            content: "read".into(),
+            is_error: false,
+            metadata: json!({ "image": { "media_type": "image/png", "data": "AAAA" } }),
+        };
+        let history: Vec<Message> = (0..MAX_IMAGES + 1).map(result).collect();
+        let sent = messages(&history, &HashMap::new());
+        let blocks = sent[0]["content"].as_array().unwrap();
+        let dropped = blocks[0]["content"].as_str().unwrap();
+        assert!(dropped.contains("no longer sent"), "{dropped}");
+        assert_eq!(
+            blocks[MAX_IMAGES]["content"][1],
+            json!({ "type": "image", "source": {
+                "type": "base64", "media_type": "image/png", "data": "AAAA" } })
+        );
     }
 
     #[test]

@@ -68,6 +68,8 @@ export interface TeamStatus {
   evaluation: Evaluation | null;
   /** The verified roster's people (TK6; empty before a verified roster). */
   people: Person[];
+  /** The repositories in the team's scope (T78-001). */
+  repositories: string[];
   /** The team history holds a merge commit (T48-019). */
   merged: boolean;
 }
@@ -264,6 +266,7 @@ export function parseStatus(v: unknown): TeamStatus | null {
         ? { account: str(p.account)!, role, status: p.status === "left" ? "left" : "active", since: nat(p.since) }
         : null;
     }),
+    repositories: Array.isArray(o.repositories) ? o.repositories.filter((r): r is string => str(r)?.startsWith("repo:") === true) : [],
   };
 }
 

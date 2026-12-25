@@ -225,6 +225,16 @@ describe("reduce", () => {
     ]);
   });
 
+  it("a child's ask with the parent's own call id marks the child's row, never the parent's (T82-006)", () => {
+    const rowOf = (s: SlotState) => s.blocks.find((x) => x.kind === "tool") as ToolBlock;
+    const task = rowOf(fold(asking({ ...childAsk, tool_call_id: "t1" })));
+    expect(task.waiting).toBe(false);
+    expect((task.subagents![0]!.blocks.at(-1) as ToolBlock).waiting).toBe(true);
+    // another session's ask with the same id is not this child's
+    const other = rowOf(fold(asking({ ...childAsk, session_id: "ses_other" })));
+    expect((other.subagents![0]!.blocks.at(-1) as ToolBlock).waiting).toBe(false);
+  });
+
   it("a resumed tool message keeps its error mark and diff (UI9)", () => {
     const b = fromHistory([
       { role: "assistant", content: null, tool_calls: [{ id: "c1", name: "write", arguments: "{}" }, { id: "c2", name: "bash", arguments: "{}" }] },

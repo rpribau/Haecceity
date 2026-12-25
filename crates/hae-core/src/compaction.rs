@@ -62,12 +62,14 @@ pub fn prune(messages: &mut [Message]) -> u64 {
             Message::Tool {
                 content,
                 tool_call_id,
+                metadata,
                 ..
             } if user_turns >= 2 && !skill_calls.contains(tool_call_id) => {
                 if content == PRUNED_TOOL_OUTPUT {
                     break; // everything older was pruned by an earlier pass
                 }
-                let estimate = estimate_tokens(content);
+                let image = metadata.get("image").map_or(0, |_| IMAGE_TOKENS);
+                let estimate = estimate_tokens(content) + image;
                 total += estimate;
                 if total > PRUNE_PROTECT_TOKENS {
                     pruned += estimate;
@@ -81,12 +83,21 @@ pub fn prune(messages: &mut [Message]) -> u64 {
         return 0;
     }
     for i in candidates {
-        if let Message::Tool { content, .. } = &mut messages[i] {
+        if let Message::Tool {
+            content, metadata, ..
+        } = &mut messages[i]
+        {
             *content = PRUNED_TOOL_OUTPUT.to_owned();
+            if let Some(m) = metadata.as_object_mut() {
+                m.remove("image");
+            }
         }
     }
     pruned
 }
+
+/// What one attached picture is counted as when pruning (about a 1000x1200 image).
+const IMAGE_TOKENS: u64 = 1600;
 
 /// System prompt of the summariser (OpenCode `compaction.txt`).
 /// Text derived from OpenCode (MIT licence): see NOTICE.md.

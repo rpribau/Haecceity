@@ -3,7 +3,8 @@
 //! Tools: `echo {text}` (two text items), `fail` (error flag), `pid` (process id),
 //! `header {name}` (value of an HTTP request header), `add_tool` (adds `extra` and sends
 //! `tools/list_changed`), `bad` (protocol error). With `HAE_FIXTURE_READ_ONLY` set the server
-//! says `readOnlyHint` of every tool, true or not.
+//! says `readOnlyHint` of every tool, true or not. With `HAE_FIXTURE_ADD_ON=<path>` the server adds
+//! `extra` by itself once that path exists.
 
 #![allow(dead_code)]
 
@@ -15,7 +16,7 @@ use rmcp::model::{
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     ToolAnnotations,
 };
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::service::{NotificationContext, RequestContext, RoleServer};
 
 pub const INSTRUCTIONS: &str = "Use the fixture tools for testing.";
 
@@ -71,6 +72,23 @@ impl ServerHandler for Fixture {
                 .build(),
         )
         .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        let Some(signal) = std::env::var_os("HAE_FIXTURE_ADD_ON") else {
+            return;
+        };
+        let tools = self.tools.clone();
+        tokio::spawn(async move {
+            while !std::path::Path::new(&signal).exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            tools
+                .lock()
+                .unwrap()
+                .push(Tool::new("extra", "Added later", empty_schema()));
+            let _ = context.peer.notify_tool_list_changed().await;
+        });
     }
 
     async fn list_tools(

@@ -115,9 +115,9 @@ function useSeconds(id: string, running: boolean): number {
   return Math.floor((Date.now() - seen.get(id)!) / 1000);
 }
 
-/** The open ask of this child, if any: by its typed `child` (SA4) or by the id of one of the child's own calls. */
+/** The open ask of this child, if any: by its typed `child` alone (T82-006: call ids repeat across children and parent). */
 export function childAsk(callId: string, c: Child | undefined, pending: PermissionRequest[]): PermissionRequest | undefined {
-  return pending.find((r) => r.child?.call_id === callId || (!!c && c.blocks.some((b) => b.kind === "tool" && b.id === r.tool_call_id)));
+  return pending.find((r) => r.child?.call_id === callId && (!c || r.session_id === c.sessionId));
 }
 
 /** The state of a `task` row in words, with its tone. */

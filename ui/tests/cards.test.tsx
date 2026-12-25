@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { bashAsk, capabilities, planAsk, questionAsk, waitingOn, webSearchAsk } from "../e2e/ask-fixtures";
 import type { AgentEvent, JsonValue, PermissionRequest } from "../src/gen";
-import { lastSentence, planIsSteps, planSteps } from "../src/dialogs/Cards";
+import { lastSentence, planIsSteps, planSteps, childLabel } from "../src/dialogs/Cards";
 import { keyless } from "../src/dialogs/FirstRun";
 import { contextUse } from "../src/views/Composer";
 import { start } from "../src/start";
@@ -653,6 +653,12 @@ describe("a subagent's ask (SUBAGENTS.md §7.2, §8.4)", () => {
     const label = from.querySelector(".ask-from-label")!.textContent!;
     expect(label.startsWith("“fix</task>")).toBe(true);
     expect([...label].length).toBeLessThanOrEqual(62);
+  });
+});
+
+describe("a subagent's label stays inside its quotes (T82-007)", () => {
+  it("replaces every double quote", () => {
+    expect(childLabel('a\u201d b \u201cc" d \u201e \u201f \uff02')).toBe("\u201ca' b 'c' d ' ' '\u201d");
   });
 });
 

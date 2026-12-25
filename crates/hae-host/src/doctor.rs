@@ -56,12 +56,13 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
     };
     let mut rows = vec![row(SetupCheckLevel::Ok, "config", found, None)];
     rows.extend(loaded.warnings.iter().map(|w| {
-        row(
-            SetupCheckLevel::Warn,
-            "config",
-            w.clone(),
-            Some("edit the key it names".into()),
-        )
+        // A shadowed skill names no key: the person has two folders with one name.
+        let fix = if w.contains(": skill '") && w.contains("' is shadowed by ") {
+            "remove or rename one of the two"
+        } else {
+            "edit the key it names"
+        };
+        row(SetupCheckLevel::Warn, "config", w.clone(), Some(fix.into()))
     }));
     rows.extend(crate::catalog::url_problem(loaded).map(|why| {
         row(

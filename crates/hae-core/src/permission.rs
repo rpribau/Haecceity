@@ -760,7 +760,7 @@ pub fn unattended(permission: &str, patterns: &[String]) -> Unattended {
 const PLAN_READ_ONLY: &[&str] = &[
     "cd", "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "du", "df", "uname",
     "whoami", "echo", "printf", "diff", "cut", "tr", "jq", "rg", "grep", "find", "git", "true",
-    "false",
+    "false", "node",
 ];
 
 /// The `git` subcommands plan mode runs.
@@ -791,13 +791,23 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
             "plan mode",
             "reading other projects' knowledge is the user's decision; not in plan mode".into(),
         ),
-        keys::BASH => (
-            "plan mode",
-            format!(
-                "`{}` is not read-only; describe this step in the plan instead",
-                plan_read_only(patterns).err()?
-            ),
-        ),
+        keys::BASH => {
+            let refused = plan_read_only(patterns).err()?;
+            // T75-003: refused for what it does, so say that.
+            let network = patterns.iter().find(|p| {
+                let mut words = p.split_whitespace();
+                words.next() == Some("npm")
+                    && matches!(words.next(), Some("view" | "info" | "show"))
+            });
+            let why = match network {
+                Some(p) => format!("`{p}` reaches the network, which plan mode does not allow"),
+                None => format!("`{refused}` is not read-only"),
+            };
+            (
+                "plan mode",
+                format!("{why}; describe this step in the plan instead"),
+            )
+        }
         _ => return None,
     };
     Some(ToolError::PermissionDenied {
@@ -806,17 +816,22 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
     })
 }
 
-/// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, any `>`,
+/// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, a `>`
+/// other than a copy of one descriptor to another (`2>&1`),
 /// a program off [`PLAN_READ_ONLY`], or a listed program with a flag that writes or runs
 /// something. Fails closed: whatever [`plan_words`] cannot read is not read-only.
 pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
     let read_only = |pattern: &str| {
-        if pattern == BASH_UNPARSED || pattern == BASH_INTERPRETER_INPUT || pattern.contains('>') {
+        if pattern == BASH_UNPARSED || pattern == BASH_INTERPRETER_INPUT {
             return false;
         }
         let Some((words, globbed)) = plan_words(pattern) else {
             return false;
         };
+        // `plan_words` dropped the descriptor copies: a `>` left, even quoted, refuses.
+        if words.iter().any(|w| w.contains('>')) {
+            return false;
+        }
         let Some((program, args)) = words.split_first() else {
             return false;
         };
@@ -844,6 +859,7 @@ pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
                 }
                 "find" => !globbed && !flag(&["-exec", "-ok", "-delete", "-fprint", "-fls"]),
                 "rg" => !globbed && !flag(&["--pre", "--hostname-bin"]),
+                "node" => matches!(args, [a] if a == "-v" || a == "--version"),
                 // `file -C` compiles a magic file.
                 "file" => {
                     !globbed
@@ -1114,7 +1130,8 @@ pub(crate) fn plan_child_env(root: &Path) -> Vec<(std::ffi::OsString, Option<std
 }
 
 /// The words of one simple command as the shell passes them on, quotes and backslashes removed,
-/// and whether an unquoted word holds a glob, brace or `~` character. `<` is a word of its own.
+/// and whether an unquoted word holds a glob, brace or `~` character. `<` is a word of its own;
+/// a whole unquoted `2>&1` (any one digit on either side, or none before) is left out.
 /// `None` for anything that makes the shell compute a word or run more (`$`, a backtick, `(`,
 /// `;`, `&`, `|`, `!`, `#`) or an unclosed quote.
 fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
@@ -1131,7 +1148,13 @@ fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
             '"' => loop {
                 match chars.next()? {
                     '"' => break,
-                    '$' | '`' | '\\' => return None,
+                    '$' | '`' => return None,
+                    // Inside double quotes a backslash escapes only these; else it is kept.
+                    '\\' => match chars.next()? {
+                        c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                        '\n' => return None,
+                        c => word.extend(['\\', c]),
+                    },
                     c => word.push(c),
                 }
             },
@@ -1144,6 +1167,19 @@ fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
                     words.push(std::mem::take(&mut word));
                     in_word = false;
                 }
+                continue;
+            }
+            // `N>&M` copies a descriptor; `>&name` would write a file, so only a digit.
+            '>' if (!in_word || (word.len() == 1 && word.as_bytes()[0].is_ascii_digit())) && {
+                let mut rest = chars.clone();
+                rest.next() == Some('&')
+                    && rest.next().is_some_and(|d| d.is_ascii_digit())
+                    && rest.next().is_none_or(char::is_whitespace)
+            } =>
+            {
+                chars.nth(1);
+                word.clear();
+                in_word = false;
                 continue;
             }
             '<' => {
@@ -3864,6 +3900,46 @@ mod mode_tests {
         // Every pattern must pass: the first one that does not is named.
         let mixed = ["cd sub".to_owned(), "cat a".to_owned(), "tee f".to_owned()];
         assert_eq!(plan_read_only(&mixed), Err("tee f".to_owned()));
+    }
+
+    /// T75-003: the commands of the owner's session, as the bash tool cuts them.
+    #[test]
+    fn plan_read_only_descriptor_copies_and_quoted_backslashes() {
+        let ok = |patterns: &[&str]| {
+            plan_read_only(&patterns.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>()).is_ok()
+        };
+        assert!(ok(&[
+            r#"grep -rln "a\|b" --include=*.ts --include=*.tsx . --exclude-dir=node_modules --exclude-dir=.next"#
+        ]));
+        assert!(ok(&[
+            "ls -a",
+            "cat .gitignore",
+            "head -20",
+            "ls node_modules 2>&1",
+            "head -2",
+            "node -v"
+        ]));
+        assert!(ok(&["ls >&2", "cat a 1>&2", r#"echo "a\"b""#]));
+        for write in [
+            "ls >&f",
+            "ls 2>&1 > f",
+            "ls > f 2>&1",
+            "ls 2>&1x",
+            "ls a2>&1",
+            "ls '2>&1'",
+            r#"echo "\\$HOME""#,
+            "node -v x",
+        ] {
+            assert!(!ok(&[write]), "{write}");
+        }
+        let loop_body = [
+            r#"echo "$p $(npm view $p version 2>&1 | tail -1)""#.to_owned(),
+            "npm view $p version 2>&1".to_owned(),
+            "tail -1".to_owned(),
+        ];
+        let message = plan_denied(keys::BASH, &loop_body).unwrap().to_string();
+        assert!(message.contains("reaches the network"), "{message}");
+        assert!(!message.contains("not read-only"), "{message}");
     }
 
     /// T39-001: in plan mode a writing `bash` is denied before any rule with the text that names

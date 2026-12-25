@@ -103,13 +103,13 @@ async fn one_retry_without_the_fields_a_400_names() {
 }
 
 #[tokio::test]
-async fn errors_come_back_as_text_without_url_credentials() {
+async fn errors_come_back_as_text_without_the_providers_words() {
     let (tier, provider) = scripted(vec![Reply::Error(ProviderError::BadRequest {
-        message: "see https://user:pass@example.com/x?key=abc".into(),
+        message: "see https://user:pass@example.com/x?key=abc".into(), // T75-002
     })]);
     let err = tier.complete("s", "u", 500).await.unwrap_err();
-    assert!(err.contains("https://example.com/x"), "{err}");
-    assert!(!err.contains("pass") && !err.contains("key=abc"), "{err}");
+    // Not the body at all, so no URL credential and no account identifier.
+    assert_eq!(err, "some/model: request refused");
     assert_eq!(provider.requests().len(), 1, "no retry of a plain error");
 
     // A stream that breaks after output is a failure, not a partial answer.

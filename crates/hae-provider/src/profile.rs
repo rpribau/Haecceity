@@ -54,6 +54,8 @@ pub struct ModelProfile {
     /// `explore` is not offered to this model while `subagents.explore` is `"auto"`; `None`
     /// (unknown) offers it.
     pub delegates: Option<bool>,
+    /// Images in tool results reach the model (T76-001); set by [`resolve`] alone.
+    pub images: bool,
     pub note: Option<String>,
     /// The sources merged into this profile, lowest first (`models.dev`, `measured`,
     /// `discovered`, `config`).
@@ -404,7 +406,7 @@ pub fn resolve(
     discovered: Option<&ModelProfile>,
     user: Option<&ModelOverride>,
 ) -> ModelProfile {
-    [
+    let mut profile = [
         snapshot(provider, model),
         builtin(provider, model),
         discovered.cloned(),
@@ -412,7 +414,11 @@ pub fn resolve(
     ]
     .into_iter()
     .flatten()
-    .fold(ModelProfile::default(), ModelProfile::under)
+    .fold(ModelProfile::default(), ModelProfile::under);
+    // Claude on the Messages API. Chat-completions tool messages carry text only, and a custom
+    // `anthropic`-dialect server is not known to take images.
+    profile.images = provider == "anthropic" || provider == hae_config::CLAUDE_SUBSCRIPTION;
+    profile
 }
 
 #[cfg(test)]

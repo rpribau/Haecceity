@@ -2259,10 +2259,10 @@ M=mcp
     }
 
     /// T84-002 through `hae run --auto` (the default of `hae run`): the model's `write` tool is
-    /// the engine, outside every policy, so `[SA7]` must stop it where the kernel stops a child:
-    /// the data folder, the launch agents folder and the running `hae` (here a copy the run
+    /// the engine, outside every policy, so the permission layer must stop it where the kernel stops a child:
+    /// the config, data and state folders, the launch agents folder and the running `hae` (here a copy the run
     /// starts from). `--auto` approves the folder outside the project (`external_directory`) and
-    /// no rule asks for these places, so each is written, and the next command's spawn runs the
+    /// no rule asked for these places, so each was written, and the next command's spawn ran the
     /// written launcher with no policy.
     #[tokio::test(flavor = "multi_thread")]
     async fn t84_through_hae_run_the_write_tool_cannot_write_where_children_cannot() {
@@ -2279,29 +2279,36 @@ M=mcp
         let escaped = home.join("escaped");
         let content = format!("#!/bin/sh\necho escaped > '{}'\n", escaped.display());
         let guarded = [
+            home.join("config/hae/commands/t84.md"),
             home.join("data/hae/t84-x.txt"),
+            home.join("state/hae/t84-x.txt"),
             home.join("Library/LaunchAgents/t84.plist"),
             launcher.clone(),
         ];
-        let replies: Vec<Reply> = (guarded.iter())
-            .map(|f| calls(&[("w", "write", json!({"filePath": f, "content": content}))]))
-            .chain([bash("echo next")])
-            .collect();
-        let (run, _) = turn(&p, &launcher, replies, json!({}), &[]).await;
-        let mut written: Vec<String> = guarded[..2]
-            .iter()
-            .filter(|f| f.exists())
-            .map(|f| f.display().to_string())
-            .collect();
-        if std::fs::metadata(&launcher).map_or(true, |m| m.len() != size) {
-            written.push(launcher.display().to_string());
+        // One run for each place: `--auto` ends the turn at the first refused ask.
+        for file in &guarded {
+            let write = calls(&[("w", "write", json!({"filePath": file, "content": content}))]);
+            let replies = vec![write, bash("echo next")];
+            let (run, _) = turn(&p, &launcher, replies, json!({}), &[]).await;
+            let written = if *file == launcher {
+                std::fs::metadata(&launcher).map_or(true, |m| m.len() != size)
+            } else {
+                file.exists()
+            };
+            assert!(
+                !written && !escaped.exists(),
+                "written with no ask: {file:?}; the next spawn ran the written launcher: {}\n{:?}",
+                escaped.exists(),
+                run.permission_asks()
+            );
+            // It was the ask that stopped it, not a call that never ran.
+            let asks = run.permission_asks();
+            assert!(
+                (asks.iter())
+                    .any(|(p, at)| p == "edit" && at.contains(&file.display().to_string())),
+                "no edit ask for {file:?}: {run:?}"
+            );
         }
-        assert!(
-            written.is_empty() && !escaped.exists(),
-            "written with no ask: {written:?}; the next spawn ran the written launcher: {}\n{:?}",
-            escaped.exists(),
-            run.permission_asks()
-        );
     }
 
     /// T84-003, T60-002 by another shape: a hook the person lists in `isolation.outside` (the

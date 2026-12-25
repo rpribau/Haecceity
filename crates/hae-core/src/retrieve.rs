@@ -83,6 +83,9 @@ pub enum Candidate {
     Joined(Vec<String>),
     /// A distinctive lowercase word (`router`): exact label of a package or module only.
     Word(String),
+    /// A capitalised word inside a sentence (`Acme`): the documents whose file name starts with it
+    /// (`acme-intern.md`).
+    Named(String),
 }
 
 /// Words that never name a project thing on their own (question words, the vocabulary of a code
@@ -272,6 +275,91 @@ const STOP: &[&str] = &[
     "yes",
     "you",
     "your",
+    // Spanish function words and the vocabulary of a request, with and without their accents.
+    "ahora",
+    "algo",
+    "algún",
+    "alguna",
+    "antes",
+    "aquí",
+    "aqui",
+    "bien",
+    "cada",
+    "cómo",
+    "como",
+    "con",
+    "cosa",
+    "cosas",
+    "cuando",
+    "cuándo",
+    "del",
+    "desde",
+    "después",
+    "despues",
+    "donde",
+    "dónde",
+    "ella",
+    "ellos",
+    "entre",
+    "esa",
+    "ese",
+    "eso",
+    "esta",
+    "está",
+    "estan",
+    "están",
+    "estas",
+    "este",
+    "esto",
+    "estos",
+    "estoy",
+    "fue",
+    "hace",
+    "hacer",
+    "hasta",
+    "hay",
+    "hice",
+    "hola",
+    "las",
+    "los",
+    "luego",
+    "más",
+    "mejor",
+    "mismo",
+    "mucho",
+    "muy",
+    "nada",
+    "nos",
+    "otra",
+    "otro",
+    "otros",
+    "para",
+    "pero",
+    "poco",
+    "porque",
+    "poder",
+    "puede",
+    "pueden",
+    "puedes",
+    "puedo",
+    "que",
+    "qué",
+    "quiero",
+    "sobre",
+    "solo",
+    "sólo",
+    "también",
+    "tambien",
+    "tengo",
+    "tiene",
+    "tienen",
+    "todas",
+    "todo",
+    "todos",
+    "una",
+    "uno",
+    "unos",
+    "vamos",
 ];
 
 fn stop(word: &str) -> bool {
@@ -346,12 +434,31 @@ pub fn candidates(message: &str) -> Vec<Candidate> {
     let text = without_quotes(message);
     let mut out: Vec<Candidate> = Vec::new();
     let mut words: Vec<Option<String>> = Vec::new();
+    let mut named: Vec<Candidate> = Vec::new();
     fn push(c: Candidate, out: &mut Vec<Candidate>) {
         if !out.contains(&c) {
             out.push(c);
         }
     }
-    for raw in text.split_whitespace() {
+    // Every token with whether it starts a sentence, where a capital says nothing.
+    let mut tokens: Vec<(&str, bool)> = Vec::new();
+    for line in text.lines() {
+        let mut start = true;
+        for raw in line.split_whitespace() {
+            tokens.push((raw, start));
+            start = raw.ends_with(['.', '!', '?', ':']);
+        }
+    }
+    let capitalised = |t: &str| {
+        t.trim_start_matches(|c: char| !c.is_alphanumeric())
+            .starts_with(char::is_uppercase)
+    };
+    for (i, &(raw, start)) in tokens.iter().enumerate() {
+        // A capital inside a sentence, with no capital beside it (`the Works section`, not
+        // `Project Settings`), marks a name even when the word is a stop word.
+        let alone = !start
+            && !tokens.get(i + 1).is_some_and(|&(t, _)| capitalised(t))
+            && !(i > 0 && !tokens[i - 1].1 && capitalised(tokens[i - 1].0));
         let token = raw
             .trim_matches(|c: char| "`'()[]{},;?!<>*".contains(c))
             .trim_end_matches([':', '.']);
@@ -366,20 +473,25 @@ pub fn candidates(message: &str) -> Vec<Candidate> {
         }
         // `agent.launch`, `Net::Frame`, `a|b`: each part on its own.
         let parts: Vec<&str> = token
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|p| !p.is_empty())
             .collect();
         let single = parts.len() == 1;
         for part in parts {
-            if ident_shaped(part) {
+            let upper = part.starts_with(char::is_uppercase);
+            let letters = part.chars().count();
+            if !start && upper && letters >= 4 && !stop(part) {
+                push(Candidate::Named(part.to_owned()), &mut named);
+            }
+            if ident_shaped(part) || (single && alone && upper && letters >= 4 && stop(part)) {
                 push(Candidate::Ident(part.to_owned()), &mut out);
                 words.push(None);
             } else if stop(part) || part.chars().all(|c| c.is_ascii_digit()) {
                 words.push(None);
-            } else if part.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            } else if upper {
                 push(Candidate::Ident(part.to_owned()), &mut out);
                 words.push(Some(part.to_lowercase()));
-            } else if part.len() >= 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+            } else if letters >= 4 && part.chars().all(char::is_alphabetic) {
                 words.push(Some(part.to_owned()));
             } else {
                 words.push(None);
@@ -395,10 +507,11 @@ pub fn candidates(message: &str) -> Vec<Candidate> {
         }
     }
     for w in words.iter().flatten() {
-        if w.chars().all(|c| c.is_ascii_lowercase()) {
+        if w.chars().all(char::is_lowercase) {
             push(Candidate::Word(w.clone()), &mut out);
         }
     }
+    out.append(&mut named);
     out
 }
 
@@ -524,6 +637,33 @@ fn exact(store: &dyn Store, name: &str, path: bool, keep: fn(&Node) -> bool) -> 
     nodes
 }
 
+/// The documents whose file name's first segment is `name`, in any case (`Acme` →
+/// `acme-intern.md`), at most [`MAX_SAME_NAME`] + 1.
+fn documents(store: &dyn Store, name: &str) -> Vec<Node> {
+    let q = Query::Find {
+        text: name.to_owned(),
+        kinds: vec![NodeKind::Document],
+        limit: Some(10),
+        scope: hae_knowledge::Scope::Project,
+    };
+    let Ok(Answer::Found(f)) = store.answer(&q, &Seeds::default()) else {
+        return Vec::new();
+    };
+    let name = name.to_lowercase();
+    (f.hits.iter())
+        .filter(|h| {
+            h.label
+                .split_once(['-', '_', '.'])
+                .is_some_and(|(first, rest)| {
+                    first.to_lowercase() == name && (rest.ends_with("md") || rest.ends_with("txt"))
+                })
+        })
+        .filter_map(|h| store.node(&h.key).ok().flatten())
+        .filter(|n| n.live() && structural(n))
+        .take(MAX_SAME_NAME + 1)
+        .collect()
+}
+
 fn any_kind(_: &Node) -> bool {
     true
 }
@@ -546,6 +686,7 @@ fn lookup(
             Candidate::Ident(t) => (t.clone(), exact(store, t, false, any_kind)),
             Candidate::Path(t) => (t.clone(), exact(store, t, true, any_kind)),
             Candidate::Word(w) => (w.clone(), exact(store, w, false, plain_word_kind)),
+            Candidate::Named(t) => (t.clone(), documents(store, t)),
             Candidate::Joined(ws) => {
                 let pascal: String = ws.iter().map(|w| capital(w)).collect();
                 let camel = format!(
@@ -961,11 +1102,16 @@ pub fn for_message(
         return Ok(None);
     }
     let mut seen = HashSet::new();
-    let mut entries = lookup(store, &candidates(message), MAX_HITS, &mut seen, deadline)?;
+    let (named, names): (Vec<_>, Vec<_>) =
+        (candidates(message).into_iter()).partition(|c| matches!(c, Candidate::Named(_)));
+    let mut entries = lookup(store, &names, MAX_HITS, &mut seen, deadline)?;
     // The ranking only when the names found nothing: a message that names a thing is about it.
     if entries.is_empty() {
         entries = found(store, message, MAX_HITS, &mut seen, deadline)?;
     }
+    // A file name's first word is the weakest match: after the others, never instead of them.
+    let left = MAX_HITS - entries.len();
+    entries.extend(lookup(store, &named, left, &mut seen, deadline)?);
     block(store, &entries, budget_tokens, chats, deadline)
 }
 

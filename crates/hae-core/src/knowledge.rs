@@ -266,6 +266,8 @@ struct TierRun {
     last: Option<String>,
     rejected: u64,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// The model reference the tier was last built for.
+    model: String,
 }
 
 /// The running top-level turn, as the core sees it.
@@ -330,7 +332,8 @@ pub struct KnowledgeCore {
     outbox: Arc<Outbox>,
     jobs: mpsc::UnboundedSender<Job>,
     builds: AtomicU32,
-    tier: Option<Arc<dyn ModelTier>>,
+    /// `None`: the tier never runs. Replaced as the turns' model changes ([`Self::retier`]).
+    tier: Mutex<Option<Arc<dyn ModelTier>>>,
     tier_run: Mutex<TierRun>,
     gate: Gate,
     turn: Mutex<TurnNow>,
@@ -787,7 +790,7 @@ impl KnowledgeCore {
             outbox,
             jobs,
             builds: AtomicU32::new(0),
-            tier,
+            tier: Mutex::new(tier),
             tier_run: Mutex::default(),
             gate: should_run,
             turn: Mutex::default(),
@@ -1804,6 +1807,22 @@ impl KnowledgeCore {
         }
     }
 
+    /// The next passes go to `tier`, built for the model reference `model` (T75-002). Another
+    /// model than the last one starts with no failures. No-op where the tier never runs.
+    pub fn retier(&self, model: &str, tier: Arc<dyn ModelTier>) {
+        let mut current = crate::run::lock(&self.tier);
+        if current.is_none() {
+            return;
+        }
+        *current = Some(tier);
+        let mut run = crate::run::lock(&self.tier_run);
+        if run.model != model {
+            run.model = model.to_owned();
+            run.failures = 0;
+            run.stopped = false;
+        }
+    }
+
     fn budget(&self) -> Budget {
         Budget {
             max_tokens_per_turn: self.opts.config.model.max_tokens_per_turn,
@@ -1813,8 +1832,9 @@ impl KnowledgeCore {
 
     /// The tier's state for `session` (§5.6).
     pub fn tier_state(&self, session: &str) -> TierState {
+        let off = crate::run::lock(&self.tier).is_none();
         let run = crate::run::lock(&self.tier_run);
-        if self.tier.is_none() {
+        if off {
             TierState::Off
         } else if run.stopped {
             TierState::Stopped
@@ -1830,7 +1850,7 @@ impl KnowledgeCore {
     /// One model-tier pass for a finished turn, unless the tier is off, stopped (three failures
     /// in a row) or over the session budget, or the gate says the turn does not qualify.
     fn tier_pass(self: &Arc<Self>, mut input: ModelInput, paths: Vec<String>) {
-        let Some(tier) = self.tier.clone() else {
+        let Some(tier) = crate::run::lock(&self.tier).clone() else {
             return;
         };
         let used = self.store.budget_used(&input.session).map_or(0, |b| b.0);

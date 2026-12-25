@@ -4,9 +4,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import type { AgentEvent, Message, Verdict } from "../src/gen";
+import { K } from "./knowledge-fixtures";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
 import { configData, settingsOptions } from "./settings-fixtures";
 import { teamFixture } from "./team-fixtures";
+import { startFixture } from "./team-start-fixtures";
 
 const OUT = fileURLToPath(new URL("../../docs/assets/", import.meta.url));
 const project = { root: "/work/billing", name: "billing" };
@@ -73,6 +75,10 @@ const rest = async (page: Page) => {
   await page.evaluate(() => document.fonts.ready);
 };
 
+// The fixture's last sync is years before its other dates.
+const synced = teamFixture();
+synced.status.last_sync = Date.UTC(2026, 11, 18, 6, 0) / 1000;
+
 type Shot = { name: string; size?: [number, number]; options: MockWireOptions; act?: (page: Page) => Promise<void>; ready: (page: Page) => Promise<void> };
 const main = (page: Page) => page.getByRole("main", { name: "Transcript" });
 
@@ -107,6 +113,8 @@ const SHOTS: Shot[] = [
     ready: async (page) => {
       await expect(page.getByRole("navigation", { name: "Where you are" })).toHaveText("Map›Code›hae-core");
       await expect(page.locator('.kg-svg [data-key="mod:crates/hae-core/src"]')).toBeVisible();
+      await page.getByRole("button", { name: "Fit the map (0)" }).click();
+      await page.waitForTimeout(600);
       // The suite's fixture plants a hostile package for its security tests; it is not part of the picture.
       await page.locator('[role="treeitem"][data-key="pkg:crates/evil"]').evaluate((el) => el.remove());
       await page.waitForTimeout(300);
@@ -114,7 +122,7 @@ const SHOTS: Shot[] = [
   },
   {
     name: "web-team",
-    options: { team: teamFixture(), sessions },
+    options: { team: synced, sessions },
     act: async (page) => command(page, "/kanban"),
     ready: async (page) => expect(page.locator(".lane-head").first()).toHaveText("Backlog 1"),
   },
@@ -130,6 +138,66 @@ const SHOTS: Shot[] = [
       await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers and keys" }).click();
     },
     ready: async (page) => expect(page.getByRole("table", { name: "Providers" })).toContainText("OPENROUTER_API_KEY"),
+  },
+  {
+    name: "web-past-chat",
+    size: [1600, 1040],
+    options: { knowledge: true, chats: {}, project: { root: "/work/haecceity", name: "haecceity" }, sessions: [{ id: "ses_1", title: "Fix the forced ask in plan mode", updated_ms: hours(0.2), history: [] }] },
+    act: async (page) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      // The fixture's second chat has a hostile title for the security tests: forget it, so no node or edge of it is drawn.
+      await command(page, "/knowledge forget ses_2 --yes");
+      await command(page, "/knowledge");
+      const tree = page.getByRole("tree", { name: "Outline of the map" });
+      await tree.getByRole("treeitem", { name: /^Conversations/ }).locator(".tw").click();
+      await tree.locator(`[role="treeitem"][data-key="${K.ses}"] > .orow`).click();
+    },
+    ready: async (page) => {
+      await expect(page.getByRole("complementary", { name: "Selected" })).toContainText("What came out of it");
+      await page.getByRole("button", { name: "Fit the map (0)" }).click();
+      await page.waitForTimeout(600);
+      // The suite's fixture plants hostile rows for its security tests; they are not part of the picture.
+      await page.locator('[data-key="pkg:crates/evil"]').evaluateAll((els) => els.forEach((el) => el.remove()));
+      await page.waitForTimeout(300);
+    },
+  },
+  {
+    name: "web-team-start",
+    size: [1440, 1100],
+    options: { teamStart: startFixture({}), project: { root: "/work/tamarind", name: "tamarind" } },
+    act: async (page) => page.getByRole("navigation", { name: "Chats and places" }).getByRole("button", { name: "Team" }).click(),
+    ready: async (page) => expect(page.getByRole("main", { name: "Team" }).getByRole("heading", { level: 2 })).toHaveText("Start a team for acme/tamarind"),
+  },
+  {
+    name: "web-setup",
+    size: [1200, 800],
+    options: { setup: { ready: "none", reading: "done" } },
+    ready: async (page) => expect(page.locator(".setup-row").first()).toBeVisible(),
+  },
+  {
+    name: "web-setup-key",
+    size: [1200, 640],
+    options: { setup: { ready: "none", reading: "done" } },
+    act: async (page) => {
+      await page.locator(".setup-row", { hasText: "OpenAI" }).click();
+    },
+    ready: async (page) => expect(page.locator("#setup-key")).toBeFocused(),
+  },
+  {
+    name: "web-connections",
+    options: { ...settingsOptions, sessions, catalog: {} },
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Connections" }).click();
+      await page.getByRole("button", { name: "Add a server" }).click();
+      await page.getByRole("searchbox", { name: "Search server names" }).fill("weather");
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      await page.locator('.cat-row[data-name="org.example/weather"]').click();
+    },
+    ready: async (page) => {
+      await expect(page.locator(".cat-json")).toContainText("weather");
+      await page.waitForTimeout(400);
+    },
   },
 ];
 

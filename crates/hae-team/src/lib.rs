@@ -750,18 +750,41 @@ pub fn sync_within(
         repo::fast_forward(&clone, &repo::default_branch(&clone)?)?;
     }
     let mut state = state::State::load(team)?;
-    let mut report = apply_head(team, store, &mut state, false, offline, now, Some(deadline))?;
+    let mut report = apply_head(
+        team,
+        store,
+        &mut state,
+        false,
+        Some(offline),
+        now,
+        Some(deadline),
+    )?;
     report.offline_reason = reason;
     Ok(report)
 }
 
-/// Apply the clone's head to `store` (`full`: every file).
+/// What this machine just wrote and pushed ([`run_verb`]), applied to its own store at once
+/// (T78-001): no fetch, so the record of the last sync stays as it was.
+pub fn apply_written(
+    team: &TeamPaths,
+    store: &dyn hae_knowledge::Store,
+    now: u64,
+) -> Result<SyncReport> {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(repo::SYNC_BUDGET_SECS);
+    let _one = repo::clone_lock();
+    let mut state = state::State::load(team)?;
+    apply_head(team, store, &mut state, false, None, now, Some(deadline))
+}
+
+/// Apply the clone's head to `store` (`full`: every file). `offline`: how the fetch before it
+/// went; `None`: there was none.
 fn apply_head(
     team: &TeamPaths,
     store: &dyn hae_knowledge::Store,
     state: &mut state::State,
     full: bool,
-    offline: bool,
+    offline: Option<bool>,
     now: u64,
     deadline: Option<std::time::Instant>,
 ) -> Result<SyncReport> {
@@ -769,7 +792,7 @@ fn apply_head(
     let Ok(head) = repo::rev_parse(&clone, "HEAD") else {
         // An empty repository: nothing to apply yet.
         return Ok(SyncReport {
-            offline,
+            offline: offline.unwrap_or(state.offline),
             ..SyncReport::default()
         });
     };
@@ -785,10 +808,10 @@ fn apply_head(
     };
     let full = full || state.last_applied.is_none();
     let mut report = build::apply(team, store, state, &reader, changed, full, now, deadline)?;
-    report.offline = offline;
+    report.offline = offline.unwrap_or(state.offline);
     state.last_applied = Some(head);
-    state.offline = offline;
-    if !offline {
+    state.offline = report.offline;
+    if offline == Some(false) {
         state.last_sync = Some(now);
     }
     state.save(team)?;
@@ -809,7 +832,7 @@ pub fn rebuild(team: &TeamPaths, store: &dyn hae_knowledge::Store, now: u64) -> 
     state.packets_per_day.clear();
     state.withdrawn.clear();
     state.vocabulary_version = None;
-    apply_head(team, store, &mut state, true, false, now, None)
+    apply_head(team, store, &mut state, true, Some(false), now, None)
 }
 
 /// Sign and commit `packet` under the author's directory and push (§5.2): `Queued` leaves it in

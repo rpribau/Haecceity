@@ -852,3 +852,70 @@ fn timing_on_a_14000_node_store() {
         t.elapsed()
     );
 }
+
+/// T77-001: a labelled set of Spanish and English messages over a small blog-shaped map: each
+/// with a real match gets exactly it, each with none gets no block.
+#[test]
+fn a_labelled_set_of_spanish_and_english_messages() {
+    let at = |key: &str, kind, label: &str| node(key, kind, label, Some("x"), None);
+    let store = MemStore::new();
+    let mut b = Batch {
+        nodes: vec![
+            at("sym:app/menu.tsx::Commands", NodeKind::Symbol, "Commands"),
+            at("sym:lib/content.ts::Project", NodeKind::Symbol, "Project"),
+            at("mod:public/posts", NodeKind::Module, "posts"),
+            at(
+                "doc:public/acme-intern.md",
+                NodeKind::Document,
+                "acme-intern.md",
+            ),
+            at(
+                "doc:public/acme-intern.es.md",
+                NodeKind::Document,
+                "acme-intern.es.md",
+            ),
+            at(
+                "heading:a.md#como",
+                NodeKind::Heading,
+                "Cómo lo hice para la web",
+            ),
+        ],
+        ..Batch::default()
+    };
+    b.sort();
+    store.apply(b, 1).unwrap();
+
+    let hit = |m: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        retrieve::for_message(&store, m, 400, true, deadline)
+            .unwrap()
+            .map(|b| b.text)
+    };
+    for (message, label) in [
+        ("Cambia el color de Commands en el menú", "\"Commands\""),
+        ("Move the Commands menu to the left", "\"Commands\""),
+        ("Traduce los posts que faltan", "\"posts\""),
+        ("Translate the posts that are missing", "\"posts\""),
+        ("Explica mejor lo de Acme", "\"acme-intern.md\""),
+        ("Say more about the time at Acme", "\"acme-intern.es.md\""),
+    ] {
+        let block = hit(message).unwrap_or_else(|| panic!("nothing for {message:?}"));
+        assert!(block.contains(label), "{message:?}: {block}");
+    }
+    for message in [
+        "Quiero un diseño mucho más moderno, también más interesante",
+        "I want a far more modern and interesting design",
+        "¿Cómo hago esto para que se vea bien? No me gustó",
+        "How do I make this look good? I did not like it",
+        "Continúa. Excelente trabajo, ya funciona",
+        "Great work, it is online now. Continue",
+        "Please set the version in your Project Settings",
+        "Commands are fine by me, thanks",
+        "¿Cómo era lo que hice para que funcione?",
+    ] {
+        assert_eq!(hit(message), None, "{message:?}");
+    }
+    // An accented word is one word: no fragment of it is a name.
+    let names = retrieve::candidates("el diseño en inglés también");
+    assert!(!format!("{names:?}").contains("\"dise\""), "{names:?}");
+}

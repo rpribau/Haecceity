@@ -90,6 +90,13 @@ describe("a batch in the page (SUBAGENTS.md §3.2, SA7d)", () => {
     expect(root.textContent).not.toContain("waits its turn");
   });
 
+  it("a child's ask is placed by its `child` alone, whatever its call id (T82-006)", () => {
+    const row: ToolBlock = { kind: "tool", id: "c1", name: "bash", args: "{}", status: "running", waiting: false };
+    const ask = { ...thirdAsk, tool_call_id: "c1", child: { agent: "x", call_id: "elsewhere", label: "l" } };
+    expect(asksHere(row, ask)).toBe(false);
+    expect(asksHere({ ...row, id: "elsewhere" }, ask)).toBe(true);
+  });
+
   it("what is not a batch stays one row: a whole refusal, a prompt beside the list, a broken list", () => {
     const t = (args: unknown, over: Partial<ToolBlock> = {}): ToolBlock => ({ kind: "tool", id: "b", name: "task", args: JSON.stringify(args), status: "error", output: "task: give `prompt` or `tasks`, not both.", waiting: false, ...over });
     const tasks = [{ prompt: "a" }, { prompt: "b" }];

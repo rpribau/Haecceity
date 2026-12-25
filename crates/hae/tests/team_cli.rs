@@ -639,3 +639,48 @@ async fn init_and_join_refuse_under_a_session() {
     }
     assert!(!p.home.path().join("data/hae/team").exists());
 }
+
+/// T78-001: `hae team init` at a terminal writes the config line itself; without a terminal (every
+/// other test here) it prints the line for the person to add.
+#[tokio::test(flavor = "multi_thread")]
+async fn init_at_a_terminal_writes_the_team_to_the_user_config() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+
+    let p = Project::new();
+    let url = bare(&p);
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 200,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut cmd = CommandBuilder::new(common::BIN);
+    cmd.args(["team", "init", &url, "--as", "github.com/bob"]);
+    cmd.cwd(&p.dir);
+    cmd.env_clear();
+    cmd.env("PATH", std::env::var("PATH").unwrap_or_default());
+    cmd.env("HOME", p.home.path());
+    for (var, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        cmd.env(var, p.home.path().join(dir));
+    }
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let output = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let _ = reader.read_to_end(&mut out); // ends with an error on Linux once the child exits
+        String::from_utf8_lossy(&out).into_owned()
+    });
+    assert!(child.wait().unwrap().success());
+    let output = output.await.unwrap();
+    assert!(output.contains("wrote `\"team\""), "{output}");
+    let written = std::fs::read_to_string(p.home.path().join("config/hae/hae.jsonc")).unwrap();
+    assert!(written.contains(&url), "{written}");
+}

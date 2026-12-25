@@ -108,6 +108,8 @@ export const W = {
   title: "Title",
   theFile: "The file, exactly as it is signed",
   cardGo: "Put it on the board",
+  cardDone: "Card created: it is on the team board.",
+  cardQueued: "Card created: it reaches the board when the team repository can be reached.",
   shareTitle: "Share with the team",
   shareCtx: "This is the piece exactly as it would leave. Cut it down or rewrite it; what is signed is what the box holds. Nothing is sent until you confirm.",
   text: "Text",

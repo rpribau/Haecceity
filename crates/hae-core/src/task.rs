@@ -1067,6 +1067,8 @@ fn child_record(
 /// (V0.2.1-PLAN-FIX §3, §5).
 #[derive(Default)]
 pub(crate) struct Planning {
+    /// When the running turn started (T75-004); a subagent shares its caller's.
+    pub turn_since: Mutex<Option<std::time::SystemTime>>,
     /// Project-relative files tool calls changed since plan mode was entered, at most 32;
     /// cleared when it is left.
     changes: Mutex<Vec<String>>,
@@ -1094,6 +1096,7 @@ impl Planning {
     }
 
     pub fn turn_started(&self) {
+        *lock(&self.turn_since) = Some(std::time::SystemTime::now());
         self.questions.store(0, Ordering::SeqCst);
         self.warned.store(false, Ordering::SeqCst);
     }

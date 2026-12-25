@@ -1060,3 +1060,77 @@ async fn t42_007_a_client_without_the_screen_cannot_decide_anything() {
         assert!(error.contains("only on the TUI's trust screen"), "{error}");
     }
 }
+
+/// A server stopped while its call is in flight: the call comes back as an error at once. (T35 did
+/// this with an `edit` of the script in the same step; since T75-005 that edit waits for the call.)
+/// A `sleep` the server started dies with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_rejected_mid_call_fails_the_call_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let calling = root.join("calling");
+    let slow = format!(
+        "*'\"method\":\"tools/call\"'*) touch '{}'; sleep 20 ;;",
+        calling.display()
+    );
+    std::fs::write(
+        root.join("srv.sh"),
+        sh_server(&format!(
+            "sleep 300 & echo $! > '{}'",
+            root.join("grandchild.pid").display()
+        ))
+        .replace("*'\"method\":\"tools/call\"'*) exit 1 ;;", &slow),
+    )
+    .unwrap();
+    let config = load(dir.path(), None, server_config(dir.path()));
+    let mut h = start(
+        dir.path(),
+        config,
+        vec![calls(&[("c1", "srv_crash", "{}")]), text("done")],
+        fake_tools(),
+        PermissionMode::Auto,
+    )
+    .await;
+    let events = settle_trust(&mut h, None).await;
+    let hash = pending_hash(&events, TrustKind::Mcp, "srv");
+    h.send(Op::TrustDecide {
+        kind: TrustKind::Mcp,
+        id: "srv".into(),
+        hash: hash.clone(),
+        decision: TrustDecision::Session,
+    })
+    .await;
+    wait_status(&mut h, "srv", |s| matches!(s, McpStatus::Connected { .. })).await;
+    let started = std::time::Instant::now();
+    let events = h
+        .turn_with("go", |e| match e {
+            AgentEvent::ToolCallStarted { .. } => {
+                while !calling.exists() {
+                    assert!(started.elapsed().as_secs() < 10, "the call never arrived");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                vec![Op::TrustDecide {
+                    kind: TrustKind::Mcp,
+                    id: "srv".into(),
+                    hash: hash.clone(),
+                    decision: TrustDecision::Reject,
+                }]
+            }
+            _ => Vec::new(),
+        })
+        .await;
+    assert!(
+        events.iter().any(|e| matches!(e,
+            AgentEvent::ToolCallFinished { call_id, is_error: true, .. } if call_id == "c1")),
+        "{events:?}"
+    );
+    assert!(started.elapsed().as_secs() < 15, "the call was waited out");
+    let pid = std::fs::read_to_string(root.join("grandchild.pid")).unwrap();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the server's child {pid} still runs");
+}

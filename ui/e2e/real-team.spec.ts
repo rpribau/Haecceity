@@ -367,8 +367,8 @@ test("CH5: a note from a turn becomes a team card and a shared piece; the lead's
     await inspector.getByRole("button", { name: "Put on the board…" }).click();
     await expect(sheet.locator(".ch-json")).toContainText('"author": "acct:github.com/alice"');
     await sheet.getByRole("button", { name: "Put it on the board" }).click();
-    await expect(sheet).toHaveCount(0);
-    await expect(page.getByRole("status", { name: "Notifications" })).toContainText("on the board");
+    await expect(sheet.getByRole("status")).toHaveText("Card created: it is on the team board.");
+    await sheet.getByRole("button", { name: "Close" }).click();
     await inspector.getByRole("button", { name: "Share with the team…" }).click();
     await expect(sheet.locator(".ch-json")).toContainText('"kind": "note"');
     await expect(sheet.locator(".ch-json")).toContainText("Retry three times with a doubling wait");

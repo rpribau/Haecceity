@@ -582,6 +582,10 @@ async fn the_picker_and_usage_come_from_claude_code_itself() {
     fake.env.remove("CLAUDE_CODE_OAUTH_TOKEN");
     let p = fake.provider(json!({}));
     assert_eq!(p.list_models().await.unwrap().len(), 9);
+    assert_eq!(
+        p.discover_models().await.unwrap_err(),
+        "Claude Code is signed out"
+    );
     assert!(
         p.setup_status()
             .detail

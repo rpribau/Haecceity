@@ -600,7 +600,7 @@ pub async fn check(
     };
     let (env, dir) = sources(host);
     if p.dialect == Dialect::ClaudeCode {
-        return Ok(claude_check(&p, env).await);
+        return Ok(claude_check(&p, env, host.claude_routes()).await);
     }
     let origin = keys::origin(&p.base_url).unwrap_or_default();
     let shown = if origin.is_empty() {
@@ -672,8 +672,12 @@ pub async fn check(
 }
 
 /// `claude-subscription`: the CLI's own `auth status`, which starts the `claude` program (so
-/// only after the person's yes); signed in: the pinned routes.
-async fn claude_check(p: &ProviderConfig, env: BTreeMap<String, String>) -> KeyCheck {
+/// only after the person's yes); signed in: `models`, the account's live routes or the pinned ones.
+async fn claude_check(
+    p: &ProviderConfig,
+    env: BTreeMap<String, String>,
+    models: Vec<String>,
+) -> KeyCheck {
     let config = p.clone();
     let status = tokio::task::spawn_blocking(move || {
         hae_provider::ClaudeCodeProvider::new(&config, &env, &[]).setup_status()
@@ -681,10 +685,7 @@ async fn claude_check(p: &ProviderConfig, env: BTreeMap<String, String>) -> KeyC
     .await;
     match status {
         Ok(s) if s.logged_in => KeyCheck {
-            models: hae_provider::claude_code::catalog::picker_routes()
-                .into_iter()
-                .map(|(route, _)| route)
-                .collect(),
+            models,
             error: None,
             measured: Some(0),
             key_verified: Some(true),

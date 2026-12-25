@@ -5,6 +5,14 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed (sync-PRE4: 0.3.1-prerelease-4 merged into the 0.3.2 line)
+
+- Web page: two calls with the same id no longer mix the parent's asks and rows with a subagent's (T82-006), and a
+  subagent's label cannot close its own quotes in an ask (T82-007), as the terminal already did.
+- Calls of one step that change something run one at a time (T75-005); `task` calls to read-only subagents still run
+  beside each other.
+- `/skills reload` typed while the agent works runs when the turn ends; the other reads still answer at once.
+
 ### Fixed (fix-T86, New chat)
 
 - A message sent right after **New chat** or `/new` now reaches the new chat, and what you type while it opens stays in the
@@ -33,8 +41,6 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ### Fixed (fix-T82, subagents security round B)
 
-- An "always" answer never lifts a `deny`, in the main chat or in a subagent (T82-001).
-- A project agent's own `deny` stays a refusal when your rules ask for the same thing (T82-002).
 - A `?` deny no longer makes a writing subagent count as read-only (T82-003).
 - Subagents that fall back to a provider which takes one at a time now wait for each other (T82-004).
 - `/task` no longer calls an agent `(built in)` when a file rewrote its words (T82-005).
@@ -137,14 +143,6 @@ All notable changes to Haecceity are recorded here. The format follows
 - A `task` call the model spelled `Task` keeps the cancel grace, its label and its row, and is in the chat's journal
   (T70-001).
 - A subagent's report reaches the parent model with control and invisible characters made visible (T70-002).
-
-### Fixed (fix-PROBE)
-
-- **`/team start` and `/team join` on a repository that already has content work again with the isolation on** (T71-001,
-  `docs/bugs/T71-001.md`). The probe that reads the roster cloned into a folder the isolation does not let git write, on macOS
-  (0.3.1 pre-releases) and Linux, so the plan was blocked. It now clones into `<team>/.probe-<hex>/repo`, a place the team's
-  git may already write; no command the agent runs gains a write place.
-
 
 ### Fixed (fix-T68)
 
@@ -489,6 +487,88 @@ All notable changes to Haecceity are recorded here. The format follows
   `docs/design/tui-mock/subagent-*.txt`); one child or three, waiting its turn, what came back, every way a child
   ends, an ask that names its child, after a reload, `/task` and `@agent`, `/usage`. Proposed words and questions:
   `docs/design/notes/SA7a.md`.
+
+## [0.3.1-prerelease-4] - 2026-12-25
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-4`). It fixes what the first real use of 0.3.1-prerelease-3 found.
+
+### What changed
+
+- **Team.** The Team place shows your team's cards and repositories, and `hae team init` run at a terminal writes the
+  team into your config. Starting or joining a team on a repository that already has content works again on macOS.
+- **The web page answers while the agent works.** Settings and the Team place no longer wait for it to finish.
+- **Models.** The `claude-subscription` picker lists your account's models. Pictures (PNG, JPEG, GIF, WebP) can be
+  read with the Anthropic API and `claude-subscription`.
+- **Fewer false refusals.** Plan mode and the check for recursive reads no longer refuse ordinary look-only commands.
+- **The knowledge map.** Its naming step uses the model you are chatting with, and it matches Spanish messages and
+  capitalised names better.
+- **Turns.** The "checked" verdict no longer counts build output as your changes, and a command no longer runs before
+  the file it needs is written.
+- **Two permission fixes.** Answering "always" never lifts a `deny` rule of yours, and a subagent's own `deny` stays a
+  refusal when your rules would only ask.
+- **A security fix: replace earlier 0.3.1 pre-releases with this one.** In automatic and yolo modes the model's file
+  tools can no longer write to Haecceity's own program, its config, data and state folders, or the system's start-up
+  folders without asking. Earlier 0.3.1 pre-releases had this.
+
+### Known limits
+
+- Pictures: other providers (NVIDIA, OpenRouter, OpenAI, local and custom ones) still say they cannot read images.
+  A picture you let the model read is stored in the session file.
+- `claude-subscription`: the picture reading and the live model list were not tried against the real Claude Code. The
+  terminal UI shows the new list from its next start, and the web page does not announce that it changed.
+- While the agent works, `/memory approve` and `reject` and the Doctor and Export buttons of Settings still wait.
+  The terminal UI still holds these commands in the editor until the turn ends.
+- Plan mode still refuses a command with `$` or a quoted `>` in it. A quoted text holding a `/` and the name of a
+  reading command can still be taken for a recursive read.
+- Looking things up in the knowledge map does not cross languages: a Spanish message will not match an English
+  heading, and singular and plural are different words.
+- Team: a repository appears after a sync has reached it, the board shows the current repository's cards (use
+  `/kanban --all` for the others), and `hae team status --json` does not list repositories.
+- A file excluded by an ignore rule written before the turn, and not protected or a check file, is not noticed when
+  a command changes it.
+- MCP tools and commands in one step now run one at a time, so their questions come one after another.
+- On macOS, stopping an idle stdio MCP server can leave processes it started running.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T84-002 (critical): the model's `write` and `edit` tools run in the engine, outside the isolation, and on macOS could
+  write the running `hae`, the launch agents folder and Haecceity's config, data and state folders with no ask in
+  `hae run --auto` and `--yolo`; the next command then ran what was written. Such a write is now a forced ask: no allow
+  rule, "always" or mode lifts it, and `--auto` refuses it.
+- Answering "always" never lifts a `deny` rule of yours. (T82-001)
+- A subagent's own `deny` stays a refusal when your rules would only ask. (T82-002)
+
+### Added
+
+- **Claude can look at pictures.** Reading a PNG, JPEG, GIF or WebP now shows it to the model (Anthropic API and
+  `claude-subscription`; other models say they cannot read images). A file that cannot be read is refused at once,
+  without first asking you about it. (T76-001)
+
+### Fixed
+
+- **Plan mode no longer refuses ordinary look-only commands**, such as `ls dir 2>&1`, `grep "a\|b"` or `node -v`;
+  `npm view` is still refused, and now says it is because it reaches the network. (T75-003)
+- A command with a `/` inside quotes (for example `sed 's/^/  /'` next to `git diff`) is no longer refused as "a
+  recursive read of /".
+- The knowledge map's naming step now uses the model you are chatting with (and its provider), not the one the
+  session was opened with; a failure is said in the trace and in `/knowledge status`, without the provider's raw text.
+- On the web page, Settings now opens while the agent is working. It stayed empty until the agent finished, however
+  long that took, and reloading the page did not help. The Save buttons in Settings no longer wait either.
+- **The `claude-subscription` model picker lists your account's models.** Models released after your copy of
+  Haecceity (for example a newer Opus or Sonnet) now appear in the picker once Claude Code has answered, without a new
+  Haecceity; until then, and when it cannot answer, the built-in list is shown and says why (for example "built-in
+  list: Claude Code is signed out"). `hae models --provider claude-subscription` prints the same line. (T73-001)
+- **Starting or joining a team on a repository that already has content works again on macOS.** With the isolation on, the start page and `/team start` / `/team join` could not read the repository's roster (git was refused a folder to clone into); they now can.
+- **The Team place shows your team's cards and repositories.** A card made with New card was stored but never appeared on the board (cards already made appear after the next sync), Map › Repositories listed only repositories that had cards or sessions, and New card now says the card was created. `hae team init` run at a terminal writes the team into your config for you. (T78-001)
+- **A build's output no longer counts as your changes.** Files your `.gitignore` or `.ignore` excludes (`.next`, `tsconfig.tsbuildinfo`) are left out of what a command changed, so a turn that builds or type-checks after its edits is reported as checked. (T75-004)
+- **A command no longer runs before the file it needs is written.** In one step, anything but reading and searching now waits its turn, including behind a write that is waiting for your approval. (T75-005)
+- **The knowledge map is consulted better on messages in Spanish.** Accented words are no longer cut into fragments
+  (`diseño` was read as `dise`), and Spanish function words no longer count as names or as heading matches. (T77-001)
+- **A capitalised name is found even when it is an everyday word** (`the Commands menu`), and a name written inside a
+  sentence finds the documents whose file name starts with it (`Acme` → `acme-intern.md`). (T77-001)
 
 ## [0.3.1-prerelease-3] - 2026-12-23
 

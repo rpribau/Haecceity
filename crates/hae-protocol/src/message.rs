@@ -39,6 +39,8 @@ pub enum Message {
         is_error: bool,
         /// Display data of the call (UI9): `{title, diff?}`, as `ToolCallFinished` carried it;
         /// never sent to the model; `null` (omitted) when there is none, as in older files.
+        // One exception: `image` (`{media_type, data}`), the picture a `read` attached, which
+        // the Anthropic dialect sends (T76-001).
         #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
         metadata: serde_json::Value,
     },

@@ -191,8 +191,9 @@ board at the next sync with no step of yours. A sync stays within 30 seconds: in
 repositories it did not reach are polled first by the next one. Add others with
 `hae team roster scope add github.com/<org>` or `… scope add repo:github.com/<owner>/<name>`.
 
-3. Name the team in your settings. **Team** in the page (and `/team start`, `/team join`) does it for you; after `hae team
-   init` or `hae team join` in a shell, add it to `~/.config/hae/hae.jsonc` (`init` prints the line):
+3. Name the team in your settings. **Team** in the page (and `/team start`, `/team join`) does it for you, and so does
+   `hae team init` run at a terminal with no team configured yet (it says where). Otherwise add it to
+   `~/.config/hae/hae.jsonc` (`init` prints the line). Then restart a running `hae`:
 
 ```jsonc
 { "team": { "repository": "https://github.com/acme/team-knowledge" } }
