@@ -569,7 +569,11 @@ async fn remove_touches_only_what_the_catalog_added() {
             .await
             .unwrap_err();
         assert_eq!(reason(&e), "bad_name", "{local}");
-        assert!(e.message.contains("hae mcp remove"), "{}", e.message);
+        assert!(
+            e.message.contains("Settings › Connections"),
+            "{}",
+            e.message
+        );
         assert_eq!(w.mcp_json(), before, "{local}: the file is untouched");
     }
     // A line whose server is gone from mcp.json is dropped when the file is next read.

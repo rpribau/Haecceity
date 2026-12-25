@@ -136,6 +136,7 @@ pub(crate) enum Block {
     Compacted(usize),
 }
 
+#[derive(Clone)]
 pub(crate) struct ToolRow {
     pub(crate) call: ToolCall,
     pub(crate) title: Option<String>,
@@ -162,9 +163,14 @@ pub(crate) struct ToolRow {
 
 /// A subagent while it runs (SUBAGENTS §8.3), from the `AgentEvent::Subagent` events of its
 /// `task` call: where it is, what it has done, what it has cost.
+#[derive(Clone)]
 pub(crate) struct Child {
     pub(crate) session: String,
     pub(crate) agent: String,
+    /// What the harness said of it when it started: its item of a batch, read-only, its model.
+    pub(crate) start: hae_protocol::ChildStart,
+    /// How its own turn ended, before its call returns (a batch waits for every child).
+    pub(crate) end: Option<hae_protocol::TurnEnd>,
     pub(crate) step: u32,
     /// The call it is on.
     pub(crate) call: Option<ToolCall>,
@@ -270,6 +276,8 @@ pub struct AppState {
     pub(crate) reasoning_budget: Option<u32>,
     pub(crate) usage: Option<(Usage, u64)>,
     pub(crate) retry: Option<Retry>,
+    /// A rate limit lowered the subagents at once to one, for the rest of this chat (W18).
+    pub(crate) one_at_a_time: bool,
     pub(crate) todos: Vec<Todo>,
     pub(crate) mcp: BTreeMap<String, McpStatus>,
     pub(crate) busy: bool,
@@ -392,6 +400,7 @@ impl AppState {
             reasoning_budget: None,
             usage: None,
             retry: None,
+            one_at_a_time: false,
             todos: Vec::new(),
             mcp: BTreeMap::new(),
             busy: false,
@@ -518,7 +527,8 @@ impl AppState {
                     row.secs =
                         (row.started).map(|t| now.saturating_duration_since(t).as_secs_f64());
                     for child in &mut row.subagent {
-                        child.secs = Some(now.saturating_duration_since(child.since).as_secs());
+                        let secs = now.saturating_duration_since(child.since).as_secs();
+                        child.secs.get_or_insert(secs);
                     }
                     row.children = children_of(metadata);
                     // allowed edits never ask, so the diff may only arrive here
@@ -530,7 +540,9 @@ impl AppState {
             }
             AgentEvent::PermissionRequested { request } => {
                 let diff = request.metadata.get("diff").and_then(|d| d.as_str());
-                if let (Some(id), Some(diff)) = (&request.tool_call_id, diff)
+                // a child's call is no row here, though its id can be one's (T82-006)
+                if request.child.is_none()
+                    && let (Some(id), Some(diff)) = (&request.tool_call_id, diff)
                     && let Some((row, cache)) = self.tool_row(id)
                 {
                     row.diff = Some(diff.to_owned());
@@ -546,7 +558,7 @@ impl AppState {
                     self.feedback = None;
                 }
                 let call = (self.pending.iter())
-                    .find(|r| r.id == *request_id)
+                    .find(|r| r.id == *request_id && r.child.is_none())
                     .and_then(|r| r.tool_call_id.clone());
                 if let Some(call) = call
                     && let Some((row, cache)) = self.tool_row(&call)
@@ -597,6 +609,12 @@ impl AppState {
             AgentEvent::McpStatusChanged { server, status } => {
                 self.mcp.insert(server.clone(), status.clone());
             }
+            // SA7a W18: a state of the chat, not a failure: the status line says it
+            AgentEvent::Error { message }
+                if message == hae_protocol::text::SUBAGENTS_ONE_AT_A_TIME =>
+            {
+                self.one_at_a_time = true;
+            }
             AgentEvent::Error { message } => {
                 self.last_error = Some(message.clone());
                 self.notice(message, true);
@@ -605,6 +623,7 @@ impl AppState {
                 parent_call_id,
                 session_id,
                 agent,
+                start,
                 event,
             } => {
                 let now = (self.clock)();
@@ -617,6 +636,8 @@ impl AppState {
                             row.subagent.push(Child {
                                 session: session_id.clone(),
                                 agent: agent.clone(),
+                                start: start.clone().unwrap_or_default(),
+                                end: None,
                                 step: 0,
                                 call: None,
                                 calls: 0,
@@ -645,6 +666,11 @@ impl AppState {
                         // one per step, the step's own request (`run.rs`, `last_usage`)
                         AgentEvent::UsageUpdated { usage, .. } => {
                             child.tokens += usage.prompt_tokens + usage.completion_tokens;
+                        }
+                        AgentEvent::TurnFinished { reason } => {
+                            child.end = Some(reason.clone());
+                            let secs = now.saturating_duration_since(child.since).as_secs();
+                            child.secs = Some(secs);
                         }
                         _ => {}
                     }
@@ -729,6 +755,7 @@ impl AppState {
             } => {
                 self.entries.clear();
                 self.todos.clear();
+                self.one_at_a_time = false;
                 self.usage = None;
                 self.verdict = None;
                 self.linked_card = None;
@@ -761,8 +788,9 @@ impl AppState {
                 if *capped && !self.capped_said {
                     self.capped_said = true;
                     self.notice(
-                        "knowledge.max_nodes is reached: later nodes of a build are not stored \
-                         (raise knowledge.max_nodes or add knowledge.exclude)",
+                        "the map is full: later nodes of a build are not stored (web page, \
+                         Settings › Knowledge and chats: Most things on the map, or Folders \
+                         left out)",
                         false,
                     );
                 }

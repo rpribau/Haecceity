@@ -298,23 +298,49 @@ pub fn redact<S: AsRef<str>>(
 /// `scheme://host[:port]`, and `/…` when the address had more (a path or a query can carry a
 /// token, S1's rule for servers).
 pub fn url_shown(s: &str) -> String {
-    let Some(i) = s.find("://") else {
+    // T81-005: read by the parser that later connects, never split by hand.
+    let Ok(url) = url::Url::parse(s) else {
         return "…".into();
     };
-    let rest = &s[i + 3..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    let more = if end < rest.len() && &rest[end..] != "/" {
-        "/…"
-    } else {
-        ""
+    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
+        return "…".into();
     };
-    format!("{}://{host}{more}", &s[..i])
+    let rest = &url[url::Position::BeforePath..];
+    // An `@` after the host: a password with `/` or `#` in it, read as a path.
+    if rest.contains('@') {
+        return format!("{}://…", url.scheme());
+    }
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let more = if rest.is_empty() || rest == "/" {
+        ""
+    } else {
+        "/…"
+    };
+    format!("{}://{host}{port}{more}", url.scheme())
 }
 
-/// T68-002: an address under these keys is logged as its origin; user info, path and query go.
-const ADDRESS_KEYS: [&str; 3] = ["url", "base_url", "repository"];
+/// T81-009: [`url_shown`] with the path kept, and whether a query or a fragment was left out.
+/// Only for the confirmation of an address its own connection has just sent.
+pub fn url_with_path(s: &str) -> (String, bool) {
+    let short = url_shown(s);
+    let Ok(url) = url::Url::parse(s) else {
+        return (short, false);
+    };
+    // `…` alone: no host, or an `@` after it (a password with `/` or `#` in it).
+    if short == "…" || short.ends_with("://…") {
+        return (short, false);
+    }
+    let origin = short.strip_suffix("/…").unwrap_or(&short);
+    let path = if url.path() == "/" { "" } else { url.path() };
+    let more = url.query().is_some() || url.fragment().is_some();
+    (format!("{origin}{path}"), more)
+}
+
+/// T68-002: a value under such a key is an address: shown and logged as its origin; user info,
+/// path and query go.
+pub fn address_key(key: &str) -> bool {
+    key.ends_with("url") || key.ends_with("repository")
+}
 
 fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bool) -> Value {
     if secret_path(path) {
@@ -324,10 +350,7 @@ fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bo
     match value {
         Value::String(s) => {
             let mut out = s.clone();
-            if path
-                .last()
-                .is_some_and(|k| ADDRESS_KEYS.contains(&k.as_str()))
-            {
+            if path.last().is_some_and(|k| address_key(k)) {
                 let shown = url_shown(&out);
                 if shown != out {
                     *hidden = true;
@@ -342,10 +365,24 @@ fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bo
             }
             Value::String(out)
         }
-        Value::Array(a) => a
-            .iter()
-            .map(|v| redact_at(path, v, secrets, hidden))
-            .collect(),
+        Value::Array(a) => {
+            let mut out: Vec<Value> = (a.iter())
+                .map(|v| redact_at(path, v, secrets, hidden))
+                .collect();
+            // T81-006: what the server list's rule calls a secret of a program's words.
+            if path.last().is_some_and(|k| k == "command") {
+                let words: Vec<&str> = a.iter().map(|v| v.as_str().unwrap_or("")).collect();
+                for (at, flag, inline) in crate::mcp_write::secret_words(&words) {
+                    *hidden = true;
+                    out[at] = Value::String(if inline {
+                        format!("--{flag}={HIDDEN}")
+                    } else {
+                        HIDDEN.to_owned()
+                    });
+                }
+            }
+            Value::Array(out)
+        }
         Value::Object(o) => o
             .iter()
             .map(|(k, v)| {

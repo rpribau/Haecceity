@@ -111,6 +111,17 @@ fn subagent_records(dir: &std::path::Path) -> Vec<Value> {
         .collect()
 }
 
+/// SA7d: the limit the call's child hit, as its record keeps it for the front ends.
+fn limit(events: &[AgentEvent], id: &str) -> u64 {
+    let found = events.iter().find_map(|e| match e {
+        AgentEvent::ToolCallFinished {
+            call_id, metadata, ..
+        } if call_id == id => metadata["children"][0]["limit"].as_u64(),
+        _ => None,
+    });
+    found.expect("a limit in the record")
+}
+
 #[tokio::test]
 async fn the_ninth_child_of_a_turn_is_refused_by_name() {
     // Nine calls in one step run at the same time: a check made before the place is taken
@@ -255,6 +266,7 @@ async fn a_child_past_its_time_gets_one_last_step_then_is_dropped() {
             "The subagent was stopped after 5 s. Its report may be incomplete; check it."
         )
     );
+    assert_eq!(limit(&events, "t"), 5);
     let last = &h.provider.requests()[2];
     let prompt = format!("{:?}", last.messages.last());
     assert!(
@@ -344,6 +356,7 @@ async fn the_token_budget_stops_running_children_and_refuses_new_ones() {
     assert!(output.ends_with(
         "The subagent was stopped: this turn's subagent token limit (100) is used up. Its report may be incomplete; check it."
     ));
+    assert_eq!(limit(&events, "t"), 100);
     assert_eq!(
         finished(&events, "u"),
         (

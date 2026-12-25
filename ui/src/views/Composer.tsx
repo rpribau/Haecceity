@@ -75,9 +75,15 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
 
+  // What was typed while the chat was changing: it goes to the chat that opens (T86-002).
+  const carried = useRef("");
   // A draft per session survives a reload (UI.md §6.5).
   useEffect(() => {
-    if (slot.sessionId) setLocalDraft(loadDraft(slot.sessionId));
+    if (!slot.sessionId) return;
+    const typed = carried.current;
+    carried.current = "";
+    if (typed) saveDraft(slot.sessionId, typed);
+    setLocalDraft(typed || loadDraft(slot.sessionId));
   }, [slot.sessionId]);
   // The knowledge explorer's Ask about it (W6) puts a reference to a node here and focuses the editor.
   useEffect(() => {
@@ -92,7 +98,9 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   }, []);
   const setDraft = (text: string) => {
     setLocalDraft(text);
-    if (slot.sessionId) saveDraft(slot.sessionId, text);
+    const moving = !!controller?.switching;
+    carried.current = moving ? text : "";
+    if (!moving && slot.sessionId) saveDraft(slot.sessionId, text);
   };
 
   const rows: CommandInfo[] = dismissed === draft || slot.busy ? [] : slashRows(commands, draft);

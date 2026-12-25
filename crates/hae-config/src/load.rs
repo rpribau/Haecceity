@@ -194,6 +194,16 @@ pub enum ConfigError {
     },
 }
 
+/// T81-010: a wrong value may be a secret pasted in the wrong place, so a warning quotes it only
+/// when it is a short plain word, or one a substitution inserted (shown as its placeholder).
+fn quotable(value: &str) -> bool {
+    let plain = value.len() <= 16
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || matches!(c, '-' | '_' | ':'));
+    plain || INSERTED.with(|i| i.borrow().iter().any(|(v, _)| v == value))
+}
+
 /// Permission-mode inputs the merged config may not keep (v0.2.1 §B4, §B5): a
 /// `tui.permission_mode` that is `yolo` or no mode, and a command's `agent: plan`. A `plan`
 /// agent's sources are marked ignored; core ignores the agent itself (`resolve_agents`).
@@ -208,8 +218,9 @@ fn reserved_modes(
         let refused = match mode.as_str() {
             Some("yolo") => Some("yolo is only reachable with hae --yolo".to_owned()),
             Some("manual" | "accept-edits" | "plan" | "auto") => None,
-            Some(other) => Some(format!("unknown mode {other}; ignored")),
-            None => Some(format!("unknown mode {mode}; ignored")),
+            Some(other) if quotable(other) => Some(format!("unknown mode {other}; ignored")),
+            None if mode.is_number() => Some(format!("unknown mode {mode}; ignored")),
+            _ => Some("unknown mode; ignored".to_owned()),
         };
         if let Some(why) = refused {
             warnings.push(format!("tui.permission_mode: {why}"));
@@ -1321,8 +1332,13 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             Some(("lsp", name)) => project_lsp_servers.contains(name),
             Some(("hook", name)) => project_hooks.contains(name),
             _ => {
+                let entry = if quotable(entry) {
+                    format!("{entry:?}")
+                } else {
+                    "(one of them)".to_owned()
+                };
                 warnings.push(format!(
-                    "isolation.outside entry {entry:?} is not mcp:<name>, lsp:<id> or \
+                    "isolation.outside entry {entry} is not mcp:<name>, lsp:<id> or \
                      hook:<id>; ignored"
                 ));
                 continue;
@@ -1348,7 +1364,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         && !matches!(theme.as_str(), "dark" | "light" | "auto")
     {
         warnings.push(format!(
-            "tui.theme is {theme:?}; it takes \"dark\", \"light\" or \"auto\"; using auto"
+            "tui.theme{}; it takes \"dark\", \"light\" or \"auto\"; using auto",
+            said(theme)
         ));
         config.tui.theme = None;
     }
@@ -1356,7 +1373,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         && !matches!(motion.as_str(), "full" | "reduced")
     {
         warnings.push(format!(
-            "tui.motion is {motion:?}; it takes \"full\" or \"reduced\"; using full"
+            "tui.motion{}; it takes \"full\" or \"reduced\"; using full",
+            said(motion)
         ));
         config.tui.motion = None;
     }
@@ -1391,6 +1409,15 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         stored_keys: BTreeMap::new(),
         user_dir: global_dir,
     })
+}
+
+/// ` is "<value>"`, when the value is [`quotable`].
+fn said(value: &str) -> String {
+    if quotable(value) {
+        format!(" is {value:?}")
+    } else {
+        String::new()
+    }
 }
 
 /// SUBAGENTS §9.4: out-of-range `subagents` values are clamped, each with a warning.
@@ -2302,9 +2329,10 @@ fn name_hook_file(err: ConfigError, sources: &[ItemSource]) -> ConfigError {
         .find(|s| s.kind == "hook" && s.name == id)
         .and_then(|s| s.path.clone());
     match file {
-        Some(path) => ConfigError::Parse {
-            path,
-            message: format!("hooks.{id}: {message}"),
+        // T81-010: still `Invalid`, so what is shown to a person can leave serde's words out.
+        Some(path) => ConfigError::Invalid {
+            at: at.clone(),
+            message: format!("in {}: {message}", path.display()),
         },
         None => err,
     }

@@ -14,15 +14,15 @@ expression: "frame(&mut s, w, h, false)"
 
 
 
-
   Where is the wait before an upload retry decided, and what calls it?       1
 
   … explore  retry wait and its callers                        read-only · 12s
              step 4 · search "fn next_delay"                       6.1k tokens
   … explore  where Retry-After is parsed                        read-only · 9s
              step 2 · read crates/tamarind-http/src/headers.rs     3.0k tokens
-  … docs     what the docs promise about retries                            7s
-             step 3 · search "Retry-After"                         2.2k tokens
+  … docs     what the docs promise about retries                read-only · 7s
+             step 3 · search "Retry-After" in docs · on glm-5.3-flash
+                                                                   2.2k tokens
 
 ▌ enter queues a message                                       esc stops all 3
   manual · 3 subagents 12s · nemotron-3-ultra · high                       hae

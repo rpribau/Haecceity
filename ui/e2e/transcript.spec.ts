@@ -3,6 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { AgentEvent, Message, Verdict } from "../src/gen";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
+import { batchAsking, batchHistory, BRIEFS } from "./batch-fixtures";
 import { AGENTS, finished, history, HOSTILE, personRunning, taskAsking } from "./subagent-fixtures";
 
 async function open(page: Page, options: MockWireOptions) {
@@ -101,6 +102,32 @@ test("child rows survive a reload after the turn", async ({ page, context }) => 
   await expect(main(again).locator(".sub-call")).toHaveText(["Searchedsrc/**/*.rs", 'Searched"fn next_delay"', "Readsrc/retry.rs", "Readsrc/client.rs"]);
   await expect(main(again).locator(".sa-kept")).toHaveText("Kept after the turn: what it called, not what each call returned.");
   expect(await violations(again)).toEqual([]);
+});
+
+test("a batch: a row per item, the rate limit as a status, one ask at its own item, then each item's result", async ({ page }) => {
+  await open(page, { snapshot: { busy: true }, script: [...batchAsking(), { type: "error", message: "The provider limited requests: subagents now run one at a time in this chat." }], pace: 5 });
+  const rows = main(page).locator(".work > .block > .tool-row > details:not(.subagent) > summary");
+  await expect(rows.locator(".obj")).toHaveText(BRIEFS.map((b) => b.slice(0, 40)));
+  await expect(rows.locator(".tool-state")).toHaveText(["done", "waits for you", "waits for you"]);
+  await expect(page.locator(".status-line.state-warn")).toHaveText("The provider limited requests: subagents now run one at a time in this chat.");
+  // the child's ask is under the second row and names it; the call's own waits, under the third
+  const second = main(page).locator(".work > .block").nth(1);
+  await expect(second.locator(".ask-from")).toHaveText(`From subagent explore“${BRIEFS[1].slice(0, 40)}”`);
+  await expect(main(page).locator(".ask-permission")).toHaveCount(1);
+  await expect(main(page).locator(".work > .block").nth(2).locator(".ask-queued")).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
+
+test("a finished batch after a reload: each item opens to its own report or error", async ({ page }) => {
+  await open(page, { snapshot: { history: batchHistory() } });
+  const tasks = main(page).locator(".work > .block > .tool-row > details:not(.subagent)");
+  await expect(tasks.locator("summary .tool-state")).toHaveText(["done", "failed", "failed"]);
+  for (const i of [0, 1, 2]) await tasks.nth(i).locator("summary").click();
+  await expect(tasks.nth(0).locator("pre")).toContainText("src/retry.rs:40 next_delay computes the wait.");
+  await expect(tasks.nth(1).locator("pre")).toHaveText("Subagent explore failed: the provider answered 502 Bad Gateway");
+  await expect(tasks.nth(2).locator("pre")).toHaveText("task: 8 subagents already ran in this turn (the limit). Do the rest yourself.");
+  await expect(main(page)).not.toContainText("<task ");
+  expect(await violations(page)).toEqual([]);
 });
 
 test("a 5,000-message session opens fast and shows the newest", async ({ page }) => {

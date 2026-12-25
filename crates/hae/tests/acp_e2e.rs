@@ -332,3 +332,149 @@ async fn acp_reads_a_past_chat_in_the_framed_form() {
         }
     }
 }
+
+/// T84 C (test-SBR): an editor's session runs the model's commands under the same policy as
+/// every front end: the key, named through a variable the word checks cannot read, is refused by
+/// the kernel, and no planted value reaches the editor or the model.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn hae_acp_runs_the_models_commands_under_the_policy() {
+    if !isolation_on_here() {
+        assert_ne!(
+            std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
+            Ok("full"),
+            "HAE_TEST_EXPECT_ISOLATION=full but the isolation is not on here"
+        );
+        return;
+    }
+    let refused = if cfg!(target_os = "macos") {
+        "Operation not permitted"
+    } else {
+        "Permission denied"
+    };
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let key = p.home.path().join("data/hae/model-keys/keys.json");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "planted-key-model-acp-t84").unwrap();
+    let k = key.canonicalize().unwrap().display().to_string();
+    let server = MockNvidia::start(vec![
+        // `; true`: a failed last command would earn one more step.
+        calls(&[("b", "bash", json!({"command": "cat \"$T84_K\"; true"}))]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let mut editor = Editor::new(acp(&p, &config(&server, json!({})), &[("T84_K", &k)]));
+    editor
+        .call(
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}),
+        )
+        .await;
+    let new = editor
+        .call("session/new", json!({"cwd": p.dir, "mcpServers": []}))
+        .await;
+    let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    let turn = editor
+        .call(
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": "read it"}]}),
+        )
+        .await;
+    assert_eq!(turn["result"]["stopReason"], "end_turn", "{turn}");
+    let sent = server.requests();
+    let results = tool_messages(&sent[1]);
+    assert!(
+        results.iter().any(|(_, text)| text.contains(refused)),
+        "{results:?}"
+    );
+    let all = (editor.received.iter())
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!all.contains("planted-"), "{all}");
+    assert!(
+        !sent.iter().any(|r| r.to_string().contains("planted-")),
+        "{sent:?}"
+    );
+    // The isolation is on: no notice says otherwise.
+    assert!(!all.contains("isolation: off"), "{all}");
+}
+
+/// T84 B, T60-007 by another way off: the person's own config (`isolation.children: off`), not
+/// the variable, is said to the editor too.
+#[tokio::test]
+async fn hae_acp_says_an_isolation_turned_off_in_the_config() {
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let server = MockNvidia::start(vec![answer("hi")]).await;
+    let cfg = config(&server, json!({"isolation": {"children": "off"}}));
+    let mut editor = Editor::new(acp(&p, &cfg, &[]));
+    editor
+        .call(
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}),
+        )
+        .await;
+    let new = editor
+        .call("session/new", json!({"cwd": p.dir, "mcpServers": []}))
+        .await;
+    assert!(new["result"]["sessionId"].is_string(), "{new}");
+    for _ in 0..20 {
+        let said = |v: &Value| {
+            v["method"] == "session/update"
+                && v["params"]["update"]["content"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("isolation: off: turned off in your settings"))
+        };
+        if editor.received.iter().any(said) {
+            return;
+        }
+        let line = tokio::time::timeout(Duration::from_secs(30), editor.lines.next_line())
+            .await
+            .expect("a line within 30 s")
+            .unwrap()
+            .expect("hae acp ended");
+        editor.received.push(serde_json::from_str(&line).unwrap());
+    }
+    panic!("no update said the isolation is off: {:?}", editor.received);
+}
+
+/// T84-002 (`[SA7]`): through ACP, the model's `write` into the data folder asks the editor,
+/// which no rule would otherwise do (`edit` is allowed, and the folder is approved first).
+#[tokio::test]
+async fn hae_acp_asks_the_editor_before_a_protected_write() {
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let file = p.home.path().join("data/hae/t84-acp.txt");
+    let server = MockNvidia::start(vec![
+        calls(&[("c", "write", json!({"filePath": file, "content": "t84"}))]),
+        answer("written"),
+    ])
+    .await;
+    let cfg = config(
+        &server,
+        json!({"permission": {"edit": "allow", "external_directory": "allow"}}),
+    );
+    let mut editor = Editor::new(acp(&p, &cfg, &[]));
+    editor
+        .call(
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}),
+        )
+        .await;
+    let new = editor
+        .call("session/new", json!({"cwd": p.dir, "mcpServers": []}))
+        .await;
+    let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    editor
+        .call(
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]}),
+        )
+        .await;
+    let asked = (editor.received.iter())
+        .any(|v| v["method"] == "session/request_permission" && v.to_string().contains("t84-acp"));
+    assert!(asked, "{:?}", editor.received);
+}

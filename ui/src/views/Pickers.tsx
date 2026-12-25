@@ -154,7 +154,7 @@ export function ModelPicker({ models, settings }: { models: ModelChoice[]; setti
                 const name = modelName(m);
                 const starred = isFavorite(favorites, m);
                 const meta = missing
-                  ? `no key: set ${visible(missing)} where hae serve runs`
+                  ? "No key yet: Settings › Providers and keys adds one"
                   : [head(s) ? providerName(m.provider) : "", windowText(m.context_window), m.reasoning ? "thinks" : "", m.note ? visible(m.note) : ""]
                       .filter(Boolean)
                       .join(" · ");
@@ -177,7 +177,7 @@ export function ModelPicker({ models, settings }: { models: ModelChoice[]; setti
                       className="star"
                       aria-pressed={starred}
                       aria-label={`Favourite: ${name}`}
-                      title={starred ? "Remove from favourites" : "Add to favourites (saved in your config)"}
+                      title={starred ? "Remove from favourites" : "Add to favourites (saved in your settings)"}
                       onClick={(e) => void toggleFavorite(m, e.nativeEvent)}
                     >
                       <Icon name="star" />

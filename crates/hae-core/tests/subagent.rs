@@ -1057,6 +1057,17 @@ async fn a_batch_runs_each_item_as_its_own_child() {
         assert_eq!(child["read_only"], true);
     }
     assert_ne!(children[0]["session"], children[1]["session"]);
+    // SA7d: the first event of each child, and its record, say which item it is.
+    for (i, child) in children.iter().enumerate() {
+        assert_eq!(child["item"], i);
+        let start = events.iter().find_map(|e| match e {
+            AgentEvent::Subagent {
+                session_id, start, ..
+            } if child["session"] == session_id.as_str() => start.clone(),
+            _ => None,
+        });
+        assert_eq!(start.unwrap().item, Some(i as u32));
+    }
     assert_eq!(metadata["session_id"], children[0]["session"]);
 
     let (output, is_error, _) = finished(&events, "c");

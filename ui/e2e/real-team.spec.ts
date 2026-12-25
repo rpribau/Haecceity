@@ -287,7 +287,7 @@ test("start a team from the page: Look, the plan, the confirm, then the Team hea
     await expect(confirm).toBeEnabled();
     await confirm.click();
     await expect(page.getByRole("heading", { level: 2 })).toHaveText("Team team-knowledge started", { timeout: 30_000 });
-    await expect(page.locator(".ts-facts")).toContainText("team.repository");
+    await expect(page.locator(".ts-facts")).toContainText("Your settings");
     // the push reached the team repository; the roster's scope is the one working repository
     const roster = JSON.parse(git(bare, "show", "main:team/roster.json")) as { scope: { repositories: string[] } };
     expect(roster.scope.repositories).toEqual(["repo:github.com/acme/billing"]);

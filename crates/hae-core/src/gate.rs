@@ -1,7 +1,7 @@
 //! SUBAGENTS SA4 (§6.2, `docs/design/SUBAGENTS.md`): who may run beside whom. Read-only children
 //! share the gate up to a limit; any other child runs alone. One gate per top-level engine.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -12,6 +12,9 @@ use crate::run::lock;
 pub(crate) struct ChildGate {
     state: Mutex<GateState>,
     changed: Notify,
+    /// T82-004: held by the one child on a provider that takes one at a time, however it got
+    /// there: a fallback moves a child that already has a shared place.
+    pub single: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]

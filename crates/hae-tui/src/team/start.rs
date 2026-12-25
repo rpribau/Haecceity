@@ -551,7 +551,7 @@ impl Start {
                 b.extend(text(
                     g,
                     &format!(
-                        "Teams work on GitHub and on your own Gitea. This repository is on {host}. If it is a Gitea, it needs an entry in your config first (TEAM.md, On your own Gitea)."
+                        "Teams work on GitHub and on your own Gitea. This repository is on {host}. If it is your own Gitea, add it first in the web page (hae serve --open): Settings › Team and forges › Add your own Gitea."
                     ),
                     Role::Ink,
                 ));
@@ -587,11 +587,11 @@ impl Start {
                 }
             }
             "configured" => {
-                b.extend(head(g, "Join the team your config names"));
+                b.extend(head(g, "Join the team your settings name"));
                 b.extend(text(
                     g,
                     &format!(
-                        "Your config names the team {} ({}), and this machine has not joined it yet.",
+                        "Your settings name the team {} ({}), and this machine has not joined it yet.",
                         h.configured.as_deref().unwrap_or_default(),
                         h.config_file
                     ),
@@ -844,7 +844,7 @@ fn where_words(place: &str, host: &str) -> String {
     match place {
         "machine" => "on this machine".into(),
         "forge" => format!("on {host}"),
-        _ => "in your config".into(),
+        _ => "in your settings".into(),
     }
 }
 
@@ -1059,7 +1059,7 @@ fn done_lines(g: Grid, d: &Done, h: Option<&Home>) -> Vec<L> {
         g,
         "config",
         &if d.config_written {
-            format!("{}: team.repository", d.config_file)
+            format!("{}: this team", d.config_file)
         } else {
             "not changed: add the line of step 1 by hand".to_owned()
         },

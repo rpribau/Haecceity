@@ -27,7 +27,7 @@ import { allowedWhileBusy, classify, type Action } from "../commands";
 import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, RpcError, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
 import { clearToken } from "../wire/pair";
 import { openPage, pages } from "./dialogs";
-import { fromSnapshot, prompt, reduce, startupLine, userInput } from "./slot";
+import { fromSnapshot, ONE_AT_A_TIME, prompt, reduce, startupLine, userInput } from "./slot";
 import { connection, createStore, slot } from "./store";
 
 export type Panel = null | "sessions" | "help" | "model" | "agent" | "mode";
@@ -268,7 +268,7 @@ export class Controller {
           knowledgeUpdates.setState({ last: e });
           if (e.capped && !cappedSaid) {
             cappedSaid = true;
-            toast("knowledge.max_nodes is reached: later nodes of a build are not stored (raise it or add knowledge.exclude).");
+            toast("The map is full: what the rest of this build found is not on it. Settings › Knowledge and chats › More raises “Most things on the map” or adds to “Folders left out”.");
           }
         }
         if (e.type === "team_updated") teamUpdates.setState({ last: e });
@@ -308,7 +308,7 @@ export class Controller {
   private afterEvent(p: SessionEventParams, sessionBefore: string): void {
     const e = p.event;
     // A startup line is drawn once in the transcript, not toasted as an error.
-    if (e.type === "error" && !startupLine(e.message)) toast(e.message, "error");
+    if (e.type === "error" && !startupLine(e.message) && e.message !== ONE_AT_A_TIME) toast(e.message, "error");
     else if (e.type === "session_loaded" && e.session_id !== sessionBefore) this.deps.setSession?.(e.session_id);
     // A session's file is written by its first turn and its time changes with each one; the host announces only
     // opens and switches (UI11 found a new chat missing from the list until the next switch).
@@ -361,6 +361,15 @@ export class Controller {
 
   /** Send `op` to this tab's slot; a refusal becomes a toast. */
   async op(op: Op): Promise<boolean> {
+    if (this.leaving) {
+      try {
+        await this.leaving;
+      } catch {
+        // the change failed (its caller says why): the words go back to the editor
+        if (op.type === "user_input") window.dispatchEvent(new CustomEvent("hae:compose", { detail: op.text }));
+        return false;
+      }
+    }
     const s = slot.getState();
     if (!this.client || !s.slot) {
       toast("Not connected: the message was not sent.", "error");
@@ -391,12 +400,28 @@ export class Controller {
     await this.leaveFor({}).catch((e) => toast(errorText(e), "error"));
   }
 
-  private async leaveFor(params: SessionOpenParams): Promise<void> {
-    const client = this.client;
-    if (!client) return;
-    const s = slot.getState();
-    if (s.slot) await client.request("session/detach", { slot: s.slot }).catch(() => {});
-    await this.open(client, params);
+  /** The chat change under way. Until it ends the slot on screen is one this tab has left, so `op` waits (T86-002). */
+  private leaving: Promise<void> | null = null;
+  get switching(): boolean {
+    return this.leaving !== null;
+  }
+
+  /** One change at a time: a second New chat leaves the slot the first one opened. */
+  private leaveFor(params: SessionOpenParams): Promise<void> {
+    const done: Promise<void> = (this.leaving ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        const client = this.client;
+        if (!client) return;
+        const s = slot.getState();
+        if (s.slot) await client.request("session/detach", { slot: s.slot }).catch(() => {});
+        await this.open(client, params);
+      })
+      .finally(() => {
+        if (this.leaving === done) this.leaving = null;
+      });
+    this.leaving = done;
+    return done;
   }
 
   /** The composer's Enter. Returns true when the editor should clear. */

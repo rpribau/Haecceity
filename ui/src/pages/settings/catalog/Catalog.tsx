@@ -110,7 +110,7 @@ function Search() {
       </form>
       <p className="fine2 cat-standing">
         Searching sends your search words to {source}
-        {v.source === DEFAULT_SOURCE ? ", unless mcp_catalog.url in your config names another registry" : ""}. Nothing is asked until you search.
+        {v.source === DEFAULT_SOURCE ? ", unless your settings name another registry" : ""}. Nothing is asked until you search.
       </p>
       <div className="cat-results" aria-live="polite" aria-busy={v.searching || undefined}>
         {v.searching ? (

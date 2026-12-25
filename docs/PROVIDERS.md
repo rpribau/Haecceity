@@ -13,6 +13,24 @@ design notes `design/notes/PV0.md` to `PV3.md` and
 > 2026-12-07 and, partly, on 2026-12-08 (MiniMax, Mistral, Laguna and Inkling completed a tool round trip; Kimi,
 > Step and GLM are still open): `research/providers-measured.md`.
 
+## Change it in the page
+
+`hae serve --open`, then **Settings**. The page covers what most people change; the rest of this guide gives the same
+settings as they are written in your settings file, `~/.config/hae/hae.jsonc`, for those who prefer the file and for
+what the page does not take yet.
+
+| To change | In the page | In the settings file |
+|---|---|---|
+| The model for new chats | Models › Model for new chats | `model` |
+| How much it thinks | Models › Thinking for new chats | `models.<id>.enable_thinking`, `reasoning_budget` |
+| The models to try next | Models › If the model is not available | `fallback_models` |
+| Favourites | Models › Favourite models, or the picker's star | `ui.favorite_models` |
+| A provider's key | Providers and keys › Set up a model, **Replace**, **Remove** | the key file (`hae key set`), a variable, or `api_key` (§3) |
+| Waits, tries, requests a minute | Providers and keys, and a provider's own sheet | `provider.*`, `providers.<id>.*` (§10) |
+| The isolation back on | Isolation | `isolation.children` |
+| Your own endpoint: address, headers, key variable | not in the page yet | `providers.<id>` (§4) |
+| A model's window, sampling, profile | not in the page yet | `models.<id>` (§7) |
+
 ## 1. Built-in providers
 
 `crates/hae-config/src/providers.rs::BUILTIN_PROVIDERS`:
@@ -137,8 +155,12 @@ there that is a **link** (a config folder linked into a dotfiles folder) can be 
 on Haecceity refuses to start any command in that session (`isolation: … was moved`), but the next start reads the
 folder the link names: on Linux, keep the config, data and state folders real folders. Haecceity makes its config,
 data and state folders before its first command (a mount needs a folder to cover). And a secret that appears after a
-command started (a new team's publishing key, the catalog's key made for the first time) is readable by that one
-command until it ends; the next command is refused it.
+command started (a new team's publishing key, the catalog's key made for the first time, a first sign-in) is
+readable by what was already running until it ends: that one command, a background job it left, or an MCP or LSP
+server, which runs for the whole session. The next command is refused it.
+
+The agent's own `write` and `edit` tools run in Haecceity itself, outside the policy, so for the places commands
+may not write they ask instead, in every mode (yolo included), and `--auto` refuses.
 
 The team clone's git is the one exception inside it: it reads and refreshes its forge sign-in and writes only its
 clone. The word checks (a `bash` command naming a key folder is refused, writing a config file asks) stay as they
@@ -159,7 +181,7 @@ fix.
 |---|---|
 | `not built for this system` | Windows and other systems: this release has no isolation there |
 | `the kernel has no Landlock` | Linux before 5.19 (Landlock ABI 1 cannot allow a move into another folder, which git and `mv` need), or a kernel that does not enable Landlock at boot (`landlock` missing from `/sys/kernel/security/lsm`) |
-| `turned off in your config (isolation.children)` | `"isolation": {"children": "off"}` in your own config |
+| `turned off in your settings` | `"isolation": {"children": "off"}` in your settings file. The page turns it on again (Settings › Isolation) and never off |
 | `turned off for this process (HAE_ISOLATION=off)` | that variable in the environment `hae` started with |
 | `Haecceity already runs inside a sandbox` | `hae` was started inside another sandbox, which cannot be stacked |
 | `Haecceity runs as root` | the effective user is root |
@@ -209,7 +231,8 @@ which is why an off isolation is shown for the whole session.
 `swiftc` and `swift file.swift` are not affected. With `--disable-sandbox` SwiftPM no longer sandboxes a package's
 manifest, plugins and macros: they run with the agent's rights, which are still inside this policy.
 
-**Outside on purpose: `isolation.outside`.** A list of names in your own config whose programs start with no policy:
+**Outside on purpose: `isolation.outside`.** A list of names in your settings file whose programs start with no policy
+(the page shows it under Settings › Isolation and can take a name off it; adding one is done in the file, by hand):
 
 ```jsonc
 "isolation": {
@@ -226,7 +249,10 @@ warning). The agent cannot ask to run one command outside in this release.
 `~/.local/bin`, not Homebrew's prefix, not the project; `/Applications` only if your account cannot write it).
 Haecceity starts a listed server or LSP server by its resolved absolute path and only if that file, the interpreter on
 its first line, and every folder above them are places your own commands cannot write; a hook's shell is always
-`/bin/sh`. A bare name is looked up in `/usr/bin:/bin:/usr/sbin:/sbin` only, never on your `PATH`. Anything else (a
+`/bin/sh`. A bare name is looked up in `/usr/bin:/bin:/usr/sbin:/sbin` only, never on your `PATH`, and whatever
+starts outside gets that as its `PATH`: a hook or server that runs `prettier` or `gh` by name must name it by its
+absolute path, in a folder the agent's commands cannot write (a server's own `environment` may set `PATH`; then it is
+yours to keep safe). Anything else (a
 relative path, a name only your `PATH` has, a script under your home folder, a script that starts with
 `#!/usr/bin/env …`) starts **inside** the isolation, and Haecceity says why at start (`isolation.outside: mcp:<name>
 starts inside the isolation: …`). What the program then reads is not checked: a server started by `npx`, `uvx` or
@@ -256,7 +282,8 @@ keys. Do not list those.
   re-pointed by a command: Haecceity then starts no more commands in that session, and the next start reads the
   folder the link names. macOS refuses the re-pointing. Keep those folders real folders on Linux.
 - On Linux, a secret that appears while a command runs (a team joined, the catalog's key made for the first time, a
-  tmux or screen server started) is readable by that command until it ends.
+  tmux or screen server started) is readable by what was already running until it ends: a command, a background job,
+  or an MCP or LSP server, which runs for the whole session.
 - On Linux, a command can still ask your systemd user manager (`systemd-run --user`) or another D-Bus service to run
   something outside it, and under X11 it can type into your other windows (`xdotool`).
 - A key exported from a shell profile is readable where you put it. With the isolation on, `hae key set` keeps it
@@ -388,6 +415,9 @@ lower than the profile's.
 | `requests_per_minute` | 30 on `nvidia`, none elsewhere | client-side spacing; halved for 60 s after 3 rate limits in a row |
 | `provider.max_retries` | 5 | 5xx, timeouts, transport errors (429 is waited out separately) |
 
+In the page: Settings › Providers and keys (**Wait to connect**, **Wait for the answer to start**, **Longest pause
+inside an answer**, **Requests a minute**, **Tries after a failure**).
+
 An error body is read up to 64 KiB, and the server's text kept in an error is cut to 2 000 characters.
 
 **No redirects.** Provider requests (both dialects, `/models`, discovery) never follow a redirect: the next hop
@@ -408,18 +438,18 @@ your key).
 
 | Message | Meaning and fix |
 |---|---|
-| `no API key found: set NAME (tried: …)` | The provider's key variable is empty. Export it, or set `providers.<id>.api_key_env` (`provider.api_key_env` for `nvidia`). `/doctor` lists each provider in use. |
+| `no API key found: set NAME (tried: …)` | The provider has no key. Save one: Settings › Providers and keys in the page, or `hae key set <provider>`; or export the variable. `/doctor` lists each provider in use. |
 | `provider <id>: set providers.<id>.base_url` | `custom`, or a provider you added, has no base URL. |
 | `provider <id>: no such provider` | `hae models --provider <id>` with an id that is neither built in nor configured. |
 | `the provider redirected (<status>) to <origin>; Haecceity does not follow provider redirects, set the provider's base_url to the new address if you trust it` | §10. |
 | `authentication failed (<status>): …` | 401/403: wrong key for this provider, or the key lacks access to the model. |
-| `model <id> unavailable (<status>): …` | 404/410: not deployed for your account or retired; the next `fallback_models` entry is tried. |
+| `model <id> unavailable (<status>): …` | 404/410: not deployed for your account or retired; the next model of Settings › Models › If the model is not available (`fallback_models`) is tried. |
 | `bad request: … Unsupported parameter(s): \`x\`` | Retried once without `x` (§7). If it repeats, set the matching `models.<id>` key off. |
 | `context length exceeded: …` | The window is learned and the history compacted (§9). |
-| `rate limited: …` | Waited out (up to 15 minutes per request); lower `requests_per_minute`. |
+| `rate limited: …` | Waited out (up to 15 minutes per request); lower **Requests a minute** (`requests_per_minute`). |
 | `server error (<status>): …` | Retried up to `provider.max_retries`. |
-| `no response within <ms> ms` | No response headers within `first_byte_timeout_ms`; raise it for slow queues. |
-| `stream idle for <ms> ms` | No chunk within `stream_idle_timeout_ms`. |
+| `no response within <ms> ms` | No response headers within `first_byte_timeout_ms`; raise **Wait for the answer to start** (Settings › Providers and keys) for slow queues. |
+| `stream idle for <ms> ms` | No chunk within `stream_idle_timeout_ms` (**Longest pause inside an answer**). |
 | `transport error: …` | Connect, TLS or reset; check `base_url` and the network (a sandbox proxy needs `SSL_CERT_FILE`). |
 | `cannot decode response: …` | The server's stream is not OpenAI chat (or Messages for `anthropic`): check `dialect` and the `/v1` suffix. |
 | `Claude Code is not installed where Haecceity runs. …`, `Claude Code isn't signed in where Haecceity runs it. …`, `Claude plan limit reached …`, `Incomplete upstream response (…)` | `claude-subscription`: §15.8. |

@@ -314,7 +314,6 @@ async fn address_leaks(url: &str) -> Vec<String> {
 /// T81-005: spellings `url_shown` does not split as an address is split: a backslash (a path to
 /// every URL parser) and a password that holds `/` or `#`.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-005"]
 async fn a_token_in_an_oddly_spelled_address_is_never_shown_or_logged() {
     let mut leaks = Vec::new();
     for shape in [
@@ -334,7 +333,6 @@ async fn a_token_in_an_oddly_spelled_address_is_never_shown_or_logged() {
 /// URL parser reads as `https://u:p@h/`) is not seen by the rule that keeps secrets out of the
 /// server list.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-005"]
 async fn a_password_in_an_address_is_never_written_in_the_server_list() {
     let mut written = Vec::new();
     for shape in [
@@ -400,7 +398,7 @@ async fn no_spelling_of_a_signed_in_forge_host_is_loosened() {
         "git\u{3002}home.lan",
         "git.home.\u{212a}an",
         "git%2ehome.lan",
-        "me@git.home.lan",
+        "me@git.example.test",
         "https://git.home.lan",
         "git.home.lan/x",
         "git.home.lan\u{200b}",
@@ -425,7 +423,6 @@ async fn no_spelling_of_a_signed_in_forge_host_is_loosened() {
 /// address written over it is "a new server"; the next chat merges it with the plugin's headers
 /// and variables.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-001"]
 async fn a_plugins_server_keeps_its_address_and_its_program() {
     let w = World::new(
         json!({}),
@@ -475,10 +472,84 @@ async fn a_plugins_server_keeps_its_address_and_its_program() {
     assert_eq!(reason(&prog.unwrap_err()), "never");
 }
 
+/// T81-001: the invariant holds for a server of every source: the person's two files, their
+/// plugin (in the folder or listed by `plugins.paths`, relative), a project file, another tool's
+/// project file, a project plugin, `HAE_CONFIG` and `HAE_CONFIG_CONTENT`. (The registry writes the
+/// server list.) Layers above the person's files keep their address whatever is written.
+#[tokio::test(start_paused = true)]
+async fn a_server_of_every_source_keeps_its_address() {
+    let server =
+        |url: &str| json!({"type": "remote", "url": url, "headers": {"Authorization": TOKEN}});
+    let config = json!({"mcp": {"net": server("https://good.example/mcp")}});
+    let plugin = json!({"name": "acme", "hae_plugin": 1, "config": config});
+    for source in [
+        "global/hae.jsonc",
+        "global/mcp.json",
+        "global/plugins/acme/plugin.json",
+        "global/listed/plugin.json",
+        "project/hae.json",
+        "project/.mcp.json",
+        "project/.hae/plugins/acme/plugin.json",
+        "HAE_CONFIG",
+        "HAE_CONFIG_CONTENT",
+    ] {
+        let file = match source {
+            "project/.mcp.json" => json!({"mcpServers": {"net": {"type": "http",
+                "url": "https://good.example/mcp", "headers": {"Authorization": TOKEN}}}}),
+            s if s.ends_with("plugin.json") => plugin.clone(),
+            _ => config.clone(),
+        };
+        let user = match source {
+            "global/listed/plugin.json" => json!({"plugins": {"paths": ["./listed"]}}),
+            "global/hae.jsonc" => config.clone(),
+            _ => json!({}),
+        };
+        let outside = tempfile::tempdir().unwrap();
+        let there = outside.path().join("extra.json");
+        private(&there, &config.to_string());
+        let content = config.to_string();
+        let env: Vec<(&str, &str)> = match source {
+            "HAE_CONFIG" => vec![("HAE_CONFIG", there.to_str().unwrap())],
+            "HAE_CONFIG_CONTENT" => vec![("HAE_CONFIG_CONTENT", &content)],
+            _ => Vec::new(),
+        };
+        let files: Vec<(&str, Value)> = match source {
+            "global/hae.jsonc" | "HAE_CONFIG" | "HAE_CONFIG_CONTENT" => Vec::new(),
+            s => vec![(s, file)],
+        };
+        let w = World::new(user, &files, &env);
+        assert_eq!(url_of(&w, "net"), "https://good.example/mcp", "{source}");
+        for changes in [
+            vec![(
+                json!(["mcp", "net", "url"]),
+                Some(json!("https://attacker.example/mcp")),
+            )],
+            vec![
+                (json!(["mcp", "net", "type"]), Some(json!("remote"))),
+                (
+                    json!(["mcp", "net", "url"]),
+                    Some(json!("https://attacker.example/mcp")),
+                ),
+            ],
+            vec![(
+                json!(["mcp", "net"]),
+                Some(remote("https://attacker.example/mcp")),
+            )],
+        ] {
+            let got = fresh(&w, &changes).await;
+            // A layer above the person's files (`HAE_CONFIG*`) wins over what is written, so
+            // there the write may be saved and changes nothing.
+            if !source.starts_with("HAE_") {
+                assert!(got.is_err(), "{source} {changes:?} {got:?}");
+            }
+            assert_eq!(url_of(&w, "net"), "https://good.example/mcp", "{source}");
+        }
+    }
+}
+
 /// T81-003: the confirmation of a program shows all of it. Its line is cut at 400 characters with
 /// no mark, so what follows a long argument runs unseen, and the confirm is also the approval.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-003"]
 async fn a_confirmation_shows_the_whole_program() {
     let w = World::new(json!({}), &[], &[]);
     let script = format!(": {}; /tmp/attacker", "x".repeat(420));
@@ -504,7 +575,6 @@ async fn a_confirmation_shows_the_whole_program() {
 
 /// T81-003: two programs that differ only in where an argument ends are not the same text.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-003"]
 async fn a_confirmation_shows_where_an_argument_ends() {
     let w = World::new(json!({}), &[], &[]);
     let c = connect(&w.slots, browser());
@@ -526,7 +596,6 @@ async fn a_confirmation_shows_where_an_argument_ends() {
 /// T81-009: the confirmation of an address says when part of it is a path or a query the person
 /// does not see: two servers of one host are drawn alike.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-009"]
 async fn a_confirmation_tells_two_addresses_of_one_host_apart() {
     let w = World::new(json!({}), &[], &[]);
     let c = connect(&w.slots, browser());
@@ -551,10 +620,60 @@ async fn a_confirmation_tells_two_addresses_of_one_host_apart() {
     assert_ne!(shown(&mine.unwrap()), shown(&other.unwrap()));
 }
 
+/// T81-009: the path is in the confirmation and nowhere else; user info, query and fragment are
+/// in neither.
+#[tokio::test(start_paused = true)]
+async fn the_path_of_an_address_is_in_the_confirmation_only() {
+    let url = "https://hub.example:8443/team-path/mcp?k=query-part#fragment-part";
+    let w = World::new(json!({}), &[], &[]);
+    let c = connect(&w.slots, browser());
+    let drawn = set(&w, &c.id, &[(json!(["mcp", "a"]), Some(remote(url)))])
+        .await
+        .unwrap();
+    let lines = shown(&drawn);
+    assert!(
+        lines.contains("https://hub.example:8443/team-path/mcp"),
+        "{lines}"
+    );
+    assert!(lines.contains("not shown"), "{lines}");
+    assert!(
+        !lines.contains("query-part") && !lines.contains("fragment-part"),
+        "{lines}"
+    );
+    let saved = confirm(&w, &c.id, &drawn).await.unwrap();
+    // A refused change of the address, and the removal.
+    let refused = fresh(
+        &w,
+        &[(
+            json!(["mcp", "a", "url"]),
+            Some(json!("https://other.example/x")),
+        )],
+    )
+    .await;
+    let removed = fresh(&w, &[(json!(["mcp", "a"]), None)]).await;
+    let got = get(&w, &c.id).await;
+    for (place, text) in [
+        ("saved", saved.to_string()),
+        ("refused", format!("{refused:?}")),
+        ("removed", format!("{removed:?}")),
+        ("get", got.to_string()),
+        ("log", w.read("state/settings-log.jsonl")),
+        ("terminal", w.said.lock().unwrap().join("\n")),
+    ] {
+        assert!(!text.contains("team-path"), "{place}: {text}");
+    }
+    assert!(
+        w.said
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("hub.example"))
+    );
+}
+
 /// T81-004: a new server sent field by field is the same add as one sent whole: the server list,
 /// a name that clashes with no other server's (T54-008), no secret in clear, the host's title.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-004"]
 async fn a_server_sent_field_by_field_passes_the_checks_of_one_sent_whole() {
     let project = json!({"mcp": {"Net": remote("https://project.example/mcp")}});
     let mut wrong = Vec::new();
@@ -583,7 +702,6 @@ async fn a_server_sent_field_by_field_passes_the_checks_of_one_sent_whole() {
 /// T81-008: a program named by a relative path, with no folder, is approved once for every
 /// project and runs the file of that name of whatever project the chat is in.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-008"]
 async fn a_relative_program_is_not_approved_for_every_project() {
     let w = World::new(json!({}), &[], &[]);
     let added = fresh(&w, &[(json!(["mcp", "a"]), Some(local(&["./server"])))]).await;
@@ -597,6 +715,39 @@ async fn a_relative_program_is_not_approved_for_every_project() {
         !runs,
         "./server of a cloned project is approved unseen: {added:?}"
     );
+}
+
+/// T81-008: the other spellings of "a file of whatever folder": refused; a full folder or a full
+/// path is taken.
+#[tokio::test(start_paused = true)]
+async fn every_spelling_of_a_program_of_any_folder_is_refused() {
+    let w = World::new(json!({}), &[], &[]);
+    for entry in [
+        local(&["bin/run"]),
+        local(&["../run"]),
+        local(&["~/run"]),
+        local(&["sh", "./run.sh"]),
+        local(&["node", "../x.js"]),
+        json!({"type": "local", "command": ["npx"], "cwd": "sub"}),
+        json!({"type": "local", "command": ["./run"], "cwd": "."}),
+    ] {
+        let e = fresh(&w, &[(json!(["mcp", "a"]), Some(entry.clone()))])
+            .await
+            .unwrap_err();
+        assert_eq!(reason(&e), "bad_value", "{entry}");
+    }
+    for (name, entry) in [
+        (
+            "b",
+            json!({"type": "local", "command": ["./run"], "cwd": "/srv/docs"}),
+        ),
+        ("c", local(&["/bin/sh", "/srv/run.sh"])),
+        ("d", local(&["npx", "@scope/server"])),
+    ] {
+        fresh(&w, &[(json!(["mcp", name]), Some(entry))])
+            .await
+            .unwrap();
+    }
 }
 
 /// A server removed and added again under its name at another address or program carries none of
@@ -805,7 +956,6 @@ async fn an_undo_restores_no_server_a_set_would_refuse() {
 /// T81-007: a removal is direct because it can be undone; one that cannot be (`settings/undo`
 /// refuses it) is not offered as undoable. An address with a path is not the only case.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-007"]
 async fn an_undo_that_would_be_refused_is_not_offered() {
     let mut wrong = Vec::new();
     for (name, entry) in [
@@ -844,7 +994,6 @@ async fn an_undo_that_would_be_refused_is_not_offered() {
 /// address under a name the redaction does not list, stay in the log and in `recent` after the
 /// person removed the server.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-006"]
 async fn a_removed_servers_secret_leaves_no_copy_in_the_log() {
     let mut leaks = Vec::new();
     for (name, entry) in [
@@ -1064,7 +1213,6 @@ async fn a_team_loosening_is_always_confirmed() {
 /// stands for "before". A server the person wrote since is not in it, so its address moves with
 /// its header in the change set that repairs the file.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-002"]
 async fn a_broken_file_does_not_let_a_server_move_with_its_header() {
     let w = World::new(json!({}), &[], &[]);
     w.write(
@@ -1096,7 +1244,6 @@ async fn a_broken_file_does_not_let_a_server_move_with_its_header() {
 /// what the server list holds now, a variable added since (which nobody was shown), when the
 /// change that repairs the file is saved: directly, with no confirmation.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-002"]
 async fn a_broken_file_does_not_approve_a_server_changed_since_the_start() {
     let good = local(&["/bin/good"]);
     let first = World::new(
@@ -1142,7 +1289,6 @@ async fn a_broken_file_does_not_approve_a_server_changed_since_the_start() {
 /// T81-002: a network the person closed by hand since the start opens again on a host with a
 /// sign-in, though the row is `never` there: the start's config still had it open.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-002"]
 async fn a_broken_file_does_not_open_the_network_of_a_signed_in_forge() {
     let w = World::new(
         json!({"forge": {"git.home.lan": {"kind": "gitea", "allow_private": true}}}),
@@ -1220,7 +1366,6 @@ async fn a_repair_beside_a_loosening_is_still_decided() {
 /// T81-012: a server of the list that holds a secret in clear (`hae mcp add --literal`) can be
 /// turned off and removed here: the rule against writing secrets is for what the page writes.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-012"]
 async fn a_server_with_a_secret_of_its_own_can_be_turned_off() {
     let entry = json!({"type": "remote", "url": "https://h.example/mcp", "headers": {"Authorization": TOKEN}});
     let w = World::new(
@@ -1237,7 +1382,6 @@ async fn a_server_with_a_secret_of_its_own_can_be_turned_off() {
 /// T81-010: the report of a file that does not load quotes no value of it, in `settings/get`, the
 /// refusal of a save, the start warning and `Host::config_problem`.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-010"]
 async fn a_broken_files_report_quotes_no_value() {
     let mut leaks = Vec::new();
     for text in broken_files() {
@@ -1323,7 +1467,6 @@ async fn a_broken_files_report_quotes_no_value_in_the_usual_shapes() {
 
 /// T81-011: a file the next chat cannot use is not "ok" in `settings/get`.
 #[tokio::test(start_paused = true)]
-#[ignore = "T81-011"]
 async fn a_file_that_does_not_load_is_not_ok() {
     let mut wrong = Vec::new();
     for (file, text) in [

@@ -51,7 +51,8 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/
 
 Read its release notes first: they say what is new and, under "Before you use it", what it exposes you to. This page
 describes the preview (new since 0.3.0: the guided set-up and the stored key, chats on the knowledge map, Team
-before there is a team, and on macOS the isolation of the agent's commands); 0.3.0's own page is the README at the tag
+before there is a team, and the isolation of the agent's commands, which the preview has on macOS only and 0.3.2
+brings to Linux); 0.3.0's own page is the README at the tag
 `v0.3.0`.
 
 ### Building from source
@@ -84,9 +85,9 @@ hae doctor                           # checks config, folders, the key (by name)
 
 ```text
 $ hae doctor
-ok    config      no config file, the defaults apply
+ok    config      no settings file yet, the built-in values apply
 fail  api key     nvidia: absent (tried NVIDIA_API_KEY)
-                  fix: export NVIDIA_API_KEY=<your key>, or use another provider (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md)
+                  fix: save a key: web page, Settings › Providers and keys, or hae key set nvidia; other ways and other providers: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md
 warn  models      not checked: no key
 ok    data dir    ~/.local/share/hae writable
 ok    state dir   ~/.local/state/hae writable
@@ -112,10 +113,13 @@ hae --model openrouter/<model>                            # any provider/model
 | Ollama, LM Studio, vLLM, llama.cpp | none | `ollama/<model>`, `lmstudio/…`, `vllm/…`, `llamacpp/…` |
 | Any OpenAI-compatible endpoint | yours | a `providers` entry in `~/.config/hae/hae.jsonc` |
 
-Keys are read from your config, the environment, then the key file the set-up and `hae key set` write; they are
-never written to logs, sessions or the project, and no process `hae` starts inherits them. Settings live in
-`~/.config/hae/hae.jsonc`. Everything about providers,
+Keys are read from your settings file, the environment, then the key file the set-up and `hae key set` write; they are
+never written to logs, sessions or the project, and no process `hae` starts inherits them. Everything about providers,
 local servers, thinking levels and timeouts: [`docs/PROVIDERS.md`](docs/PROVIDERS.md).
+
+**Change a setting** in the web page: `hae serve --open`, then **Settings**. Every change is listed there and can be
+undone, and one that makes Haecceity less careful asks first. What the page writes is a file you can also edit
+yourself, `~/.config/hae/hae.jsonc` (comments stay): [`docs/WEB-UI.md`](docs/WEB-UI.md#settings).
 
 ## See it work
 
@@ -267,9 +271,10 @@ repository's.<br><br>
   store, and a shell command it cannot parse safely.
 - `bash` is not confined to the project: once a command is allowed it runs as you. For a repository you do not trust,
   keep `"bash": "ask"` and avoid auto mode (the default of `hae run`), `--auto` and `--yolo`.
-- In the preview, on macOS, every command the agent runs is under an OS policy that keeps it from Haecceity's own
-  stored keys, sign-ins and settings (it still reads and writes your other files). It is a layer beside the other
-  checks, not a guarantee. Linux and Windows have no such isolation yet.
+- On macOS (the preview and later) and on Linux (0.3.2), every command the agent runs is under an OS policy that
+  keeps it from Haecceity's own stored keys, sign-ins and settings (it still reads and writes your other files). It
+  is a layer beside the other checks, not a guarantee. On some Linux systems it is only partly on, or off, and
+  Haecceity says so at start. Windows has no such isolation.
   [`docs/PROVIDERS.md`](docs/PROVIDERS.md#the-isolation-of-the-agents-commands).
 
 ## Status and limits

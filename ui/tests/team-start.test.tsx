@@ -142,7 +142,7 @@ describe("the start page against the mock wire", () => {
     ["enterprise", "GitHub Enterprise is not supported for teams", "github.acme.example"],
     ["not_signed_in", "Start a team for acme/tamarind", "hae forge login github.com"],
     ["ready", "Start a team for acme/tamarind", "Look at this repository"],
-    ["configured", "Join the team your config names", "Look at this team"],
+    ["configured", "Join the team your settings name", "Look at this team"],
   ] as const)("%s: one important thing, and its action", async (state, title, words) => {
     const mock = await open({ state });
     expect(heading()).toBe(title);
@@ -194,7 +194,7 @@ describe("the start page against the mock wire", () => {
     expect(mock.teamStart!.sent).toEqual(["/team", `/team start ${SUGGESTED} --plan`]);
     expect(heading()).toBe("Start the team team-knowledge");
     const steps = [...document.querySelectorAll(".ts-step")];
-    expect(steps.map((s) => s.querySelector(".ts-where")!.textContent)).toEqual(["On this machine", "On this machine", "On github.com", "In your config"]);
+    expect(steps.map((s) => s.querySelector(".ts-where")!.textContent)).toEqual(["On this machine", "On this machine", "On github.com", "In your settings"]);
     expect(steps[2]!.textContent).toContain("people/alice/identity.json.sig");
     expect(document.body.textContent).toContain("github.com/acme/tamarind: its sessions build work records");
     expect(document.querySelector(".ts-not")!.textContent).toContain("Nobody is invited or given access.");
@@ -246,7 +246,7 @@ describe("the start page against the mock wire", () => {
     await act(async () => button("Look at this team")!.click());
     await until(() => heading().startsWith("Join the team"), "the join plan");
     expect(mock.teamStart!.sent.at(-1)).toBe(`/team join ${SUGGESTED} --plan`);
-    expect([...document.querySelectorAll(".ts-where")].map((w) => w.textContent)).not.toContain("In your config");
+    expect([...document.querySelectorAll(".ts-where")].map((w) => w.textContent)).not.toContain("In your settings");
   });
 
   it("join by address: an address is needed; the fingerprint goes with the plan", async () => {

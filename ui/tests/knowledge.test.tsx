@@ -485,7 +485,7 @@ describe("the explorer against the mock wire", () => {
   });
 
   it("shows the engine's error in words", async () => {
-    await connect({ knowledge: { error: "the knowledge core is off (knowledge.enabled: false)" } });
+    await connect({ knowledge: { error: "the knowledge core is off (the web page turns it on: Settings › Knowledge and chats)" } });
     const root = await mount(<KnowledgeTab />);
     await settle();
     expect(root.querySelector('[role="alert"]')?.textContent).toContain("the knowledge core is off");

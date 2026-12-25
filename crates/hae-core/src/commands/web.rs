@@ -304,7 +304,7 @@ pub async fn crawl(
     cancel: &CancellationToken,
 ) -> Result<CrawlReport, String> {
     let index = stack.index.clone().ok_or(
-        "the local index is off (web.index.record is false, or it did not open): the crawler records into it",
+        "the local index is off (turned off in the web page, Settings › Web › Remember the pages it read, or it did not open): the crawler records into it",
     )?;
     let max_pages = cfg.pages_per_day;
     let crawler = Crawler::new(
@@ -365,9 +365,9 @@ pub fn status(stack: &WebStack, session: Option<&str>) -> (String, Value) {
         ""
     };
     out.push_str(&format!(
-        "web: {}{scope} (config web.enabled: {}){}\n",
+        "web: {}{scope} (your settings: {}){}\n",
         if on { "on" } else { "off" },
-        web.config().enabled,
+        if web.config().enabled { "on" } else { "off" },
         if session.is_some() {
             "; /web on|off"
         } else {
@@ -417,7 +417,7 @@ pub fn status(stack: &WebStack, session: Option<&str>) -> (String, Value) {
 fn index_line(stack: &WebStack) -> (String, Value) {
     match stack.web.index() {
         None => (
-            "off (web.index.record is false, or it did not open)".into(),
+            "off (turned off in the web page, Settings › Web › Remember the pages it read, or it did not open)".into(),
             Value::Null,
         ),
         Some(i) => {
@@ -451,7 +451,7 @@ pub fn index_clear(stack: &WebStack) -> Result<(String, u64), String> {
     let index = stack
         .index
         .as_ref()
-        .ok_or("the local index is off (web.index.record is false, or it did not open)")?;
+        .ok_or("the local index is off (turned off in the web page, Settings › Web › Remember the pages it read, or it did not open)")?;
     let n = hae_web::Index::stats(index.as_ref()).pages;
     index.clear();
     Ok((

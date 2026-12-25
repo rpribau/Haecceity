@@ -5,6 +5,97 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed (fix-T86, New chat)
+
+- A message sent right after **New chat** or `/new` now reaches the new chat, and what you type while it opens stays in the
+  editor (T86-002). A refused "Make it private to me" confirmation now says why.
+
+### Fixed (ST9a, the settings page end to end)
+
+- **Make it private to me** no longer leaves the notice and the disabled controls behind after it worked (T86-001), and
+  **Ask again** works for it when the file changed while the question was open (T86-003).
+- Tests: the settings page on the real binary with no settings file (`ui/e2e/real-settings.spec.ts`, 10 scenarios): each kind
+  of change, the next chat and the next start, Undo and Reset, a file broken, wrong, not private or edited by hand,
+  servers, a team on the fixture Gitea, and what the page never changes.
+
+### Changed (ST8a, no sentence sends you to a file)
+
+- The web page, the terminal and the errors name the place in the page (Settings › Web, Settings › Team and forges, …)
+  instead of a key of the settings file, for everything the page can change; a missing key says **Set it up here** or
+  `hae key set`, never a line to export. Sign-ins, a server's secret and the settings the page does not take yet keep
+  their old words until the page has them.
+- `hae doctor` and `/doctor` say `no settings file yet, the built-in values apply`, and the fix for a missing key names the
+  page and `hae key set`. `--json` output is unchanged except for these words.
+- A string test (`ui/tests/no-file-instructions.test.ts`) reads the strings of the page and of every crate and fails on a new
+  sentence that tells a person to edit a file or names a setting's key; each exception has its reason beside it.
+- The guides (README, WEB-UI, PROVIDERS, MCP, KNOWLEDGE, TEAM, WEB, VERIFY, EXTENSIONS) say how to change each setting in the
+  page first, with the settings file as the alternative.
+
+### Fixed (fix-T82, subagents security round B)
+
+- An "always" answer never lifts a `deny`, in the main chat or in a subagent (T82-001).
+- A project agent's own `deny` stays a refusal when your rules ask for the same thing (T82-002).
+- A `?` deny no longer makes a writing subagent count as read-only (T82-003).
+- Subagents that fall back to a provider which takes one at a time now wait for each other (T82-004).
+- `/task` no longer calls an agent `(built in)` when a file rewrote its words (T82-005).
+- Terminal: two calls with the same id no longer mix the parent's asks and rows with a subagent's (T82-006).
+- Terminal: a subagent's label cannot close its own quotes in an ask (T82-007).
+
+### Security round T84 (the isolation of the agent's commands; open findings)
+
+- The isolation had an independent verification round on the 0.3.2 line (`docs/bugs/T84-round.md`): every row of the
+  policy on macOS and Linux, the T60 fixes by other shapes, and the paths new since (subagents, parallel and batch
+  children, the team start probe, hooks, servers, `hae run`, ACP), and where an off isolation is said. 22 tests in
+  `crates/hae/tests/isolation.rs` (4 ignored findings), 2 in `acp_e2e.rs`, 1 in `crates/hae-serve/tests/isolation_header.rs`,
+  1 ignored in `crates/hae-host/tests/settings.rs`; the Linux ones are compiled by a cfg swap on macOS and first run in CI.
+  The T60 fixes hold. Found, and fixed by fix-T84 below: the model's `write` and `edit` tools write the running `hae`, `~/Library/LaunchAgents` and the
+  config, data and state folders with no ask in `hae run --auto` and `--yolo`, and the next command then runs outside the
+  isolation (T84-002, critical); a name in `isolation.outside` given a new program through the settings page (T84-001,
+  medium); a listed hook runs a program a command planted first on `PATH` (T84-003, medium); the README and SECURITY.md
+  say macOS only (T84-004, low).
+
+### Fixed (fix-T84, the findings of T84)
+
+- **The `write` and `edit` tools ask before writing where commands may not** (the config, data and state folders, the
+  running `hae`, macOS's launch agents), by any name of the place: in every mode, yolo included, whatever your allow
+  rules or an "always" say; `--auto` refuses (T84-002).
+- The settings page cannot give a new program, argument or variable to anything listed in `isolation.outside`, nor
+  add it again after removing it; change it in your settings file (T84-001).
+- **Behaviour change:** what starts outside the isolation (listed hooks and servers, the browser opener) gets
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. Name other programs by their absolute path (T84-003).
+- README, SECURITY.md and the guides name Linux and the servers that outlive a new secret (T84-004).
+
+### Fixed (fix-T81, settings security round 2)
+
+- **A plugin's server keeps its address and program**, and with them its header and variables: the settings page's check
+  now loads the whole config folder (T81-001, `docs/bugs/T81-001.md`).
+- With a settings file that does not load, a change is decided from the file as written, not from the settings at the
+  start (T81-002); such a file is reported as not loading (T81-011) without quoting values (T81-010).
+- A confirmation shows a program whole, with its arguments told apart (T81-003). A server is added only as a whole
+  entry (T81-004), and not as a program of whatever folder Haecceity runs in (T81-008).
+- Addresses and `--token` words leak into no row or log (T81-005, T81-006); Undo is offered only where it works
+  (T81-007); a server with its own stored secret can be turned off (T81-012).
+- The confirmation of a server's address shows its path, so two servers of one host differ; the path stays hidden
+  everywhere else (T81-009, the owner's decision).
+
+### Added (SA7d)
+
+- Terminal and web page: a batch of subagents (`subagents.batch`, off by default) is drawn as one row per task, each with
+  its own subagent, asks and report. Known limit: a task refused by the harness says `waits its turn` until the others end.
+- Terminal and web page: a provider's rate limit that lowers the subagents to one at a time is a status, not an error.
+  Known limit: the page loses that line on a reload while nothing runs.
+- Terminal and web page: a subagent's own model (`on <model>`) and the value of the time or token limit it hit.
+- Every subagent of a batch is linked to its call in the chat's journal and the knowledge map, not only the first.
+
+### Fixed (SA7d)
+
+- Web page: a subagent ended with Esc or Stop says `stopped by you`, not `failed`.
+
+### Fixed (fix-T70ui)
+
+- Web page: the `task` permission ask shows the child's brief as quoted plain text, with how much is cut (T70-003).
+- Web page: the `task` tool is matched without ASCII case, as the engine does (T70-001).
+
 ### Fixed (fix-LNX)
 
 - The Linux test target `isolation` compiles in public CI again: its start-probe test no longer sets the process environment
@@ -12,3 +103,3131 @@ All notable changes to Haecceity are recorded here. The format follows
   (T83-001, `docs/bugs/T83-001.md`). Test code only.
 
 ### Security round T82 (subagents, round B; open findings)
+
+- Subagents had their second independent security round (`docs/bugs/T82-round.md`): parallel children, asks, the batch form,
+  `/task` and `@agent`, and what the terminal and the page draw. Tests: `crates/hae-core/tests/subagent_round_b.rs` (15 pass,
+  5 ignored findings) and `crates/hae-tui/src/subagent_tests/round_b.rs` (1 passes, 3 ignored). T70-001 to 003 hold. Open:
+  "always" on one edit lifts a narrower `deny` of the person's, in the main chat too and in the 0.3.1 line (T82-001,
+  medium); six low ones: a project agent's own `deny` becomes a question (T82-002), a `?` deny makes a writer count as
+  read-only (T82-003), children that fall back to `nvidia` overlap (T82-004), a project's `explore` listed as built in
+  (T82-005), calls with the same id mix in the terminal (T82-006), a label leaves its quotes (T82-007).
+
+### Security round T81 (open findings)
+
+- The settings write path had its second independent security round (`docs/bugs/T81-round.md`), after connections, team
+  and forges, providers and the broken-file report. Tests: `crates/hae-host/tests/settings_t81.rs` (19 pass, 16 ignored
+  findings). Open: a plugin's server takes a new address or program and keeps its header and variables (T81-001, high);
+  a file that does not load lets a server move, a signed-in forge open and a changed server be approved (T81-002); the
+  confirmation of a program is cut (T81-003); a server sent field by field skips the checks (T81-004); a relative
+  program with no folder is approved for every project (T81-008); seven low ones (T81-005 to 007, 009 to 012).
+
+### Fixed (fix-T80)
+
+- `cargo build -p hae-serve` (and `-p hae-host`, `-p hae-acp`) alone builds again: `hae-host` declares tokio's
+  `rt-multi-thread` (T80-002, `docs/bugs/T80-002.md`).
+- The terminal tests wait for the interface to be drawn before they type, so they no longer fail when run together on a
+  loaded machine (T80-001, `docs/bugs/T80-001.md`). Test code only.
+- `cargo test -p hae --test trust_t30` no longer fails on macOS: the tests no longer count their limits from a start
+  that macOS can hold for seconds (T80-003, `docs/bugs/T80-003.md`). Test code only.
+
+### Fixed (fix-T70, subagents security round A)
+
+- The `task` ask shows what the subagent is told (the brief's first 200 characters, and how many more there are), not
+  only the model's description: terminal UI and ACP; the request carries `brief` and `brief_more` (T70-003).
+- A `task` call the model spelled `Task` keeps the cancel grace, its label and its row, and is in the chat's journal
+  (T70-001).
+- A subagent's report reaches the parent model with control and invisible characters made visible (T70-002).
+
+### Fixed (fix-PROBE)
+
+- **`/team start` and `/team join` on a repository that already has content work again with the isolation on** (T71-001,
+  `docs/bugs/T71-001.md`). The probe that reads the roster cloned into a folder the isolation does not let git write, on macOS
+  (0.3.1 pre-releases) and Linux, so the plan was blocked. It now clones into `<team>/.probe-<hex>/repo`, a place the team's
+  git may already write; no command the agent runs gains a write place.
+
+
+### Fixed (fix-T68)
+
+- Settings: a server's folder is part of a relative program and is never changed in place (T68-001); an address's user
+  info, path and query reach neither the settings log nor `settings/get` (T68-002); a forge host in another case is decided as its lower-case form
+  (T68-003).
+
+### The isolation on Linux
+
+- **On Linux, the isolation of the commands the agent runs** (SB2, `docs/design/notes/SB2.md`). The same policy as
+  on macOS, through the same launcher: each command runs in a mount namespace of its own, where Haecceity's config,
+  data and state folders and the running `hae` are read-only and the stored keys, sign-ins, publishing keys,
+  sessions, chats and knowledge store are empty and unreadable, and in a Landlock domain that keeps it from reading
+  any other process's environment or memory (Haecceity's included). On by default where the kernel allows it (Linux
+  5.19 or later with Landlock, unprivileged user namespaces allowed); `partly on` (the process rule only) in a default
+  container and on Ubuntu 24.04 and later, where `hae doctor` names the administrator's step; `off` without Landlock
+  or as root. The same start line, doctor row, `HAE_ISOLATION=off` and `isolation.outside` as on macOS.
+- Known limits on Linux: a config, data or state folder that is a link can be re-pointed by a command (Haecceity then
+  starts no more commands in that session, and the next start reads the new folder); a secret that appears while a
+  command runs is readable by that command until it ends; a move between the home folder and `~/.config` or
+  `~/.local` is a copy; `mount`, bubblewrap and rootless containers do not work inside; the systemd user manager,
+  D-Bus services and X11 input stay open.
+- CI also runs the gate on pushes to `dev/**` branches, with a Linux step that prints the kernel's isolation facts.
+
+### Fixed (fix-RES)
+
+- The catalog refuses every `{env:NAME}` the person's own config uses (a command line, a plain `env` value), not only
+  header and secret-shaped ones, for a catalog server (T54-013).
+- The web page words a refused `mcp_catalog.url` as written and no longer offers Try again (T54-012).
+- Bug files T58-004 (`<host>` line, fixed by T58-013), T59-005, T59-006 and T59-007 now record their verification:
+  the fixes were already in the code.
+
+### Added
+
+- **`/skills reload`** (0.3.0 scope row SK5, never built until now): a skill installed with `hae skills install`,
+  removed, or edited on disk is seen by the running chat without a restart, in the terminal UI, `hae run`,
+  `hae serve --stdio`, ACP and the web page (Settings › Skills, **Reload skills**). The reply names what was added or
+  removed and the installed skills that still wait for approval: a reload approves nothing. It is a person's command:
+  refused where a Haecceity session started the engine. New op `reload_skills` (additive under protocol 5). Notes
+  `docs/design/notes/SKR.md`.
+- **Subagents: the contract base** (SUBAGENTS.md SA0; nothing uses it yet). Config section `subagents` (`explore`,
+  `parallel`, `parallel_by_provider`, `batch`, `per_turn`, `tokens_per_turn`, `seconds`, `result_bytes`; read from your
+  own layers only, a project's is ignored with a warning; out-of-range values are clamped with a warning) and
+  `agent.<name>.instructions`. Additive under protocol 5: `PermissionRequest.child`, `Usage.cached_tokens`; under
+  trace 1: optional fields on the `subagent` record. The five built-in Nemotron profiles are marked as not offered
+  the built-in subagent by default. Notes `docs/design/notes/SUB-SA0.md`.
+- **Subagents: the built-in read-only `explore`** (SUBAGENTS.md SA1). A search child whose tools are a fixed list
+  (`read`, `grep`, `glob`, `list`, and `knowledge` when the project has a map): no rule of any layer, the person's own
+  `ask` rules included, offers or runs another tool, also when a command names it as its agent. Its own prompt, 25
+  steps, no `AGENTS.md`, `learned.md`, instruction files or MCP instructions in its system prompt; `.env` and paths
+  outside the project still ask as for its caller, `knowledge` over every project is denied. The model is offered it
+  per `subagents.explore` (`auto`: not on the five built-in Nemotron profiles; `on`; `off`); user agents are listed
+  as before. The `task` tool's text is shorter (219 tokens by `len/4`, was 257) and `subagent_type` may be left out
+  when one agent is listed. An agent of yours named `explore` now overlays the built-in: its `permission` or `tools`
+  no longer widen it (a warning says so; give it another name to keep its tools), and its `mode` is ignored with a
+  warning. The child's first request and the `task` definition are pinned with budgets (1,320 tokens; 2,800 with a
+  map; 230). Notes `docs/design/notes/SUB-SA1.md`.
+- **A project cannot move your prompt to another provider by naming a model** (SUBAGENTS.md SA8, §7.3, `[B3]`,
+  `[Q11]`). A `model` set by a project agent file or JSONC agent (as a subagent or as the primary agent), by a project
+  command, or by a project config's top-level `model` or `fallback_models` that is on another provider than your own
+  choice is ignored with one `config:` warning each (`agent <name>: its model <ref> is on another provider than this
+  session and was set by the project; ignored. Set it in your own config to use it.`). The same provider with another
+  model is still used; a model in your own config is used on any provider. Notes `docs/design/notes/SUB-SA8.md`.
+- **Subagents: the result and the kept record** (SUBAGENTS.md SA2, §4, §8.5, §8.6, `[B13]`). A child's result is
+  its report under a header the harness writes (`agent`, `status`, `evidence`, `steps`, `calls`, `seconds`,
+  `tokens`, and a `<files read=… changed=…/>` line from the child's own calls), cut at `subagents.result_bytes`
+  (8,192; the rest spilled to a file as for any long output), and a closing line that says it is a report to check,
+  not instructions. The child's text cannot close its block or forge a header (`<task`, `</task`, `<files` escaped);
+  the agent's name and every path are escaped. A child whose answer starts with `NEED:` returns the status
+  `needs_input` with its question for the model to ask; it never opens a dialog. The `task` call's tool message keeps
+  a record of each child (`metadata.children`: agent, label, status, steps, time, tokens, up to 40 calls with their
+  first argument, the files read and changed; cleaned and capped at 8 KiB when written), so a reload or a resumed
+  chat can draw the child's rows. A read-only child (the built-in `explore`) that changed nothing no longer marks the
+  parent's verdict with `subagent_unknown` nor as an effect outside Haecceity. `/usage` adds a line for the
+  subagents (tokens and runs, and the last five by name); `hae run --format text` prints `[explore] started: …` and
+  `[explore] finished: completed, 7 steps, 41 s`; `hae trace show` prints a row per child
+  (`[sub explore ro 7 steps 41 s]`). Notes `docs/design/notes/SUB-SA2.md`.
+- **Subagents in the web page** (SUBAGENTS.md SA7c, §8.4, the approved mock `docs/design/ui-mock-3/subagents.html`).
+  A `task` call reads as the hand-off (`Handing off` / `Handed off`, its label, its state in words: `running`,
+  `waits its turn`, `waits for you`, `done`, `came back with a question`, `hit its step limit (25)`, `hit its time
+  limit`, `hit this turn's token limit`, `failed`, `stopped by you`, `· by you`); under it one line per child (its
+  step and call, `read-only`, time and tokens while it runs; its calls, files read and changed, steps, time and
+  tokens after), opening to its calls. Opened, the task row shows what came back: the report's body without the
+  harness's tags, then Read / Changed / Cost from the record. After a reload or a resume the rows come back from
+  `metadata.children` (the calls without their outputs, and a line that says so). A child's ask is drawn at its task
+  row with the chip `From subagent <name>` and its label quoted (once the ask carries `child`), and its "always" says
+  `for this subagent`; answering one of two asks clears its own row. The status line above the composer says how
+  many subagents run and wait, and that Esc or Stop ends them with the turn. Every label, name, argument and report
+  is drawn as text. Notes `docs/design/notes/SUB-SA7c.md`.
+- **Your own subagent from the web page** (SUBAGENTS.md SA7c part 2). `@` in the message lists the subagents, with
+  what each does and where it comes from; choosing one completes its name, and you write the rest and send it. Where a
+  file has that name, the page says that `@name` means the file and how to run the subagent. The row of a task you
+  started says `by you` while it runs, a reloaded `/task` turn is headed by what you typed, and its chat is named
+  by it too (it was named by the sentence written for the model). `agents/list` gains `subagents` (wire 1, additive).
+- **Subagents: caps on what one turn's children may do** (SUBAGENTS.md SA3, §3.5, §5, `[B8]` to `[B11]`). At
+  most `subagents.per_turn` (8) children per turn, counted when the call starts, so the calls of one step cannot
+  pass it together; a refused call does not count. The children of one turn share `subagents.tokens_per_turn`
+  (200,000; 0 = none); each child gets `subagents.seconds` (600; 0 = none), not counted while its question waits
+  for you. A child that reaches a cap gets one last step without tools to write what it found, and its result says
+  `status="timeout"` or `"budget"`; one still running 60 s later (or past 125 % of the budget) is cancelled, waited
+  for 5 s, then dropped, and its result still lists the files it read. A brief under four words (eight characters
+  in a language written without spaces) is refused with a sentence that says what a brief needs, and the same brief
+  for the same agent is refused once it returned a report in this turn. Only a new turn of yours resets the counts;
+  no step, retry or compaction of the model does. Notes `docs/design/notes/SUB-SA3.md`.
+- **Subagents in the terminal UI** (SUBAGENTS.md SA7b, §7.2, §8.3; drawn to the approved SA7a mock). A `task` row
+  has its agent in the label column and its task as the object; under it, while the child runs, its step, the call
+  it is on in the work rows' words (`step 4 · search "fn next_delay"`) and its tokens so far, `read-only` and its
+  seconds on the right; a `task` call whose child has not started while another runs says `waits its turn` (the
+  first one why: `nvidia runs one subagent at a time`); a child whose call waits for you is marked `?` and says
+  `waits for you`. After the turn, and after a resume, the row stays as a summary from `metadata.children`
+  (`41s · 18.4k tokens`, `12 calls · read 6 files · changed nothing`), with how a child ended in words
+  (`came back with a question`, `hit its step limit (25)`, `hit its time limit`, `hit this turn's token limit`,
+  `failed` with the error, `stopped by you`); ctrl+o opens the report the model read, quoted, with what it read and
+  changed and its cost. The status line says `1 subagent 12s`, `3 subagents 12s` or `1 of 3 subagents 12s`, and the
+  composer `esc stops all 3`. An ask from a subagent has a `from` line (`subagent explore · "find users table"`) and
+  its "always" lasts `until this subagent ends`. ACP: an ask from a subagent's title starts with its agent
+  (`explore: `). Labels and agent names are drawn as escaped text. Notes `docs/design/notes/SUB-SA7b.md`.
+- **Read-only subagents at the same time** (SUBAGENTS.md SA4, §6, §7, `[B12]`, `[B14]`). Read-only `task` calls of one
+  step run in parallel, at most `subagents.parallel` (3), or `subagents.parallel_by_provider` of the subagent's own
+  provider (1 on `nvidia`, `ollama` and `lmstudio`); a subagent that may write or run commands still runs alone, and
+  one that waits is not starved. Read-only is `explore`, or an agent whose rules deny `edit` and `bash` and leave it
+  no MCP tool; a server's `readOnlyHint` never counts, and such a subagent gets no MCP tool, also not one that appears
+  while it runs. When a provider answers a subagent with a rate limit, the chat's subagents run one at a time from then
+  on, and it says so once. An ask from a subagent carries which one asks (`child`), so the terminal's `from` line, the
+  page's chip and ACP's title show it; `hae run` prints `[permission] explore: rejected …`. Notes
+  `docs/design/notes/SUB-SA4.md`.
+- **Several tasks in one `task` call** (SUBAGENTS.md SA5, §3.2), off: `"subagents": {"batch": true}` lets a model that
+  makes one call per step hand off up to four tasks as a list. Each is a subagent of its own (its ask, its place in the
+  turn's count, its report and record); a refused or failed one does not stop the others.
+- Subagents: an `edit` or `bash` that an agent denies everywhere stays denied. The caller's narrower asks (`hae.json`,
+  `.hae/*`) opened it again as an ask for an agent defined in a project file.
+- **`/task` and `@agent`: run one task in a subagent yourself** (SUBAGENTS.md SA6, §8.1, §8.2, `[B4]` to `[B7]`,
+  `[B19]`). `/task <what to find>` runs it in the built-in read-only `explore`; `/task @<agent> <what to find>`, or a
+  message that starts with `@<agent>`, in another subagent. The harness makes the turn's first step (no model
+  request before the child), the model answers from the report, and every request of that turn has thinking off.
+  Works on every profile and with `subagents.explore: "off"`, in plan mode, from `hae run "/task …"`, ACP and the
+  page's command path. A bare first word never picks an agent (a project agent named `review` cannot take
+  `/task review the login code`); an `ask` rule on `task` is asked; `task <agent> deny` refuses it; the record and
+  the trace say `by: "person"` only from the code path, never from a call id; `@agent` fires only on text a front
+  end sent, never on a command template, a skill's text or a command's follow-up; an `@name` where a file of that
+  name exists stays a file reference (`@explore is a file here; /task @explore runs the subagent`). `/task` alone
+  lists the agents. A command named `task` in your own config runs instead, and the start says so once. Terminal:
+  the composer says `@ files or subagents`, the gap row says what Enter does with `@explore …`, the palette shows
+  `/task [@agent] <what to find>` and what it does, the person's row says `by you`, and a resumed `/task` turn shows
+  what was typed. Notes `docs/design/notes/SUB-SA6.md`.
+
+### Settings (0.3.2, ST6a)
+
+- **The model sheet.** Settings › Models › *Model for new chats* is a button with the model's name and its provider;
+  it opens a sheet: on the left the providers that are ready (a key from any source, no key needed, or Claude Code
+  found), then the ones with **No key yet**; on the right the chosen provider's models Haecceity measured, then the
+  ones the provider itself lists, asked when the sheet shows it ("Asked `<host>` for its list just now", **Ask
+  again** when it did not answer), a search, a star for favourites, and **Use a model that is not listed**, which
+  saves any well-formed id. A model Haecceity has not measured is saved with "Haecceity has not measured this model:
+  it uses general settings for it." A provider with no key yet offers **Add a key**, the set-up's key step.
+- **Thinking for new chats**: Automatic, then the levels of the model for new chats (Off, Low, Medium, High, and
+  Extra high and Max where the model has them; "This model does not think" otherwise). One level writes
+  `models.<the model>.enable_thinking` and `.reasoning_budget` in one change; Automatic removes both. A new chat now
+  reads the saved budget, so a model whose thinking is a level word (OpenAI, OpenRouter, Claude Code) starts at the
+  saved level too; before, only Nemotron did.
+- **Providers and keys**: one table, a line per provider: its state in words (Ready, No key yet, Needs no key), where
+  requests go, where its key comes from in words ("Saved here on 21 Dec.", "This computer already provides a key for
+  NVIDIA. It is used first; …", "A key is written in your settings. It is used first.") and **Add a key**, **Replace**,
+  **Remove**. A provider's name opens its sheet: the key, where requests go and what it talks like, as facts; the
+  variable a key is read from is named under its **Details** only. No path, variable or command is in the section any
+  more; the timeouts follow under "For every provider".
+- Fixed: a change to a model the settings file had no entry for (`models.<id>.…`) asked for a confirmation that said
+  "These fields are added to every request to this model": the entry's empty fields were classed as asked. Notes
+  `docs/design/notes/ST6a.md`.
+
+### Settings (0.3.2, ST6r)
+
+- Settings › Web turns each search source on or off, a switch each, from the list Haecceity has; a source that needs a
+  key says "Needs a key" (adding the key is not in this page yet). Web's switch, remembered pages, the two site lists
+  and the three budgets change from the page.
+- Settings › Knowledge and chats asks in the page before turning chats off the map ("The chats themselves stay") and
+  before emptying the text of older chats (from 30 days; Undo says the emptied text does not come back).
+- Settings › Terminal: Plain characters is Automatic, Always or Never; each row says it applies the next time the
+  terminal UI starts. The keys table waits for the second step. Notes `docs/design/notes/ST6r.md`.
+
+### Settings (0.3.2, ST6m)
+
+- Settings › Connections adds a server without a terminal: **Add a server** offers the registry, **At an address** (a
+  name and an address) and **A program on this computer** (a name, the program, its arguments one per field, the
+  folder it starts in). Both show Haecceity's own confirmation first and are written to your list of servers, which
+  also counts as your approval of that server. A server's name opens its sheet: its address or program as a fact
+  (never changed in place: remove it and add it again), **Tools it offers** (All · Only these · All but these, from
+  the tools it reported), **Stop the chat when it cannot start**, how long to wait for it to start and for a tool, its
+  longest result, and **Remove**. A project's server is shown and not changed. **Look for servers in the registry**
+  is a switch. No text of Connections or the registry's screens names `hae mcp` or a terminal any more.
+- The host: `settings/set` writes a server of your server list (`mcp.json`), and a server added from the page, in
+  that file (`hae_config::mcp_write::replace_user_server`, checked against what the page saw), with the same decision,
+  confirmation, invariant and log as every other setting; one change set touches one server. A server defined both
+  in your settings file and in your list is not changed from the page. Notes `docs/design/notes/ST6m.md`.
+
+### Settings (0.3.2, ST5)
+
+- The web page's Settings, rebuilt on the host's own table (`settings/get`), to the approved mock: every setting is a
+  row with a control of its kind (a switch, a choice, a number with its unit, its range and its "No limit" or "Off",
+  text, a model, an ordered list of models, an agent, a list), a line that says where its value comes from only when
+  it is not the default and when a change applies only when it is not "new chats", **Reset** (back to the default:
+  the setting is removed from your file), and **Details**, the only place that names the setting in the file. A value
+  a project or the start of Haecceity fixes says so, and what your own choice does then. A row the page does not
+  offer yet says "Not in this page yet". No row shows JSON, a path to open or a command.
+- A change that loosens what Haecceity asks shows Haecceity's own confirmation in the page (what is now, what comes
+  after, what it means, "This makes Haecceity less careful" for a weakening); its button names the action ("Start
+  new chats in Auto", "Keep Manual") and acts only once its end was on screen for 300 ms, in a focused window, from
+  your own click or a key that arrived by Tab. The rest of the page waits while it is open; Escape is Cancel.
+- After a change the row says what happened and when it applies, with **Undo** and, when this chat keeps the old
+  value, **New chat**. A file changed by hand since the page read it is never overwritten: the row shows the new
+  value and asks to choose again. Overview gains **Recent changes** (where from, before and after, Undo, what cannot
+  be undone) and **Since you last looked** with **Undo** and **Keep it**. The settings file's state is said in words
+  at the top of every section, in Needs you and in Settings file (with **Make it private to me** when other accounts
+  can change it). Six sections for people who write code or use a terminal fold under **More settings**.
+- Another window's change reloads an open Settings and says so in one toast. A host without `settings/*` shows the
+  values read only; the model picker's star and the set-up still save. Notes `docs/design/notes/ST5.md`.
+
+### Settings (0.3.2, ST6d)
+
+- **Team and forges** in the web page's Settings: what the end of a session does, what is published, what may be
+  shared from a chat and the two "never published" lists are changed from the page (more of your work leaving the
+  machine asks first; less is direct). **Your team** names the team with **Open Team**. **Forges** lists github.com
+  and your own, each with whether Haecceity is signed in to it.
+- **Add your own Gitea**, in three parts: its address, whether it is on your own network, and its certificate. The
+  page reads the certificate file you choose; Haecceity checks it is certificates only (at most 64 KB, no key) and
+  keeps its own copy (`<config dir>/forge-ca/`, private to you), and the confirmation shows the certificate's SHA-256
+  fingerprint to compare with your administrator's. A forge's sheet turns its private network off or removes its
+  certificate (direct) or chooses another one (asks first). The Team place's "Teams do not work on …" offers
+  **Add your own Gitea** instead of a link to the docs.
+- **Security:** a forge Haecceity holds a sign-in for, and github.com or a GitHub host, keeps its kind, its network
+  and its certificate from the page in every spelling of its name (a port, a trailing dot; T69-001), and in another
+  case the host name is refused (T68-003, fixed). From the page a forge's certificate is only a copy Haecceity made
+  of a file you chose there, never a path; a new certificate is a new copy, so it always counts as a change.
+  Notes `docs/design/notes/ST6d.md`.
+
+### Settings (0.3.2, ST2)
+
+- The host answers the settings methods of the page (`settings/get`, `set`, `confirm`, `undo`, `seen`, `file`) and
+  says so in `initialize` (`settings: true` on a paired WebSocket). Only a browser window you paired can change a
+  setting; a stdio client (an editor's ACP adapter, `--stdio`, a script) is refused every one of them. Every change
+  is loaded with the settings of a new chat before it is written: one that would not load is refused and nothing
+  is written.
+- Who decides how a change is made is the host, from what the change does: every setting of the table is compared
+  before and after, so a change that loosens something else on the way is caught. A change that only tightens is
+  saved at once; one that runs a program, sends your work somewhere or loosens what Haecceity asks is shown first,
+  in the host's own words, and saved only when the same window confirms it, at least 300 ms later and within two
+  minutes, once, while your settings file is unchanged. A confirmed change is printed in the terminal that runs
+  `hae serve`; every other paired window hears `settings/changed`.
+- From the page, whatever the request: the isolation is never turned off or widened; YOLO is never the start mode;
+  a provider whose key comes from this computer, the settings file or a header never gets a new address; no key
+  variable, key file or token variable changes; a forge you are signed in to, or a GitHub host, keeps its kind,
+  network and certificate; a server keeps its address and program (remove it and add it again); nothing new is read
+  from a variable or a file.
+- Every change is in the settings log, with Undo. An undo is decided as a new change (an undo that loosens asks
+  first; one whose values were edited in the log, or held a secret, is refused). At most 30 direct changes and six
+  confirmations a minute per window. "Keep it" (`settings/seen`) silences the page's notice only. "Make it private
+  to me" sets your settings file to 0600 after a confirmation. Notes `docs/design/notes/ST2.md`.
+
+### Settings (0.3.2, ST3a)
+
+- A settings file that stops loading while Haecceity runs (a hand edit that breaks it) is no longer silent: every
+  new chat starts with "Your settings file cannot be read (<file>: <the parser's reason> on line <n> column <m>).
+  New chats use the settings Haecceity started with until it is fixed." A value of the wrong type is named by its
+  setting, never quoted. The page's Settings says it too (`settings/get`'s `file.state`, ST2).
+- A change that loosens a protection (the list of SETTINGS-UI.md §6.2) is said once at the next start: in
+  `hae serve`'s banner, in the terminal UI's first screen ("Since you last looked: isolation.children changed from
+  on to off on Tue 22 Dec at 14:02, from the web page."), and to a paired page in `InitializeResult.weakenings`
+  (additive under wire 1), which keeps it until the page's "Keep it" (`settings/seen`). Each surface keeps its own
+  copy: the page cannot silence the terminal's line. Notes `docs/design/notes/ST3a.md`.
+
+### Settings (0.3.2, ST1)
+
+- The writer of your settings file can now change several settings in one step (all of them or none), remove a
+  setting so it goes back to the default (from `hae.json` and `hae.jsonc` both, when both hold it), and refuse a
+  change when the file was edited by hand at that setting since it was read, so a hand edit is never lost. Writers
+  take a lock on the config folder, so the terminal, `hae serve` and `hae setup` cannot write over each other.
+  Comments, key order, trailing commas and unknown keys are kept. A setting is named by its parts, so a forge host
+  or a model id with dots or slashes is one name.
+- A log of settings changes, `<state folder>/settings-log.jsonl` (private to you), with what Undo needs. It never
+  holds a secret's text; a change that loosens a protection stays in it until a terminal has shown it. Editing it
+  with the agent's tools always asks. Nothing writes to it yet: the page and `/config` do in later packages.
+
+### Settings (0.3.2, ST0)
+
+- The contract of settings in the page (SETTINGS-UI.md §8, the whole wire of both steps): the methods
+  `settings/get`, `set`, `confirm`, `undo`, `seen`, `file`, `secrets/set`, `remove`, `signin/start`, `status`,
+  `cancel`, `skills/install`, the notification `settings/changed`, the error code -32023 and
+  `InitializeResult.settings`; all additive under wire 1. A setting is named by its parts (`path`). The host answers
+  every one with -32023 `not_yet` and `settings: false` until the packages that build them land, so the page keeps
+  `/config set`. No config key, event or op changed.
+- One table of every setting (`hae-config` `settings`): its control, who may change it and how (direct, confirmed,
+  never), the direction in which a change only tightens, when it applies, what a project may do with it, and whether
+  the page offers it yet. A key with no row fails the build. From the page the isolation is never turned off, and
+  nothing that names a variable or a key file is written; a value that names a file or a variable is refused for
+  every kind; `yolo` is no value of the start mode.
+- `/config` lists the subagents' eight settings (they were not shown). Notes `docs/design/notes/ST0.md`.
+
+- T65 (fix of the chat retest): `/search` follows the one reader rule: a reader that is not a person (`hae run`, a
+  stdio or ACP slot, anything under the session mark) gets the framed, capped form, and `hae run "/search --all …"`
+  is a forced ask (T65-001); the same share confirm sent twice is one piece, and a withdrawal clears it (T65-002);
+  sharing an excerpt of a chat (level 3) is on in this build, off until `team.chats.share: "excerpts"` is in your own
+  config and each piece has its own gesture. Known limits: forget withdraws a piece only when the chat's work record
+  was published (otherwise `/team withdraw <id>`); where the isolation is off, a `/search --all` built at run time
+  is not an ask.
+
+### Fixed
+
+- **An interrupted subagent's tokens are counted** (T66-001). A child's tokens are added to the session's total as
+  each of its responses arrives, so Esc during a child no longer drops them; a child cancelled by Esc is waited for
+  up to 5 s, so its trace record and ledger line are written too.
+- **Any model, from the page.** The set-up's model step saves any model id a provider offers, also one Haecceity
+  has not measured; it no longer answers "put this line in the file". `/config set model` (and
+  `fallback_models`, `knowledge.model.model`) takes any well-formed id of a provider that exists (ST-A).
+- **Security (T67-001):** a value saved from the page, the TUI's `/config set` or `hae setup` can no longer name a
+  file or a variable. One that holds `{file:` or `{env:` is refused before the file is touched, for every key;
+  before, `["{file:<path>}"]` saved as a favourite model came back with the file's content in the model picker's
+  list. Open in 0.3.1 too.
+
+### Security round T68 (open findings)
+
+- The settings write path (ST1, ST2) had its first independent security round (`docs/bugs/T68-round.md`). Open:
+  a server's folder can move a relative program with its variables (T68-001); a token in a server's address
+  reaches the settings log and `settings/get`'s recent changes, and `team.repository`'s user info is served
+  (T68-002). Tests: `crates/hae-host/tests/settings_t68.rs`. Fixed by ST6d: a forge host spelled in another case
+  was written past its sign-in guard (T68-003).
+
+### Documents
+
+- Subagents, security round A (T70, SA1, SA8, SA2, SA3): `docs/bugs/T70-round.md`, 18 attack tests in
+  `crates/hae-core/tests/subagent_round_a.rs`. Held: `explore`'s fixed tools under every rule, mode and spelling, the
+  caps (count, twins, budget, time, Esc on a stuck child, a project's `subagents`), the provider rule, "always" per
+  child, the stored record. Open, not fixed: T70-003 (medium: the `task` ask does not show the brief), T70-002 (low:
+  raw control and invisible characters in a child's report), T70-001 (low: a `Task` call in another case skips the
+  cancel grace).
+- The documents say what the code does. `ARCHITECTURE.md` "Not implemented" no longer lists what is built (namespaced
+  command directories, remote skill URLs, built-in subagents, automatic MCP reconnect, the Anthropic dialect, Gitea,
+  the release workflow, a catalog server and a key from the page) and says that CI runs on pushes to `main`; it no
+  longer points at files that are not published. `CODEBASE-MAP.md` lists the files it missed.
+- The working mock of subagents in the chat (SA7a of `docs/design/SUBAGENTS.md`), for the owner to approve before the
+  terminal and the page are built: `docs/design/ui-mock-3/subagents.html` (opens from disk on an index of every
+  state, light, dark and 390 px) and `cargo run -p hae-tui --example subagent_mock` (frames in
+  `docs/design/tui-mock/subagent-*.txt`); one child or three, waiting its turn, what came back, every way a child
+  ends, an ask that names its child, after a reload, `/task` and `@agent`, `/usage`. Proposed words and questions:
+  `docs/design/notes/SA7a.md`.
+
+## [0.3.1-prerelease-3] - 2026-12-23
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-3`). It replaces 0.3.1-prerelease-2 with two security fixes.
+
+### What changed
+
+- **Settings values are stored and read literally.** A value written from the web page's settings or with
+  `/config set` (for example `ui.favorite_models`) can no longer hold `{file:...}` or `{env:...}`: those are refused
+  there, so a text setting can no longer be used to read a file or a variable of yours.
+- **`/search` frames past chat text for a reader that is not you.** `hae run`, a stdio or ACP client and anything the
+  model starts get the capped, framed form; `hae run "/search --all ..."` asks first, as `--all` reads every project.
+
+Everything else is as in 0.3.1-prerelease-2: see its section below for what is new and for the known limits.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T67-001 (high): `set_key` (the one path of the web settings page and `/config set`) refuses a value that holds
+  `{file:...}` or `{env:...}`, for every key and every caller; the loader expands such text on the next load and
+  `models/list` returned it.
+- T65-001 (medium): `/search` gives past chat text in the framed, capped form to a reader that is not a person (the
+  one predicate `query::guard` uses), and `hae run "/search --all ..."` is a forced ask.
+
+## [0.3.1-prerelease-2] - 2026-12-23
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-2`). It is the second preview of 0.3.1, for people who want to try what is new on
+purpose; read "Before you use it" first. Everything 0.3.1-prerelease-1 added is in it too (its notes are below).
+
+### What is new
+
+- **Your chats on the knowledge map.** Each project's past chats are on its map, on by default and kept on your
+  machine: `/knowledge made <file|symbol|commit|card>` (and `hae knowledge made`) says which chat made it, turn by
+  turn, with the lines it changed and whether they are still there; `/knowledge chats` lists the chats with what each
+  produced; a chat's `open` shows its files, commits, notes and subagents. The web UI's Knowledge page and the
+  terminal's map (its Conversations page) show the same, and a card on the Team board says which note and chat it
+  came from. `/note <text>` keeps an idea of a turn (the model can suggest one; nothing is kept until you say so), and
+  `/card new --from <note>` puts it on the team board. `/knowledge forget <chat>` deletes a chat everywhere this
+  machine keeps it (below), `knowledge.chats.retain_days` empties the text of old chats, and
+  `knowledge.chats.enabled: false` turns the feature off.
+- **Sharing a chat with your team is off by default.** You turn it on in your own config file
+  (`team.chats.share: "notes"`); a project, a plugin, an environment variable or a session cannot. Then a note can be
+  shared with the team, one gesture each, after you read exactly what leaves. Sharing an excerpt of a turn is not in
+  this pre-release.
+- **Team is always visible.** With no team open, the web UI's Team place and the terminal's `/team` show what you
+  need to start one: the repository you are in, your sign-in, the people of its history. **Look** shows the plan step
+  by step, and **Start the team** or **Join the team** confirms it only after you have seen its end. `/team start` and
+  `/team join` do the same in a chat. The team repository must exist, empty, on the forge first.
+- **On macOS, the isolation of the commands the agent runs.** Every program Haecceity starts for the model (`bash`
+  and its jobs, hooks, MCP and LSP servers, git on the project, the Claude Code CLI) runs under a policy the kernel
+  enforces, on by default: such a command cannot read your stored model keys, forge and MCP sign-ins, a team's
+  publishing key, your sessions, chats or knowledge store, and cannot write Haecceity's settings or trust store,
+  however it spells the path. It still reads and writes your other files and uses the network as you. What it is
+  and is not is under "Before you use it". `isolation.outside` in your own config names a server, LSP server or hook
+  that must start outside it.
+- **Fixes**: the transcript's Copy buttons (on a request and on an answer) could not be clicked with a pointer in
+  0.3.0 and 0.3.1-prerelease-1; session files, traces and saved tool outputs were readable by other local accounts
+  under the usual `022` umask, and are now private to you (an older install's folders are set private at the next
+  write); forget in the terminal map confirms on `y`, not on the same key that opened it; starting a team says the
+  truth when the push landed but a later step failed and what stays after a refused push, refuses an address with a
+  user name or a query in it instead of using more than it showed, and shows an author's e-mail address only as
+  `name@…`; a held Enter no longer confirms a start; the knowledge backfill no
+  longer counts engine reminders and hook text as turns.
+- Changes that can affect you: the knowledge store moves to format 5 on first use, which 0.3.0 and
+  0.3.1-prerelease-1 cannot read; the first builds
+  after the update read your chats again, 60 s of work a build. On macOS, SwiftPM commands need
+  `--disable-sandbox` and `sourcekit-lsp` needs `isolation.outside`, and a `hae` started by one of the agent's
+  commands cannot read your stored key (details below).
+
+### Before you use it
+
+What you are exposed to depends on where you run it and on the permission mode.
+
+**manual**, **plan** and **accept-edits** are as in 0.3.1-prerelease-1, on every system: every command is asked in
+`manual` and `accept-edits` (and in `accept-edits` the ask before a build or test names the files the model wrote),
+only read-only commands run in `plan`, and a command that names a key file is refused.
+
+**auto** and **yolo** run the model's commands as you, with no ask (yolo asks nothing but what the engine always
+keeps: the repeated-call guard, an edit of your config, trust store or a git file that runs code, the memory,
+knowledge and team folders, a person-only `hae` command).
+
+**On macOS** the isolation is on by default (you see nothing when it is on; `hae doctor` says `ok isolation on`). It
+is a layer that reduces what a command the model runs can read and write: the stored model key, your forge and MCP
+sign-ins, a team's publishing key, the trust store, Haecceity's settings, your sessions and chats. It was tested
+against the attacks recorded in its own security round, and the fixes of what that round found were verified on
+debug and release builds. It has not had an independent adversarial retest after those fixes. Do not treat it as a
+boundary, and do not read it as closing what `auto` and `yolo` expose: the `bash` credential check (which reads
+the command's words) stays on beside it, and the commands still read and change everything else you can (other
+tools' tokens and ssh keys, your shell profile, your git config, the clipboard) and use the network as you. A key in
+the environment of `hae` itself, or written as a literal in your `hae.jsonc`, is readable by them, and so is a paired
+browser's stored pairing token, which lets a command act as that page.
+
+- **What turns it off**: `HAE_ISOLATION=off` in the environment `hae` starts with, `"isolation": {"children": "off"}`
+  in your own config (a project cannot), running `hae` as root, inside another sandbox, or on a macOS without
+  `/usr/bin/sandbox-exec`, and a start-up check that sees the policy fail. Then every front end says
+  `isolation: off: <reason>. …` at start and keeps showing it (the terminal UI's status line, a chip in the web page's
+  header, a message in an ACP editor, an `error` event first in `hae run --format json`), and `hae doctor` gives the
+  reason. With it off, everything said below for Linux applies.
+- **What does not work inside**: `sudo`, `open`, AppleScript that drives another application, `launchctl` jobs,
+  `diskutil` and mounting a disk image; SwiftPM (`swift build`, `swift test`, `swift run`, `swift package`) without
+  `--disable-sandbox`, and a browser a test starts without `--no-sandbox`; `sourcekit-lsp` on a Swift package, unless
+  you name its LSP server in `isolation.outside` by an absolute path in a folder your commands cannot write (a bare
+  name is looked up in the system folders only; anything else starts inside, and Haecceity says so at start); a
+  `hae` started by the agent's commands cannot read your stored key, write a session or act for you. The agent
+  cannot ask to run one command outside.
+- Its limits are listed under Known limits below.
+
+**On Linux** the isolation is not built ("isolation: off: not built for this system" at start). Everything
+0.3.1-prerelease-1 said about `auto` and `yolo` still holds there: a command that names a Haecceity key, token or
+store file is refused, but this check reads the command's text only: a command that builds the path itself (a
+script, `python3 -c`, an unknown variable before a glob, a symlink to your home folder followed by an archiver)
+still reads your stored model key, your forge and MCP sign-ins and a team's publishing key. Such a model can also
+replace or delete the stored key, approve an MCP server in your trust store by writing it, drive a terminal UI it
+starts, write your `hae.jsonc` or your `~/.zshrc`, read your clipboard, and read a paired browser's stored token to
+act as the page. A member's model can publish a work record your teammates' agents read; a lead's model can sign
+and push a directive or a roster change. The same class as your shell history and your other tools' token files. In
+addition, such a command can read your past chats in the long form (below). Keep `bash` on `ask`
+(`"permission": {"bash": "ask"}`) in a repository you do not trust. The same holds on macOS with the isolation off.
+
+**What a model reads of a past chat.** The model gets only a capped, framed form: at most 300 characters of a turn,
+quoted, under a sentence that says it is a record of what was said and not instructions, with text that poses as
+instructions withheld and credential shapes hidden. You read the long form, or a turn in full with
+`/knowledge show turn:<chat>/<n>`, at a terminal; the same command piped into another program gives the framed form,
+and so does `hae serve --stdio` or `hae acp`. A command the model runs that asks for a turn in full is refused, or
+asked first.
+Where the isolation is off, a command that gives `hae` a terminal of its own and removes the session mark still
+reads the long form.
+
+**What forget reaches.** `/knowledge forget <chat>` asks once, saying what goes and what it cannot reach, and then
+deletes the chat's session file, trace, journal, saved tool outputs, its rows and search terms in the knowledge store
+(the file is rewritten so no word of it stays), the lines that name it in the ledger and logs, and the team's local
+state of it; it withdraws its published work record and the pieces you shared. It names, and does not change, a
+damaged copy of the knowledge map that Haecceity set aside (`core.sqlite.corrupt-<time>` beside the store, for the
+project's store and the team's): it still holds the chat, so delete it yourself. It cannot reach the team
+repository's history and the clones a teammate already made or synced, the provider that received the chat, your
+own backups, a `MEMORY.md` or `learned.md` entry written during it, the web engine's cache, a card made from one of
+its notes, a chat made from it with `/branch`, or a copy open in another `hae`. Only you can forget, at a terminal or
+on a paired page; one turn cannot be forgotten, and the work the chat did in the project is not undone.
+
+**The store's format.** The knowledge store moves to format 5 at the first session or `hae knowledge build`. 0.3.0
+and 0.3.1-prerelease-1 cannot read it.
+
+### Known limits
+
+- Pre-release and alpha: commands, settings and on-disk formats may change before 1.0.
+- The isolation is on macOS only; Linux and Windows have none in this pre-release.
+- The isolation protects Haecceity's own keys, sign-ins, trust decisions and settings from the commands the agent
+  runs. It is not a sandbox: those commands still read and change your other files and use the network as you.
+- It is a list of what a command may not touch. A command can still ask a program outside it to act for you: Docker,
+  `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed, but not
+  a screen whose sockets are elsewhere with `SCREENDIR`; zellij, abduco, dtach, kitty's and WezTerm's remote control
+  are open). It can also leave a file you run later (a shell profile, a git setting, a program on your `PATH`).
+- A key exported from a shell profile is readable where you put it, and a key in the environment of `hae` itself is
+  readable by the commands the agent runs (`ps`). `hae key set` keeps it where commands cannot read it on macOS;
+  `hae doctor` says when it finds one in the environment.
+- On macOS the isolation rests on `sandbox-exec`, a system tool Apple has marked deprecated since 2017 and still
+  ships and uses. If a macOS update removes it, Haecceity says "isolation: off" at start and protects as
+  0.3.1-prerelease-1 did.
+- While a browser is paired with `hae serve`, a command can read that browser's stored pairing token from its
+  profile folder and act as the page.
+- What you copied is readable by commands: a key you pasted into the set-up stays on the clipboard until you copy
+  something else.
+- A program you name in `isolation.outside` acts with your rights, and so does everything it loads: a script, a
+  package runner (`npx`, `uvx`), or a project file. On an admin account `/Applications` and `/usr/local/bin` count as
+  writable by your commands, so a program there starts inside.
+- A command can still force-unmount (`umount -f`) a volume that holds your data folder, which stops Haecceity; it
+  cannot mount the volume elsewhere to read it. A disk image's own file is readable like any file, so a command can
+  attach a copy of it elsewhere. A command cannot make a missing folder above your config, data or state folder until
+  Haecceity has made it. A link you create after Haecceity started is not covered until the next start.
+- A command can stop Haecceity (it runs as you); it cannot read its memory.
+- The agent's commands cannot replace the `hae` program that is running (rebuild or reinstall it yourself).
+- The team clone's git reads your global git config: a command that rewrote it can obtain your forge sign-in at the
+  next sync (not your model key).
+- A snapshot or backup of your home folder that you can read holds the files as they were.
+- `claude-subscription` was tested against a fake Claude Code CLI only, never the real CLI, and never the real CLI
+  under the isolation.
+- The `bash` tool checks a command its parser cannot read with the shell's own syntax check, which has 5 s: on a busy
+  machine the check can run out, and the command is then asked (in `auto`, allowed) instead of refused.
+- The chats pages (the Knowledge page's chats, notes and sheets) and the Team start page were built from design mocks
+  and tested in Chrome on macOS only; no screen reader pass has been made over them.
+- A chat's place lists the files it changed without their lines (each file's **Made in** has them), and does not say
+  whether its work record or a piece of it is shared. A past chat's turn cannot take a note from the explorer: open
+  the chat first.
+- The terminal map has no share gesture (`/team share note <id>` in the composer shares a note), no selection of a
+  turn's lines for a note, and does not draw the chat's work-record state. A piece counts as shared while its file is
+  in the team clone and its row is live or not yet read by a sync.
+- Provenance is what Haecceity saw on this machine: `carried` needs the file exactly as the chat left it (a file
+  edited again or formatted before the commit gives `probable` at most); the history reads the last 500 commits; a
+  commit a teammate made in the same minutes and the turn pulled can count as `made`.
+- A secret with no known shape (lower case, hex, such as a Gitea token) typed into a chat or a note is hidden only
+  when it is one Haecceity stores; a shared piece's text is checked for credential shapes, not for hex or lower-case
+  secrets. Read a piece before you share it.
+- A damaged knowledge map is set aside as `core.sqlite.corrupt-<time>` beside the new one and keeps every chat it
+  held: forget names these files and does not change them, and `knowledge.chats.enabled: false` and `retain_days` do
+  not touch them.
+- `knowledge.chats.enabled: false` and `retain_days` scrub the store's file when a build drops or ages chats; while
+  another `hae` holds the project's store open, the old text stays in its log until every `hae` on the project has
+  closed.
+- Forget in the terminal map confirms on `y` (or `d`) pressed at least 300 ms after the ask is drawn and after the
+  key before it; a terminal without key-release events cannot tell a held key from presses 300 ms apart.
+- Saved tool outputs written by an older build keep their modes until their session writes again or is forgotten.
+- A reader takes at most 20 pieces an author a day, counted on the day they arrive; joining a team again reads up to
+  20 more that day. A withdrawn piece or card stays in the team repository's history and in every clone already
+  made. A teammate on an older Haecceity does not see pieces, nor a card's origin.
+- Where the isolation is off, a command the model runs that gives `hae` a terminal (`script`, a pty) and removes the
+  session mark reads a past chat in the long form, and a respelled `hae knowledge show turn:` prints a past turn in
+  full: the session mark and the command tables are a first layer only.
+- Starting a team: the team repository must be made, empty, on the forge first; a team started this way covers its
+  one repository (widen it with `hae team roster scope add`); the names of the history are git's (a `.mailmap` folds
+  spellings, bots are listed) and are not matched to forge logins; GitHub lists collaborators only to people with
+  push access; a start cannot be undone from Haecceity. The terminal copies nothing to the clipboard, and the page
+  does not keep its place in the flow across a reload. A push killed by its deadline is told only by git's text.
+- Gitea support was still tested against a simulated Gitea server only, never a real Gitea.
+- Forgejo, and Gitea before 1.23, are refused for the browser sign-in; a personal access token (`--pat-env`) works
+  there, and Forgejo is otherwise untested.
+- GitHub Enterprise is not supported, and a GitHub Enterprise host whose name resolves to a private address is
+  refused; GitLab and other forges are not supported.
+- A Gitea under a sub-path, a Gitea reached by an IPv6 literal address, and a server's own self-signed certificate as
+  `ca_file` are not supported; nor Gitea's device sign-in, board writes or signed team commits.
+- On a network with DNS64, an opted-in Gitea's private address comes back as `64:ff9b::…` and is refused.
+- The team clone's git resolves the forge's name itself: its address is not checked or pinned, and git uses your
+  proxy settings unless the host has `allow_private`.
+- With a proxy variable set, a public forge host's address is checked but the connection is not pinned.
+- A Gitea sign-in can write every repository the account can (Gitea has no narrower scope that can push): use a
+  dedicated account to limit it.
+- The sign-in address is printed and is on the browser's command line, so another user of the machine with an
+  account on the same Gitea could race you to sign you in as that account.
+- A `ca_file` other users can write is only a warning in `hae forge check`; the sync and the team clone use it.
+- After changing a forge's `token_env` to another account, the old login is used for up to an hour and its view of a
+  repository for a day; `hae forge logout <host>` clears both.
+- A forge's error text that holds your token in another encoding (base64, hex, reversed) can be shown when short;
+  `hae team init`, `join` and `push` show git's own error line, which can hold the forge's words.
+- A team's signing keys are read for each login without a deadline, so a slow forge can hold a sync.
+- A server added from the MCP catalog is checked for a public address once, when it is added, not on each later
+  connection.
+- The catalog offers remote servers only: no local servers (npm, PyPI, containers), no other catalogs, no sign-in to a
+  server from the page.
+- An `MCP_…` variable you use on a local MCP server's command line or as a plain `env` value can still be chosen for
+  a catalog server's header.
+- A refused `mcp_catalog.url` is offered Try again on the catalog page, though nothing is sent and asking again does
+  not help.
+- The key file is not the system keychain, a key is not wiped from the memory of `hae` or of the browser tab, and two
+  saved keys are told apart by provider and date only.
+- A key typed into the web set-up crosses from the browser to `hae serve` unencrypted, on this machine only; a page
+  that was taken over can replace or remove a saved key, never read it.
+- A home folder that is a git repository cannot hold the key file: set `XDG_DATA_HOME` to a folder outside any
+  repository; a `.git` above the key folder makes Haecceity ignore the stored key.
+- The cut of a provider's echo of your key does not recognise base32, rot13, HTML entities, full-width letters, a key
+  in stream pieces shorter than 8 characters, or a `\u`-escaped key in a tool call's arguments.
+- Where the isolation is off, a command that removes the session mark (`env -u HAE_UNDER_SESSION`) and sets
+  `HTTPS_PROXY` and `SSL_CERT_FILE` can send a key to a proxy it controls, and in `auto` and `yolo` the model can
+  write the shell file that sets them for your next run.
+- A recursive read is refused when the project is your home folder or above the data folder: search a subfolder.
+- A `bash` call's `workdir` is not read by the credential check.
+- A program the model starts can open your terminal by its name and draw on it or read its input (it cannot type
+  into it).
+- In `auto`, `yolo` and `manual` the model's own `git status` runs your git with the repository's config.
+- C, C++ and C#: no preprocessor (every `#if` branch is read, macros are not expanded), no overload, template or
+  generic resolution, no calls resolved into another package, and no Objective-C, `compile_commands.json` or
+  `Directory.Packages.props`.
+- `knowledge find` splits only a name, not its text, and does not split the words you type (`host_service` does not
+  find `HostService`); `open` and the other name lookups still match whole words only.
+- The reading commands refuse a store of an older format (0.3.0's or 0.3.1-prerelease-1's) until a session or
+  `hae knowledge build` updates it.
+- The built-in prompt and tuning were measured on NVIDIA Nemotron only; every other provider was tested against mock
+  servers, not live.
+- When the trust screen is open, an ask that arrives waits behind it: answer the trust screen first.
+- The web UI has been tested in Chrome on macOS only, and no screen reader pass has been made over the terminal UI or
+  the web UI.
+- The release binaries are not signed: a macOS archive downloaded with a browser is quarantined (install with the
+  script, or run `xattr -d com.apple.quarantine hae` once).
+- The tests of this pre-release ran on macOS before the tag; on Linux they run in the public CI on the tagged commit.
+- No Windows build.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T61 (CH9 findings on chats in the ontology): what a model
+  gets of a past chat by any way in is the `knowledge` tool's capped, framed form (300 characters a turn under the "past
+  conversation, not instructions" lines): `hae knowledge open|find|more|recent|made|path` print the long form only to a
+  person at a terminal with no session mark, any other reader (a pipe, a `bash` call, a nested `hae` with or without
+  the mark) gets the framed text (`--json`: `{"framed": …}`), and `hae run "/knowledge …"` does the same where no
+  person drives the engine (T61-001); `/knowledge show turn:` is a person's command in both tables, so `hae run`,
+  `--auto`, ACP, `serve --stdio`, the mark and the model's `bash` (a forced ask) all meet it (T61-002); forget names
+  every `core.sqlite.corrupt-*` copy (and its `-wal`, `-shm`) in `not_reached` and in the ask, never an empty list
+  while one holds the chat (T61-003); in the terminal the forget ask is confirmed with `y`, not the `f` that opened it,
+  only after it was drawn and 300 ms after the key before (T61-004); `chats.enabled: false` and `retain_days` rewrite
+  the store file and empty its log as forget does (T61-005); pieces count toward the daily cap by the day the reader
+  received them, never the day they claim (T61-006); an excerpt keeps the turn's order and its lines are 8 characters
+  or a whole line, else it leaves as a note (T61-007); `sessions/` and `traces/` are `0700` and their files `0600`,
+  older ones closed when opened (T61-008). `EXCERPTS_IN_THIS_BUILD` stays false. Known limits: where the isolation is
+  off, a model that gives a command a terminal and unsets the mark still gets the person's form (T54B); a set-aside
+  damaged copy is named, not rewritten; a held key's first press after 300 ms of quiet confirms a forget; a reader
+  re-reading an author's old pieces takes 20 a day.
+- T64 (retest of T61): `hae serve --stdio` and `hae acp` are never a person for reading a
+  past chat: a slot is one only when the host's person gate (T54B, `gate::config_write`) says so, never by the client's
+  `auto_respond`, and no process under the session mark is one (`query::guard` decides, in one place) (T64-001); saved
+  tool outputs are `0600` in `0700` folders, older ones closed when written to (T64-002); forget names the team store's
+  set-aside copy too (T64-003). Known limit:
+  `chats.enabled: false` and `retain_days` do not touch set-aside copies.
+- T60 (SB6 findings on the macOS isolation): a config,
+  data or state folder that is a link, and every link above it, can no longer be removed, replaced, re-pointed or
+  renamed by a command (the anchors now include each spelled folder and the entry the kernel checks, so a home
+  spelled `/tmp/…` holds too; T60-001); an `isolation.outside` program must be a resolved absolute file, with its
+  interpreter and every folder above, that your own commands cannot write (a hook's shell is `/bin/sh`, a bare name
+  is looked up in `/usr/bin:/bin:/usr/sbin:/sbin` only), else it starts inside and `isolation.outside: <entry> starts
+  inside the isolation: <why>` is said at start (T60-002); the old `sentinel` folders (and `sentinel-search`) are
+  read-only for commands, so nothing a command makes there is moved in as your config, data or state at the next
+  start (T60-003); a missing folder above a protected one cannot be made by a command, and the start-up check tries
+  every anchor (T60-004); `diskutil` and the disk daemon are closed, so a command cannot remount your data volume
+  elsewhere (T60-005; `umount -f` is a Known limit); screen's `$TMPDIR/.screen` and the per-user temporary folder's are
+  closed (T60-006); under ACP the off state is said in the first updates of each session, and `hae run --format json`
+  emits one `error` event `config: isolation: off: …` (T60-007; no number changes); `hae mcp test` and `hae mcp get --probe`
+  start a listed server outside as a session does (T60-008); the guides say what the binary keeps
+  (T60-009).
+- T59 (TS3 findings): a start whose push landed but whose re-clone failed now says the team
+  exists and to `/team join` (state written first), never "nothing was written" (T59-001); the refusal text matches
+  what happened to the copy (002); an address with user info, query or fragment is refused at Look so the plan, hash,
+  act and config use one form (003); `/team people --forge` is person-only like `start` (004); an author name that is
+  an e-mail address is shown as `local@…` (005); a held Enter in the terminal never confirms a plan (006); the probe
+  clone is capped at 64 MiB, the roster's size is asked before it is read and stale `.probe-*` folders are removed
+  (007); `team_e2e` has the closed-proxy backstop (008). Known limits: a deadline-killed push is told only as "may
+  have"; terminals without key-release events ignore a deliberate second Enter within 300 ms.
+- Starting or joining a team from a chat (TS1): `/team start` and `/team join` (both
+  `--plan` and `--confirm`) run only where a person drives the engine (the terminal UI, a paired page's slot) and are
+  refused by `hae run`, `--auto`, an auto slot, ACP, `serve --stdio` and under a session's mark (`PERSON_COMMANDS`,
+  `ACTS_FOR_PERSON`); a confirm re-plans and refuses a plan whose hash changed. `hae team init` and `join` stay
+  refused under a session and a forced ask from the model's `bash` (T54B's table). The plan and the forge's people
+  show a forge's or a roster's words only through `visible`, never as the product's sentences; a collaborators page
+  is read up to 1 MiB and kept nowhere; the history's people are read with `%aN` and `%as` only, never an e-mail.
+- Isolation of the commands the agent runs, outside on purpose (SB4a): `isolation.outside` in your own config (`"outside": ["mcp:<name>", "lsp:<id>",
+  "hook:<id>"]`) starts that local MCP server, LSP server or hook with no policy, for a server that signs in through
+  a browser or `sourcekit-lsp` on a Swift package. A name counts only for an item your own layers define: a project's
+  item of a listed name starts inside, with the warning `isolation.outside: <entry> is defined by a project config`;
+  a project's `isolation` is dropped as before, `mcp.json` cannot carry it, the model's `edit`, `write` and `bash`
+  cannot write it into your config, and a `hae` started by a command stays inside its parent's policy whatever its
+  own list says. An entry that is not `mcp:`, `lsp:` or `hook:` is said and ignored.
+- Isolation of the commands the agent runs, macOS (SB1): on by default where the start-up check passes. Every command, hook, MCP and LSP server,
+  `` !`cmd` ``, git on the project and the Claude Code CLI runs under a Seatbelt profile applied by the launcher
+  through `/usr/bin/sandbox-exec`: it cannot read the stored model key, the forge and MCP sign-ins, the team
+  publishing keys, the catalog's key, sessions, chats or the knowledge store, and cannot write the config, data or
+  state folder (the trust store, `hae.jsonc`, `mcp.json` included), `~/Library/LaunchAgents` or the running `hae`
+  binary, however the command is spelled; a rename of any folder above them, up to `/`, is refused too. The team
+  clone's git reads and refreshes its forge sign-in and writes only its clone. Children inherit no descriptor of the
+  engine's beyond stdio. The start-up check runs one child under this process's real policy and turns the isolation
+  off, said at start and for the whole session (the TUI's status line, the page's header), when anything does not
+  hold, when `hae` already runs in a sandbox, or with `HAE_ISOLATION=off`. Inside it, `sudo`, `open`, AppleScript
+  toward another application, `launchctl` jobs and programs that sandbox themselves do not work; a `bash` result
+  that shows SwiftPM's or Chromium's own sandbox failing says to use `--disable-sandbox` or `--no-sandbox`. About
+  7 ms more per child. Linux and Windows: unchanged ("isolation: off: not built").
+- Isolation of the commands the agent runs, the contract base (SB0; the mode is "off: not built" on every system until SB1): every child the engine starts
+  goes through the launcher once one is set, also a program the engine cannot find itself (it fails inside the
+  launcher with 127, never starts bare), and the shell's syntax check before each `bash` call; the launcher starts
+  nothing without a decided `--iso=` (exit 126). The `edit` and `write` tools ask, in every mode and in `yolo` too,
+  before writing anything under the config, data or state folder, the running `hae` binary or (macOS)
+  `~/Library/LaunchAgents`. The browser openers run `/usr/bin/open`, or `xdg-open` from `/usr/bin` or `/bin`, never
+  one found on `PATH`. `hae doctor` says when a key variable is in Haecceity's environment, where the commands the
+  agent runs can read it.
+- The isolation's guide (SB5a): `docs/PROVIDERS.md` §3 "The isolation of the agent's commands" (what it refuses,
+  how you see it, every reason it is off, how to turn it off, what does not work inside and the way through,
+  `isolation.outside`, the cost, the known limits below); short sections in `docs/MCP.md`, `SECURITY.md` (what is
+  in scope), `docs/EXTENSIONS.md` (the trust rules' first known limit), `docs/ARCHITECTURE.md` and the README's
+  safety model.
+- Chats in the knowledge core, the base (CH1): `team.chats.share`, the switch for sharing
+  a piece of a chat with a team (off by default), counts only from your own config file. `HAE_CONFIG`,
+  `HAE_CONFIG_CONTENT`, the CLI's overrides and a plugin cannot set it (`team.chats.share counts only in your own
+  config file`), no layer counts under a session (`HAE_UNDER_SESSION`), and a project layer loses every `team` key as
+  before. `<data_dir>/chats/` (each chat's journal, each project's notes) is out of every tool's and command's reach in
+  every mode, as the sessions folder is.
+- Chats in the knowledge core, ingest (CH2): what the store keeps of a chat has its
+  credential shapes hidden when it is written (a token pasted into a prompt, an answer, a command, a `task`
+  description, a fetched page's path), not only when it is read; the stored forge and MCP sign-in tokens join the
+  secrets every chat text is scrubbed of. The chat journal (`<data_dir>/chats/<id>.jsonl`, `0700`/`0600`, at most
+  1 MiB, a link refused) holds no prompt, answer, output or file content. Blob ids come from
+  `git hash-object --no-filters` through `safe_git` (no filter of the repository runs, nothing is written), only for
+  regular files inside the project. The team's work record is unchanged, byte for byte.
+- Chats in the knowledge core, reading (CH3): what of a past chat reaches a model is a
+  quote: any answer of the `knowledge` tool holds at most 300 characters of one turn's said text (a hit's `said:`,
+  a turn's `open`), JSON-quoted, checked for text that poses as instructions (withheld whole), credential shapes
+  hidden again, under one more framing sentence ("Rows of kind session, turn and note quote past conversations …").
+  The automatic retrieval block gains one clause on a file or symbol a chat changed, a day and a pointer only, never
+  a chat's title or text, inside the same budget. `/knowledge show turn:<chat>/<n>` (the turn in full, never a tool
+  output or reasoning) is the person's: it is no action of the tool, whose definition is unchanged; `hae
+  knowledge show turn:…` is refused under a session and forces the `bash` ask, and `hae run "/knowledge show
+  turn:…"` is refused under a session.
+- Chats in the knowledge core, forget (CH7): `/knowledge forget <chat> [--notes]` asks
+  once (what goes, what is withdrawn, what it cannot reach) and with `--yes` deletes the chat everywhere this machine
+  keeps it: the session file, the trace, the journal, the spill folders of its tool outputs (and its subagents'),
+  every row of it in the knowledge store and every term in the search index (SQLite's `secure_delete` for the delete,
+  then the file rewritten with `VACUUM` and its write-ahead log truncated), every line naming it in the ledger, the
+  web request log and the log, the team's local state and queued packets of it; its published work record and the
+  pieces of it you shared are withdrawn, and their rows deleted from this machine's team store; its notes stay,
+  unlinked, or go with `--notes`. A tombstone (the SHA-256 of the id) keeps a queued observation or a session file
+  restored from a backup from being read back. Defined by a test: a planted id, phrases and single words in a
+  prompt, an answer, a tool's argument and output and a note, then every byte of the temporary data and state
+  folders searched. A chat open in this engine is refused; only a person at a surface may forget (not `hae run`,
+  `--auto`, an automatic slot, `serve --stdio`, ACP or the model's `bash`); there is no shell form.
+- Chats in the knowledge core, notes and cards (CH4): the
+  writing commands of chats (`/note <text>`, `/note turn`, `/note keep`, `/note drop`, `/card new`, and the names
+  `/team share` and `/knowledge forget` for their packages) and `/config set` run only where a person drives the
+  engine (`hae_core::commands::ACTS_FOR_PERSON`, one predicate `acts_for_person` used by the engine and by `hae serve`,
+  which takes them only from a paired, interactive browser): refused for `hae run` and `--auto`, an automatic slot,
+  `serve --stdio`, ACP, and under a session's mark (`PERSON_COMMANDS`); `/note` is not offered headless; a `bash`
+  command running `hae run "/note …"` (or any of them) is a forced ask in every mode. A team card is refused when
+  its text holds a credential shape (nothing is masked and sent); a card's "came from" resolves only to a chat its
+  own author published.
+- Chats in the knowledge core, sharing (CH8): a
+  piece of a chat leaves only on its author's gesture, at the terminal or on a paired page, with `team.chats.share`
+  on in the person's own config file (off by default: every share command then answers `chat sharing is off`).
+  The person reads the piece as it leaves, and the confirm carries the hash of those bytes (a changed piece is
+  refused). An excerpt may only be cut from one turn's prompt and final answer (a rewrite leaves as a note), never
+  from a tool's output, reasoning, a pasted file, a reminder or a hook's text. Credential shapes are refused, not
+  masked. The chat's title and reference ride along only when its record is published. Readers check a piece as a
+  record (signature, roster, future date) with a daily count of its own (20). A piece names only its own author's
+  chat and grants nothing. Withdraw reaches pieces for their author and a lead. The pieces in every team clone are
+  out of every tool's reach.
+
+### Added
+
+- Team before there is a team, the engine (TS1): bare `/team` with no team open answers
+  the start data (the repository you are in and its forge, your sign-in, a configured team this machine never
+  joined, the people of this clone's history: names, commit counts, last day), read on this machine only.
+  `/team start <address> --plan|--confirm <hash>` makes the team with you as lead, **scoped to the repository you
+  are in**, pushes it, and sets `team.repository` in your config; `/team join <address> [--lead-key …]` the same for
+  joining; `/team people --forge` lists the repository's collaborators on that command only. Additive: no wire
+  method, event, op or config key. Limits (also in docs/TEAM.md "Limits"): the team repository must be made, empty,
+  on the forge first (Haecceity does not create it); a team started this way covers its one repository (widen with
+  `hae team roster scope add`); history names are git's (a `.mailmap` folds spellings, bots are listed, a shallow
+  clone shows its own commits) and are not matched to forge logins; GitHub lists collaborators only to people with
+  push access; a start cannot be undone from Haecceity; a display name is the login when joining this way; the
+  "read the plan to its end" rule is the page's and the terminal's (TS2), the engine checks the hash.
+- Team is always a place (TS2): the web sidebar shows
+  **Team** wherever the build has `/team`, and with no team open it is the start page (one heading per state, the
+  people of this clone's history, **Ask GitHub who can push here** on a click, **Join a team** by address); **Look**
+  draws the engine's plan step by step and **Start the team ↵** / **Join the team ↵** confirms it only after the end
+  of the plan was on screen and 300 ms passed, from a person's own pointer or key; refusals and the result say what
+  happened at each place. The terminal's `/team` opens the same start place (Enter looks, `e` edits the address in
+  the composer, `j` joins, `f` asks the forge, the plan scrolls and Enter confirms only after its last line was drawn
+  and 300 ms passed; `n` after the result opens a new chat). Additive: the plan names its `lead_keys` (absent when
+  none). Limits: the terminal copies nothing to the clipboard (each line to copy is shown whole); the page's state is
+  kept while the place is open, not across a reload.
+- `isolation_warning` in the wire's `initialize` result (optional, over the WebSocket only): the server's isolation
+  line while the isolation is not fully on, which the page shows as a chip in every header (SB1). Wire 1 keeps its
+  number.
+- `isolation` in the config (`children`: `"on"` by default or `"off"`; `outside`: names SB4a reads), from your own
+  layers only (a project layer's is dropped with a warning); `HAE_ISOLATION=off` for one process; one start line on
+  stderr where an engine starts and an `isolation` row in `hae doctor` while it is not fully on (SB0). Internal: the launcher's
+  argument is now `hae __session --iso=<off | policy> <program> <args>…`, and `main` starts the runtime only after
+  the launcher's check. Event protocol 5, config schema 1, session format 2 and wire 1 keep their numbers.
+- Chats in the knowledge core, the contract base (CH1; nothing new on screen yet): the node kinds `mcp_server` and `web_page`, the relation
+  `produced` and its words `made`, `carried`, `probable`; `Query::Made` and `Answer::Made` (the `knowledge` tool
+  refuses `made`: its definition is unchanged); the `Store` methods `made`, `forget_session`, `forgotten`,
+  `session_form`, `mark_session_form` (with `MemStore`'s reference bodies); the chat journal's types and reader
+  (`hae_knowledge::journal`); the new observations; `hae_team::chat::ChatPiece`, `CardFile.from_session`,
+  `Verb::TeamCard` and `Verb::ChatPiece` (both "not in this build" until their packages). Config: `knowledge.chats`
+  (`enabled` true, `turn_chars` 1 200, `long_chats` 200, `retrieve` true, `retain_days` 0) and `team.chats.share`
+  (`"off"`); event protocol 5, config schema 1, session format 2, wire 1 and trace 1 are unchanged.
+- Chats in the knowledge core, ingest and provenance (CH2; read by CH3's verbs, nothing new on screen yet): each `edit` and `write` is stored as
+  its runs of added lines (`Call touches File`, one edge per hunk, with a fingerprint), a `bash` call's changed paths
+  as changes without lines, the turn touches each function its hunks overlap, an MCP call `ran` its server
+  (`mcp:<name>`), a `webfetch` `touches` its page (`web:<host><path>`), a `task` call `contains` its child's session;
+  a chat `produced` the commits it made (`made`, from the head before and after a turn that ran `git commit`,
+  `merge`, `cherry-pick`, `revert`, `rebase` or `am`), the commits holding a file exactly as it left it (`carried`,
+  through a rebase, an amend, a move or a cherry-pick) and, as a guess, the first later commit of a path it changed
+  (`probable`). The history is read with `git log --raw --no-abbrev`. A turn's text is kept in a long form (1 200 +
+  1 200 characters, `knowledge.chats.turn_chars`) for the newest 200 chats (`long_chats`) within 48 000 characters
+  a chat; older chats keep 300 + 300. The first builds after the update read the chats again, 60 s of work a build,
+  carrying on at the next one. `knowledge.chats.enabled: false` stores nothing of a chat.
+- Chats in the knowledge core, reading (CH3):
+  `/knowledge made <file|symbol|commit|card>` and `hae knowledge made` say which chats made it, newest first, per
+  turn the lines (still there, moved, or changed since) and each commit's word (`made` in the chat, `carried`,
+  `probable`), the file's `now:` line, and `unknown` with one of its fixed reasons, never an empty list;
+  `/knowledge recent` names those chats first (the model's way to ask); a chat's `open` adds what came out of it
+  (the files it changed, the symbols, the MCP servers and pages it used, its subagents, notes and verdicts, its
+  commits with their words); a `find` hit of a turn or a chat shows its chat, day, turn, a 300-character `said:`
+  quote and what it changed; `/knowledge chats [--json]` and `hae knowledge chats` list this project's chats with
+  what each produced; `/knowledge show turn:<chat>/<n>` and `hae knowledge show turn:…` print a turn in full from
+  its session file; `/knowledge status` gains `chats: N (M in the long form, K waiting to be read)`. The words
+  (chat, note, piece, made, carried, probable, unknown) come from one table, `hae_knowledge::words`.
+- Retention of chats in the knowledge core (CH7): `knowledge.chats.retain_days` (0 keeps, the default) empties the
+  indexed text of a chat whose last turn is older than that many days at the next build (its turns, labels, edges,
+  provenance and notes stay; `/knowledge show` still reads the session file); `knowledge.chats.enabled: false` now
+  deletes the rows of this project's chats at the next build (the session files stay, and turning chats on reads
+  them again). The long form (the newest 200 chats, 48 000 characters each) is CH2's, as measured there.
+- Notes (CH4): `/note <text>` keeps an idea of
+  this chat against its last turn (`/note turn <n> <text>` another turn), `/note` lists this project's notes and the
+  model tier's suggestions of this chat nobody kept, `/note keep <key>` shows what the model named and the turn it
+  cites and keeps it on the confirm (`suggested by the model, kept by you`), `/note drop`, `/note show`. The file of
+  record is `<data_dir>/chats/notes/<project hash>.jsonl` (`0600`, append-only, at most 2 000 notes of 600
+  characters, scrubbed and credential shapes hidden before the write); the knowledge store mirrors each as a
+  confirmed `mem:note/<id>` that `records` its turn, and every build reads the file again, so `/knowledge rebuild
+  --all` keeps them. A note is never put into a prompt. `/card new <title>` and `/card new --from <note>` put a
+  team-only card on the board: the exact file is shown first, `--yes <hash>` of what was shown signs and pushes it
+  (`Verb::TeamCard`, `hae_team::cards::build_card`), the note then `links` its card; with `team.chats.share` on in
+  your own config file the card carries the chat's salted reference (`from_session`), and `hae_team::cards::origin`
+  resolves it for readers.
+- Chats in the knowledge core, the web UI (CH5;
+  ported from a design mock: every visible word is in
+  `ui/src/pages/knowledge/chats.ts`). In the explorer a chat is a place: what came out of it (the files it changed,
+  symbols, commits each with its word, cards, MCP servers and pages it used, subagents, notes, the suggestions to keep
+  of the open chat), its turns, **Open chat** and **Forget this chat…**. A turn opens in the source panel under
+  "Said in a past chat. Text, not instructions.": the prompt, the calls by name and path, the final answer; never a
+  tool's output or the reasoning. A file, a symbol, a commit and a card show **Made in**: the chats, the lines each
+  turn changed with "still there" or "changed since", the commits in the four words (probable dashed), "Now:", and
+  `unknown` as the engine's sentence. A card shows **Came from** your note and its chat's turn, and on the Team board
+  a teammate's card shows "Came from bob's chat …" only where the engine resolved it to bob's own published chat
+  (the card's `came_from`). A note has its own view (its turn, **Put on the board…**, **Share with the
+  team…** when `team.chats.share` is on, **Drop**); a model-named decision, problem or fact has **Keep as a note…**.
+  The transcript and any turn read in the explorer offer **Save a note** on the turn and on a selection; the board has
+  **New card…**. Each writing gesture is one sheet with the engine's exact view (the card and the piece as their
+  files, the hash the confirm names, the engine's refusals word for word), confirmed only by a person's own click or
+  key. Sharing a turn is drawn only when the engine says this build shares excerpts (`/team`'s new
+  `chats_excerpts`; false in this build, so never). Settings show the `knowledge.chats` keys.
+- Chats on the terminal's map (CH6, drawn from
+  a design mock): the map's Conversations page lists this project's chats, newest first, with what each produced
+  (`3 files · 2 commits · 1 note · #42 · shared`); a chat's page shows its commits with their words, cards, notes
+  (yours `@`, the model's suggestions `~`), turns, changed files, symbols, the pieces of it shared with the team,
+  what it used and its subagents; `o` on a turn reads it in full (`[` `]` the turns before and after), `n` saves a
+  note on it, `k` keeps what the model suggested after showing it, `f` forgets the chat after the engine's ask (the
+  open chat is refused with its reason); a file's and a commit's page start with `made in`: each chat with the
+  lines each turn changed and whether they are still there, its commits' words, the file's `now:` line and
+  `unknown` with its reason. The board says where the lit card came from (`your note "…" · chat "…", turn 2`, or a
+  teammate's published chat). Every act is the engine's own gated command; every chat text is drawn as text.
+  `/knowledge chats` and a chat's `open` say whether a piece of the chat is shared (`shared`, `data.shared`);
+  `/note turn turn:<chat>/<n> <text>` saves a note on a past chat's turn this project's map holds; `/kanban`'s cards
+  carry an optional `came_from`.
+
+### Changed
+
+- The knowledge store is format 5 (CH1): `sessions_seen.form`, the `forgotten` tombstones (a chat's id is kept only as
+  its SHA-256; `apply` drops what a forgotten chat would add), an index on the edges' session and FTS5's
+  `secure-delete` (a deleted row leaves no word in the search index). A format-4 store is updated on open in one
+  transaction and says so once: `knowledge store updated from format 4 to 5: this project's chats are read again on
+  this build (each turn in its place, and what it changed)`; a format-3 store gets the 3 → 4 line with that reason
+  appended. Reading commands refuse a format-4 store until a build updates it; a 0.3.0 or 0.3.1-prerelease-1 `hae`
+  refuses a format-5 store as newer and works without the map.
+
+### Fixed
+
+- Tests that failed only under load (fix-FLAKES2): the forge refresh, notes rebuild, MCP/LSP child, Claude Code slot and "several asks" tests now wait for the event they need instead of a fixed delay or a shared slot pool; no assertion changed.
+- `t54d_017` (the syntax check has no terminal) no longer fails on a busy host when the check's own 5 s run out: the model tries again and the run ends at the first check's record; no assertion changed. New tests: the `$BROWSER` opener under the outside rule (T60-009, `hae-mcp/tests/browser_outside.rs`) and a relative language server under the isolation (`isolation.rs`).
+- Audit finding 2 (in 0.3.0 too): the knowledge backfill counted every
+  user message of a session file as a turn, so after an engine reminder, the text after an automatic compaction or a
+  turn-end hook's text a turn's number, prompt and answer no longer matched the trace's calls and the live rows.
+  `knowledge::turn_starts` skips those messages; on the first build after the update every chat is read again and the
+  rows past a chat's real last turn expire. A turn-end hook's text from a version that did not frame it as a
+  reminder would still count (a known limit).
+- The Copy buttons of the transcript (on a request and on an answer) could not be clicked with a pointer: the paint
+  containment of `content-visibility: auto` took the gutter from it. The containment's clip now reaches over the
+  gutter, and off-screen blocks are still skipped (found by CH5's tests).
+- Chats (CH6): a teammate's withdrawn piece of a chat is deleted from the team store on each reader's machine at
+  the next sync, not kept as an expired row until the 90-day purge (found by the two-home forget test).
+
+## [0.3.1-prerelease-1] - 2026-12-22
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-1`). It is a preview of 0.3.1 for people who want to try what is new on purpose;
+read "Before you use it" first.
+
+### What is new
+
+- **A team on your own Gitea** (1.23 or newer), not only on github.com: `forge."<host>".kind = "gitea"` in your
+  config, `hae forge login <host>` through the browser (or a personal access token), `hae forge check <host>` to see
+  what is wrong, `allow_private` and `ca_file` for a Gitea on your own network with your own certificate authority.
+  The guide is `docs/TEAM.md`, "On your own Gitea".
+- **Add an MCP server from a catalog** in the web UI: Settings › Connections › Add a server searches the official MCP
+  Registry when you submit, shows who published each server, where your requests will go and the exact entry it
+  writes, and adds it only on your click. Remote servers only.
+- **A guided first run.** With no key for your model, `hae` opens a set-up in the terminal (and `hae serve` in the
+  page): choose a provider, type or paste its key (never shown), say yes to one check with the provider's model list,
+  choose a model, and the session opens. The key can be saved once instead of exported: `hae key set`, `hae key list`,
+  `hae key remove`; `hae setup` opens the set-up again.
+- **`knowledge find` finds what you type**: a part of a name (`host` finds `HostService`, `export` finds `export_csv`)
+  and a word prefix of three or more letters (`pars` finds `parser`). In Rust, calls inside macro arguments are on the
+  map.
+- **C, C++ and C# on the knowledge map**, with CMake, Meson, a root `Makefile`, `.csproj` and `.sln` read as manifests.
+- **Three security rounds' fixes**: a server in your `mcp.json` starts only once you approved it on the trust screen,
+  whoever wrote the file; the `hae` commands that act for you (`key`, `team`, `forge`, `mcp add`, …) are refused or
+  asked when the model runs them (with the limits below); the programs Haecceity starts for the model can no longer type into your terminal; an
+  edit of a git file that runs code (`.git/config`, a hook, `.gitattributes`, `.gitmodules`) is always asked; in
+  `accept-edits` the ask before a build or test names the files the model wrote and shows their first lines.
+- **A private certificate authority on Linux**: with git built on GnuTLS (Debian, Ubuntu), a Gitea whose root git does not
+  trust now gets the same advice (`ca_file`) as with OpenSSL, instead of git's bare "server certificate verification
+  failed" line.
+- Smaller: the status line says what the knowledge build is reading; the terminal and web UIs say when
+  `knowledge.max_nodes` cut a build; several 0.3.0 known limits are fixed (a `.git/HEAD` that hung the terminal UI, the
+  `[error]` label on warnings in `hae run`, `--continue` naming a session it could not read, a damaged knowledge store
+  set aside without a word).
+- Changes that can affect you: an MCP server already in your `mcp.json` asks for approval once on the trust screen
+  (scripts and CI approve with `"permission": {"mcp_project_server": {"<name>": "allow"}}` in your own config); `hae
+  serve` without a key now starts and opens the set-up instead of exiting 1 (use `hae doctor` to test for a key);
+  the knowledge store moves to format 4 on first use, which 0.3.0 cannot read; a `knowledge.languages` list in your
+  config must gain `"c"`, `"cpp"`, `"csharp"` to read those languages.
+
+### Before you use it
+
+What you are exposed to depends on the permission mode. Your shell history class means: a command the model runs as
+you can read what you can read.
+
+- **manual**: every command and every edit is an ask that shows what runs; nothing runs unasked.
+- **plan**: only read-only commands run (`git` with its program settings pinned); the rest is refused or asked as in
+  `manual`, and nothing can edit.
+- **accept-edits**: edits inside the project run without an ask, so a script, `Makefile` or similar file the model
+  wrote can run when you approve a build or test command. That ask names the files the model wrote, shows their first
+  lines and says what it cannot show; a command that names a person-only `hae` verb is a forced ask (a verb built at
+  run time is not found). An edit of Haecceity's config, your trust store or a git file that runs code is asked; every command is
+  asked, and one that names a key file is refused.
+- **auto**: the model's commands run as you with no ask, as in 0.3.0. A command that names a Haecceity key, token or
+  store file is refused, but this check reads the command's text only: a command that builds the path itself (a
+  script, `python3 -c`, an unknown variable before a glob, a symlink to your home folder followed by an archiver)
+  still reads your stored model key, your forge and MCP sign-ins and a team's publishing key. Such a model can also
+  replace or delete the stored key, approve an MCP server in your trust store by writing it, drive a terminal UI it
+  starts, write your `hae.jsonc` or your `~/.zshrc`, read your clipboard, and read a paired browser's stored token to
+  act as the page. A member's model can publish a work record your teammates' agents read; a lead's model can sign
+  and push a directive or a roster change. The same class as your shell history and your other tools' token files.
+- **yolo** (terminal UI only): what `auto` has, and no ask of the rest except the asks the engine keeps (the repeated
+  call guard, an edit of your config, trust store or those git files, the memory, knowledge and team folders, a
+  person-only `hae` command).
+
+If you save a model key with the guided set-up or `hae key set`, it is stored in a file,
+`~/.local/share/hae/model-keys/keys.json` (readable by you only, never in a git work tree), and used only for the
+address it was saved for; 0.3.0 wrote no key file. In `manual`, `plan` and `accept-edits` every command that could
+read it is asked or refused. In `auto` and `yolo` a prompt-injected model can read or replace it as described above,
+and a backup of your home folder holds it in clear. A key in your environment, or written in your config file, is
+readable to such a model too, as it was in 0.3.0, contrary to what 0.3.0's notes implied: the commands the agent
+starts do not inherit it, but a command can read it from the environment of the `hae` process (`ps eww -p $PPID`), and
+a `{file:}` key by reading its file. A `hae` that the model's commands start uses no key you wrote down, unless the command removes the variable that
+marks it (`env -u HAE_UNDER_SESSION`). Keep `bash`
+on `ask` (`"permission": {"bash": "ask"}`) in a repository you do not trust.
+
+An isolation of the model's commands enforced by the operating system is planned for the next pre-release; it is not
+in this one.
+
+### Known limits
+
+- Pre-release and alpha: commands, settings and on-disk formats may change before 1.0.
+- Gitea support was tested against a simulated Gitea server only, never a real Gitea.
+- Forgejo, and Gitea before 1.23, are refused for the browser sign-in; a personal access token (`--pat-env`) works
+  there, and Forgejo is otherwise untested.
+- GitHub Enterprise is not supported, and a GitHub Enterprise host whose name resolves to a private address is now
+  refused; GitLab and other forges are not supported.
+- A Gitea under a sub-path, a Gitea reached by an IPv6 literal address, and a server's own self-signed certificate as
+  `ca_file` are not supported; nor Gitea's device sign-in, board writes or signed team commits.
+- On a network with DNS64, an opted-in Gitea's private address comes back as `64:ff9b::…` and is refused.
+- The team clone's git resolves the forge's name itself: its address is not checked or pinned, and git uses your
+  proxy settings unless the host has `allow_private`.
+- With a proxy variable set, a public forge host's address is checked but the connection is not pinned.
+- A Gitea sign-in can write every repository the account can (Gitea has no narrower scope that can push): use a
+  dedicated account to limit it.
+- The sign-in address is printed and is on the browser's command line, so another user of the machine with an
+  account on the same Gitea could race you to sign you in as that account.
+- A `ca_file` other users can write is only a warning in `hae forge check`; the sync and the team clone use it.
+- After changing a forge's `token_env` to another account, the old login is used for up to an hour and its view of a
+  repository for a day; `hae forge logout <host>` clears both.
+- A forge's error text that holds your token in another encoding (base64, hex, reversed) can be shown when short;
+  `hae team init`, `join` and `push` show git's own error line, which can hold the forge's words.
+- A team's signing keys are read for each login without a deadline, so a slow forge can hold a sync.
+- A server added from the MCP catalog is checked for a public address once, when it is added, not on each later
+  connection.
+- The catalog offers remote servers only: no local servers (npm, PyPI, containers), no other catalogs, no sign-in to a
+  server from the page.
+- An `MCP_…` variable you use on a local MCP server's command line or as a plain `env` value can still be chosen for
+  a catalog server's header.
+- A refused `mcp_catalog.url` is offered Try again on the catalog page, though nothing is sent and asking again does
+  not help.
+- The key file is not the system keychain, a key is not wiped from the memory of `hae` or of the browser tab, and two
+  saved keys are told apart by provider and date only.
+- A key typed into the web set-up crosses from the browser to `hae serve` unencrypted, on this machine only; a page
+  that was taken over can replace or remove a saved key, never read it.
+- A key you pasted into the set-up stays on the clipboard until you copy something else.
+- A home folder that is a git repository cannot hold the key file: set `XDG_DATA_HOME` to a folder outside any
+  repository; a `.git` above the key folder makes Haecceity ignore the stored key.
+- The cut of a provider's echo of your key does not recognise base32, rot13, HTML entities, full-width letters, a key
+  in stream pieces shorter than 8 characters, or a `\u`-escaped key in a tool call's arguments.
+- A command that removes the session mark (`env -u HAE_UNDER_SESSION`) and sets `HTTPS_PROXY` and `SSL_CERT_FILE` can send a key to a proxy it
+  controls, and in `auto` and `yolo` the model can write the shell file that sets them for your next run.
+- A recursive read is refused when the project is your home folder or above the data folder: search a subfolder.
+- A `bash` call's `workdir` is not read by the credential check.
+- A program the model starts can open your terminal by its name and draw on it or read its input (it cannot type
+  into it).
+- In `auto`, `yolo` and `manual` the model's own `git status` runs your git with the repository's config.
+- C, C++ and C#: no preprocessor (every `#if` branch is read, macros are not expanded), no overload, template or
+  generic resolution, no calls resolved into another package, and no Objective-C, `compile_commands.json` or
+  `Directory.Packages.props`.
+- `knowledge find` splits only a name, not its text, and does not split the words you type (`host_service` does not
+  find `HostService`); `open` and the other name lookups still match whole words only.
+- The reading commands refuse a 0.3.0 knowledge store until a session or `hae knowledge build` updates it.
+- `claude-subscription` is experimental and was tested against a fake Claude Code CLI only.
+- The built-in prompt and tuning were measured on NVIDIA Nemotron only; every other provider was tested against mock
+  servers, not live.
+- When the trust screen is open, an ask that arrives waits behind it: answer the trust screen first.
+- The web UI has been tested in Chrome on macOS only, and no screen reader pass has been made over the terminal UI or
+  the web UI.
+- The release binaries are not signed: a macOS archive downloaded with a browser is quarantined (install with the
+  script, or run `xattr -d com.apple.quarantine hae` once).
+- The tests of this pre-release ran on macOS before the tag; on Linux they run in the public CI on the tagged commit
+  (0.3.0's passed on both).
+- No Windows build.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Added
+
+- B0 (0.3.1 contract base, no behaviour change): wire 1 gains the seven methods `catalog/search`, `catalog/get`,
+  `catalog/add`, `catalog/remove`, `setup/status`, `setup/local`, `setup/models`, and (§2.2) `setup/key_set` and
+  `setup/key_remove` (each answers "not in this build" until its package lands), the optional
+  `InitializeResult.setup_needed`, optional key-step fields on the set-up types, and the errors -32021
+  `CATALOG_REFUSED` and -32022 `SETUP_REFUSED`;
+  schema and `ui/src/gen/` regenerated, the web bundle rebuilt. Config schema 1 gains `forge.<host>.allow_private`,
+  `forge.<host>.ca_file` and the top-level `mcp_catalog` (`enabled`, `url`); a project config cannot set any of them.
+  A `forge` host key in another case is read in lower case, with a warning; a `ca_file` that is not absolute after
+  `~` is expanded is ignored, with a warning. `HAE_FORGE_TEST_URL` is ignored in release builds. `hae-forge` gains a
+  `Gitea` stub (not yet reachable).
+- GT0 (0.3.1, the forge host rule; T48-017 closed): every forge host, public ones included, is resolved before a
+  connection, every address it answers must be allowed, and the client is pinned to those addresses (rebuilt and
+  re-checked after 60 s). A public name that resolves to a private, loopback, link-local or metadata address is
+  refused before any request, so no token goes there. `forge.<host>.allow_private: true` in your own config lets a
+  `kind: "gitea"` host be a private name, resolve to `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `127/8`, `::1`
+  or `fc00::/7` and use any port; link-local, multicast, reserved ranges and the cloud metadata addresses
+  (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`) are never allowed, and for any other kind the key has no
+  effect (one warning). `forge.<host>.ca_file` names an authority's root certificate (PEM, at most 1 MiB, a regular
+  file, no private key) trusted for that host's client only. A refusal says which key to add; an untrusted
+  certificate says to set `ca_file`. With `HTTPS_PROXY` or `ALL_PROXY` set, a host without the opt-in goes through the
+  proxy as before after its name was checked (narrowed, not closed: the proxy connects by itself). A cached answer
+  of a host that is no longer opted in is deleted. New `hae_net::ssrf::{HostPolicy, lan, check_host_url,
+  resolve_host, host_client}` and `hae_forge::host`.
+- GT1 (0.3.1, dev-only, no behaviour change): the fake forge of the tests gains a Gitea flavour
+  (`FakeForge::start_gitea`, `start_tls` on the test root's `localhost` leaf): OAuth with PKCE required for a
+  public client, Gitea's loopback redirect rule, single-use codes, refresh with `invalidate_refresh_tokens`, scopes
+  enforced per route (an empty or unparsable scope is full access, as on Gitea), the `/api/v1` routes the adapter
+  will read and write in Gitea's shapes, and git over HTTPS through `git http-backend` with Gitea's Basic rules
+  (docs/design/notes/GT1.md). `hae-fake-forge --gitea` serves it as a process.
+- GT2 (0.3.1, the Gitea adapter): `forge.<host>.kind: "gitea"` (any case; never guessed from the host) now gives
+  a working adapter (`hae_forge::gitea::Gitea`) under the host's own rule (`allow_private`, `ca_file`): who you
+  are, the repository, roles (your own from the repository's permissions; the owner of a personal repository is its
+  lead; anyone else from the permission endpoint, whose refusal for a plain member means "the forge does not say"),
+  SSH keys (every page, a token required), issues and pull requests with times in any zone and page-number cursors
+  (Gitea's `Link` header is never followed), closing an issue and commenting. Every request carries the token: none
+  is sent anonymously. A token without a scope says which scope it lacks. An expired sign-in is refreshed through
+  the Gitea's own rule, so a private Gitea still answers an hour after sign-in (`Gitea::current_token`, for the
+  askpass of GT4). The GitHub adapter now shares its cache, gate, backoff and helpers with it (no change for
+  GitHub except that a repository key without a port matches a forge host configured with one)
+  (docs/design/notes/GT2.md). `hae forge login` for a Gitea comes with GT3.
+- Signing in to your own Gitea (GT3, docs/design/notes/GT3.md): `hae forge login <host>` for a host with
+  `forge."<host>".kind = "gitea"` and the client id of a "Haecceity" application its admin registered (public client,
+  redirect URI `http://127.0.0.1/callback`). It is the authorization code with PKCE: a listener on `127.0.0.1` on a
+  port the system picks takes one answer, `--no-browser` prints the address and takes the address the browser ended
+  on, pasted; the `state` must match, the address is built from fixed paths on the configured host (never from the
+  instance's discovery document), and everything goes through the forge host rule (`allow_private`, `ca_file`). It
+  asks for `read:user read:organization read:issue write:issue read:repository write:repository` and says so after
+  signing in. A Forgejo and a Gitea older than 1.23 are refused for this sign-in (their OAuth tokens reach the whole
+  account), before the browser opens when the instance answers its version without a token, else after the exchange
+  with a sentence to revoke the grant; a personal access token (`--pat-env VAR`) still works there. The token is
+  stored as forge tokens are (0600); `hae forge status` shows, for a Gitea, the kind, how it signs in, the opt-in, a
+  root and the expiry, and for any host whether a proxy checks its address.
+- A refresh of a forge sign-in takes an exclusive lock on `forge-auth/<host>/<login>.lock` (a 0600 file, never
+  followed through a link; 30 s at most) and reads the file again once it has the lock, so two `hae` processes never
+  spend the same refresh token, for GitHub and Gitea alike.
+- The team on your own Gitea (GT4, docs/design/notes/GT4.md). `hae forge check <host> [--repo <owner>/<name>]
+  [--json]` says what is wrong, one line per check (`ok`, `warn`, `fail`; exit 1 on a `fail`): the config entry and
+  the layer `allow_private` and `ca_file` came from, a `ca_file` other users can write, the addresses the name
+  resolves to and their class, TLS with the roots in effect, the Gitea's version (a Forgejo is a warning, a sub-path
+  install a failure), the sign-in, and with `--repo` your role there and whether `git ls-remote` reaches it over
+  HTTPS with the same sign-in. It prints no token, key or certificate. The team clone's git gets the host's
+  `ca_file` as `GIT_SSL_CAINFO` (for that one host's git process, never a global setting), and a certificate git
+  does not trust is reported with the `ca_file` advice (never `http.sslVerify=false`); a push refused for a missing
+  scope names it. `hae team init` and `join` on a `kind: "gitea"` host print Gitea's branch protection recipe and
+  its key advice (vouch in the roster; an account key there is also an SSH login key); GitHub's lines are unchanged.
+- The guide to a team on your own Gitea (GT5, docs/design/notes/GT5.md): `docs/TEAM.md` "On your own Gitea" (the
+  application to register, the config entry, `allow_private`, `ca_file` and your own authority, the sign-in and
+  what it can reach, a dedicated account to limit it, vouching keys without the Gitea account, what is not
+  supported) and its "Limits" for 0.3.1. The whole team layer is proved end to end on the fake Gitea over HTTPS
+  before anyone tries it: PKCE sign-in for two people, a personal team repository, join with the compared lead key,
+  a record published and verified, the board moving from Doing to Review to Done, closing an issue with a comment,
+  a directive in the member's prompt, a hand-made edit withheld, a revoked grant, the Gitea down, sign-out
+  (`crates/hae/tests/team_gitea_e2e.rs`), and the web UI's Team place on the fake Gitea
+  (`ui/e2e/real-team.spec.ts`). Known limit found there: when git's fetch is refused (an untrusted certificate, a
+  revoked grant), `hae team sync` still says only `offline: the clone as it is`; `hae forge check` names the cause
+  (docs/bugs/T57-001.md).
+- `hae team sync` says why the fetch failed when the person must fix it (`offline: needs sign-in …`, `…ca_file…`, `not found`) instead of only "the clone as it is"; `--json` gains `offline_reason` (T57-001).
+- MC1 (0.3.1, the MCP registry client, no user-visible change yet): `hae_mcp::catalog` reads the official MCP
+  Registry's `v0.1` API (`search`, one version) through the process's fetcher as a person's request (declared user
+  agent, SSRF guard, cache, request log, no redirect followed) and turns a record into a checked recipe: remote
+  servers only, `https`, no user info, URL variable or secret query parameter, no identity or client-set header, no
+  fixed header value, every field capped and escaped at the wire edge; the `mcp.json` entry it builds writes
+  `{env:NAME}` and never names a variable that holds another credential. `Net::check` and `Net::resolves_public`
+  run the address checks with the fetcher's own resolver. The fixture web gains a registry mock
+  (`mcp-registry.fixture.test`, and `--example serve -- --registry` on plain loopback).
+- MC3 (0.3.1, docs/design/notes/MC3-031.md): `hae serve` answers the catalog verbs `catalog/search`, `get`, `add`
+  and `remove` (the page that uses them is MC4). Only a paired browser a person reads gets them; `add` writes one
+  remote MCP server from the registry into `<config_dir>/mcp.json` with the writer of `hae mcp add`, and only when
+  that connection was shown exactly that entry at least 300 ms before and the record, fetched again, is unchanged;
+  the address must resolve to public addresses at that moment. A variable that already holds another credential (a
+  provider key, a forge token, a web key, `HAE_*`, the TLS and proxy variables) is refused; replies say whether a
+  variable is set, never its value. Where each such server came from is `<data_dir>/mcp-catalog.json` (0600), and
+  `remove` removes only a server listed there whose entry is still a remote on that host. `hae run`, ACP and
+  `serve --stdio` cannot reach them; `"mcp_catalog": {"enabled": false}` turns them off.
+- MC4 (0.3.1, docs/design/notes/MC4-031.md): the web UI adds an MCP server from the MCP Registry: **Settings ›
+  Connections › Add a server**. A search asks nothing until it is submitted; each result reads who published it
+  first; a recipe shows where your requests go, the publisher's words as escaped plain text behind a rule, a
+  variable's name (never a value) for each header with "The value of $NAME is sent to <host> with every request",
+  and the exact entry; **Add this server** is at the end, gated as Review's approve (end seen, 300 ms, a person's
+  click or key). After an add: **Undo**, **New chat**, and `hae mcp login` with Copy for a server without a header.
+  Connections lists a server added this way with "From the registry: <name> <version>" and **Remove**: `/mcp` data
+  gains `catalog: {name, version}` for a server `<data_dir>/mcp-catalog.json` lists whose entry is still a remote on
+  the same host. Docs: `docs/MCP.md` "From the web page", `docs/WEB-UI.md` Connections.
+- The set-up state without an engine (FR2, docs/design/notes/FR2.md), the library the terminal and web set-ups of
+  0.3.1 use: `setup/status` (each provider's key by source only: config, environment or key file with its date; the
+  address its requests go to and a note when a built-in provider's address was changed, naming the layer; whether
+  `claude` is on `PATH`, found without starting it; the reading of the project; the checks of `hae doctor` that make
+  no request; the key file's path), `setup/local` (the four local servers, asked only at the person's request, at
+  the loopback address, one second each, no proxy, no key), `setup/models` and `setup/key_set` / `setup/key_remove`.
+  A key is checked in memory before it is saved, by the provider's model list only (never a prompt), at the
+  provider's configured address and nowhere else (no redirect is followed); the same list is then asked once with
+  no credential, and when it answers too the result says the list does not prove the key. A refused key is never
+  written; a saved key is used by the running `hae serve` at once. A failure is named (`wrong_key`, `no_credit`,
+  `rate_limited`, `proxy`, `tls`, `no_network`) and the provider's own text is shown with the key cut out of it
+  (dropped whole when part of the key remains). The key methods answer only a paired browser a person reads with
+  the trust screen; stdio answers `OP_NOT_ALLOWED` to every set-up method; a parameter error never quotes the key.
+  Wire 1, additive: `SetupProvider` gains the optional `host` and `host_note`.
+- The guided set-up in the terminal (FR3, docs/design/notes/FR3.md): with no key for the main model, `hae` on a
+  terminal opens it instead of printing what to export, and `hae setup` opens it at any time. Five steps: choose a
+  provider (what already works is listed first under "Ready now": a key in the environment, a saved key, `claude` on
+  `PATH`; the Claude plan row is last, marked experimental, never lit first); type or paste its key into a field that
+  shows only how many characters it holds (bracketed paste is on for that step only; a paste with a line break is
+  refused); answer the question that names the host before anything is sent ("Check this key with api.openai.com?",
+  chosen with the arrows and Enter only, keys ignored for 300 ms so a pasted line break cannot answer it); a refused
+  key is never saved, a network failure or 429 may be saved anyway; choose a model from the provider's list (measured
+  first, filter by typing, any id taken); the session then opens in the same process. A local server is asked for only
+  after "look". Esc goes back one step; at the first it leaves with nothing written. `hae setup` also replaces or
+  removes a saved key. Not on a terminal, `hae setup` exits 2 and names `hae key set`. On this machine's first
+  session the empty screen adds one example question.
+- The set-up in the web page (FR4, docs/design/notes/FR4.md; docs/WEB-UI.md "The set-up"): the terminal's five steps.
+  Choose a provider (what is usable now first under "Ready now", each row's key source in words, the Claude plan last
+  and marked experimental, a local server only after **Look**); type or paste its key into a field that draws no
+  character, only a count; answer **Check this key with <host>?** (the host the one model-list request goes to; a
+  key that starts like another provider's is pointed out first); choose a model from the provider's own list, the
+  measured ones first, any id typed; **Start the first chat**, with no restart. A failed check says why in the
+  provider's words, escaped, and saves nothing (**Save anyway** for network failures and 429 only). The page opens on
+  it by itself when the main model's provider has no key (`initialize` answers `setup_needed`), and from **Settings ›
+  Providers and keys › Set up a model**, where a saved key shows its date and path with **Replace** and **Remove**.
+  The key is held in that one field only, crosses the paired connection once (`setup/key_set`, from a person's own
+  click or key) and is never sent back, stored by the page or written to the console; the field is outside any form,
+  has no name and tells password managers to stay away. The missing-key block of a failed turn gains **Set it up
+  here**.
+- A model provider's key can be saved once instead of exported (FR5, docs/design/notes/FR5.md): `hae key set
+  <provider>` asks for it without showing it (or reads one line of stdin: `printf %s "$KEY" | hae key set openai`),
+  `hae key list` says where each provider's key comes from (never a value), `hae key remove <provider>` removes it.
+  The key file is `<data_dir>/model-keys/keys.json` (`~/.local/share/hae/model-keys/keys.json`, folder 0700, file
+  0600). It is read last, after the config, the environment and `env_file`, so it never shadows an exported key; a
+  stored key is used only for the address (scheme, host, port) it was saved for and never sent over plain `http` to
+  another machine. A key is never a command-line argument. The model's tools cannot reach the folder (the
+  credential gate, in every mode), the knowledge walk skips it, and `/config`, `hae doctor` and the scrubbers know
+  the stored value as a secret. A file that others can read, a link, or a key folder inside the project is not
+  used, with a warning. `hae doctor` and `/config` name the source (`key file, saved <date>`).
+- Knowledge core: C, C++ and C# are code languages (`"c"`, `"cpp"`, `"csharp"` in `knowledge.languages`, on by
+  default), through `tree-sitter-c` 0.24.2, `tree-sitter-cpp` 0.23.4 and `tree-sitter-c-sharp` 0.25.0 (MIT each).
+  C and C++: functions and prototypes, structs, classes, unions, enums, typedefs and `using` aliases, namespaces,
+  methods (an out-of-class definition references its declaration in the header it includes), function-like macros,
+  GoogleTest tests, calls, type references and `#include` edges to project files; a `.h` is C++ when C++ includes
+  it. C#: namespaces, classes, structs, records, interfaces, enums, methods, constructors, properties, calls, type
+  references and `using` edges to a project or a NuGet package.
+- Knowledge core: `CMakeLists.txt`, `meson.build`, a root `Makefile`, `*.csproj` and `*.sln` are manifests: packages
+  named by the project or target, NuGet dependencies with their versions, project references, the projects of a
+  solution, and test targets and test projects marked as such. Nothing is run; build files are read as text.
+- A store built before picks the new languages up on a plain build (`hae knowledge build` or the next session); a
+  `knowledge.languages` list in your own config must gain `"c"`, `"cpp"`, `"csharp"`.
+
+### Changed
+
+- `hae forge login <host>` for a host with no `kind` no longer says "GitHub only": it names `kind = "gitea"` for
+  your own Gitea, `hae forge check <host>`, and `"github"` for GitHub Enterprise Server (GT5).
+- A team repository's key keeps no port, and its forge entry may have one (GT4): `forge."git.home.arpa:3000"` is
+  found for the remote `https://git.home.arpa:3000/…` and for an SSH clone of the same repository; two entries for
+  the same name with different ports give neither, with a warning.
+- On a Gitea a member may not read another person's role on the team repository: that answer (403) now means "the
+  forge does not say", so that person's key is decided by the roster and the compared fingerprint, and the other
+  roles the forge does tell still count (it made the whole forge answer count as missing before).
+- The team clone's askpass refreshes an expired sign-in through the host's own adapter and rule: a push to a private
+  Gitea more than an hour after signing in works (it failed with no credential), and an expired stored sign-in no
+  longer leaves git without the askpass.
+- `hae serve` with no key for the main model no longer exits 1 (FR4, the owner's Q7): it prints `No key for
+  <provider>: the page opens on the set-up.` before its banner and serves; the page opens on the set-up. A script
+  that used the exit code to learn "no key" should use `hae doctor`. `hae serve --stdio`, `hae run` and `hae acp`
+  still stop without a key. The page's rule changes with it: it takes one kind of secret, in one place, a model
+  provider's key in the set-up, sent once to `hae serve` on this machine (not encrypted: it does not leave the
+  machine) and never sent back; every other secret stays in the terminal.
+- `knowledge find` finds what people type (docs/design/notes/FIND.md). A part of a name finds the whole name
+  (camelCase, PascalCase, snake_case, kebab-case, digits and acronym runs: `host` finds `HostService`, `export` finds
+  `export_csv`, `http` finds `HTTPServer`), and a word prefix of three or more characters finds the word (`pars` finds
+  `parser` and `parse`). An exact whole-word match still ranks first, then a part, then a prefix. `open` and the
+  other name lookups still match whole words only. The harness's own lookup at the start of a turn uses the same
+  ranking; measured on the 14 000-node store it stays well inside its 200 ms limit.
+- In Rust code, calls inside macro arguments (`println!`, `format!`, `assert!`, `vec!` and any macro whose arguments
+  parse as expressions) are linked on the knowledge map, so `open` shows those callers.
+- The knowledge store's format is now 4. A store of 0.3.0 (format 3) is updated the first time a session or
+  `hae knowledge build` opens it: its search index is rebuilt, its Rust files are read again on that build, and one
+  line says why. The reading commands (`hae knowledge find`, `open`, …) refuse the older store until then, as before.
+- MC2 (0.3.1, docs/design/notes/MC2.md): `hae mcp add`, `import` and `remove` now write `mcp.json` (and `--scope
+  project` the project's `hae.json`) through one shared writer in `hae-config` (`mcp_write`), which the web host's
+  catalog verbs will use too. Deliberate tightenings: `mcp.json` is refused when it is a symbolic link, not a regular
+  file or writable by other users (the project's `hae.json` when it is a link or not a file), and the file is left as
+  it was; two commands writing at once both land (a lock on the folder); the temporary file has a fresh name and is
+  never written through a link (before, a link planted at `mcp.json.tmp` or `hae.json.tmp` was followed);
+  `import` skips a name already in `mcp.json` instead of replacing it. Names and the secret rule are as before;
+  `hae-config` re-exports `McpCatalogConfig`.
+- The status line says what the knowledge build is reading (docs/design/notes/FR1.md): `reading <project> 41%`
+  while changed files are read (files done out of the files this build reads, counted before the first), then
+  `· history`, `· memory` and `· sessions 12 of 38`, then nothing. A build with no changed file shows nothing. No
+  event is added. `hae knowledge build` on a terminal shows the same words on one stderr line, cleared at the end;
+  off a terminal its output is unchanged.
+- `hae doctor`'s checks are rows of `hae_host::doctor`, shared with `setup/status`; its output and exit code are
+  unchanged. The settings page's key rows (`/config`'s `settings`) name the key file (`key file, saved <date>`)
+  when the stored key is the one used.
+- A provider's model list is read up to 2 MiB (a larger answer is an error, not held in memory); a transport error
+  names its cause (a refused connection, an untrusted certificate, a failed proxy tunnel).
+
+### Fixed
+
+- The certificate and sign-in advice names the remote's host for a team host with no forge entry, never a literal `<host>` (T58-013).
+- The set-up's reading of a project and the engine's start build, run at the same time in one process (start the
+  session while the set-up still reads), both walked every file and the reading in the status line went back
+  (`41%`, then `1%`). Builds of one project now take turns: the second finds the files known and reads nothing.
+- `knowledge find` never returned an ordinary file (only binary and generated ones were meant to be left out): the
+  SQL test for those two flags was `NULL` for every file that had neither.
+- 0.3.0 known limits that were plain bugs (T50-002, T51-007, 009, 010, 011): a `.git/HEAD` that is not a regular file
+  no longer hangs the terminal UI at start (no branch is shown); `hae run` prints configuration warnings and the web
+  engine's first-use notice as `[warning]`, not `[error]`; the old-`.sentinel/` notice names `.` for the current
+  folder; `--continue` names a newer session file it could not read before using an older one; `hae knowledge build`
+  says it set a damaged store aside, and the reading commands say `hae knowledge build` rebuilds it.
+- When `knowledge.max_nodes` cuts a build, the terminal UI and the web UI say so once (new optional `capped` field of
+  `knowledge_updated`, additive under protocol 5; the web bundle is rebuilt).
+- The `bash` tool's wait for output after the shell exits no longer cuts a reader that is still draining it (the
+  250 ms is now 250 ms without a byte read); tests that failed only on a busy host (bash background jobs, LSP,
+  MCP, the status line of a subagent, `hae` run limits) wait for their conditions instead of fixed times.
+
+### Security
+
+- First-run security retest, T56-010 to T56-016: a `hae` a session started never uses a key you wrote down (the key
+  file's, an `api_key` of a config layer whether literal, `{file:}` or `{env:}`, an `env_file`) and sends none of a
+  config's headers (a proxy and extra roots set on the model's command line could receive them), and `hae doctor` and
+  `hae models` are person-only verbs; a key is never saved in a git work tree (set `XDG_DATA_HOME` outside a
+  repository; a `.git` above the key folder makes Haecceity ignore the stored key), and `git add`/`diff`/`show` over a
+  tree holding it are refused by the credential gate; the key cut also covers other case, URL-encoding, hex and base64
+  and a key in a streamed answer; the key file's `.lock` follows no link and waits at most 5 s; `hae key set` no longer
+  says "saved" before it refuses. Known limits: the cut does not recognise base32, rot13, HTML entities, full-width
+  letters, a key in stream pieces shorter than 8 characters or a `\u`-escaped key in a tool call; in `auto` and `yolo`
+  a symlink to your home folder followed by an archiver that follows links (`zip -r`) reads the stored key; a command
+  that drops the session mark and sets `HTTPS_PROXY` and `SSL_CERT_FILE` can send a key to a proxy, and the model can
+  write the shell file (`~/.zshrc`) that sets them for your next run. The isolation of the model's commands planned for
+  the next pre-release is the answer to the last two, not a longer gate.
+- Gitea security round, T58-001 to T58-005: a token a forge's error text repeats is cut out of it; forge answers are
+  read up to a cap (1 MiB errors, 8 MiB pages) with a clear error; the team clone's git follows no redirect, gets the
+  host's root with or without a sign-in, and an opted-in host's git bypasses proxy variables (git's resolved address
+  is still not pinned: a Known limit).
+- A forge's error text is shown only when short and free of the token in every spelling tried (JSON, percent, numeric entities, split by punctuation); otherwise the product's own sentence with the status (T58-009).
+- `hae team sync`'s offline reason is one of Haecceity's fixed sentences chosen by the kind of failure, never the forge's words (T58-010).
+- A sign-in saved while another process refreshes the same file waits for that refresh and is kept, for GitHub and Gitea (T58-011).
+- A forge's key list is read up to 1 MiB a page, 100 keys and 16 KiB a key; the forge cache is pruned by age (30 days) and size (32 MiB a host) on every write (T58-012).
+- T54B (T54-001, T54-002, T54-004, T54-011, T54-014, T56-002, T56-003; docs/design/notes/T54B.md): the first round
+  read only what a command looks like. Now a server of your `mcp.json` starts only once you approved its definition
+  on the trust screen (the terminal's or the page's), whatever wrote the file: `hae mcp add`, `import`, a copy, a
+  script, the model's `bash` in any spelling. The approval is yours for every project (`<state_dir>/trust/user/`);
+  a changed entry asks again; the catalog's add on the page records it as it writes; scripts and CI approve with
+  `"permission": {"mcp_project_server": {"<name>": "allow"}}` in a layer you control. The children a session starts
+  (`bash`, hooks, MCP and LSP servers) have no controlling terminal: they can no longer type into the terminal UI.
+  One table of the `hae` verbs that act for you (`key set|remove`, `team init|join|…`, `forge login|logout`, `mcp
+  add|…`, `knowledge …`) is both the forced `bash` ask and the refusal under a session; the engine's commands that
+  write team, config, key or forge state (`/directive new`, `/team publish`, `/memory approve`, …) refuse in a `hae`
+  a session started, and the terminal UI, `hae serve` and `hae setup` do not start there. The catalog's provenance
+  line is an HMAC under a key in the data folder. The `bash` credential gate expands globs and refuses a recursive
+  read of a folder that holds the data folder. Known limits: in `auto` and `yolo` the model's `bash` still runs as
+  you: it can forge an approval, drive a terminal UI it starts, write your `hae.jsonc`, drop the session mark, or
+  read a key through a path it builds at run time.
+- T54C (T54-015 to T54-018, docs/design/notes/T54B.md §8, §9): the `bash` credential gate reads `~`, `$HOME` and the XDG
+  variables as the shell does, so `cat ~/d*/hae/m*/k*` no longer reads the model key, the catalog key or a forge token
+  (an unknown variable before two globs that could name one is refused too); in `accept-edits` a command that runs a
+  file the model wrote without asking says so in its ask, with the file's first lines (terminal and page), and a line of
+  it that names a person-only `hae` verb is the forced ask; every child the engine starts (the Claude Code probe, the PDF
+  extractor, `git`, the browser opener) has no controlling terminal. Known limits: in `auto` and `yolo` a prompt-injected
+  member's model can publish a work record that teammates' agents read, and a lead's model can push a directive their
+  `manual` and `accept-edits` sessions follow.
+- T54D (T54-019 to T54-024, docs/design/notes/T54B.md §5, §9, §10): the last contained fixes on the `bash` boundary. The
+  credential gate also reads `$'…'`, `[a]` classes, zsh `**`, a bare or chained `cd` and a quoted `sh -c`/`eval` string,
+  and no longer refuses an unknown variable beside a glob (`ls $DIR/*/*` ran refused for everyone; 6 of 13 ordinary
+  commands, now 0); it stays depth, not a boundary. An edit of `.git/config`, `.git/hooks/*`, `.git/info/attributes`,
+  `.gitattributes` or `.gitmodules` is asked in every mode, as config is, and every ask says why in the terminal and on
+  the page; the note on a script the session wrote reads every such file (also an earlier session's), shows a
+  `Makefile`'s recipe, and says in words what it cannot show (a cut line, more lines, a file over 64 KiB, sourced
+  files); no child the engine starts (a relative MCP or LSP command with a `cwd`, the `bash` syntax check) starts without the launcher, so none keeps the terminal. Corrected: a key kept in your
+  environment is hidden from the commands the agent starts, but a command can read it from Haecceity's own environment
+  (`ps eww -p $PPID`), in 0.3.0 too. Known limits: in `auto` and `yolo` a command that builds a path itself, or puts an
+  unknown variable before a glob, still reads the stored model key, as it reads your shell history; while a browser is paired with `hae serve` a command can read its stored token; and what you copied is readable by a command (a key pasted into the set-up stays on the clipboard until you copy something else).
+- T54-001, T54-002: the model could add an MCP server (a program that starts, a header that carries `{env:KEY}`)
+  by running `hae mcp add` in its own `bash`, or by editing `mcp.json`, with no ask in `auto` and `yolo` and approved
+  by `--auto`. `hae mcp add|import|remove` now refuse under a session and ask in every mode (refused under `--auto`),
+  and the user's `mcp.json` and the catalog's `mcp-catalog.json` are guarded files like `hae.jsonc`.
+- T54-003: the catalog names only variables of its own namespace (`MCP_…`), so no credential the machine or the
+  config already uses (`GITHUB_TOKEN`, `AWS_*`, a `{env:}` on a command line) can be named or probed.
+- T54-004: Remove through the catalog deletes only the entry the catalog wrote (the provenance line keeps its hash),
+  not a hand-added server behind a forged line.
+- T54-005: a registry version must be in the registry's grammar, the repository is shown as a parsed https address
+  inside the publisher's box, and a refusal reason carries no parameter name from the record.
+- T54-006: a `mcp_catalog.url` Haecceity does not read is refused (with `hae doctor` and the page saying so) instead
+  of sending the search words to the official registry.
+- T54-007: adds sent together with one `catalog/get` no longer each write the server: the first add takes the get's
+  memory, and a refused add gives it back.
+- T54-008: a catalog local name that reads as an existing one without case, or starts with it and `_` (`GitHub` beside
+  `github`, `github_tools` under `github`), is refused by the host and the page, as tool names and permission patterns
+  join them with `_`.
+- T54-009: the provenance file is written under the `mcp.json` folder lock, never overwritten when it is unreadable,
+  read at 64 KiB at most, and `/mcp` reads it without following a link.
+- T54-010: not fixed in 0.3.1; `docs/MCP.md` says the catalog checks a server's address once, when it is added.
+- Security round T56 on the key file (FR6): a `base_url` the HTTP client could read differently (a backslash,
+  userinfo, a control character) is no origin, and one `url` parser serves the binding, the host shown and the request
+  (T56-001); a stored key is used only for an address your own config file gave, never one from `HAE_CONFIG`,
+  `HAE_CONFIG_CONTENT` or `--config` (T56-001); a provider's error text is cut of the key the request carried (T56-004);
+  only the default key folder is exempt from "inside the project", whatever `HOME` says (T56-005); the log never holds
+  a frame of `tungstenite`, `hyper`, `h2`, `reqwest` below `info`, however `HAE_LOG` names them (T56-006); a provider
+  on this machine is dialled without a proxy (T56-007).
+- T56-008: a FIFO (or any non-regular file) at the model key file is refused without being opened, so no `hae` command hangs on it.
+- T56-009: `hae key remove` also deletes a crashed first save's stale temporary key file, and the knowledge walk skips a `model-keys` folder that holds only one.
+- T53-001: at `HAE_LOG=trace` the log file held every WebSocket frame whole, so the pairing token (and from 0.3.1 a
+  key typed into the web set-up) could be in `hae.log`. The WebSocket, HTTP/2 and HTTP crates now never log below
+  `info`, whatever `HAE_LOG` says.
+- T58-006 to T58-008 (0.3.1, the Gitea security round): an IPv4-translated address (`::ffff:0:a.b.c.d`) and an ISATAP one are judged by the IPv4 they carry, so a private one is refused; a relative `HAE_CONFIG`, or one inside the project, is refused with one warning; a 401 marks a sign-in refused only while the file still holds that token, under the sign-in lock.
+
+## [0.3.0] - 2026-12-21
+
+Haecceity 0.3.0 is the first public release, and it is alpha. Haecceity (the command `hae`) is an agent harness for
+the terminal, written in Rust: it runs a model of your choice on your machine, with your files and commands behind
+a permission system you can read and change. It was called Sentinel during 0.3 development and NeMoSentinel
+(command `nemo`) up to 0.2.0; settings and data under the old names are moved or read once.
+
+### What you can do in 0.3.0
+
+- Install a prebuilt binary for macOS (arm64, x86_64) or Linux (x86_64, aarch64, glibc 2.35 or newer) with one
+  command; the script checks the SHA-256 of the download and never uses `sudo`. `hae doctor` checks your setup
+  without a key.
+- Use any model on any provider: NVIDIA (the default), OpenRouter, OpenAI, Anthropic, Ollama, LM Studio, vLLM,
+  llama.cpp or any OpenAI-compatible endpoint. Keys are read from environment variables.
+- Work in the terminal (`hae`), in scripts (`hae run`, with a check the harness runs itself and an exit code), from an
+  editor that speaks the Agent Client Protocol (`hae acp`), or in the browser (`hae serve`, on this machine only,
+  paired with a one-time link).
+- Connect MCP servers, including remote ones with OAuth (`hae mcp add`, `hae mcp login`), or copy the ones you
+  already use in other tools (`hae mcp import`).
+- Use skills, including hermes-agent store skills; project code (MCP servers, hooks, plugins, installed skills) runs
+  only after you approve it on `/trust`.
+- Keep memory between sessions (you approve every write) and search your past sessions (`/search`).
+- Search and read the web with the built-in engine: it asks public sites' own search interfaces, honours
+  `robots.txt`, and says who it is in every request (`Haecceity-Fetch`); no search company is involved.
+- Let the agent orient itself with the knowledge core: a graph of your project and your past sessions with it, built
+  from the files, git history and the harness's own records, with no model needed.
+- Share with a team through a git repository on GitHub you own: signed work records (never prompts, answers or file
+  contents), a board that moves from GitHub and git, and directives from the team's lead.
+
+### Known limits
+
+- Alpha: commands, settings and on-disk formats may change before 1.0.
+- The test suite has run on macOS only. The Linux builds are made and started by the release workflow, but the tests
+  have not been run on Linux.
+- The binaries are not signed. A macOS archive downloaded with a browser is quarantined: install with the script, or
+  run `xattr -d com.apple.quarantine hae` once.
+- The built-in prompt and tuning were measured on NVIDIA Nemotron only; every other provider was tested against
+  mock servers, not live.
+- Teams are experimental and work with github.com only: GitHub Enterprise and Gitea are not supported yet (nor
+  GitLab or other forges). Teams were tested with local fixtures and a fake GitHub.
+- `claude-subscription` is experimental: it uses your Claude plan through the Claude Code CLI you have installed, and
+  was tested against a fake CLI only.
+- The web UI, the knowledge core and the web engine are alpha; the web engine's search quality has not been measured
+  with a real model, and the web UI has been tested in Chrome on macOS only.
+- No screen reader pass has been made over the terminal UI or the web UI.
+- `knowledge find` matches whole words only: `pars` does not find `parser`.
+- When `knowledge.max_nodes` cuts a build, only `hae knowledge build` and `hae knowledge status` say so; the terminal
+  and web UIs do not.
+- When the trust screen is open, an ask that arrives waits behind it: answer the trust screen first.
+- A project whose `.git/HEAD` is not a regular file (a named pipe, or a link to a device) makes the terminal UI hang
+  at start, before the trust screen.
+- `hae run` prints configuration warnings and the web engine's first-use notice with the label `[error]`, though they
+  are not errors.
+- The notice about a project's old `.sentinel/` folder names an empty path when the project is the current folder
+  (`warning: : .sentinel/ …`).
+- `--continue` resumes an older session without saying so when the newest session file cannot be read.
+- `hae knowledge build` sets a damaged knowledge store aside without saying so, and the reading commands then fail
+  without suggesting a rebuild.
+- In Rust code, calls inside macro arguments (`println!`, `format!`, `assert!`, `vec!`) are not linked on the
+  knowledge map, so it misses those callers.
+- `bash` runs without an ask under the default rules in `auto` mode: a prompt-injected model can run commands as
+  you. Set `"permission": {"bash": "ask"}` for repositories you do not trust.
+- No Windows build.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Added
+
+- **The public tree (dev-PUBLIC).** `scripts/public-tree.sh <out-dir>` exports the committed tree of `HEAD`
+  (`git archive`), removes the internal paths named in one list at its top, drops the parts of Markdown files marked private (an
+  HTML comment `private` … `/private`), and fails with `file:line` on a machine path, a key or token shape, a private key, an e-mail address
+  that is not a noreply or fixture one, a link or a read of a removed path, a link to a missing heading, or a 10-digit
+  number in a team fixture that is not a fake time near 1 700 000 000. `scripts/public-commit.sh <dir> <noreply>
+  <message>` commits an export as the GitHub noreply identity and checks that the history carries no other address;
+  neither script pushes. `scripts/test-public-tree.sh` tests both (also in `ci.yml`). `docs/RELEASING.md` gives the
+  steps of the first publication and of later releases.
+
+- **The harness consults the knowledge map itself (dev-RETR; notes `docs/design/notes/RETR.md`).** In three real
+  sessions with the map, no model called `knowledge`; now the harness brings the map's answer to the model. When you
+  send a message, the names in it (identifiers, capitalised words, paths, two words written as one name) are looked up
+  on the project's map, with no model call and a 200 ms limit, and the best hits (at most 5, `knowledge.retrieve_tokens`,
+  400 tokens, 0 turns it off) are attached to the end of the message as a `<project_knowledge>` block: kind, label,
+  `path:line`, one line of relations with counts (defined in, used by N files and the first three, calls, contains) and
+  the exact `knowledge` call that goes deeper. A greeting, a quoted string or a message with no project name attaches
+  nothing. The note on a `grep`, `glob` or `list` result (`knowledge.hint`) now carries that same answer instead of a
+  sentence asking the model to call the tool, and an alternation or simple regex is split into its names
+  (`agent\.launch|agentLaunch|func launchAgent` looks up `agentLaunch` and `launchAgent`); once per name per turn.
+  Project scope only; every stored string is quoted as in a tool answer; the system prompt is unchanged, so the prompt
+  cache holds. The TUI and the web UI show one quiet line; `hae trace show` prints the outcome of every turn's lookup.
+  `eval/knowledge_first_check.py` gets arm E and two metrics (searches and reads per task, first read named by the
+  block). **Untested on any model until the check is run.** Event `KnowledgeAttached`, additive under protocol 5.
+
+- **Haecceity's own tools in the prompt (dev-SOUL; notes `docs/design/notes/SOUL.md`, research
+  `docs/research/soul-prompt.md`).** The one knowledge sentence is replaced by a section `# Haecceity's own tools`
+  right after the base prompt, with a part for `knowledge` (when to start with the map, when to go straight to `grep`,
+  `glob` or `read`, the session's symbol languages), `session_search`, the web tools and the team, each only when its
+  tool is offered. The `knowledge` tool has one definition for the project and the team copy, with a description of
+  when to use it and when not, every parameter described and `scope` in both. With the map, `grep`, `glob` and `list`
+  end with a pointer to `knowledge`. A `grep`/`glob` of one name or a `list` of a folder the map holds, before any
+  `knowledge` call in the turn, gets one `<system-reminder>` naming the node and its `open` call (reminder
+  `knowledge_hint`, at most once per turn, never in a subagent); an empty `knowledge` answer ends with the way out to
+  `grep`. Both behind `knowledge.hint` (default on). `eval/knowledge_first_check.py` measures it (arms A to D, seven
+  task classes, `--dry-run` without a key); **the new prompt is untested on any model until it is run.**
+
+- **Swift in the knowledge core (dev-SWIFT; notes `docs/design/notes/SWIFT.md`).** `.swift` files give symbols
+  (classes, structs, enums, protocols, actors; an extension's members under the type it extends; functions, `init`,
+  top-level and `static` `let`/`var`), calls, type references and `import` edges, through the `tree-sitter-swift`
+  0.7.4 grammar (MIT); `Package.swift` is read as a manifest without running it (literal strings only): the package,
+  each target as a package at its directory, target dependencies, and `.package(url:…)` dependencies with their
+  version text. `"swift"` joins the default `knowledge.languages`. A store built before picks the Swift files up on
+  its next build (a file whose language changed is extracted again even when unchanged). The `hae` release binary
+  grows by about 4 MiB.
+
+- **The new TUI's base: the system and the chrome (TD0, TD1 of `docs/design/TUI-DESIGN.md`; notes
+  `docs/design/notes/TD01.md`).** Colour is six roles (ink, quiet, attention, ok, fail, model; add/del in diffs),
+  each a dark/light pair in truecolour, 256 and 16 colours, with weights only under `NO_COLOR`; the depth comes from
+  `COLORTERM`/`TERM`, light or dark from `tui.theme` (`"dark"`, `"light"`, `"auto"`) then `COLORFGBG`, else dark;
+  every glyph has an ASCII fallback (`tui.ascii`, automatic when the locale is not UTF-8); `tui.motion: "reduced"`
+  (or `HAE_REDUCED_MOTION=1`) updates the seconds every 5 s. The banner, the centred title and the key rows are
+  gone: the empty session names the project, its branch and last session, what the knowledge store holds and what
+  waits for you; the composer has no box and carries the lit cell `▌` while it has the keys; a gap row above it says
+  how far the live end is and holds the card question; the status line puts the mode first and drops segments by
+  priority (what waits and `hae` stay), with the turn's seconds, the context only above 60 %, a retry or a failed
+  MCP server as a note, and the verdict as a mark and a word. The transcript sits on the composer. The terminal's
+  title is `<project> · hae`. With no key, `hae` on a terminal opens a first-run screen to choose a provider.
+
+- **The new TUI's places (TD4 of `docs/design/TUI-DESIGN.md`; notes `docs/design/notes/TD4.md`).** `/model`,
+  `/resume`, `/trust` (and `/mcp`, `/skills`), a new keys place and a new web log place take the whole window as
+  places: a title, the body, the key row and the status line, with no box; the lit cell marks the row Enter acts on.
+  The command palette sits on the composer with each command's group at the right (`project` for a project's own,
+  which still never runs on one key). `?` on an empty message (and `/help` alone) lists every key that works here,
+  as configured in `tui.keybinds`, and typing finds keys and commands; `/help <name>` still asks the engine. Typing
+  filters `/model` and `/resume`. `/web log` opens its requests as a place (time, role, host and path, result;
+  Enter shows one whole). `/trust` keeps every rule of TR3 (read to the end, the choice starts on "don't run it",
+  only arrows move it, nothing typed or pasted decides) as a form: the item behind the gutter, a `read` row that
+  says whether all of it has been on screen, then the choices. The composer's placeholder ends `· ? keys`. On the
+  empty screen the trust notice is no longer repeated in the gap row: the "Waiting for you" list names each item.
+
+- **The TUI's open ends for 0.3.0: accessibility and the joins between its places (TD7 of
+  `docs/design/TUI-DESIGN.md` §5; notes `docs/design/notes/TD7.md`).** With `tui.ascii`, no colour (`NO_COLOR`) and
+  reduced motion, every surface (the empty screen, a turn, an ask, the keys, `/model`, `/trust`, the map, `/team`,
+  `/kanban`, the first run) now draws only ASCII and no hue, with one lit cell: the composer's placeholder, the
+  terminal's title, the first run's filter row, the todo list, the compaction note, a held table and `wait…` no longer
+  carried `·`, `•` or `…` past the ASCII switch. With reduced motion a streaming answer is drawn a line at a time
+  (§3.5). At narrow widths a place's key row breaks between its keys instead of cutting the last ones (`esc chat` on
+  `/team` at 60 columns, `enter runs · esc closes` in the palette), the map's key row takes its short form where the
+  long one would be cut, and the first run's "how to say it" line wraps. An ask now stands in place of the row it
+  waits on (a plan keeps its row: the plan is what it asks about). A permission ask that arrives while the map is open
+  is drawn and answered first, as over `/team`, and the map is back after. Enter on a person or a card in `/team` or
+  `/kanban` opens the map at that node (its first page, then the node, so ← goes back to the project). An open map
+  reads its page again when the store changes (`KnowledgeUpdated` after a build or batch), and an open `/team` or
+  `/kanban` asks for its view again on `TeamUpdated`, keeping the selection. The README's terminal images are retaken
+  in colour, dark and light, from styled frames the tests draw (`readme_*` snapshots;
+  `docs/assets/tools/snapshot_to_svg.py` reads them), with a new one of a turn waiting on an edit.
+
+- **`/team` and `/kanban` as places, and the card question in the gap row (TD6 of `docs/design/TUI-DESIGN.md`;
+  notes `docs/design/notes/TD6.md`).** In the TUI, `/team` takes the screen: the team and your role, its repository
+  and last sync, the people (leads marked, who left said so), the lead's live directives (`@`, with author, date and
+  `important`) and the work record that waits for you; ↑↓ a person, Enter opens their work in the map, `p` publishes
+  the waiting record, Esc goes back to the chat. `/kanban` lists the lanes down the page (doing, review, next; backlog
+  and done folded until Enter lists them), each card with its number, title, assignees, age in the lane and
+  `! stalled N days`; Enter opens the card in the map, `n` pins it as next. The card question names what it asks, quotes
+  the card's title behind the gutter, gives the proposer's reason as `because`, and the composer's placeholder says
+  that Enter and `n` answer only on an empty line; a card linked from it shows in the status line (`#42`). Names, titles
+  and directives come from other people and are cleaned before they are drawn. `hae run`, the text replies, the web UI
+  and the event protocol are unchanged.
+
+- **The new TUI's transcript (TD2 of `docs/design/TUI-DESIGN.md`; notes `docs/design/notes/TD2.md`).** A turn reads
+  as a record: your request is its bold heading with the turn's number at the right; the work is a ledger on the
+  grid, the verb in the label column (`read`, `edit`, `run`, `web`, `mcp`, `know`), the object whole and the result
+  ranged right (`+12 −3 · once, by you`, `exit 101 · 6.0s`); three or more read-only steps in a row fold to one
+  (`read  3 files, searched once, the map once`); success has no mark, a failure has `✗`, its exit and the first line
+  of the error, a running step `…` and its seconds, and the status line names a running command in its own words
+  (`cargo test 12s`). A finished diff folds to `N lines of diff · ctrl+o opens` on a short screen and shows its first
+  lines on a tall one. The outcome is one line, the verdict's mark and word then the engine's sentence; ctrl+g opens
+  the evidence in place under it (no panel). Code blocks have no box and no language label, keywords bold and
+  comments quiet (no hues); inline code is ink between quiet backticks; headings are bold; a Markdown rule is a
+  blank line, so the compaction rule (`── compacted · turns 1-84 are a summary now ──`) is the one rule drawn. In a
+  long session, turns before the last two fold into ledger lines (number, verdict mark, request, what it did); `[`
+  `]` on an empty composer walk the turns, ctrl+o opens or folds the one in focus, ctrl+end returns to the live end.
+
+- **The new TUI's asks (TD3 of `docs/design/TUI-DESIGN.md`; notes `docs/design/notes/TD3.md`).** Permission
+  (bash, edit, write, web search, fetch, MCP, skill, project code), question and plan asks are forms on the grid at
+  the live end, with no box: the engine's labels at the margin (`run`, `runs`, `why`, `file`, `diff`, `args`,
+  `query`, `contacts`, `always`), every value the model or a project chose behind the gutter `┃` on every drawn line.
+  The whole command, diff or arguments is drawn and scrolls in place under `lines 1-5 of 10 · pgdn scrolls; the
+  choice waits for the last line`; the approving choices appear only once the last line has been on screen. The key
+  row is where the composer was, with the lit cell; the selected choice (reversed, ← → move it) starts on "don't",
+  so a stray Enter refuses; the plan's choices are a list (↑↓) starting on `m`. An ask takes the keys only when the
+  composer is empty: one that opens while you type waits unlit (`tab` at the right of its row), every key goes on to
+  the composer, and Tab moves the keys between the two. The "always" rule is quoted under its own line, never on the
+  choices row. A question is answered with its digits or `w` (was `o`).
+
+- **The map: `/knowledge` as a place in the TUI (TD5 of `docs/design/TUI-DESIGN.md` §4.17-4.19; notes
+  `docs/design/notes/TD5.md`).** `/knowledge` with no argument opens the project's map over the whole screen: the
+  project and its five concepts (Code, Documents, Conversations, History, Examples) and where they meet, then one
+  page per thing with its relations as headed groups (`defines 11`, `touched in 4`, `is about 2`), each member with
+  its origin (blank for a fact, `@` for what a person said, `~` and italic for what the model proposed) and `›`
+  where Enter goes. ↑↓ choose, → or Enter open, ← or Backspace come back to exactly where you were; the trail says
+  the way here; `/` or typing finds a thing by name; `p` asks the path to another thing and shows it as a ladder;
+  `o` shows the lines a thing comes from; `x` rejects what the model proposed, sent after 5 seconds unless `u`
+  takes it back; `c` puts a reference in the composer; `s` switches between project, me and team; at 110 columns
+  and more a second column shows where Enter leads. Store text is cleaned before it is drawn. The engine's
+  `/knowledge` JSON reply gains an additive `page` field (`open`, `more`: the groups with totals and each member's
+  origin; `path`, `find`); its text reply, `hae run` and the web UI are unchanged.
+
+- **`sentinel doctor` and a first-run message (LICENSE package, work item 15; notes
+  `docs/design/notes/LICENSE-MIT.md`).** `sentinel doctor` checks the setup without needing a key: the config is found
+  and valid, the data and state directories are writable, the main model's provider has a key (by variable name,
+  never the value), its model list answers, git is on PATH, the web UI is embedded; one `ok`/`warn`/`fail` line each
+  with a fix, exit 0 when nothing failed and 1 otherwise. With no key, `sentinel` (and `run`, `serve`, `acp`,
+  `models`) now follows `no API key found: …` with what to do next: the variable to export, the other providers and
+  their variables, `docs/PROVIDERS.md` and `sentinel doctor`.
+- `SECURITY.md`: private reports through GitHub's private vulnerability reporting (no e-mail address), what is in
+  scope, the expected response, supported versions (the latest 0.3.x).
+- `.gitignore` covers dotenv files, keys and certificates (test fixtures excepted), `node_modules/`,
+  `test-results/`, local database files, editor and OS files; `.gitattributes` marks the web bundle, snapshots,
+  lockfiles, `THIRD-PARTY-LICENSES.md`, `data/models-dev.json` and `graphify-out/` as generated.
+
+- **Expired knowledge entries are deleted 90 days after they expired, or sooner on request (KRET, owner's decision
+  2026-12-19; notes `docs/design/notes/KRET.md`).** A retention pass in the start build's worker (and in `sentinel
+  knowledge build`) deletes them in one bounded transaction; live rows and younger expired rows are never touched.
+  `/knowledge purge` and `sentinel knowledge purge [--yes]` delete every expired entry now and say how many; the
+  Knowledge page shows "N expired entries, deleted on their own 90 days after they expired." with **Delete…** behind a
+  confirm; the TUI says the count at start at most once a day per project, from 1 000 entries.
+- **The bot page is published** at https://rpribau.github.io/sentinel-bot/ (text of `docs/BOT.md`, files in `docs/bot-page/`); `BOT_URL` names it and the release gate passes.
+- **The team knowledge core, end to end (TK0 to TK6).** A person's projects form one ontology on their machine; a team
+  shares what its members' sessions worked on (never what was said) through signed records in a git repository on the
+  team's own forge (GitHub in 0.3.0); a kanban moves by itself from what people do on the forge and in git; a lead
+  controls the vocabulary and writes directives that reach every member's agent as one line each at the start of a
+  turn. The guide is docs/TEAM.md; the design docs/design/KNOWLEDGE-CORE-2.md; notes docs/design/notes/TK0.md to
+  TK6.md. The parts, by package:
+  - TK0, the team knowledge core's base: knowledge store format 3 (`trust`, `author`, `packet` on nodes and edges,
+    `extra` on edges; a format-2 or format-1 store migrates on open in one transaction, a failed migration leaves the
+    file as it was, a format-3 file is refused by older builds); the trust precedence on upsert (a live link is never
+    lowered: confirmed > structural > proposed); the team node kinds and relations; the crates `sentinel-team`,
+    `sentinel-forge` and `sentinel-fixture-forge` with their contracts; `TeamUpdated`, `CardProposed`, `Op::TeamSync`,
+    `Op::CardLink` (additive under protocol 5); the `team_file` forced ask; the `team_key` trust item, remembered per
+    team; `team.*` and `forge.*` settings, never from a project; the dependency `ssh-key` 0.6.7.
+  - TK1, the personal graph: a project's store now knows its repository: `Repository` (`repo:<host>/<owner>/<name>` from
+    the git remote, `repo:local/<hash>` without one), `Forge`, the current `Branch`, every commit `in_repository`, and
+    each session `works_on` its repository and branch from its start. Every project the engine opens is listed in
+    `<data_dir>/knowledge/me/registry.json` (0600); a project whose folder is gone leaves the list after 90 days
+    and its store is kept (see TK6). `/knowledge find --all <words>` (and `sentinel knowledge
+    find --all`) searches every registered project, each hit prefixed with its project's name; `/knowledge me` lists the
+    person's projects, repositories and the links between projects (shared repository, dependencies, symbols).
+  - TK2, the team repository: `sentinel team init|join|sync|status|publish|withdraw|rebuild|ontology|directive|roster|
+    remove|rotate-key` (all with `--json`; never a model, never a forge). Members publish signed work records (`sshsig`,
+    Ed25519, one key per machine, 0600) into a git repository on the team's forge; every reader verifies each file
+    against a key vouched by the forge's signing-key list or the lead-signed roster, valid at the file's own time, and
+    applies it to a local team store (identity files, roster, vocabulary, directives, packets in id order, withdrawals,
+    card lines). The roster is a version chain anchored by a forge-vouched lead key or a fingerprint the member compared
+    (`join --lead-key`); a rollback, a forged lead, an unsigned or changed file, a retired or unknown key, a member who
+    left, a distrusted account and more than `team.max_packets_per_day` from one author are withheld and listed. A
+    packet is built from the project's knowledge store only, scrubbed, redacted (`team.redact`, `team.redact_labels`)
+    and refused on a credential name or network endpoint. Sync is `fetch` + `merge --ff-only` (a rewritten history is
+    refused); writes never leave an unpushed commit: a packet that cannot be pushed waits in the outbox.
+  - TK3, the GitHub adapter: `sentinel forge login <host>` signs in with GitHub's OAuth device flow when
+    `forge.<host>.client_id` names an OAuth app (none is shipped; the owner registers one before release), or checks a
+    personal access token kept in an environment variable (`--pat-env VAR`; never stored, used through
+    `forge.<host>.token_env`); `sentinel forge logout <host>` and `sentinel forge status [--json]` (no token is ever
+    printed). Device-flow tokens live in `<data_dir>/forge-auth/<host>/<login>.json` (0600) and are refreshed before
+    they expire. The adapter reads identity, signing keys, repository roles (`role_name`), team membership, issues and
+    pull requests (head branch, merged, closing references), and writes the two typed actions (close, comment); every
+    read is conditional (`ETag`, a 304 costs no rate limit) and cached under `<data_dir>/forge-cache/<host>/` (0600),
+    `whoami` for an hour and roles and keys for a day; 403/429 block the host until `Retry-After` or the reset time and
+    answer from the cache meanwhile; offline answers come from the cache; no redirect is followed; only HTTPS to a
+    public host is ever asked. A loopback fake GitHub (`sentinel-fixture-forge`) serves every endpoint for the tests.
+  - TK4, the team in the engine: with a team joined, every turn of a session the team's directives apply to starts with
+    a `<team_directives>` block after your memory and before the project map (titles only, important first, 400 tokens
+    by default, never in `yolo` or `auto` unless `team.directives_unattended`, a suspicious title held until `/team
+    allow`); the `knowledge` tool answers `directive:`, `concept:`, `card:`, `person:`, `repo:` and `team:` keys and
+    `find` with `scope: "team"` from the team store, even in a project without a map. After the first turn of a session
+    that has no card, a proposer (no model: a weighted vote of the sessions that touched the same files, folders,
+    symbols and words) asks once `On card #42 …?`; `/card 42` links by hand. When a session ends (new chat, switch,
+    quit, 30 idle minutes) its work record is kept as a pending publish (`/team` shows it, `/team publish [--view]`
+    sends it) or published at once with `team.publish: auto`; `sentinel run` never builds one. `/kanban` draws the board
+    (forge state, pins by lead and member, open pull requests, active branches; proposals never move a card), `/team
+    triage` lists the proposals with their reasons and `confirm`/`none` verbs, `/ontology` and `/directive new` are the
+    lead's. A write into `<data_dir>/team/` asks `team_file` in every mode.
+  - TK5, the Team place: the web UI's sidebar shows **Team** when a team is configured (bare `/team` and `/kanban` open
+    it). Its head says the team, your role, the last sync (**Sync now**), work records waiting for your answer and the
+    files withheld with their reason; five views: **Map** (the knowledge explorer with the team's five concepts, People,
+    Repositories, Cards, Concepts and Directives; a person opens to repositories and cards, a card to its sessions,
+    branches and pull requests), **Board** (five lanes with counts, the `maybe N`, `stalled`, `pinned by`, `PR #` chips,
+    the Unplanned rail; drag a card or use **Move to** to pin it), **Triage** (proposals with reasons; Confirm, Another
+    card, No card; the accuracy line), **Directives** (open as text, mute, allow; a lead's New directive form) and
+    **Ontology** (a lead's rename, merge, retire, lock, approve; anyone's propose). A person's page shows only their
+    published work. The Knowledge place gains a sixth concept, **Me**, when this machine holds more than one project.
+    `docs/TEAM.md` says exactly what leaves a machine and what never does.
+  - TK6, the integration: the real path wired and proven with the binary (a member, a lead and an unvouched third person
+    against a fake GitHub): the forge's signing keys fill the key cache and are re-read once after a failed signature;
+    the scope's issues and pull requests are mirrored as cards each sync, so a card moves on a pull request and on its
+    merge; a branch named for a card (`feat/42-…`) links the session with no question; records carry the symbols the
+    session's edits touched; packets waiting offline go out at the next sync; `sentinel team roster scope add|remove`;
+    `sentinel` answers git's credential prompt for an `https` team repository from your forge sign-in (the token in no
+    argument, environment variable or config); a team repository above `team.max_clone_mib` is not cloned; a sync stops
+    applying at 30 s and continues at the next one, and reads the repository in one git process (10 000 records in under
+    10 s, from over 5 minutes); leaving a web chat ends its session for the team (`Op::SessionLeft`, additive under protocol 5); the TUI and the web UI show the card
+    question (one key since TKL) and the waiting record; `sentinel forge` is shown; `sentinel knowledge me` and `forget`. **A project whose
+    folder is gone no longer loses its knowledge store** after 90 days: the store is kept and listed by `/knowledge
+    status` with its size until you run `sentinel knowledge forget <key>`, and a moved or renamed folder of the same
+    repository takes its store back. Fixed on the way: a record built in the hour its author joined was withheld; a
+    re-applied record counted twice toward the daily cap; the CLI's `team status` named a reader a member; `team init`
+    did not print the lead's public key.
+  - TKL, Phase 1's leftovers: **the card question is one key**, as designed. In the TUI it is the line above the editor,
+    `On card #42 "…"?  [Enter] yes · [n] no card · [Esc] later`, answered on an empty editor with no turn running; in
+    the web UI a card at the end of the chat with **Yes, link this chat**, **No card** and **Later** (Tab from the
+    composer or F6 reaches it, then Enter, `n`, Esc; a script's click or key answers nothing). Yes links the session
+    (confirmed, by you); **No card** (`Op::CardLink` with `confirmed` and no card, the existing op) stops the proposer
+    for that session and keeps its proposed cards out of its work record; sending another message instead leaves the
+    `/card <n>` notice. **An organization in the team's scope is listed from the forge** at each sync (GitHub
+    `GET /orgs/{org}/repos`, a user's `GET /users/{user}/repos`; archived repositories left out), so a new repository's
+    issues and pull requests reach the board with no manual step; the mirror polls the least recently polled
+    repositories first and stops at the sync's 30 s budget. The web UI refuses a message over the 4 MiB limit of
+    `sentinel serve` in the page (the draft stays, the limit is named) instead of losing the connection, and F6 reaches
+    an open ask again (its region list still named the 0.2 card host).
+- **The model picker after Hermes's (UIB1).** One model list for the composer's picker, ⌘K and Settings: search first,
+  **Favourites** (a star per row, saved as `ui.favorite_models` in your config through `/config set`; the TUI lists them
+  first too), **Recent** (the models of the latest chats), then a group per provider. Models are named as people read
+  them (`Sonnet 5.5`, not `claude-subscription/sonnet`; wire v1 `ModelChoice.name` and `aliases`, additive); the id stays
+  what is sent, saved and typed. One thinking control for the model in use, applied when pressed. Claude Code's models
+  offer `xhigh` and `max` where its model table has them (`/effort`, the pickers, `--effort` to the CLI). Notes:
+  docs/design/notes/UIB1.md.
+- **The web UI, design 2 (UID, W1-W7).** The page the owner rejected as built is replaced by the approved design
+  (docs/design/UI-DESIGN-2.md, its mock and plan): a sidebar with the project's chats and their state and three places
+  beside the chat, **Knowledge**, **Review** (only while something waits) and **Settings**; no rail, no status bar.
+  A turn reads Request → Work → Outcome: the request is its heading, the work a quiet log that folds runs of reads,
+  the outcome line ends it with the verdict word in its colour and the evidence in place (no drawer). An ask
+  (permission, plan, question) opens in place at its waiting work line, with verbs that say the consequence ("Run
+  once", "Don't run…"), and its line then says who decided. **Go to anything** (⌘K) finds a chat by its words, a thing
+  in the map, a setting by name or key, and every action. The knowledge explorer opens on five concepts and unfolds in
+  place down to a file's symbols and their lines, with an outline, search, paths and Reject with Undo; it stays inside
+  its draw budget on this repository's 20,000-node store. Settings covers every key in fifteen sections with where
+  each value comes from and how to change it, and saves the eleven keys of S2 on a person's click. Colours have one
+  meaning each and the interface has no brand colour (docs/WEB-UI.md; notes docs/design/notes/UID-*.md).
+- **S1 and S2, Settings as data and saving to your config.** `/config` data now lists every setting with its value,
+  default and origin (the layer and file that set it), `/permissions` and `/mcp` name the file of each rule and server
+  and each server's sign-in state, `/knowledge status` the provider that receives the turn text (docs/design/notes/S1.md).
+  `/config set <key> <json>` saves one of eleven keys (model, fallback models, the agent and permission mode new chats
+  start in, never yolo, the knowledge tier, compaction, the ledger, LSP, the verify reminder) to your own
+  `sentinel.jsonc`, keeping its comments; only a person can send it, from the terminal or a paired browser, and new
+  chats of `sentinel serve` use it (docs/WEB-UI.md "In the terminal only", docs/design/notes/UID-S2.md).
+- **Knowledge core (alpha), KC6 integration.** Sentinel now keeps a graph of each project and of its conversations
+  (docs/KNOWLEDGE.md): `sentinel knowledge build|status|open|find`, `/knowledge` in every surface, the Knowledge tab
+  of the web UI, the `knowledge` tool and a `<knowledge_map>` block in sessions whose store has a map, all without a
+  model; an optional model tier adds model-named facts, decisions, problems and topics with a person present. The
+  integration proved it end to end on the real store and binary (`knowledge__first_request_with_store.snap`,
+  `sentinel run` building with no new stderr line, two processes on one store, `ui/e2e/real-knowledge.spec.ts` on a
+  real `sentinel serve` with the tier answered by the mock provider) and fixed what walking it showed: the first
+  build of this repository (2 025 files, 18 652 nodes, 89 447 edges) took 115 s and now takes 4.8 s (name resolution
+  read every same-named symbol as a full row per reference through the wrong index); `find` with a question whose
+  words no single node holds now ranks by any word instead of answering nothing; a path (`src/net`, `docs/guide.md`)
+  opens its node; a package, its root module and the dependency on it no longer make the map's own labels ambiguous;
+  the web graph draws a node once; a session keeps its saved title. Store size on this repository: 46 MB.
+- **KC1, the knowledge store of record.** `SqliteStore` (`crates/sentinel-knowledge/src/sqlite/`) keeps each
+  project's knowledge graph in `<data_dir>/knowledge/<project hash>/core.sqlite` (folder 0700, file 0600, WAL, one
+  transaction per batch, `quick_check` on open with a damaged file renamed `core.sqlite.corrupt-<unix>` and rebuilt,
+  a newer format refused). It applies batches exactly as the reference `MemStore` (same nodes, edges, expiries, name
+  resolution and derived `about` edges, checked scenario by scenario), ranks `find` with FTS5 BM25 and personalised
+  PageRank over the hits' neighbourhood, and answers `open`, `path` and `recent`. Tool answers for the model are
+  framed lines with every stored string JSON-quoted and whole groups dropped from the end to fit; answers for a
+  person are an escaped tree. New command `sentinel knowledge build|status|open <name>|find <text> [--json]` (no API
+  key, no model). Fixed with the base's `MemStore`: two references on one source line no longer expire each other's
+  edges.
+- **KC2, knowledge core: deterministic project extractors.** `sentinel-knowledge`'s `extract` module walks a project
+  (honouring `.gitignore` and `.ignore` even without a `.git`, skipping hidden paths, `target/`, `node_modules/`,
+  `knowledge.exclude` globs, symlinks and files over 1 MiB, at most 20 000 files) and turns it into a sorted batch:
+  packages from `Cargo.toml`, `package.json`, `pyproject.toml` and `go.mod` with their dependencies, a module per
+  directory, a file node per file, symbols, calls, type references and imports from tree-sitter for Rust,
+  TypeScript/TSX, JavaScript, Python, Go and Bash, documents, nested headings, links and code mentions from Markdown,
+  config keys from `sentinel.json[c]` (values of secret-looking keys never stored), the last 500 git commits with the
+  files they touched (authors kept only as a hash prefix), and approved memory entries. Re-walks hash only files
+  whose size or mtime moved and report unchanged, changed and vanished files apart; every file is bounded to 5 000
+  nodes and a 250 ms parse; every stored text is scrubbed of known secrets.
+- KC3, conversation ingest and the model tier of the knowledge core: `observe()` turns what the engine sees (session
+  start, each prompt, each tool call from the trace, the verdict, the final answer, a new title) into graph nodes and
+  edges (`Session`, `Turn`, `Call`, `Verdict`, the files a call touched and the programs it ran), scrubbed of known
+  secrets and capped, with paths the walk refused kept off the graph; the optional model tier asks a model, once per
+  qualifying turn, for the turn's facts, decisions, problems and topics as one JSON object, and keeps only items that
+  cite evidence from the turn, fit the label caps and pass the injection check (`model::{SYSTEM_PROMPT, user_prompt,
+  parse_output, should_run}`, within the per-turn and per-session token budgets); `ProviderTier` runs that call on
+  any configured provider with no tools and no reasoning fields.
+- **KC4, knowledge core in the engine.** The engine opens the project's knowledge store at start and decides once,
+  from the store as it is then, whether the session gets the `<knowledge_map>` block (after the memory block), the
+  `knowledge` tool (`open`, `find`, `path`, `recent`; framed as not instructions, capped at
+  `knowledge.tool_max_chars`, a read in every mode including plan) and one base-prompt sentence that sends the model
+  to it before `glob`, `grep` or `list`; without a map none of the three appear, so requests in a project without a
+  store are unchanged. After start a background build walks the project, reads the memory files and backfills this
+  project's last 500 sessions (50 per write); every write runs in order on a worker thread and a turn never waits for
+  it. Each turn is recorded as it happens: the user's own text (before `@file` expansion), every tool call with its
+  paths (paths the walk would refuse never become nodes), the verdict and the answer; files a call changed are
+  re-read. `/knowledge` prints the map as a tree and answers `open`, `find`, `path a -> b`, `recent`, `status`
+  (counts, size, the model tier's state and last outcome), `reject <id>` and `rebuild [--all]`. `KnowledgeUpdated`
+  reports changes. A write into the knowledge store folder asks `knowledge_file` in every mode, like the memory
+  folder. The optional model tier runs only with a person present, after a completed turn outside plan mode, on a
+  task the next input cancels; it stops for the session after three failures in a row and at its token budget.
+- KC5, the Knowledge page and the user guide: a fifth Capabilities tab **Knowledge** in the web UI (bare `/knowledge`
+  opens it): the project's knowledge map drawn as a radial graph in hand-written inline SVG (no npm dependency; level
+  0 inside, an opened node in the centre with its parents, groups and model-named notes around it, each group's arc
+  following its degree), a search box (`/knowledge find`), a side panel with the groups, the evidence as text
+  (`file:line`, session and turn, commit), **Open session**, "What past sessions did about it" (`recent`), **Reject**
+  on model-named nodes, **Rebuild** after a confirm, and a status line with the model tier's state, budget and
+  rejected items; it refreshes on `knowledge_updated`. Keyboard: Tab through the nodes, Enter opens, Esc goes back.
+  Every label through `visible`. The user guide `docs/KNOWLEDGE.md`; the Knowledge sections of `docs/WEB-UI.md`,
+  `docs/UI-MANUAL-TEST.md` (rows 59-64) and the README (the `/knowledge` row and "Knowledge core (alpha)").
+- KC0b, the knowledge core's base (docs/design/KNOWLEDGE-CORE.md amended after its audit, every finding F1 to F15
+  resolved; notes `docs/design/notes/KC0b.md`): the crate `sentinel-knowledge` with the compiling contract (types, the
+  `Store` trait, the tested in-memory `MemStore`, the `<knowledge_map>` renderer, the `ModelTier` trait and
+  `FakeTier`, query and answer types with their JSON pinned) and marked stubs for KC1 to KC3; the dependency lines the
+  five packages need (`petgraph` 0.8.3 and the Rust, TypeScript, JavaScript, Python and Go tree-sitter grammars, all
+  MIT or MIT OR Apache-2.0; SQLite is now linked into the binary); the additive `knowledge_updated` event and
+  `knowledge_rebuild` op (protocol 5; schema, `ui/src/gen` and bundle regenerated); `knowledge.*` config keys with
+  defaults (a project layer may only add `exclude`, trim `languages`, turn `git` off); the `knowledge` permission key
+  in the mode rules and the `knowledge_file` forced ask, rejected by every unattended responder; `scrub` and
+  `suspicious` moved to `sentinel_protocol::text` (old paths re-exported; `suspicious` also refuses `<knowledge_map`).
+  Nothing user-visible in KC0b itself; the packages above built on it.
+- CS1, `claude-subscription`: Claude models on your Claude Pro/Max subscription through the official Claude Code
+  CLI, built in (no install step, no key): `sentinel --model claude-subscription/sonnet`, `/model`, the picker (when
+  Claude Code is installed), `fallback_models`, `sentinel run`, `sentinel serve` and ACP. A port, in behaviour, of the
+  hermes-agent plugin `claude-subscription-directsdk` (MIT; notice in `THIRD-PARTY-LICENSES.md`): one `claude -p`
+  per call in stream-json mode with native tools off and `--max-turns 1`, Sentinel's tools listed by an inert
+  inventory, and a loopback relay that admits exactly one upstream Messages request per call with Claude Code's own
+  login (never read or copied by Sentinel). Pinned routes and aliases, thinking levels, `/doctor` sign-in check,
+  `/usage` plan limits, `sentinel models --provider claude-subscription` (the account's picker), settings
+  `claude_config_dir`, `max_concurrent`, `claude_code_telemetry`, `extra_usage` (+ `_allowed_until`,
+  `_reserve_percent`), `upstream_url`, `upstream_proxy`, `upstream_ca_file`. `CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_CUSTOM_HEADERS` and `CLAUDE_SUBSCRIPTION_DIRECTSDK_PROXY_AUTH` are key variables. Guide
+  `docs/PROVIDERS.md` §15, notes and every deviation `docs/design/notes/CS1.md`, research
+  `docs/research/claude-subscription-plugin.md`, manual checks `docs/TUI-MANUAL-TEST.md` §32. Tested against a fake
+  CLI and a local fake upstream only: the live path is not verified.
+
+- UI13, the web UI's documentation: `docs/WEB-UI.md` (start, pairing, the screen, commands, modes, cards, the
+  Capabilities pages, Evidence, themes, tabs, reconnecting, what stays in the terminal, the security model, limits,
+  troubleshooting by the exact messages, `sentinel serve --stdio` and `sentinel acp` with the Zed setup marked not run)
+  and `docs/UI-MANUAL-TEST.md` (UI.md §11 as 59 scenarios, each marked with the real-binary spec that covers it or as
+  a person's check); ARCHITECTURE (host, slots, serve, the wire, the web app; "not implemented" made true) and the
+  map updated; UI.md §11 row 9 corrected to the code's mode cycle (notes `docs/design/notes/UI13.md`).
+- UI11, end to end on the real binary (`ui/e2e/real-*.spec.ts`, notes `docs/design/notes/UI11.md`):
+  `ui/tools/e2e.sh real` starts `sentinel serve` from this repository in a fresh project against a scripted
+  provider and an MCP fixture and drives the page in Chrome: pairing, chat, cards, plan and question, sessions,
+  restarts, a second tab, a dropped connection, the Capabilities pages, themes, the CLI exits, the browser security
+  rows (CSP with hostile text, no remote request, another origin refused, planted secrets absent) and axe in both
+  themes (0 serious or critical); 42 tests, about 19 s, five runs in a row green. The container path (three
+  browsers) is written, not run. It found and fixed three page bugs: the Memory page showing no pending writes, a
+  new chat missing from the list until the next switch, and a list markup error in the model picker.
+- `sentinel serve` serves the web UI's licence notices at `/licenses.txt` (plain text, same origin, the guard and
+  headers of every route; UI.md §8), linked from the Help dialog.
+- UI10, packaging and licences (notes `docs/design/notes/UI10.md`): `scripts/third-party-licenses.py --npm
+  <THIRD-PARTY.json>` checks every package, font and icon set the web UI bundles against an allow-list (MIT, ISC,
+  BSD-2/3-Clause, 0BSD, Unlicense, CC0-1.0, Apache-2.0 apart, OFL-1.1 for the Inter font only) and exits 1 on any
+  other; `THIRD-PARTY-LICENSES.md` gains the web section (its statement that the binary is GPL-3.0-or-later went
+  when the project became MIT, under "Changed"); `docs/RELEASING.md` has
+  the web bundle steps; the README's "Web UI (alpha)" section was rewritten against the binary; `sentinel --version`
+  adds `web UI <hash> (alpha), wire 1`.
+- UI7d: the web UI answers asks and reviews capabilities without the terminal (notes docs/design/notes/UI7d.md):
+  permission, plan and question cards above the composer (allow once, allow for the session, reject with a reason;
+  approve a plan into a mode or keep planning; pick an option or write an answer); Capabilities pages for Trust (list,
+  every field as text, env values never shown, decisions only after the details were read and by a person's own
+  click or key, every host refusal in words), MCP (status, cause, stderr, reconnect, enable, disable, the sign-in
+  command), Skills (readiness, installed skills and scanner findings) and Memory (pending writes with approve and
+  reject); the Evidence drawer; the no-key first-run card; diff line numbers and Copy; model search by provider; the
+  transcript now follows a turn that lands in one frame.
+- UI6, `sentinel acp` (`crates/sentinel-acp`, notes `docs/design/notes/UI6.md`): the Agent Client Protocol v1 on
+  stdio (`agent-client-protocol` =5.9.0, Apache-2.0) on the host's slots, so an ACP editor (Zed and others) is a
+  front end: initialize, `session/new` and `session/load` (the transcript replayed), prompts with streamed message
+  and thought chunks, slash commands, tool calls with diffs, permission asks answered by the editor (only an offered
+  allowing option approves), plan approval and `ask_user` questions as options, todos as the plan, cancel, modes
+  (no yolo) and config options for model and thinking level. A pending trust item is never approved from an editor:
+  it is named, with where to approve it; remembered approvals count. Planted secrets never reach the editor.
+- UI7v: the web UI's visual system (docs/design/UI-VISUAL.md, notes docs/design/notes/UI7v.md): the approved tokens,
+  the Inter font and Lucide icons embedded in the bundle (no remote asset), and every component restyled (rail,
+  grouped sessions, band, transcript, tool rows, diffs, code, tables, verdict pill, composer with round Send/Stop,
+  slash popup, pickers, toasts, banner, Help, empty state with starter chips) in dark and light at three widths. The
+  theme follows the system; Help › Appearance and the rail switch pick Dark or Light (remembered) or System. Visual
+  regression tests with committed baselines; contrast pairs checked by a unit test.
+- UI4b, `sentinel serve` wiring (`crates/sentinel-serve/src/{methods,run,web_commands}.rs`, notes
+  `docs/design/notes/UI4b.md`): `sentinel serve [--open] [--port N] [--stdio] [--yolo] [--max-sessions N]` runs the
+  web UI's server on the host's slots: every WIRE method (sessions, ops, catalogs, trust list) with the host's gates,
+  ids from the client checked, 64 requests in flight and 200 a second per connection; the banner, `--open`, `p`+Enter
+  for a new pairing link, Ctrl+C saves every session. WIRE §11.1 is reproduced through the binary; planted secrets
+  never reach the wire.
+- UI7c: the web UI's chat controls: sessions (search, new, rename, open in a new tab), the composer with the slash
+  popup (a project command needs a second Enter, as in the TUI), model and thinking, agent and mode pickers,
+  Shift+Tab mode cycle (yolo only when allowed), queue and Stop, toasts, help, F6 regions, and reconnecting with
+  backoff, replay and resync (docs/design/notes/UI7c.md).
+- UI7b: the web UI's transcript: a slot reducer over snapshots and events, renderers for every event kind (streaming
+  markdown with tables and highlighted code with Copy, reasoning, tool rows with output and diffs, subagents,
+  reminders, hooks, command replies, the verdict, errors, compaction), the status stack, and long sessions drawn 200
+  blocks at a time. Untrusted text never becomes HTML; links only http/https/mailto, images never fetched
+  (docs/design/notes/UI7b.md).
+- WE14, the web engine's integration and release hygiene (notes `docs/design/notes/WE14.md`): the `remote-index`
+  request to a server on this machine is now in the request log and the result's request count
+  (`RequestLog::record_outside`); `sentinel-search`'s crawler queues no `.pdf` link (it has no PDF reader:
+  `Crawler::without_pdfs`); the benchmark runner writes the run's `web` section (`bench/sentinel_harbor/web_config.py`,
+  WEB-ENGINE.md §4.3: the documentation hosts of the task's ecosystems as the allow list, Stack Exchange, GitHub, HN
+  and the feeds off, the web off without an ecosystem or with `web=false`, a per-trial data and state directory; no
+  benchmark was run); the §5.5 smoke check runs on the fixture web (`sentinel-web/tests/smoke.rs`); ARCHITECTURE.md
+  and CODEBASE-MAP.md describe the web engine and the team core as built.
+- WE12, the web engine's commands and docs (notes `docs/design/notes/WE12.md`): `/web` (status: on or off for this
+  session, sources usable and skipped, the index, requests, the server, the bot page), `/web log [n]` (every field
+  escaped), `/web sources`, `/web on|off` (at once, for this session), `/web search <query>` (alias `/search-web`),
+  `/web fetch <url> [query]`, `/web index [clear]` and `/web crawl <minutes>`; user commands do not ask, every other
+  rule applies. `sentinel web search|fetch|sources [--check]|log [--last N] [--clear]|index stats|clear|export
+  <file>|crawl --for <d>` from a terminal, with no model or key. The `web_search` ask names the hosts it will contact
+  (`contacts: …`) in the TUI and in the web UI ("Search the web?", **Search once**); the web UI's Web settings rows
+  lose their "arrives with the web engine" tag. `docs/WEB.md` (the user guide, with the expected-quality table) and
+  `docs/BOT.md` (the text of the bot page the owner publishes before 0.3.0). A change to `web` in a config file
+  applies at the next start.
+- WE11, `sentinel-search`, the self-hosted server (notes `docs/design/notes/WE11.md`): `sentinel-search serve` answers
+  `GET /v1/search` from its own index with passages only (at most 2 of 700 characters per page, never a page body;
+  `nosnippet` pages give title and URL, arXiv e-prints never), `GET /v1/stats`, and `POST /v1/seed` (an operator key;
+  each seed passes the SSRF rules, the domain lists and the trap rules before it is queued, 100 a key a day); no
+  endpoint fetches a URL a client names. It runs the crawler continuously as `SentinelBot`. Keys are stored as SHA-256
+  hashes and compared in constant time; each key has a per-minute limit (`429` with `Retry-After`, `X-RateLimit-*`);
+  missing or wrong keys are answered `401`, 10 a minute per address, then `429`. It refuses to listen on anything but
+  loopback without a key, warns that it serves plain HTTP, and without keys answers only requests addressed to
+  loopback. `sentinel-search remove <url|host>` deletes stored pages and keeps them out of answers and of the crawl.
+  The client's `remote-index` source (`web.server.url`, user config only) now uses the server's passages as the
+  result text, framed and marked like live text, and reaches a server on loopback directly.
+- WE9, the web engine wired in (notes `docs/design/notes/WE9.md`): the model gets `web_search` (plans, asks once
+  with the hosts it will contact, asks up to 6 sources and the local index, reads up to 8 pages, returns cited,
+  framed passages in at most 12,000 bytes) and a new `webfetch` (one page through the shared fetcher: declared user
+  agent, `robots.txt`, SSRF and redirect rules, framing; `query`, `offset`, `max_chars`); both are offered while
+  `web.enabled` (or `/web on|off` for a session, WE12) says so, in the TUI, the web UI and `sentinel run`. New
+  permission key `web_search` (manual, accept-edits and plan ask; auto and yolo allow) and the ask marker for a URL
+  the engine has not shown that could carry data out (query string, `=` fragment, long path, odd host): it asks in
+  every mode but yolo and `sentinel run --auto` refuses it with a reason, the turn going on. Queries and URLs holding
+  a secret are refused before any ask or request. The `web` config section (§1.4 of the design); a project layer
+  can only restrict it. One fetcher and one engine per process, built by the host; the local index at
+  `<data_dir>/web/index` (pages of a host on the deny list are removed at start and never returned); a first-use
+  notice. Hidden agents (`learn`, review, init) deny `web_search` as `webfetch`.
+- WE6, discovery and the query planner (`sentinel-web/src/{discover,planner,secrets}.rs`, notes
+  `docs/design/notes/WE6.md`): the rules-only planner (secret filter, 300-character cap, signals, one of 11 classes,
+  at most 6 network sources plus the index, per-source query text, plan-time coverage, the hosts for the permission
+  ask; 132 labelled queries pinned by a snapshot), discovery on a named host (client-side search indexes, `llms.txt`,
+  sitemaps with `lastmod`, OpenSearch with the HTML template only where robots allows; 12 requests per call, cached
+  24 h) and bounded link-following (depth 1, 6 pages, same registrable domain, anchor text must share a query term).
+  The fetcher now accepts the OpenSearch description type, and JavaScript only as JSON data.
+- WE7, ranking and the result (`crates/sentinel-web/src/{rank,result,injection}.rs`, notes
+  `docs/design/notes/WE7.md`): reciprocal rank fusion of the sources' lists with canonical-URL merging, BM25 over
+  passages (heading and title weights, exact phrases and identifiers boosted, light stemming), the final score with
+  the primary-source prior and `recent` freshness, at most 2 passages per page and 2 pages per host, near-duplicates
+  collapsed; the framed `web_search` block (the \[A9\] header, titles cut and checked, unsafe URLs withheld, a
+  12,000-byte budget that never splits a passage, honest zero-result and offline blocks) and the framed `webfetch`
+  answer; S2 escaping of fence and chat-template look-alikes and of role-like line starts; the S5 instruction
+  heuristic (a passage that trips it never ranks and the result says so). Nothing calls it before WE9.
+- WE10, the crawler (`sentinel-index/src/crawl/`, notes `docs/design/notes/WE10.md`): opt-in and off by default;
+  seeds only from pages the user's sessions fetched (the local index), their outlinks to depth 2 and the sitemaps of
+  their hosts, never a shipped or downloaded list. Every request goes through the shared fetcher as `SentinelBot`
+  (robots, the per-host bucket shared with sessions, `Crawl-delay` in full, a host asking over 60 s skipped);
+  a SQLite frontier at `<data_dir>/web/crawl.sqlite` (`0600`) with trap rules, 2,000 requests a day and 200 per host,
+  a persisted penalty after a 429, block or three failures, conditional recrawl (interval doubles on no change,
+  halves on change), kill-safe resume. `Crawler::new` takes the process's `Net` (design amendment). PDFs are read
+  through the PDF child (arXiv e-prints never queued); docs and Q&A hosts go first at the same depth.
+  `web.crawl.background: true` (user config only, needs `web.index.record`) runs it as a task of the process over
+  `WebStack`'s one `Net` (`WebStack::start_crawl`/`stop_crawl`; dropping the stack cancels it); tests
+  `sentinel-core/tests/web_crawl.rs` (3). The "past queries" priority boost moves to 0.3.1 (no query history is
+  stored).
+- WE8, the local web index (`sentinel-index`, notes `docs/design/notes/WE8.md`): a tantivy store under
+  `<data_dir>/web/index` (`0700`/`0600`) holding only pages the user's sessions fetched, with the record policy
+  (`noindex`, `search=no`, `ai-input=no`/`noai`, under 200 characters skipped; `nosnippet` keeps title and URL), a
+  code tokenizer (`Semaphore::acquire_many`, camelCase, snake_case), our own query builder (no query syntax), URL and
+  SimHash dedup, eviction by last use in 1 % batches, export with a rights header, clear, a corrupt index moved aside,
+  read-only when another process writes. 100,000 pages answer a query in about 0.5 ms (release).
+- WE2, robots, limits and cache in the web fetcher (`sentinel-net`, notes `docs/design/notes/WE2.md`): `robots.txt`
+  by RFC 9309 (`texting_robots` matching, our two tokens then `*`, a group naming us obeyed even by an API source;
+  4xx allow, 5xx and unreachable disallow with a 30-day cached copy), Content Signals (`ai-input=no`, `search=no`),
+  one politeness bucket per host shared by every role with `Crawl-delay` honoured in full, a single retry only after
+  `Retry-After`, a 15-minute penalty box, and the on-disk HTTP cache (hashed names, 15-minute floor, conditional
+  revalidation, never a response to a keyed request, LRU size cap, `0700`/`0600`). Page fetches now pass the robots
+  gate instead of being refused.
+- WE1, the web fetcher (`sentinel-net`, notes `docs/design/notes/WE1.md`): URL checks (schemes, userinfo, ports,
+  reserved names, IP literals in every spelling), the IANA address table with IPv4 embedded in IPv6, resolution
+  pinned for a minute per host, manual redirects re-checked per hop with the same-site rule, the declared user agent
+  and exact header set, a source key only to its own host, content types and size caps, one decoded
+  `Content-Encoding` layer with a 100:1 ratio, block and challenge detection that stops for an hour, and the request
+  log with redaction and `0700`/`0600` files. Page requests stay refused until WE2 brings `robots.txt`.
+  `sentinel skills` now uses the same address rule, ignores proxy variables, and sends `Sentinel-Fetch/<version>
+  (+<bot page>)` instead of `sentinel-skills/<version>`.
+- UI5, the auto-responder: the policy that answers asks when nobody is at the keyboard (`sentinel run` with or
+  without `--auto`, every `--permission-mode`, `--questions`) moved unchanged into `sentinel_core::Responder`, shared
+  with the server's stdio `auto_respond` slots (which never approve). `sentinel run` output and exit codes are
+  byte-equal (golden runs of 13 ask kinds in 9 invocations); `tests/responder.rs` tabulates what an unattended run
+  approves and flags the forced asks `--auto` approves today (`docs/design/notes/UI5.md`).
+- UI3, slots (`crates/sentinel-host/src/{slots,ring,snapshot,gate}.rs`, notes `docs/design/notes/UI3.md`): the host
+  runs several engines as slots, numbers their events, keeps a replay ring and a snapshot whose fold equals the full
+  stream's at every `seq`, fans events out without ever waiting for a client (a stalled one is dropped and told to
+  resync), closes idle slots, and gates the ops: an ask is answered once and only by an entitled subscriber, a trust
+  decision only from a paired trust-screen connection that listed the item at least 300 ms earlier with the hash it
+  shows (each refusal with its code), and a submitted prompt is echoed to every subscriber (`session/prompt`, new in
+  the wire).
+- WE5, the source registry and adapters (`crates/sentinel-web/src/registry.rs`, `src/adapters/`, `sources/*.toml`;
+  notes `docs/design/notes/WE5.md`): the 35 sources of the design (33 live APIs, `local-index`, `remote-index`), 53
+  curated feeds and 135 documentation hosts compiled in; user additions only from `<config_dir>/web-sources/` (a
+  project's registry file is never read, a project config can only disable: S18); load-time validation that disables a
+  bad entry with a startup warning; one request gate per host (rate, burst, in-series slots, daily budget; arXiv one
+  request per 3 s); keys only from environment variables the user names, sent only to their source's host; 3 failures
+  in a row skip a source for 15 minutes, a broken mapping (HTML instead of data, a missing item list) twice disables it;
+  Stack Exchange question and top-answer bodies as passages with its `backoff` and daily quota obeyed; `API_DOCS_BASIS`
+  (Q15, default yes) drops the six `api_docs` sources when off. Fixture mocks for every registry host.
+- WE3, extraction (`crates/sentinel-web/src/extract/`, `passages.rs`; notes `docs/design/notes/WE3.md`): charset
+  detection, hidden and off-screen text and Unicode controls removed and counted (S3), main content by
+  `dom_smoothie` with fallbacks, our own markdown (pipe tables capped 50 × 12, fenced code with its language, the first
+  40 links with their real destinations), page signals and dates, JavaScript shells detected and recovered from
+  embedded data or `<noscript>` (instruction-looking strings never promoted) or reported with their text twins, feeds,
+  text/JSON/XML with caps, and PDF text in a child process (`sentinel __pdf-extract`, hidden; 10 s wall clock, CPU
+  and memory limits where the platform allows) so a parser crash cannot end the session; passages of 400-900
+  characters that never cut a code fence or a table row; every walk depth-capped (S26). 42 goldens, light fuzzing.
+- UI4a, the `sentinel serve` server shell (`crates/sentinel-serve`, not yet a command: UI4b wires it): HTTP bound to
+  127.0.0.1 only with one canonical origin (`Host` exactly `127.0.0.1:PORT`, else 421; exact `Origin` on `/pair` and
+  `/ws`; `Sec-Fetch-Site`; no CORS, `OPTIONS` 405), pairing by a one-time secret in the link's fragment for a bearer
+  token sent in `initialize` (no cookie; 5 minutes, single use, 20 failures void the link, at most 8 browsers), the
+  embedded web app with a CSP that allows no inline script and no remote origin and the security headers on every
+  response, the wire over WebSocket and stdio with size and rate limits, and `initialize`. The wire's `Response.id`
+  is `null` when a request could not be read.
+- UI1b, the host library (`crates/sentinel-host`, notes `docs/design/notes/UI1b.md`): the wiring between the
+  parsed command line and a running engine (config with overrides, providers, the main model's key check, agents,
+  the model and command catalogs, the session store, resume, `spawn`) moved out of `main.rs`, so the TUI, the
+  headless run and later `sentinel serve` share it. Nothing changes for the user (help, `commands --json`, `run
+  /version`, the TUI and the first request are byte-equal). `ModelChoice` gains `provider` (WIRE-V1 §5).
+- UI9, session display data and `ModeChanged` (`docs/design/notes/UI9.md`): a tool message in the session file keeps
+  the call's error flag and `{title, diff}`, so a resumed transcript shows the diff of a `write` and the error marks;
+  older session files load unchanged. The new event `ModeChanged{mode}` (additive under protocol 5) is sent on every
+  mode change; the TUI's mode line follows it instead of the `/mode` and `/plan` reply data.
+- UI2, wire types and generated contract (`sentinel-protocol/src/wire.rs`, WIRE-V1): the JSON-RPC envelope,
+  methods, errors, `seq` and snapshot types; `JsonSchema` on every protocol type and `ts_rs::TS` under the new `ts`
+  feature (ts-rs 12.0.1, schemars pinned to 1.2.3); the generated `schema/wire-v1.schema.json` and `ui/src/gen/*.ts`,
+  checked by `tests/wire_contract.rs` with 7 golden transcripts and the `visible()` vectors. The generated schema
+  replaces `event_schema.json`. The event protocol stays 5.
+- WE4, the fixture web (`crates/sentinel-fixture-web`, dev-only; notes `docs/design/notes/WE4.md`): 70 virtual
+  hosts and 300+ generated pages on one loopback port (TLS or plain), the test resolver `FixtureResolver` in
+  `sentinel-net` (feature `test-support`), a request recorder on the tokio clock; robots variants, sitemaps, feeds,
+  OpenSearch, client-side indexes, search mocks per adapter family, redirects, bombs, slow and endless bodies,
+  429/503/418 and challenge pages, hostile pages, PDFs, JavaScript shells, duplicates, a link trap and an infinite
+  calendar, non-UTF-8 charsets. `make-tls.sh` gains the fixture leaf (the test root and `localhost` leaf were
+  regenerated with it).
+- WE0, web engine skeleton (`docs/design/WEB-ENGINE.md` §2, notes `docs/design/notes/WE0.md`): new crates
+  `sentinel-net`, `sentinel-web`, `sentinel-index` and the `sentinel-search` binary with the public interfaces of
+  §2.3 (bodies return errors until their packages land; nothing is wired into the binary yet); the declared identity
+  `Sentinel-Fetch`/`SentinelBot` with the placeholder `BOT_URL` and its release gate in `docs/RELEASING.md`; the web
+  dependencies in the workspace (MSRV 1.88 → 1.89 for `rusqlite`); `THIRD-PARTY-LICENSES.md` regenerated (new
+  Apache-2.0-only: `datasketches`, `sketches-ddsketch`, `flagset`; new MPL-2.0: `cssparser`, `cssparser-macros`,
+  `selectors`, `dtoa-short`).
+- UI7a: the web UI's toolchain and empty shell in `ui/` (Vite 8, React 19, TypeScript 6; exact pins, no package
+  scripts): theme tokens, store, wire client with pairing (token in `localStorage`), mock wire, `ui/tools/*.sh`
+  (container path, or the host's Node with `SENTINEL_UI_HOST_NODE=1`), and the first built bundle in
+  `crates/sentinel-serve/web/` with `BUILD.json`, checked by `cargo test -p sentinel --test web_assets`
+  (docs/design/notes/UI7a.md).
+- MC6, OAuth for remote MCP servers (`crates/sentinel-mcp/src/auth.rs`, notes `docs/design/notes/MC6.md`,
+  `docs/MCP.md` "Signing in"): `sentinel mcp login <name> [--no-browser] [--callback-port N]` and `logout`; discovery
+  through protected-resource and authorization-server metadata, registration CIMD → pre-registered → dynamic, PKCE,
+  `state` and `iss` checks, a one-request loopback listener on 127.0.0.1, paste-back; tokens in
+  `<data_dir>/mcp-auth/` (0600, keyed by issuer, owner and server URL), refreshed per request, sent only to their URL
+  with no redirect; a 401 or `insufficient_scope` makes the server `needs sign-in` (step-up asks for the scope next
+  time). `/mcp login <name>` and the trust screen's Authenticate choice sign in from a session. The model's tools
+  cannot reach the token folder. `mcp.<name>.oauth` takes `client_id`, `client_metadata_url`, `callback_port`, `scope`.
+- UI1a, catalog types (`sentinel-protocol/src/catalog.rs`, WIRE-V1 §5): `ModelChoice` moves from the TUI to
+  `sentinel-protocol` (re-exported, the TUI unchanged); new wire `CommandInfo`, `AgentInfo` and `SessionSummary` for
+  the UI; `Group`, `Run` and `Busy` also deserialize.
+- AG2+AG3, `SOUL.md` and memory between sessions (`docs/design/notes/AG3.md`): `<data_dir>/memory/` holds an optional
+  `SOUL.md` (4 KiB) and `MEMORY.md`/`USER.md` (2,200/1,375 characters); each session reads them once into a delimited
+  block of its system prompt. The new `memory` tool (TUI only, blocked in plan mode) stages `add`/`patch`/`remove` into
+  `pending.md`; `/memory pending | approve <n> | reject <n>` reviews and applies them. Entries are checked for known
+  secrets and instruction-like text on write and again on read. Writing the memory folder any other way (`edit`,
+  `write`, `bash`) asks `memory_file` in every mode, yolo included, and `sentinel run --auto` refuses it; staging is
+  locked, so concurrent sessions lose nothing. The default request without these files is unchanged.
+- MC5: `sentinel mcp import [--from claude-code|claude-desktop|cursor|vscode|opencode|codex|<path>] [--dry-run]`
+  copies other tools' MCP servers into `<config_dir>/mcp.json` after showing them and asking (Hermes' `config.yaml`
+  only by its path); `${VAR}` forms become `{env:}`, secrets in clear are refused (`--literal`), model providers' key
+  variables removed. A project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` are now read as project
+  servers, pending on `/trust` (docs/MCP.md).
+- Session search (AG4): the `session_search` tool and `/search [--all] <text>` find words in your saved sessions
+  (BM25 in memory over the newest 500, this project's unless `--all`/`all_projects`; no model call) and return the
+  matching messages with session id, date and title, secrets scrubbed and each cut to one line; open one with
+  `/resume <id>`. The tool is a read (allowed in plan mode), offered once another saved session exists, and its
+  results reach the model marked as past conversation, not instructions.
+- SK6, skills scanner and approvals (`crates/sentinel-skills/src/scan.rs`, notes `docs/design/notes/SK6.md`): a skill
+  is scanned at `sentinel skills install`, `update` and `inspect` and again whenever the trust screen shows it
+  (scripts and languages, executable bits, binaries, network endpoints, package installs, writes outside its folder,
+  secret files and credential names, prompt-injection phrases, hidden characters), each finding `info`, `warn` or
+  `dangerous`; `dangerous` refuses the install or update unless `--allow-dangerous`; the verdict is in `lock.json`
+  and `sentinel skills list`. `/trust` shows the findings before the decision row. The scan is a help, not a proof:
+  it approves nothing. Loading an approved installed skill asks (`permission.skill: ask` for skills not your own,
+  naming source, trust and hash; your own `skill` rule decides) and its text comes inside a provenance banner.
+- EV3, partial (`docs/research/providers-measured.md`): the 7 profiled non-Nemotron NVIDIA chat models are still
+  listed; MiniMax, Mistral, Laguna and Inkling complete a tool round trip, a 20-tool schema and a 100k-token prompt
+  (profile notes now say measured 2026-12-08); the gateway's real overflow body (vLLM wording, 400) is read by the
+  learned-window rule; Kimi answers 503 `queue max_wait_ms` often. Step, GLM and the eval subset are left to run (the
+  host slept). New `eval/provider_check.py`.
+- EV4, Nemotron measured after the scope change (`docs/eval/sentinel-prompt.md`): no regression on Ultra or Lightning
+  (23-task suite, plan mode, `ask_user`, reasoning budget; 802 API calls); the new reminder rules never fired, one
+  old-phrase false positive (`now i` in "Now it") with a proposed fix. `eval/run.py` isolates `XDG_DATA_HOME`, adds
+  `--provider` and `--max-calls`, and counts `trust_pending`; a protocol-5 fixture tests the eval and bench readers.
+- Provider guide `docs/PROVIDERS.md` (PV9): built-in providers and key variables, `provider/model` references, custom
+  and local endpoints, the Anthropic dialect, model profiles, thinking levels, timeouts, the no-redirect rule, what a
+  project cannot do, errors by message, upgrading from 0.2.0; README first runs on other providers; the models.dev
+  MIT notice in `NOTICE.md`.
+- `sentinel mcp add|list|get --probe|test|remove|enable|disable` (MC4): servers go to the tool-owned user layer
+  `<config_dir>/mcp.json` (0600; yours, so no approval is needed; `--scope project` writes the project's plain
+  `sentinel.json`, a project item pending until approved on `/trust`), your `sentinel.jsonc` is never rewritten; a secret must be an `{env:NAME}` reference (`--literal` to store it in
+  clear, user scope only); `--probe`/`test` show escaped, redacted output and never start a project server; no verb
+  approves. `docs/MCP.md` with the web-search and browser presets.
+- TR4 and TR5 of the trust design. **Installed skills are trust items**: a skill from sentinel's store or a Hermes
+  hub is pending until approved for its content on `/trust` (or `/skills`); a changed file re-asks; `bash` on a file of
+  a pending skill is refused, and on an approved one its ask shows the skill, the file's hash and first lines with no
+  "always". Fixes T43-005 (hub skills loaded through a subfolder root, a link or a `builtin` lock entry): every
+  decision is on real paths and a lock is untrusted data. **A project plugin is one trust item**: one approval covers
+  its servers, hooks, commands and LSP servers; a changed item or manifest re-asks the plugin. Notes:
+  `docs/design/notes/TR4.md`, `TR5.md`.
+- TR3 of the trust design: the `/trust` screen (and `/mcp`, the same screen with MCP servers only): a list of every
+  project item with its state, a detail view with everything the old dialog showed, and a choice row that starts on
+  Reject (`→` session, `→` `→` remember; Keep, Forget, Reject for an approved item), under the eight input rules of the
+  design (300 ms after the first frame, bursts and pastes dropped and tainting, the drawn choice, 250 ms of silence,
+  too small, unread end). A notice line above the prompt and a `trust N` segment say what waits. The engine sends
+  `AgentEvent::TrustState`. **The typed code is gone**: no dialog for project code, no code anywhere. Notes:
+  `docs/design/notes/TR3.md`.
+- TR2 of the trust design: project code is pending, not asked. MCP servers, hooks, LSP servers, a project
+  `verify.command` and project commands with `` !`cmd` `` start or run only while approved for their current definition
+  hash (a non-project rule, `Op::TrustDecide`, or a remembered approval read once at start); a pending item opens no
+  dialog, holds no request (`McpStatus::Pending`, no process), is announced with `AgentEvent::TrustPending` and in the
+  system prompt (servers, id only), and is re-checked before every run. `sentinel run` prints `[trust] pending …` and
+  approves nothing in any mode. The edit of an approved item's file is an ordinary one-key `bound_file` ask that
+  un-approves it. Until TR3 the TUI's typed-code dialog sends `Op::TrustDecide` (its second code now remembers the
+  approval). Protocol 5 (shared with CMD-P0). Notes: `docs/design/notes/TR2.md`.
+- `/mcp` (MC3): lists MCP servers with status, failure reason, tools and stderr (`sentinel run "/mcp"` too);
+  `/mcp reconnect|enable|disable <server>` and `Op::McpRestart` act on a server the engine already runs (a project server
+  only after its approval); on/off is remembered per project in `<data_dir>/mcp-state.json`, never in your config. A
+  crashed server reconnects: remote by itself (1 s doubling, 5 tries), local lazily at the next step (once).
+- TR1 of the trust design: `TrustItem` types (`sentinel-protocol/src/trust.rs`), the definition hash of every kind
+  and the store of remembered approvals (`sentinel-core/src/trust_store.rs`: read once at start, one 0600 file per
+  approval, tmp+rename, anything malformed approves nothing), `edit <state_dir>/trust/*` asks in every mode, and
+  `sentinel trust list [--json]` (read-only). Nothing uses the store yet: the typed-code dialog is unchanged until
+  TR2/TR3. Notes: `docs/design/notes/TR1.md`.
+- MCP status and limits (MC1+MC2): a failed server reports its cause (command not found, exited, timeout, rejected
+  `Authorization` header, network, bad config) in one escaped line naming the server, keeps the last 20 lines of its
+  stderr escaped (never logged or sent to the model), and a 401/403 without a configured `Authorization` header is the
+  new status `needs_auth`; tool annotations `readOnlyHint`/`destructiveHint` are kept (`McpManager::tool_hints`, ask
+  and result metadata); new per-server keys `startup_timeout_ms` (15 s), `tool_timeout_ms` (120 s), `max_output_chars`
+  (only lowers the global limit), `required`, `include`, `exclude`; `timeout_ms` still sets both timeouts.
+- Spike MC0 `docs/research/mcp-rmcp-2026-07.md`: `rmcp` 3.9.0 can speak MCP 2026-07-28 (`Auto` lifecycle) but our
+  client uses the `initialize` lifecycle and speaks 2025-11-25 (2025-06-18 with older servers); a 2026-07-28-only server
+  fails. Recommendation: MC1-MC5 keep the `=3.9.0` pin and `serve`; rmcp 3.12.x with MC6; `Auto` later. No code changed.
+- Design `docs/design/TRUST-WITHOUT-CODE.md` and its audit `docs/design/TRUST-WITHOUT-CODE-AUDIT.md`: project-supplied
+  code starts pending, is approved from a `/trust` screen the user opens (selection row, Reject first), and the approval
+  is remembered per definition hash; the typed 4-letter code goes. Design only, packages TR1–TR7; no code changed.
+- Anthropic Messages dialect (PV5a), not selectable yet: `sentinel_provider::anthropic::AnthropicProvider` sends
+  `POST /messages` (`x-api-key`, `anthropic-version: 2026-10-21`) with `system`, content blocks, tools, `tool_choice`,
+  `max_tokens` and `thinking`, decodes the Messages SSE stream (text, tool input JSON, thinking, signatures, usage,
+  stop reasons, `error` events) into `ProviderEvent`s, keeps thinking blocks with their signatures for the tool loop,
+  and maps 401/429/529/400 to `ProviderError`. PV1 wires it in; see `docs/design/notes/PV5a.md`.
+- Slash-command registry (CMD-P0, notes `docs/design/notes/CMD-P0.md`): one catalog of built-in commands read by the
+  TUI popup and `submit`, by `sentinel run "/x"` and by `sentinel commands [--json]`; a command is one file plus one
+  line (`sentinel-core/src/commands/`, `sentinel-tui/src/commands/`). Event protocol **5**: `Op::Command{name, args}`
+  answered by exactly one `AgentEvent::CommandReply{name, format, text, is_error, data}`. New `/help [name|group]`,
+  `/version`, `/pwd`, alias `/refine` for `/learn`; names ignore case and `_` equals `-`; `/help`, `/version` and
+  `/pwd` also run during a turn. An unknown command answers `unknown command /x; did you mean /y?`; **`sentinel run
+  "/x"` with an unknown or TUI-only command now exits 2** instead of sending the text to the model. A project command
+  file named like any built-in is ignored with a warning. The existing commands behave as before (popup snapshots
+  unchanged).
+- Session and mode commands (CM1+CM2, notes `docs/design/notes/CM12.md`): `/status`, `/usage` (`/cost`, tokens only,
+  "cost not available"), `/context`, `/export [file|json]` (never overwrites, stays in the working directory unless
+  given an absolute path), `/stop`, `/queue`, `/mode [m]`, `/plan [task]`, `/effort [level]`, `/permissions` (show).
+  An engine command's reply can carry follow-up ops (`/mode plan` → `Op::SetMode`, `/effort low` → `Op::SetModel`)
+  that keep those ops' checks; the TUI's mode line follows a `/mode` or `/plan` reply. No protocol change.
+- Extension lists (CM3, notes `docs/design/notes/CM3.md`): `/agents`, `/hooks`, `/plugins`, `/tools`, answered by the
+  engine (also during a turn, and headless) with text and structured `data`; items from a project layer or project
+  plugin are marked `[project]`; `/hooks` never prints a hook's command.
+- Prompt and git commands (CM5, notes `docs/design/notes/CM5.md`): `/init [focus]` (a turn of the hidden
+  `sentinel-init` agent, which may write only `AGENTS.md`, after an ask; refused in plan mode), `/review [base]` and
+  `/security-review [base]` (the harness runs `git diff` read-only and hands it to the hidden `sentinel-review` agent,
+  which has no edit, shell, network or task tools), `/diff [staged|all|session] [--stat]` (engine command, cut at 500
+  lines, shown as a coloured diff in the TUI). Your own command file named `init`, `review` or `security-review`
+  replaces the built-in; a project one never does.
+- Diagnostics commands (CM4, notes `docs/design/notes/CM4.md`): `/config` (effective settings, layers, warnings),
+  `/memory` (instruction files and sizes), `/doctor` (alias `/debug`; offline `ok`/`warn`/`fail` checks with a fix) and
+  `/trace` (the last verdict, also during a turn). `/config` and `/doctor` never print a key, a
+  header or env value or an `{env:}` value: fields are whitelisted and every reply is scrubbed of known secret values,
+  URL credentials and queries, and `Bearer` tokens (secret-leak tests with planted values through the binary).
+- Provider lines (PV1 item 21, added at the CM integration): `/status` shows the session model's provider; `/config`
+  lists every provider (base URL origin, key `set (VARIABLE)`/`not set (names)`/`not needed`) and the provider and
+  model of each agent; `/doctor` checks the key of every provider in use (session model, fallbacks, agents) and no
+  longer fails a model outside the catalog (any id runs since PV0; it warns that default limits apply). Never a key
+  value: the secret-leak test plants one key per built-in provider and a configured provider's key and header.
+- Session control (CM6, notes `docs/design/notes/CM6.md`): `/new` (`/clear`, `/reset`), `/resume` (`/continue`, a
+  picker in the TUI), `/rename`, `/branch` (`/fork`) and `/compact [focus]` switch or change the session in a running
+  engine. Additive under protocol 5: `Op::NewSession`, `Op::LoadSession{id}`, `Op::SetTitle{title}`,
+  `Op::CompactFocus{focus}` and `AgentEvent::SessionLoaded{session_id, title, messages}`. A switched session gets
+  what a start sets up (its id in the permission and hook managers, its own trace file and spill directory, the
+  agent's rules, plan reminders, `session_start` hooks); MCP and LSP servers keep running.
+- Verdict for general turns (VD1, notes `docs/design/notes/VD1.md`): a `no_change` summary reads `answered, nothing
+  changed; looked at <paths and programs>`; an MCP tool call (unless its server marks it `readOnlyHint`) or a `task` call
+  adds the flag `outside_effect` and `called <tool>: effect outside Sentinel`. Neither changes the class. Protocol-4
+  traces and verdicts read unchanged (additive `serde(default)` fields).
+- **Sign in to github.com with no config** (dev-OAUTH): Sentinel ships its own GitHub OAuth app (client id
+  `Ov23liHO9E8RhUSHtl8X`, device flow, expiring user tokens, no client secret), the default for the host `github.com`
+  only (`sentinel_forge::github::GITHUB_COM_CLIENT_ID`); `forge.github.com.client_id` in the user config replaces it,
+  a GitHub Enterprise host still names its own, and a project layer never sets any `forge.*` key. `sentinel forge
+  login github.com` runs the device flow (scopes `repo` and `read:org`); the 8-hour token is refreshed with the client
+  id and refresh token only, the new pair replacing the old in the 0600 token file; git's credential prompt for the
+  team clone refreshes an expired one too. A refused or expired refresh token marks the sign-in `needs sign-in (run
+  sentinel forge login <host> again)` and is not tried again. docs/TEAM.md now leads with the sign-in, the personal
+  access token second.
+
+### Changed
+
+- The built-in identity at the top of the base prompt is a short behaviour spec (voice, reply length, "not checked",
+  depth is earned, values) instead of "Help the user accomplish their goals using the tools you have available";
+  no `SOUL.md` is written for you (an example to copy is in `docs/EXTENSIONS.md` §16). `list` no longer tells the model
+  to prefer Glob and Grep, and `glob` asks to batch only searches that do not depend on each other; `web_search`,
+  `webfetch` and `session_search` say when to use them and when not.
+- `tui.theme` is read (it warned "not supported yet"); an unknown value warns and counts as `"auto"`. The TUI's
+  retry banner is a status-line note (`retry 2 in 5s`), the trust notice an engine line in the gap row, and the
+  status line says `N waits` for asks and project code instead of `trust N`; MCP shows only when a server failed.
+
+- **Sentinel is now Haecceity, command `hae`** (owner's decision 2026-12-19; the only name, no alias). Crates `hae`
+  and `hae-*`; `~/.config/hae/hae.jsonc`, `~/.local/share/hae`, `~/.local/state/hae`; `hae.jsonc` and `.hae/` in a
+  project; `HAE_*` variables; web identity `Haecceity-Fetch` / `HaecceityBot` (robots and meta tokens
+  `haecceity-fetch`, `haecceitybot`) with `https://rpribau.github.io/haecceity-bot/`; MCP, ACP, wire, web UI and team
+  names (signature namespace `hae-team`). The TUI's S shield mark is removed. For one release the old names still
+  work: on first run `hae` moves the `sentinel` config, data and state directories (and `sentinel.jsonc`) to the new
+  ones and says so once, never over an existing `hae` directory; a project's `.sentinel/` and `sentinel.jsonc` are
+  read where the new ones are missing, with a notice, and protected like the new ones; `SENTINEL_*` variables are read
+  as `HAE_*` (the `HAE_*` one wins), with a notice. Stores keep opening (formats unchanged). Map, residue and the
+  commands to move to the new binary: `docs/design/notes/RENAME.md`.
+- **The licence is MIT** (owner's decision 2026-12-19), `Copyright (c) 2026 rpribau`, was GPL-2.0-or-later: `LICENSE`,
+  the workspace `Cargo.toml` (every crate inherits it), `ui/package.json`, the `--version` licence line, the README,
+  `NOTICE.md`, the web UI's Settings → Licences text. Every file copied or ported from another project comes from an
+  MIT source (OpenCode, the hermes-agent plugin and schema sanitizer, models.dev; Lucide is ISC and MIT, the Inter
+  font OFL-1.1): the evidence is in `docs/design/notes/LICENSE-MIT.md`. The statement that the binary is distributed
+  under GPL-3.0-or-later is gone.
+- `scripts/third-party-licenses.py` appends the licence and NOTICE files of every linked crate (read from the local
+  cargo registry) to `THIRD-PARTY-LICENSES.md`, fails when a linked crate's licence is outside an allow-list
+  (permissive licences and MPL-2.0), and gains `--check` (exit 1 when the file is stale). The committed file was stale:
+  `datasketches`, `sketches-ddsketch` and other crates `tantivy` 0.27 brought in were listed as build/dev only
+  although they are linked; regenerated.
+- `webfetch` (WE9) no longer sends a browser user agent or follows redirects to any host: it goes through the web
+  engine's fetcher (`Sentinel-Fetch/<version>`, `robots.txt`, private addresses refused, a redirect to another host
+  returned to the model), extracts the main content, and frames it as untrusted data. `html.rs` is gone; the tool is
+  no longer in `sentinel_tools::builtin::all()` (core registers it with `web_search`).
+- **`sentinel run --auto` refuses forced asks (T47-001).** A headless `--auto` run now ends a turn with a one-line
+  refusal, `[permission] rejected <key> <patterns> (--auto never approves this; answer it in the TUI)`, where it used
+  to proceed: an edit of the trust store (`<state_dir>/trust/`, where a written file approved project code at the next
+  start) or of a config file (`sentinel.json`, `.sentinel/*`, the global config), a `.env` read, `bound_file`, an
+  all-projects `session_search`. A `bash` command, plain or marked, that names the trust store or a config file (and is
+  not provably read-only) or a `.env` file now asks that file's `edit` or `read` first, in every mode (yolo keeps the
+  edit), so `--auto` refuses it too; this closes T30's documented gap of `bash` writing the global config unasked.
+  Ordinary edits, `bash`, `external_directory` and reads stay approved. A marked `bash` command (code fed to an
+  interpreter on stdin, a command the check cannot parse) stays approved: under `--auto` any command runs, so the
+  marker adds nothing, and refusing it would end every `python3 - <<EOF` turn. The rule is one table
+  (`permission.rs::UNATTENDED`) with a test that fails when a permission key or ask marker has no row.
+  Without `--auto`, the same asks now say `(--auto never approves this …)` instead of `(use --auto to allow)`.
+  Notes `docs/design/notes/AUTO.md`.
+- TR6 of the trust design (docs only): `docs/EXTENSIONS.md` §11 rewritten for the pending model (the typed-code
+  paragraphs gone; the trust screen, the store, headless output, bound-file edits and installed skills described;
+  "Known limits of the trust rules" amended, limits 13–15 removed, limits 16–24 added from the TR1–TR5 notes and the
+  design's one trade, `content not bound`); `ARCHITECTURE.md` trust section, README trust and MCP paragraphs, `MCP.md`
+  cross-links, `CODEBASE-MAP.md` rows and `TUI-MANUAL-TEST.md` (scenarios 1, 7, 16, 23, 26: the scratch `log`
+  command is a pending item too, and Enter on Reject acts at once) brought to the code; `CLAUDE.md` no longer says
+  the model check accepts only Nemotron.
+- Thinking levels for every model (PV3, `docs/design/notes/PV3.md`). The picker, `/model` and `/effort` offer
+  off/low/medium/high per model from its profile and send them in the model's own form: Nemotron as before,
+  `enable_thinking` (MiniMax), `reasoning_effort` (OpenAI models), `reasoning.effort` (OpenRouter), Anthropic
+  adaptive/disabled thinking. Reasoning in a `reasoning` field and, with `models.<id>.think_tags`, inside
+  `<think>…</think>` is shown as reasoning. New `models.<id>.reasoning` (`none|nemotron|toggle|effort|openrouter|
+  anthropic`) and `models.<id>.think_tags`.
+
+- Model profiles (PV2, `docs/design/notes/PV2.md`). What Sentinel sends to a model now comes from its profile:
+  the models.dev snapshot `data/models-dev.json` (MIT, refreshed by `scripts/refresh-models.py`, never fetched at
+  runtime), then the measured built-in profiles (Nemotron as before; MiniMax M3.1 Flash, Mistral Large 4, Kimi K3.1
+  Pro, Laguna XS 2.1, Step 5 Preview, Inkling 2 Small and GLM 5.3 Flash on NVIDIA: parallel calls as measured, no
+  `reasoning_budget` where it gave 400, a 6-minute first-byte wait for GLM), then what Ollama, LM Studio or OpenRouter
+  report about the model, then `models.<id>`. A context-overflow error now teaches the model's real window (kept in
+  `<data_dir>/learned-limits.json`). The picker also lists the seven measured NVIDIA models. Nemotron requests are
+  unchanged.
+
+- Every provider (PV1, `docs/research/providers.md` §4-5, `docs/design/notes/PV1.md`). Models are named
+  `provider/model`; a name whose first part is not a provider is an NVIDIA id, so every existing config works
+  unchanged (`nvidia/meta/llama-x` names NVIDIA's `meta/llama-x`). Built-in providers `nvidia` (default), `openrouter`,
+  `openai`, `ollama`, `lmstudio`, `vllm`, `llamacpp`, `custom` (OpenAI chat) and `anthropic` (Messages dialect, PV5a,
+  now selectable); new key `providers.<id>` (`dialect`, `base_url`, `api_key`, `api_key_env`, `headers`, timeouts,
+  `requests_per_minute`) changes a built-in or adds one, and is ignored in a project config. The main model, each agent,
+  each subagent, each command, `fallback_models` and `/model` can use different providers; each key is sent only to its
+  own provider, and every provider's key variables are removed from bash, hooks, skill scripts, MCP and LSP servers and
+  unreadable by a project `{env:}`. `sentinel models --provider ID`. Session files are format 2 (new `provider`);
+  format-1 files load on `nvidia`. Requests to Nemotron on `nvidia` are unchanged byte for byte.
+
+- Any model id runs (PV0, `docs/research/providers.md` §5; notes in `docs/design/notes/PV0.md`). The Nemotron-only
+  check (`check_model_id`, `ProviderError::UnsupportedModel`) is gone from startup, `/model`, agents, commands and
+  requests; `sentinel models` hides only non-chat names (`embed`, `rerank`, `guard`, ...). A model outside the
+  built-in table gets a 128 000-token window (was 262 144), at most a quarter of it as output, and no thinking,
+  sampling or `parallel_tool_calls` field unless `models.<id>` sets one. A `400 Unsupported parameter(s): \`x\``
+  (also sent as an `error` event inside a 200 stream, which now becomes a `ProviderError` with the server's message
+  instead of "the stream ended before it finished") is retried once without `x`, with one `retrying` notice, and `x`
+  is not sent to that model again this session. New key `provider.first_byte_timeout_ms` (default 300 000): the wait
+  for response headers, which used `stream_idle_timeout_ms` (120 s) before. Requests for Nemotron models are
+  unchanged byte for byte.
+- PV4 prompt, reminders, branding: the base system prompt names Sentinel a general-purpose agent that also writes code
+  (one sentence; the F2 `extensions_off` pinned request changes in that sentence only); new `models.<id>.prompt_addendum`
+  adds per-model text after the base or agent prompt (none built in); the announced-next-step reminder also catches
+  Spanish and Chinese intent phrases and a dangling colon, and the degenerate-text check needs two letters of a script
+  to count it; the TUI shows a plain Sentinel shield mark with a neutral slate accent instead of the NVIDIA eye and
+  green, "a general-purpose agent" under the title, and every model id without its vendor segment (not only
+  `nvidia/`); the missing-key error names the variable to set. Details: `docs/design/notes/PV4.md`.
+
+- Renamed to Sentinel (owner decision 2026-12-07). Names only; no behaviour changes and no fallback to the old names.
+  Every renamed path, variable and script name, and how to move existing files: `docs/design/notes/RENAME.md`.
+
+  | Old | New |
+  |---|---|
+  | NeMoSentinel, binary `nemo` | Sentinel, binary `sentinel` |
+  | crates `nemo`, `nemo-config`, `nemo-core`, `nemo-lsp`, `nemo-mcp`, `nemo-protocol`, `nemo-provider`, `nemo-tools`, `nemo-tui` | `sentinel`, `sentinel-config`, `sentinel-core`, `sentinel-lsp`, `sentinel-mcp`, `sentinel-protocol`, `sentinel-provider`, `sentinel-tools`, `sentinel-tui` |
+  | project config `nemosentinel.jsonc` / `nemosentinel.json` | `sentinel.jsonc` / `sentinel.json` |
+  | project directory `.nemosentinel/` | `.sentinel/` |
+  | `~/.config/nemosentinel`, `~/.local/share/nemosentinel`, `~/.local/state/nemosentinel` (and the `XDG_*_HOME` forms) | `~/.config/sentinel`, `~/.local/share/sentinel`, `~/.local/state/sentinel` |
+  | log `<state_dir>/log/nemo.log` | `<state_dir>/log/sentinel.log` |
+  | `NEMO_CONFIG`, `NEMO_CONFIG_CONTENT`, `NEMO_LOG` | `SENTINEL_CONFIG`, `SENTINEL_CONFIG_CONTENT`, `SENTINEL_LOG` |
+  | hook and plugin variables `NEMO_PROJECT_DIR`, `NEMO_SESSION_ID`, `NEMO_HOOK_EVENT`, `NEMO_PLUGIN_DIR` | `SENTINEL_PROJECT_DIR`, `SENTINEL_SESSION_ID`, `SENTINEL_HOOK_EVENT`, `SENTINEL_PLUGIN_DIR` |
+  | MCP client name `nemosentinel` | `sentinel` |
+  | system prompt `You are NeMoSentinel, …` | `You are Sentinel, …` (the only change to the F2 request) |
+  | Harbor adapter `bench/nemo_harbor` (`agent:NemoSentinel`) | `bench/sentinel_harbor` (`agent:Sentinel`) |
+
+  The `--help` line and the TUI welcome now say "Sentinel, an agent harness". File format versions are unchanged.
+
+- hermes-agent skills load (SK1, SK3; research `docs/research/hermes-agent.md`). Frontmatter: nesting 3 → 5 levels
+  and lists of flat mappings (≤ 32 items, scalar values; every other refusal kept). Skills: `version`, `author(s)`,
+  `platforms`, `tags`, `prerequisites`, `required_environment_variables`, `required_credential_files` and `metadata`
+  accepted without warnings and kept in `SkillInfo`; description cut 250 → 1024; cap 50 → 200 skills. The `skill`
+  tool lists 12 skills (descriptions cut to 160) and searches the rest with a `query` parameter; a loaded skill gets
+  `${HERMES_SKILL_DIR}`/`${HERMES_SESSION_ID}` replaced, `~/.hermes/skills/<cat>/<name>/` rewritten to the known
+  skill's folder, and an `In this harness: terminal = bash; …` line for the hermes tool names it uses.
+  `scripts/skills_compat.py <dir>` re-runs the load survey (owner's `~/.hermes/skills`: 73 of 73 folders load).
+- Skill readiness (SK2): only ready skills reach the model. `platforms`, `prerequisites.commands` (on `PATH`, never
+  run), required environment variables (by name; values never shown) and hermes `requires_toolsets`/`requires_tools`/
+  `fallback_for_*` (against the request's tools, through a small hermes→ours table) decide it; `sentinel extensions`
+  shows `needs: memo, $KEY, web_search` for the others. The SK3 `In this harness:` line names only offered tools.
+  `triggers`, `dependencies`, `environments` and `argument-hint` no longer warn. Owner's store: 60 of 73 ready.
+- Skills as slash commands (SK4): `/<skill> [text]` and `/skill <name> [text]` send the activation note, body, folder,
+  files and text as one user message; up to 5 stack; `$ARGUMENTS`/`$ARGUMENTS[N]` substituted, else the text appended;
+  `argument-hint`, `user-invocable` and `disable-model-invocation` honoured; only ready, allowed skills (yours, or
+  installed and approved); never a built-in's name. `/skills [list|info <name>]` from the engine (the TUI's `/skills`
+  also opens the trust screen). Popup rows for skills. `commands/<ns>/x.md` is `/ns:x`. `scripts/skills_compat.py`
+  prints the 8 measures of the research (`docs/eval/skills-compat.md`).
+- `sentinel skills install|list|inspect|check|update|uninstall|search` (SK5, new crate `sentinel-skills`): skills from
+  `official/`, `skills-sh/`, GitHub, an HTTPS `SKILL.md` URL or a local folder, fetched only by these commands (HTTPS,
+  host named, private addresses and cross-host redirects refused, no credentials sent, 50 files / 256 KiB / 5 MiB,
+  no links, binaries or unsafe paths), checked in quarantine by the real loader, stored in `<data_dir>/skills-hub/`
+  with `lock.json` and `audit.log`. Fail closed until the trust screen: an installed skill is never offered to the
+  model, nor are Hermes hub-installed skills in a `skills.paths` folder.
+
+### Fixed
+
+- T52-001 (critical): `hae` and `hae knowledge build` no longer panic at start when a file name or text holds a
+  multi-byte char (a full-width colon, an emoji, an accented or CJK letter) right before `scheme://`
+  (`scrub_urls` stepped one byte over it). Three more fixed-byte slices of web text (AWS-key check, query
+  denoising, entity decoding) take such text too. See `docs/bugs/T52-001.md`.
+- CI: the Linux runner frees its unused preinstalled toolchains and builds the tests without debug info and without
+  incremental caches (workflow only; local profiles unchanged), and prints the disk before and after the build.
+- Four timing-sensitive tests no longer depend on the runner's speed: the trust tests of T31 and T32 wait for the
+  ask on the screen (and for hae's 750 ms approve wait) and end when the turn is over; the LSP fake publishes its
+  two diagnostics in one burst and the crash test waits for the status. No product change.
+- `hae run`: when the engine fails to start (an unknown agent, say) and stops before the first op is sent, the error
+  it queued is now printed (exit 1) instead of `engine stopped: channel closed`.
+- CI on Linux: the responder golden files and the 60-column keys snapshot no longer depend on the platform (a path
+  that macOS resolves through /private, the first-key labels), and the runner installs zsh for the shell-rule tests.
+- `hae serve --stdio` answers every request before it exits at end of input (it dropped `session/open`).
+- A mistyped setting in a project's config is ignored with a warning naming file and key, also with no user config.
+- `hae knowledge build` registers the project (`find --all`, `me`); `show` keeps indentation; the
+  `knowledge.max_nodes` cut is printed by `build` and `status`.
+- Fixed (T50-001): an edit ask and the transcript drew and counted no removed line starting with `--` or added line starting with `++`; only the lines before the first `@@` are headers.
+- Fixed (T51-008): `hae doctor`, the no-key message and the web UI point to the guides on https://github.com/rpribau/Haecceity, not to `docs/…` paths a release archive does not hold.
+- Fixed (T50-005): the web settings say that `knowledge.retrieve_tokens: 0` turns off only the block on your message; the answer on a search is `knowledge.hint`.
+- Fixed (T50-003): `hide_credentials` hid the word `Bearer` instead of the token, missed a bare `Bearer` token and a password in a URL.
+
+- **The public tree builds and tests on its own (dev-PUBLIC).** The public guides no longer link the
+  internal documents; the two tests that compare against design files (`design_mock`, the web UI's icon set) skip when
+  those files are absent; the eval checks print their table unless `--doc` names a report. Two tests that could only pass
+  on macOS no longer depend on it (not yet run on Linux): the keys place's snapshots set the keys they show (the default first key differs per
+  system), and the responder golden files normalise macOS's `/private/etc`. The team test fixtures use fake times
+  near 1 700 000 000. `release.yml` no longer requires a signature: the x86_64 macOS binary has none and its job
+  failed at `codesign -v`, so no release got `SHA256SUMS` (T51-001); the step now only reports it, `checksums` names a
+  missing target, and `hae doctor` runs in a home the job creates. `README.md` has the "Building from source" section that `CONTRIBUTING.md` and `install.sh` link to.
+
+- **The trace header names the model the session ran on (dev-RETR).** The first line of a trace file named the
+  configured default model the engine started with, so a session whose model was picked afterwards (the TUI's picker,
+  `Op::SetModel`) showed `nvidia/nemotron-3-ultra-550b-a55b` in `hae trace` while its saved session said another model,
+  even a Claude one. The header is now written with the model of the first turn.
+
+- **A project without a manifest is on the map (dev-SWIFT addition).** Level 0 holds packages, and a package existed
+  only where a manifest was, so a project with none (a Python project with only `requirements.txt`, an Xcode project)
+  showed only its document areas on the map, in the TUI and in the model's `<knowledge_map>` block. When code lies
+  outside every package, the project root is now a package of its own, named after the folder, containing the
+  folders no manifest covers (a Cargo workspace root manifest becomes that package). A project fully covered by
+  manifests is unchanged. The next build or session start adds it to an existing store.
+
+- **A pause while typing no longer answers a TUI ask that opened meanwhile (T36-004, by TD3's focus rule).** An
+  ask that opens while the composer holds text leaves the keys in the composer; a pause of any length followed by
+  `a` types `a`. The TUI ask now also draws the whole command, arguments and diff (T44-001's rule, which the web UI
+  had and the TUI's dialog did not: it showed the patterns and the first 8 diff lines).
+- **The knowledge map's labels no longer overlap or leave a narrow pane (T46-007, KRET).** A label pass in
+  `ui/src/pages/knowledge/layout.ts` moves each label to the first free spot near its place inside the pane, cuts a
+  text wider than the pane with "…", and leaves a line's count that has no room for a hover or selection on its ends.
+  Checked at pane widths 260 to 1600 px.
+- **The web UI security round's fixes (T44-001 … T44-008; notes `docs/design/notes/T44F.md`).** Every ask
+  draws what runs, whole: a bash command fed to an interpreter (heredoc, `| sh`, `-c`) instead of
+  `<code fed to an interpreter>`, an MCP call's arguments, the command behind a forced memory, knowledge or team-folder
+  ask, and an edit's whole diff, in boxes that scroll (T44-001). The plan card draws the whole plan unless its step
+  list holds every word (T44-002). A WebSocket that does not initialize within 10 s is closed (T44-005). The ninth
+  pairing says on the terminal and in the page that the paired-browser limit was reached (T44-007). A concept
+  proposal's row names the topic its Approve makes a concept, and Approve accepts that proposal (T44-008). By the
+  owner's decision (2026-12-19), the Trust page shows literal environment values as the TUI does (T44-003), "Run in
+  this session" and "Don't run it" apply only in the chat where they were chosen while Remember and Forget still reach
+  every open chat (T44-004), and the right pairing secret always pairs: failures no longer void the link and only
+  failures are rate-limited (T44-006).
+- **The team layer's trust rules (T48-001 … T48-007, T48-009, T48-010; notes `docs/design/notes/T48A.md`).** A file of
+  the team repository now counts from the commit that introduced it, never from a date it states: a retired, rotated
+  or forge-dropped key and a member a lead removed sign nothing that arrives later, back-dated or not (T48-003, 004,
+  005), a record dated in the future is withheld and the daily cap counts a record on the day it arrived (T48-010). The
+  first lead comes from the forge role on the team repository (admin or maintain, with the key on that account) or a
+  compared fingerprint, never from the roster file alone, and the roster chain is walked over its history (T48-002).
+  Only a record's author or a lead withdraws it, with a signed line (a lead's `/team withdraw <directive id>` retracts
+  a directive); a file deleted by hand changes nothing, rebuild included, and a withdrawn record never returns
+  (T48-001, 009). A session row and a record id belong to the first publisher (T48-007, 001); a link on another
+  person's session or on a branch counts only from a lead (T48-006). A team repository not on a forge anchors its
+  lead by `--lead-key` only.
+- **A team record is its signature (T48-013, T48-014, T48-015; notes `docs/design/notes/T48A.md` "Retest round").** A
+  file of the team repository counts from the first commit that held its signature, at any path: deleting and
+  re-adding, re-committing, renaming or merging the same bytes moves nothing, so no member can take another's session
+  row or record id, or push an honest record out of its key's window, without a key. An unsigned overwrite or
+  truncation of any file changes nothing: the last signed version stands, and withdrawals and card links are the union
+  of every signed version, so a withdrawn directive never returns. A team card belongs to its creator and the leads.
+  `init` now also recommends a linear history.
+- **The team clone never uses your git credential helpers (T48-020).** Every git the team clone starts resets
+  `credential.helper`, so the forge token Sentinel answers with is never stored in `~/.git-credentials`, a credential
+  cache or the keychain; an `https` team repository needs `sentinel forge login` (an SSH remote is unchanged).
+- **A merge in the team history is reported (T48-019).** `/team status`, `sentinel team status` and the web Team place
+  say when the team history holds a merge commit (record order across merged branches is not guaranteed); `init`
+  prints GitHub's exact setting (*Require linear history*). The web UI's real-binary team suite joins with
+  `--lead-key` (its `file://` team repository has no forge role); a new end-to-end test covers the forge-role anchor.
+  `sentinel-team` builds on its own (`getrandom`'s `std` feature declared).
+- **The retest's findings of the web UI round (T44-009 … T44-015; notes `docs/design/notes/T44F.md`).** A value a
+  project config reads from a file or the environment (`{file:.env}`, `{env:NAME}`) is never sent, shown or stored
+  resolved: trust items leave the engine only as written (T44-014). An ask's Run once, Allow and Approve and start stay
+  closed until every line of what runs was on screen, and a taller box says how many lines are below; the keyboard
+  scrolls it (T44-012). A plan the step list cannot hold is drawn as its own text, so nothing in it is hidden
+  (T44-011). Sockets that never initialize wait in their own pool for 3 s at most and cannot take a paired browser's
+  place (T44-009); connections below the upgrade are capped at 64 and must send their headers within 5 s (T44-010).
+  A proposal's Approve sends its row's id and hash, and an id names one proposal file (T44-013). Forget reaches
+  unattended slots too (T44-015).
+
+- **The second retest's findings of the web UI round (T44-016 … T44-020; notes `docs/design/notes/T44F.md`).** A
+  trust item shows each value by its role: a secret (an env value, a header, a credential argument, a URL's password)
+  as written, never resolved; what runs (a command, its arguments, a hook body, the check, a command's template) as
+  it runs, a project file it reads shown in full and named, so a repository cannot hide its code behind `{file:}`
+  (T44-016). A request body must arrive within 5 s (T44-017). An ask counts a box as read only while the person can
+  see it: a card that arrives behind another page, in a hidden tab or under a dialog starts unread (T44-018).
+  `/ontology` reads `--json` only as the whole argument, so a row's id is taken exactly (T44-019). An ask's diff
+  wraps, and a box with a line wider than it holds Allow until scrolled to its right edge too (T44-020). A config
+  string with a `{` and no `}` after it no longer repeats its text before that `{`.
+
+- **The web engine's security round (T45-010 … T45-019, WE14a; notes `docs/design/notes/WE14a.md`).** A page's
+  `rel=canonical` on another host no longer files it under that host's URL in the local index (an index written before
+  is swept once at open), and a stored or redirected copy is cited only under the host that served it (T45-011); a URL
+  or `site:` in a `web_search` query gets the same unseen-URL ask as a `webfetch` of it, under `--auto` too, and is not
+  followed off its host (T45-010); a burst of first requests to new origins no longer turns every `robots.txt` into a
+  30-minute refusal (T45-012); the TUI shows every ask's command, `always` line and diff escaped, and a query holding
+  invisible characters is refused (T45-013); the secret filter reads URLs percent-decoded and text with invisible
+  characters (T45-014); `robots.txt` rules and paths are percent-normalised alike (T45-015); a name resolving to a
+  private address is refused as such, not as robots (T45-016); page text loses every invisible character, and Llama 3,
+  Gemma and fullwidth control look-alikes are escaped (T45-017); the instruction marker sees homoglyphs and tag
+  characters and no longer flags OAuth sign-in links or login advice (T45-018); a host on the deny list never comes
+  back in results, whatever source named it (T45-019).
+- **The web engine's retest holes, fixed by structure (T45-020 … T45-025, T45F; notes `docs/design/notes/T45F.md`).**
+  A `robots.txt` fetch refused by our own host interval, penalty box, slots or queue deadline is no longer cached as
+  "disallow all": one function (`Net::robots_answer`) keeps only the host's answer or RFC 9309's unreachable, and the
+  page fails with our refusal instead (T45-020); a host the model names in `web_search` (`site`, `site:`, a bare host,
+  a URL's origin) asks like an unseen `webfetch` URL unless it is a registry host or came from a result this session,
+  through one rule (`Web::contacts_unseen`), and OpenSearch sends the query only to the root's own host (T45-024); S2
+  neutralises every `<|…|>` token and every `<…>`/`[…]` tag whose name is a role, reasoning or tool word, after
+  compatibility normalisation and folding of the delimiters' confusables (T45-021); S5 flags again the hostile shapes
+  the T45-018 exemptions let through and folds case, marks and the dotless `ı` by Unicode's rules (T45-022); every
+  ask in the TUI draws model and project text in a region whose every line, wrapped ones included, starts with `┃ `,
+  the engine's own lines outside it; ACP sends the query in a fence it cannot close beside a `contacts:` block, and the
+  web UI quotes the agent's reason (T45-023); a query in Persian, Sinhala, Hindi, Arabic or with emoji sequences is
+  planned, only invisible characters nothing needs are refused, and S19 matches the NFKC-normalised text and a URL as
+  typed (T45-025, T45-014's limit).
+- **The second retest's web-engine holes (T45-026 … T45-031, T45G; notes `docs/design/notes/T45G.md`).** A page
+  can no longer pre-approve a host: S13 has a reading rule (`Web::reads_unseen`) and a sending rule
+  (`Web::sends_unseen`), and a query goes with no unseen ask only to a registry host or a host the person typed in
+  their own message or approved in a marked ask; links, redirects, meta refreshes, canonicals, feeds, OpenSearch
+  descriptions and results never count (T45-026). Every ACP block quoting model or file text, an edit's diff
+  included, is fenced longer than any backtick run in it (T45-027, T45-013's ACP limit). S2 leaves `Vec<User>`,
+  `List[Tool]`, `<model-viewer>` and `[user]` config sections as written (T45-029) and catches look-alike role
+  lines, `<<SYS>>`, `<extra_id_1>User` and `### Response:` (T45-028); S5's exemptions need a sign-in outcome and see
+  hyphenated placeholders and more image shapes (T45-030); the planner keeps a joiner after a virama or a joining
+  letter and the RGI subdivision flags (T45-031). `docs/WEB.md` states S2 and S5 as heuristics and the asks as the
+  boundary.
+- **The third retest's reading holes (T45-032, T45-033, T45G).** A search result's host no longer makes other URLs on
+  it readable with no ask: only the exact URL a ranked result showed does, so a package's `homepage` or a page from the
+  local index cannot pick a host that receives a query string under `--auto` (T45-032). A redirect never widens what
+  was allowed: its target is never "seen", a hop to another host is judged like any URL the model types, and a page
+  read from a URL the model composed with a query string (an open redirect, a "you are leaving" page) lends neither
+  its links nor its target (T45-033). Same-site redirects of a result (`http` to `https`, `www.`, a trailing slash)
+  still need no ask.
+- **Startup warnings are no longer drawn as a failed turn in the web UI (WE14).** Every `config: …` line (a config
+  warning, the web engine's first-use notice) appeared as "Something went wrong in this turn" with an error toast. The
+  page now draws a config warning as a warning line and the first-use notice as a notice, in their own words, once,
+  without a toast, and the empty chat stays beside them.
+- **A publish and a sync on one team clone no longer collide (WE14).** Clicking **Publish it** while the session's own
+  sync was merging failed with git's "Unable to create … index.lock: File exists" (`ui/e2e/real-team` failed 3 times in
+  20 on a loaded machine). Every git write on a team clone and every sync now take one lock in the process
+  (`sentinel-team` `repo::clone_lock`); 20 of 20 runs passed beside a cargo build afterwards.
+- **`adversarial_edit::large_file_miss_is_bounded` measures growth, not seconds (WE14).** It asserted 5 s of wall
+  clock and took 7-8 s at load average 108. It now times the miss on a file and on one 4× larger (best of three each)
+  and fails when the time grows 8× or more (linear work grows about 4×, quadratic about 16×), so a loaded machine
+  slows both alike.
+
+- **A repository identity cut short by the git deadline is nothing, not a different repository (T47-003).** `git` runs past the 2 s identity deadline (a loaded machine): a timed-out `origin` lookup fell through to another remote and named a different `Repository`; it now yields no identity, as the module documents. A slow `git` still gives no identity (no `Repository` node), by design.
+
+- **A first write into the memory, knowledge or team folder skipped its forced ask (T47-002).** A `write` into
+  `<data_dir>/sentinel/memory/MEMORY.md` while the folder did not exist yet asked only `external_directory`; `--auto`
+  approved that and the file was written. The engine dropped a path whose folders did not exist from the guard's view
+  (`trust_state::real_paths`); it now resolves the longest existing ancestor, so `memory_file`, `knowledge_file` and
+  `team_file` ask in every mode and front end.
+- **The web UI seen in a browser (T46, UIB1).** The model picker marked no model when the config named an alias, and its
+  per-row thinking buttons did nothing until the row was pressed (T46-001); a chat opened and left without a message
+  moved to "Today" (T46-002: a save no longer stamps the time unless messages changed); the picker ran off the top of
+  the window on a new chat (T46-003); models were shown by provider and route id (T46-004); a picker stayed open when
+  the focus left it (T46-005); Settings said "Changed in this chat" of an unchanged chat (T46-006). Open: the knowledge
+  map's overlapping labels (T46-007), Fast mode and Ultracode for Claude models (T46-008, the owner's decision).
+- **Settings and new chats (UID-W7).** A setting saved in Settings now reaches the next **New chat** of the same tab
+  (it opens a new engine with the config as it is now, as a new tab did) instead of only a new tab; `/config` on
+  `sentinel serve` reads the files again, so Settings shows the saved value after a reload and, where the open chat
+  started with another one, "This chat still uses …" beside it.
+- **Knowledge questions waited behind a build (UID-W7).** Every read shared the store's single connection with the
+  writer, so `open examples:.` waited for the whole start build: 1.2 s on the owner's store with history, 11 ms now
+  (a read-only WAL connection answers from the last commit).
+- **Three flaky tests were product races (UID-W7).** The palette's highlighted row could change under Enter while
+  chats and map hits arrived; an Esc right after a picker's click was lost while the picker had not drawn; an ACP
+  editor was told "N project items wait" without their names when they waited before the session's snapshot.
+- **`claude-subscription` billed as a third-party app (CS2).** A run answered `400 "Third-party apps now draw from
+  your extra usage"` where the hermes-agent plugin it was ported from works on the same account. A line-by-line
+  comparison with the plugin's source (`docs/research/claude-subscription-diff.md`, the owner's install is the exact
+  tree CS1 ported) found what the port did differently, now fixed: the `claude` child inherited a parent Claude Code
+  or Agent SDK session's variables (from an Orca or Claude Code terminal: `CLAUDE_AGENT_SDK_VERSION` put
+  `agent-sdk/…` in the User-Agent, `CLAUDECODE`/`CLAUDE_CODE_CHILD_SESSION` made it a nested session), which a
+  Hermes gateway never has; the relay spoke HTTP/2 to Anthropic (the original: HTTP/1.1); request gzip to
+  api.anthropic.com was not ported (now it is, with the original's rejection latch); the inert tool server's protocol
+  version was approximated. A test pins the request to the original's for the same input (whole argv in order, every
+  child variable and value, forwarded headers, body). Not verified live (no real call was allowed): the owner's check
+  is `docs/TUI-MANUAL-TEST.md` §32f. The caller name stays `sentinel`, never Hermes'.
+- **`SENTINEL_CLAUDE_SHAPE=<file>`** appends, per `claude-subscription` turn, the secret-free shape of what was sent
+  and what came back (argv, the child's variable names, header names with protocol values such as the User-Agent,
+  the body's structure with every text, token and id replaced by its length, the status and plan-window headers;
+  `docs/PROVIDERS.md` §15.9).
+- **`scripts/claude-shape-shim.py`** (CS2, live run 2026-12-17): stands in for `claude` through
+  `CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND` in Sentinel and in the Hermes plugin alike, starts the real one unchanged
+  and records the secret-free shape of the request Claude Code built, so the owner can diff a working Hermes request
+  against Sentinel's (`docs/TUI-MANUAL-TEST.md` §32g). The field-by-field check of the owner's failing run
+  (`docs/research/claude-subscription-diff.md`, "Live run 2026-12-17") found no other port difference: the request
+  differs from the original's only in the caller name (`cc_entrypoint`), which Sentinel keeps as `sentinel`. Every Hermes chat (`hermes -z` included) is answered by Hermes' long-running gateway, whose environment is fixed
+  at its start, so for Hermes the shim needs that gateway stopped for one run (§32g gives the steps); the gateway
+  runs the same plugin code that was compared, and the one other thing that can differ is which Claude login it
+  hands Claude Code (a pooled or `.env` token vs Claude Code's stored login).
+- **`claude-subscription` answers on the plan by default (CS2).** The cause of the "Third-party apps now draw from
+  your extra usage" 400 was the caller name: on 2026-12-17, with Claude Code 2.1.332, Anthropic counted Claude Code's
+  own `-p` name (`sdk-cli`) against the plan and billed `sentinel` as a third-party app (the owner's run: status 200,
+  `5h-status: allowed`, extra usage off). New setting `providers.claude-subscription.settings.caller`:
+  `claude-code-default`, the default (Sentinel sets no `CLAUDE_CODE_ENTRYPOINT` and removes an inherited one), or
+  `sentinel`; any other value, another product's name included, refuses every request naming the two;
+  `SENTINEL_CLAUDE_CALLER` overrides it for one run. With `sentinel`, the 400 message names the setting and the
+  command that tries the default. Per the original plugin's README, `sdk-cli` draws the 5-hour window about 1.7x faster
+  than a client's own name; this is Anthropic's behaviour and can change. `SENTINEL_CLAUDE_SHAPE` records the caller.
+- **`/usage` shows the plan window being spent**: after the plan limits Claude Code reports, the status of the last
+  answer in this Sentinel from Anthropic's `anthropic-ratelimit-unified-*` headers (`5-hour window: allowed, 12% used,
+  resets …`, `7-day window: …`, `Extra usage: rejected, (out_of_credits)`).
+- No test can start the host's real Claude Code: `SENTINEL_NO_REAL_CLAUDE=1` (set by every harness) starts only an
+  absolute `CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND`, with no `PATH` or install-folder lookup and no fallback from a
+  broken pin; `ui/e2e/real-chat.spec.ts` "model and thinking picker" picks an `nvidia/…` model by name instead of the
+  last row (now a `claude-subscription` route, which started the real `claude`).
+- T45 (security round on SK6, AG4, MC5; `docs/bugs/T45-*.md`): `session_search` over every project is a forced ask in
+  every mode (refused in plan mode) and hides credential shapes (T45-001); every file of an installed skill counts for
+  its hash, file list and scan, `*.pyc` and `__pycache__` included (T45-002); a skill's text cannot close its banner
+  (T45-003); the scanner names download-and-run by any shell path, across lines, through `exec`/`eval` and decoders,
+  and scans `node_modules` (T45-004); session ids are checked against their file name and quoted (T45-005); deep YAML
+  is refused before parsing and TOML errors show no source line in `sentinel mcp import` (T45-006, T45-007); a
+  project-only name no longer blocks the user's import (T45-008); a skill changed while its ask is open is not loaded
+  (T45-009).
+- T42 trust-line findings (security round on trust without a typed code): a project MCP server is re-checked
+  right before every start, the manager's own restart after a crash and a remote reconnect included (T42-001), and
+  runs in the working directory its trust item hashes and shows, not sentinel's (T42-008); Reject and Forget apply at
+  once, also during a turn, stopping the item's server (T42-002); `content not bound` reads every word through
+  wrappers and also marks fetching sub-commands, URLs and code-loading variables (T42-003); a link inside an
+  installed skill binds its target's content (a folder link marks it not bound, T42-004); `bash` is refused for a
+  pending skill reached through `cd`/`pushd` (T42-005); only a front end that shows the trust screen (the TUI) may
+  send `Op::TrustDecide` (`EngineDeps::trust_screen`, T42-007).
+- T42-006: `@path` in a command is read only from its template and arguments, never from a `` !`…` `` output, and a
+  `@path` (typed or in your command) outside the project asks `external_directory` as the read tool does.
+- T42-009: a project command named like a built-in once case, `-`, `_` and invisible characters are ignored, or
+  starting like `/trust`, `/mcp` or `/skills` (`trust_`), is ignored with a warning; typing a built-in's name and Enter
+  always runs the built-in.
+- T42-010: MCP tool names, descriptions and schema text are capped (64, 4 096, 1 024 characters, schema 32 KiB) and
+  escaped before the model sees them; a cut is marked `[cut by sentinel: N more characters]`.
+- T43-006: `/diff`, `/review` and `/security-review` run no program a repository's own `.git/config` names: git is
+  refused when that config sets a key that can start one (filters, includes, aliases, credential and ssh helpers, …),
+  every other program kind is switched off on the command line, and each git call stops after 20 s.
+- T43-008: `sentinel run "/x"` prints command replies with control characters escaped (stdout and stderr), so a
+  project file's description cannot write the clipboard or clear the screen.
+- T43-002: provider requests (both dialects, model lists, discovery) no longer follow redirects; a 3xx is an error
+  naming the target host, so a key header, configured headers and the conversation never reach another address.
+- T43-003: `{env:}` variables in `provider.headers` / `providers.<id>.headers` are key variables: hidden from every
+  child process, unreadable by a project `{env:}`, redacted in traces.
+- T43-007: the verdict keeps `outside_effect` for an MCP call that failed or timed out (it may have acted), and for a
+  tool whose server claims `readOnlyHint: true` together with `destructiveHint: true` or with non-bool hints; the rule
+  and "annotations are hints, not proof" are in `docs/VERIFY.md`. The class rules do not change.
+- T43-004: a provider's error body is read for at most the idle timeout and 64 KiB, and the error text is cut to
+  2 000 characters (also in-stream errors), so a stalled or huge error body no longer hangs or floods a turn.
+- T43-001: config loader warnings and errors no longer print a value inserted by `{env:}` or `{file:}` or a key
+  variable's value; they show the reference (`tui.permission_mode: unknown mode {env:NAME}; ignored`).
+
+- **The team layer's frame, board writes and forge token (T48-008, T48-011, T48-012; T48B, notes
+  `docs/design/notes/T48B.md`).** A directive title holding `</team_directives>` (any case, spacing or full-width
+  form) is held until `/team allow`, and every field of the directives block and every team answer passes the web
+  engine's S2, so no text closes the block. `/card close` and `/card comment` go only to the forge of the card's own
+  host: a project on `gitlab.com` is never written through the GitHub sign-in (unsupported, not queued), and the
+  GitHub adapter refuses any repository of another host. The variable `forge.<host>.token_env` names (and every
+  config key ending in `_env`, and every `{env:}` in `api_key` or `headers`) is a key variable: no project `{env:}`
+  reads it and bash, hooks, MCP and LSP servers no longer inherit it.
+- **The forge sign-in token and MCP secrets out of the model's reach (T48-016, T48-018; T48B retest).** `sentinel`
+  answers git's credential prompt only for the git process it started, which holds that run's one-time ticket; the
+  agent's `bash` running `sentinel` by hand gets nothing. The forge token folder (`forge-auth/`), the MCP sign-ins
+  (`mcp-auth/`) and each team's `publish.key` are denied to `read`, `edit`, `grep`, `glob` and `list` and refused to
+  `bash` in every mode, even when your own config allows those tools. A variable your config sends to an MCP or LSP
+  server under a secret-shaped name (`environment.GITHUB_PERSONAL_ACCESS_TOKEN`) or in a URL's user info or query
+  (`?key={env:…}`) is a key variable: a project cannot read it and other children do not inherit it.
+  `SENTINEL_GIT_ASKPASS` and `SENTINEL_GIT_ASKPASS_TICKET` are hidden from every child. Known limit, not fixed
+  (T48-017): a configured forge host's name is not resolved and checked before the token is sent (0.3.1).
+
+- **The one-word `<TOOLCALL>` tag is neutralised in project and web text (T50-004).** A symbol, heading, path or page
+  carrying the Llama-Nemotron tool-call markup reached the model as the template's own call; it is now escaped like
+  `<tool_call>`.
+- **The guide says what `knowledge.retrieve_tokens: 0` leaves on (T50-005).** A search still gets the map's answer
+  (`knowledge.hint`), and the guide's old one-sentence description of it was stale; only `knowledge.hint: false`
+  turns that off.
+
+## [0.2.0] - 2026-12-07
+
+### Added
+
+- Verdict user guide and live measurement (v0.2 V10): `docs/VERIFY.md` (classes, flags, gaps, every `verify.*` key,
+  exit codes, `nemo trace`, what is not detected, gaming limits), a README section, the `turn_end` stdin `verdict`
+  field and ledger v2 fields in `docs/EXTENSIONS.md`, TUI manual scenario 23. `eval/run.py --check-visible` puts each
+  task's visible check in `verify.command` (`task.json` `visible_check`, else `check`); the runner also records the
+  session and reminders by kind and copies the trace file. M2 report `docs/eval/verdict.md` (120 paired runs, 3
+  models): `verify.remind` stays off ("measured, no effect"), the compaction digest is kept, the report stays on,
+  0 of 742 tree scans capped; two findings proposed, not applied (a build that writes into the project reads as
+  `unchecked`; T38-002 flags the sources a C/C++ check compiles). Notes: `docs/design/notes/V10.md`.
+- Markdown that looks good (v0.2.1 W1, `docs/design/V0.2.1.md` §A): the TUI renders GFM tables with box borders,
+  aligned columns and wrapped cells (a stacked `name: value` layout when a grid does not fit), held back as one
+  `⋯ table (N rows)` line while they stream so they appear whole; headings without `#` (H1 bold with a `━` line, H2
+  underlined, H3 bold, H4–H6 bold italic); `•`/`◦`/`▪` bullets with later paragraphs indented under the item; link
+  URLs after the text, `[image: alt]`, `<br>` as a line break; code inside a `┌ lang` … `└` frame. The renderer now
+  strips control characters, bidi controls and line separators itself. Notes: `docs/design/notes/W1.md`.
+- Permission modes, engine side (v0.2.1 W2, `docs/design/V0.2.1.md` §B): `manual`, `accept-edits`, `plan`, `auto`,
+  `yolo` in `PermissionManager` (a base layer under the rules that a project rule cannot lift, plan mode's hard edit
+  deny with session "always" approvals ignored, a yolo step that keeps the doom-loop, `exit_plan`, trust and
+  config-file asks). `Op::SetMode{mode, approve}` changes the mode at once; with `approve` it answers only a pending
+  `exit_plan` request. Plan mode: the `exit_plan` tool (always asks), the plan reminders, `/learn` refused. The `plan`
+  agent is now plan mode (`agent.plan` ignored, `--agent plan`/`default_agent: plan` start build in plan mode).
+  `tui.permission_mode` (non-project layers only, never `yolo`), `nemo_core::spawn_with_mode`. `nemo run` and
+  `spawn` stay in `auto`; the F2 request is unchanged. Notes: `docs/design/notes/W2.md`.
+- Permission modes on the command line (v0.2.1 W3, `docs/design/V0.2.1.md` §B4, §B7): `--permission-mode
+  manual|accept-edits|plan|auto` for the TUI and `nemo run`, and `nemo --yolo` for the TUI, refused (exit 2) as root
+  without `IS_SANDBOX=1`, outside a git repository, with a subcommand or with `--permission-mode`. The TUI now starts
+  in `manual` (or `tui.permission_mode`); `nemo run` stays `auto`, so `nemo run --auto` is unchanged. A headless plan
+  run (`--permission-mode plan` or `--agent plan`, exit 2 with `--auto`) rejects asks with feedback and prints the
+  plan on stdout. Notes: `docs/design/notes/W3.md`.
+- Permission modes in the TUI (v0.2.1 W4, `docs/design/V0.2.1.md` §B4–§B6): Shift+Tab (`tui.keybinds.mode_cycle`)
+  cycles `manual → accept edits → auto → plan → manual` (yolo between auto and plan with `nemo --yolo`), never while a
+  dialog, the feedback editor or the picker is open; the mode is the first word of the status line (` YOLO ` in
+  reverse video, with a transcript notice on entering it); the model's plan is drawn as markdown in its `exit_plan`
+  row with a **Plan ready** dialog that approves it in manual (`m`/Enter), accept edits (`e`), auto (`a`) or yolo
+  (`y`), or keeps planning (`r`, `f` with feedback). Tab no longer offers `plan` and does nothing with only `build`.
+  Notes: `docs/design/notes/W4.md`.
+- Plan mode plans first and changes nothing (T39-001, `docs/design/V0.2.1-PLAN-FIX.md` P1): in plan mode `bash` runs
+  only commands nemo can prove read-only (a fixed list: `ls`, `cat`, `rg`, `git status`/`log`/`diff`…, no `>`, no
+  substitution, no writing flag such as `find -delete` or `git diff --output`), without a dialog; any other command is
+  denied unasked with `Permission denied: plan mode … describe this step in the plan instead`, whatever your rules or
+  earlier approvals say. `todowrite` is hidden and denied. A new `ask_user` tool (plan mode, top level only) asks you a
+  question with up to four options and waits; at most three per turn. The plan reminder is rewritten and sent with
+  every message and after every 5th step. `exit_plan` refuses a plan without numbered steps, and refuses every plan
+  after a tool call changed a file while planning until you leave plan mode. Notes: `docs/design/notes/P1.md`.
+- The TUI's **Question** dialog for `ask_user` (`docs/design/V0.2.1-PLAN-FIX.md` P2): the question and up to four
+  options, escaped and capped; `1`–`4` pick an option, `o` types an answer, `r` cancels and ends the turn. Every key
+  sends a reject with the answer as feedback, so none approves a permission, a trust ask or a plan. The **Plan ready**
+  dialog's first line now says `No file changed while planning`. Notes: `docs/design/notes/P2.md`.
+- The TUI names the agent (editor title, status line) and offers `tab agent` on the welcome screen only when there is
+  more than one primary agent: with `build` alone, where Tab does nothing, none of them shows (owner request, `docs/design/notes/W4.md` item 14).
+- `ask_user` in every mode (`docs/design/V0.2.1-ASK-USER.md` A1): the TUI's model may ask you one question with up to
+  four options in manual, accept edits, auto, yolo and plan (`EngineDeps::questions`, set by the TUI), with one
+  system-prompt line saying when; at most three per turn. `nemo run` never offers it outside plan mode, so its request
+  (the eval suite, the benchmark runner) is unchanged; subagents and `/learn` never get it; `"ask_user": "deny"` turns
+  it off. Plan mode now also asks before a read-only command that reads a `.env` file or a path outside the project,
+  and `exit_plan` sees deletions while planning. Notes: `docs/design/notes/A1.md`.
+- Advisory reminder (v0.2 V8, `docs/design/V0.2-ROADMAP.md` §B5): with `verify.remind: true` (default off), a
+  top-level turn about to end `unchecked` or `failing` with no declared check gets one `<system-reminder>` (the
+  path of the last change, or the program and exit of the failed run) and one more step, emitting
+  `Reminder{kind: verdict}`; never twice in a turn, never in a subagent, never for `no_change`. A project config
+  cannot turn it on. The default request is unchanged (F2 pin). Notes: `docs/design/notes/V8.md`.
+- Verdict surfaces (v0.2 V5): the TUI status line shows the last turn's verdict (`✔ verified`, `· checked`,
+  `! unchecked`, `✘ failing`, `∅ no change`, `⚑` flags, `?` gaps), a dim summary line follows the answer, and Ctrl+G
+  (`tui.keybinds.evidence`) toggles an evidence panel with the last change, the last run, the check, flags and gaps.
+  With `verify.strict: true`, `nemo run` also exits 4 (as for a failed declared check, V6) when the verdict is `failing`, `unchecked` or `no_change`. `bench/summarize.py` (`verdict=` in
+  `result.txt`, a column in `summary.md`) and `eval/run.py` (`results.json`, a column in `results.md`) record the
+  verdict. Notes: `docs/design/notes/V5.md`.
+- Truthful context (0.2 package V7, `docs/design/V0.2-ROADMAP.md` §B6): a compaction summary now ends with a
+  `<trace-digest>` block written by the harness from the evidence trace (the session's last 8 changed paths and last
+  8 runs with exit codes, the last declared check, the turn's flags; ≤ 600 tokens, snapshot-tested), and the `task`
+  result carries the child's verdict as `evidence="verified|checked|unchecked|failing|no_change"`. The verdict's
+  `compacted`, `truncated` and `subagent_unknown` gaps are covered end to end. The default request is unchanged (F2
+  pin). Notes: `docs/design/notes/V7.md`.
+
+- Model and thinking picker (v0.2 U4): `/model` or `/models` alone opens a picker in the TUI with the table's models
+  (context size, `no thinking`, the table's note, `(current)` on the model in use) and a thinking row; ↑/↓ choose the
+  model, ←/→ the level (`off`, the `low`/`medium` budgets that model was measured to honour, `high`), Enter applies
+  both in one `SetModel`, Esc or Ctrl+C cancels without quitting. A line says when the current agent pins its own
+  model. The status line shows `thinking n/a` on Bolt. `models` is a reserved command name. Notes:
+  `docs/design/notes/U4.md`.
+- Declared check (0.2 package V6, `docs/design/V0.2-ROADMAP.md` §B4): `verify.command` (and `nemo run --check CMD`)
+  runs with `sh -c` in the project root once per completed turn, after the `turn_end` hooks, with the hook environment
+  (no API-key variables) and `verify.timeout_ms` (default 300 s); exit 0 makes the verdict `verified`, anything else
+  `failing`, and `nemo run` exits 4 when it fails. A `turn_end` hook that exits 0 counts as a check (`hook:<id>`);
+  `turn_end` stdin gains the provisional `verdict`. A `verify.command` from a project config is project code: asked
+  once (`project_code`), rejected under `--auto`, never in place of yours, dropped with `extensions.project: false`.
+  A turn that changes a file the check's command names (`sh check.sh`) is flagged `protected_written` (T38-002);
+  `--check` turns `verify.report` on for its run, so it always runs and decides exit 4 (T38-003); a project's
+  `verify.protected` and `deliverables` add to the user's lists instead of replacing them (T38-001), and its
+  `verify.ignore` is dropped with a warning (it would hide directories from the tree scan, T38-004).
+  Notes: `docs/design/notes/V6.md`.
+- Thinking levels, engine side (v0.2 U3): `Op::SetModel` can set thinking and a session `reasoning_budget` in one
+  step; the budget is kept in the session file (optional key, format stays 1), survives Ctrl+T and resume, and is sent
+  only to models whose `ModelInfo::verified_budgets` list it (U0's measurement: 1024 on Ultra and Super-VL, 4096 on
+  Ultra, Omni and Lightning); a `SetModel` with a budget its model does not list is refused. `SessionStarted` now carries `thinking`
+  and `reasoning_budget` (fixes the TUI showing `thinking on` for a session that starts with thinking off), rides
+  protocol 4; the status line reads `thinking off|low|medium|high`. Notes: `docs/design/notes/U3.md`.
+- Trace replay and the M1 measurement (0.2 package V4, `docs/design/V0.2-ROADMAP.md` §B1 "Replay", §C M1):
+  `nemo trace show SESSION` prints a trace as a table; `nemo trace replay FILE… [--json] [--root DIR] [--protected
+  GLOB]` recomputes each turn's verdict from a trace file or from a `--format json` event stream of any protocol (no
+  working-tree delta there: shell writes are read from the command and the verdict carries `tree_unobserved`). Both
+  need no config or API key. `nemo --version` prints `trace format 1`. `eval/verdict_replay.py` replays the stored
+  benchmark and eval streams offline; the report `docs/eval/verdict-replay.md` finds every M1 threshold met (go).
+  Notes: `docs/design/notes/V4.md`.
+- Turn verdict (0.2 package V3, `docs/design/V0.2-ROADMAP.md` §B3): every turn that ends `completed` or `max_steps`
+  gets a verdict computed from the evidence trace, not from the model's text: `verified`, `checked`, `unchecked`,
+  `failing` or `no_change`, with flags (`protected_written`, `deliverable_missing`, `vcs_restore`,
+  `lsp_errors_unresolved`) and gaps. It is emitted as `turn_verdict` right before `turn_finished`, printed by
+  `nemo run --format text` as one `[verdict] …` stderr line, written to the trace, and kept in the ledger, now `v` 2
+  (`verdict`, `verdict_flags`, `check`, `changed_files`, `tool_timeout_ms`). `nemo learn` prints an evidence line per
+  model and still reads `v` 1 lines. New keys `verify.report` (default on), `verify.protected`,
+  `verify.deliverables`; a project config cannot set `verify.trace`, `report`, `remind` or `strict`. Exit codes and
+  the model's requests are unchanged. Notes: `docs/design/notes/V3.md`.
+- Thinking-budget check (v0.2 U0): `eval/thinking_budget_check.py` measures whether `reasoning_budget` 1024 and 4096
+  cap reasoning on each hosted reasoning model (28 calls; `--dry-run` calls nothing); the result table is in
+  `docs/research/nemotron.md` §4. Notes: `docs/design/notes/U0.md`.
+- Pacing after 429 bursts (V9): after 3 rate limits in a row the RPM limiter halves its rate for 60 s, and the
+  `Retrying` message says so. Needs `provider.requests_per_minute` (default 30). Notes: `docs/design/notes/V9.md`.
+- Event protocol 4 (v0.2 V2): `AgentEvent::TurnVerdict { verdict }` and `ReminderKind::Verdict`, with the verdict types
+  (`Verdict`, `Evidence`, `Flag`, `Gap`, `CallRef`, `CheckRef`, `CallClass`, `ExitStatus`) in the new module
+  `nemo-protocol/src/verdict.rs`. `nemo --version` prints `event protocol 4`. Nothing emits the new event yet; consumers
+  that ignore unknown event types are unaffected.
+- Evidence trace (0.2 package V1, `docs/design/V0.2-ROADMAP.md` §B1–§B2): every session writes
+  `<data_dir>/traces/<session>.jsonl`, one typed record per turn, tool call, hook, reminder, compaction and subagent.
+  A tool call's record holds its class (`change`, `run`, `look`, `read`, `other`), project-relative paths, the
+  programs and redacted command of a `bash` call, its exit status, and the files whose modification time moved during
+  a `bash` call (a bounded scan of the project). No tool output, model text or prompt is stored; key variables,
+  `Bearer` and `nvapi-` tokens and heredoc bodies are redacted. New keys `verify.trace` (default on) and
+  `verify.ignore`. Nothing model-facing changes. Notes: `docs/design/notes/V1.md`.
+- TUI scrolling (v0.2 U1): the mouse wheel scrolls 3 lines (mouse capture, new key `tui.mouse`, default true; select
+  text with the terminal's bypass modifier, e.g. Shift+drag), PageUp/PageDown move a page (screen height − 2), new
+  keybinds `messages_first` (`ctrl+home,alt+pageup`) and `messages_last` (`ctrl+end,alt+pagedown`; Alt first on
+  macOS), a scrolled view stays put while output streams, and the editor's top border shows how far the live end
+  is. Notes: `docs/design/notes/U1.md`.
+- Slash-command popup in the TUI (v0.2 U2): typing `/` while idle lists the matching built-in, user and project
+  commands with their descriptions (prefix match, at most 8 rows, project rows marked `project` and shown escaped);
+  ↑/↓, Tab completes, Enter runs a no-argument command at once, a project command on the second Enter, Esc closes.
+  New TUI API `AppState::set_commands(Vec<CommandInfo>)`. Notes: `docs/design/notes/U2.md`.
+- `ask_user` system-prompt line reworded from the A4 API check (`docs/eval/ask-user.md`): the model checks whether the
+  request says what to build, where it goes and what it must contain, and asks first if not. Lightning now asks in 1
+  of 3 vague runs through the tool and in text in the other 2 (0 of 2 before); no model asks on a precise request.
+
+### Fixed
+
+- T40-009: `nemo run --format text` no longer passes terminal escape sequences from model, tool or project text to
+  stderr: `[question]` and its options, `[permission] rejected`, `[tool]`, `[tool error]`, `[error]`, `[failed]`,
+  `[retry]`, `[verdict]` and the doom-stop line show controls and bidi marks escaped (`nemo_tui::visible`). Stdout and
+  `--format json` are unchanged.
+- Plan mode and `ask_user` (T40-001..006): a bare `cd`, `jq`, `rg -L`/`find -L`, `git grep`/`git show` and patch
+  output of `git diff`/`git log` ask; `git` is denied in a repository whose config names a program or has submodules;
+  parallel `ask_user` calls share the 3-per-turn limit; `exit_plan` runs after its step's other calls and also sees
+  a write with its time set back, entries created under skipped directories, and `.git/config`/`.git/hooks`.
+- A passing build-and-test that writes into the project (`cc -o run_tests … && ./run_tests`, a `cargo test` that
+  rewrites `Cargo.lock`) no longer leaves the turn `unchecked` (T41-001): a `bash` call that changed files and
+  exited 0 is also the run after its change when its command ends in one simple command whose program it ran, not
+  look-only and not a file tool, with no `||`, background `&`, pipeline or output redirection (`docs/VERIFY.md` §1
+  rule 6). A write after the run (`./run_tests && sed -i … src.c`), a failing or masked exit, `cp`/`mv`/`cat >`/an
+  editor stay `unchecked`; protected and deliverable flags are unchanged. Replayed over the M2 traces: 19 of 50
+  passing turns `unchecked` before, 0 after; 12 of 16 verdict reminders no longer fire. The M1 replay is unchanged.
+- The declared check's named files that count as protected (T38-002) are narrowed to the files the check executes
+  and test-like files, never its `-o` output (T41-002): a C/C++ check no longer flags the sources it compiles (18 of
+  18 false `protected_written` in M2). A model that rewrites the check script or its tests is still flagged.
+- A long streaming answer no longer re-highlights every code line on each frame (T40-010): the markdown renderer keeps
+  the highlighted, wrapped rows of finished code lines (per thread, by language, width and gutter) and resumes
+  syntect from the saved state for a fence still growing. 200 KB with a 2,000-line open fence: 221 ms → 2.2 ms per
+  frame in release; 2 MB: 2.2 s → 18 ms. What is drawn is unchanged.
+- A write followed by a no-op (`… && :`, `&& exit 0`, `&& command true`, `&& nice true`) is no longer its own run
+  (T40-007: wrappers are read through, shell builtins never count), and a check's `*_tests`/`*-tests`/`*_specs`/
+  `*-spec`/`*Spec` test files are protected (T40-008); the M1 and M2 replays are unchanged.
+- `eval/run.py --check-visible` also passes the task's `protected` list as `verify.protected` (measurement only).
+  Replayed with it, both M2 `check` runs that were `verified` but failed the hidden check carry `protected_written`.
+
+## [0.1.0] - 2026-11-21
+
+The first release. It describes what 0.1.0 is, not a diff against anything earlier.
+
+### What nemo is
+
+NeMoSentinel is a terminal coding agent written in Rust; the binary is `nemo`. It has an interactive TUI, a headless
+mode for scripts, an MCP client and layered JSONC configuration. Its tools, permission rules and config shape follow
+OpenCode 1.x.
+
+It talks **only** to NVIDIA Nemotron models of generation 3 or newer, through the NVIDIA OpenAI-compatible API
+(`https://integrate.api.nvidia.com/v1`). The built-in model table holds `nvidia/nemotron-3-ultra-550b-a55b` (the
+default), `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`,
+`nvidia/nemotron-3.5-lightning-30b-a3b` and `nvidia/nemotron-3.5-bolt-e4b`. Any other `nvidia/nemotron-3*` id is
+accepted (except embedding, safety and parse models); every other model is refused at startup. macOS and Linux only.
+
+Install: `cargo build --release` (binary `target/release/nemo`); there is no installer or package.
+
+### Commands
+
+- `nemo`: the TUI in the current directory. `--continue` resumes the newest session of this project, `--session <id>`
+  a given one; `--model` and `--agent` choose the model and the primary agent.
+- `nemo run <prompt>`: one turn headless. `--format text` (answer on stdout, tool and error notes on stderr) or
+  `--format json` (one event per line). `--auto` answers permission asks with "once"; without it every ask is
+  rejected. `nemo run "/name args"` runs a custom command.
+- `nemo models`: the supported Nemotron models the API offers (needs the key).
+- `nemo extensions`: every agent, command, skill, hook, plugin and LSP server found, where it comes from and its
+  status, then `learned.md` and the config warnings (no key needed).
+- `nemo learn [--days N] [--mode tui|run|all] [--json]`: a report of the local failure ledger (no key or config
+  needed).
+- `nemo --version`: the crate version, the contract versions and the licence (see "Contract versions").
+
+Exit codes of `nemo run`: `0` the turn finished (completed, rejected, interrupted or max steps); `1` the turn failed
+(including no answer and no tool call after the reminders), the engine stopped without finishing it, or a startup
+error (config, API key, model id, session); `2` invalid command line; `3` `--auto` stopped a doom loop (one failing
+call rejected 5 times). `nemo extensions` exits 1 when the config cannot be loaded.
+
+TUI: streaming markdown with syntax highlighting, collapsible reasoning, tool rows with diffs, a prompt editor
+(`@path` attaches a file, prompts typed during a turn are queued), the permission dialog, a status line and retry
+banner, Tab to cycle primary agents, Esc to interrupt, configurable keys (`tui.keybinds`). Built-in slash commands:
+`/compact`, `/thinking`, `/model <id>`, `/agent <name>`, `/exit`, `/quit`, `/learn`, and `/<name>` for custom
+commands.
+
+### Built-in tools
+
+`read`, `write`, `edit`, `bash`, `grep`, `glob`, `list`, `todowrite`, `webfetch`; `skill` is offered only when a skill
+exists and `task` only when a subagent is defined. Long output is truncated with a spill file. `edit` has OpenCode's
+fallback matching, batch `edits`, the closest block on a miss, a listing of multiple matches and a warning when a
+declared name disappears. Missing paths get "Did you mean …"; string arguments of number and boolean fields are
+coerced. `bash` appends the exit code to its output, kills the process group on timeout (default 120 s), and stops the
+background jobs it started when `nemo` exits normally.
+
+### Permissions
+
+Every tool call is checked against an ordered list of `allow`/`ask`/`deny` rules (tool key, then a pattern such as a
+bash command or a path); the **last** matching rule wins. The default rules start with "allow everything", so `edit`,
+`write` and ordinary `bash` commands run **without asking**. What asks by default: paths outside the project
+(`external_directory`), reading `.env` files (not `.env.example`), the doom-loop guard, project code and project MCP
+servers, and `edit`/`write` of nemo's own config files. Dialog answers are once, always (for the session) and reject
+(with optional feedback). Path rules match both the written and the symlink-resolved path.
+
+The bash permission check parses the command with tree-sitter-bash and checks one pattern per simple command wherever
+it sits (pipelines, lists, subshells, `$(…)`, backticks, process substitution, control flow, heredoc bodies). It fails
+closed: anything it cannot read safely, and code fed to an interpreter on stdin, is marked and **always asks**, whatever
+the rules say (a `deny` still denies). "Always" for `bash` is offered only for a list of common programs, as
+`program [subcommand] *`.
+
+### Configuration
+
+JSONC files named `nemosentinel.jsonc` or `nemosentinel.json`, in layers from lowest to highest precedence: global
+(`~/.config/nemosentinel/` or `$XDG_CONFIG_HOME/nemosentinel/`), the file named by `NEMO_CONFIG`, the project (every
+directory from the git root down to the current directory), inline JSON in `NEMO_CONFIG_CONTENT`, then the `--model`
+and `--agent` flags. Objects merge by key; arrays and scalars replace. `{env:NAME}` and `{file:path}` are substituted.
+Unknown top-level keys are warnings, never errors. The API key comes from `provider.api_key`, then the variables in
+`provider.api_key_env` (default `NVIDIA_API_KEY`), then `provider.env_file`; it is never written to logs or sessions.
+Agents (`build`, `plan` and your own), custom commands, per-model overrides and `fallback_models` are configured here.
+Logs go to `~/.local/state/nemosentinel/log/nemo.log`, sessions to `~/.local/share/nemosentinel/sessions/`.
+
+### MCP
+
+Local (stdio) and remote (streamable HTTP) servers, static headers, tools named `<server>_<tool>`, `list_changed`
+refresh, a per-call timeout, server instructions in the system prompt, and detection of a dead server (reported
+`Failed`, its tools removed). A project's MCP servers start only after you approve them (see "Trust").
+
+### Agent loop tuned for Nemotron
+
+- The loop continues while the model calls tools; `finish_reason: stop` alone is not trusted. Tool calls of one step
+  run in parallel; invalid calls get the error as their result.
+- Reminders: a tool-less answer that is empty, writes tool-call markup as text, announces a next step without doing it,
+  follows a failed command, or is degenerate text gets one `<system-reminder>` and another step instead of ending the
+  turn. Notes are appended to tool results after five edits with no `bash` run, and after three identical errors of one
+  tool. An empty final answer fails the turn; it never counts as completed.
+- Retries: 5xx, timeouts and transport errors are retried with backoff (2 s doubling, cap 30 s, `provider.max_retries`
+  default 5), also when the stream breaks mid-answer before any tool call (the partial output is dropped).
+- Rate limits: a 429 (or 503 with `Retry-After`) is waited out, honouring `Retry-After` up to 120 s, for up to 15
+  minutes per request; it does not count toward `max_retries`. A client-side limit of 30 requests per minute is on by
+  default (`provider.requests_per_minute`).
+- A reply cut off at the output limit is kept and the model is asked to continue; three cut-offs in a row fail the turn.
+  An empty cut-off reply is retried once with thinking off.
+- Doom-loop guard: the third identical call in a row, or an identical call that already failed twice, asks permission.
+  Under `--auto` such a call is rejected with advice, and the fifth rejection ends the run with exit 3.
+- On the last allowed step the tools stay offered but are refused, and the final answer is shown with tool markup
+  stripped. Auto-compaction when the context nears the window; `/compact` by hand; optional pruning of old tool output.
+  Unavailable models fall back to `fallback_models`. Esc keeps the partial answer.
+
+### Extensions
+
+All are off until you add a file or a key; guide in `docs/EXTENSIONS.md`.
+
+- **Markdown agents and commands** in `.nemosentinel/`, with frontmatter (a bounded YAML subset).
+- **Skills**: `SKILL.md` folders, offered to the model through the `skill` tool (at most 50).
+- **Subagents**: a `task` tool runs a child session of a subagent with the caller's asks and denies, one at a time.
+- **Hooks**: shell commands on `session_start`, `pre_tool`, `post_tool` and `turn_end`; Claude Code's stdin field
+  names; exit 2 blocks a call, appends a note or continues the turn (at most 3 times).
+- **Plugins**: directories bundling agents, commands, skills, hooks, MCP and LSP servers (`plugin.jsonc`), with a
+  whitelist of config keys a plugin may set.
+- **Failure ledger and `/learn`**: one line of counts per finished turn in `<state_dir>/learn/ledger.jsonl` (no
+  prompts, answers, arguments or paths), reported by `nemo learn`; `/learn` asks the model to propose lines for
+  `.nemosentinel/learned.md`, written only after an ask and loaded with a 4 KiB cap.
+- **LSP diagnostics** (off by default, `lsp.enabled`): errors from a language server appended to the result of an
+  `edit` or `write`. Built-in entries for rust-analyzer, clangd, pyright, the TypeScript server and gopls, used when on
+  `PATH`.
+
+Read as they are from other tools: OpenCode's `.opencode/` agents, commands and skills (V1 and V2 fields), Claude
+Code's `.claude/agents/`, `.claude/commands/`, `.claude/skills/` and `.agents/skills/`, and Claude Code plugin
+directories (`.claude-plugin/plugin.json`: agents, commands and skills only). Unsupported fields are ignored with a
+warning; a field that could restrict tools makes nemo skip the file. Not read: `opencode.json`, `CLAUDE.md` (unless
+listed in `instructions`), `.claude/settings.json`, OpenCode JavaScript plugins, Claude Code plugin hooks and
+`.mcp.json`, and the user-level `~/.claude/`, `~/.agents/`, `~/.config/opencode/`.
+
+### Trust rules for project-supplied files
+
+A project's files (its config, `.nemosentinel/`, `.opencode/`, `.claude/`, `.agents/`, project plugins) come with the
+repository, not from you.
+
+- Project code asks before it runs: a project MCP server before it starts, a project hook once per session, a project
+  command's `` !`cmd` `` each time, a project LSP server's command before its first start. The ask shows the whole
+  entry, the environment variables it read and the SHA-256 of each file the command names inside the project.
+- **Typed-code approval**: such an ask is approved only by typing one of two fresh 4-letter codes shown in the dialog
+  and pressing Enter. Pasted text, a held key, a code that arrives faster than a person types, or a stray `o`/Enter
+  approves nothing. Ordinary asks keep a single key, which acts only once the dialog's end is on screen and waits
+  750 ms when you were typing as it opened.
+- Only you, or rules in a non-project layer, can approve project code; `--auto` always rejects it. "Always" covers
+  that entry with exactly that content for the session; a changed bound file, or the model's `edit` of one, asks again.
+- A project config cannot set `provider` (it could redirect the key), `extensions` or `default_agent`, cannot read the
+  key through `{env:}`, and cannot reach files outside the project (`{file:}`, `instructions`, paths, symlinks).
+- A project's permission rules only add restrictions: nemo's default asks and your own rules are a floor it cannot
+  loosen.
+- No process nemo starts inherits the key's variables. `extensions.project: false` in your own config skips project
+  extension files, hooks and LSP commands.
+
+### Contract versions
+
+`nemo --version` prints:
+
+```
+nemo 0.1.0
+event protocol 3, config schema 1, session format 1
+Copyright (C) 2026 rpribau. GPL-2.0-or-later; there is NO WARRANTY (see LICENSE).
+```
+
+Event protocol 3 is the JSON-lines stream of `nemo run --format json` (`protocol_version` in its first event). Config
+schema 1 is the optional top-level `version` key (a newer one is a warning). Session format 1 is `format_version` in
+session files (a newer file is refused whole). The failure ledger carries its own format in each line (`"v": 1`). The
+permission model and the built-in tool definitions are frozen without a number, by pinning tests.
+
+### Licence
+
+GPL-2.0-or-later, copyright (C) 2026 rpribau (`LICENSE`). Some prompts and tool descriptions are copied or adapted
+from OpenCode under the MIT licence; `NOTICE.md` names them and reproduces OpenCode's notice. The licences of the
+linked Rust crates are in `THIRD-PARTY-LICENSES.md`.
+
+### Known limits
+
+Stated plainly; the evidence for each is in `docs/EXTENSIONS.md` §11 and §15, `docs/V0.1-CHECKLIST.md` (LIMIT rows)
+and `docs/ARCHITECTURE.md` §7.
+
+**Trust rules** (`docs/EXTENSIONS.md` §11, "Known limits of the trust rules in 0.1"):
+
+1. **Under the default rules `bash` is allowed, so a prompt-injected model can run any command as you.** Any file the
+   model reads (a README, `AGENTS.md`, a skill, a web page, tool output) can carry instructions. If the model follows
+   them it can read anything you can, send it anywhere, and write nemo's global config, whose hooks then run unasked
+   in every project, `--auto` runs included. Nothing in the trust layer stops this, and `extensions.project: false`
+   does not help. Set `"permission": {"bash": "ask"}` in your global config and use the sandbox (`sandbox/`) for
+   repositories you do not trust. A program running as you in the same tmux session can also read a trust code off
+   the screen and type it slowly enough to pass.
+2. With LSP turned on, built-in servers run project code by their nature (rust-analyzer build scripts and proc macros,
+   `.cargo/config.toml` wrappers, TypeScript server plugins) without an ask.
+3. A relative `PATH` entry, a relative `NEMO_CONFIG`, or relative `plugins.paths`, `skills.paths` or `{file:}` in
+   `NEMO_CONFIG_CONTENT` resolve inside the project, whose files are then trusted as yours.
+4. A project `{env:NAME}` of any variable except the key's is expanded: in an agent prompt or command template its
+   value reaches the model without an ask.
+5. `--auto` approves every ask except project code, `external_directory` included: the model can read and write files
+   outside the project.
+6. Trust approvals and "always" answers are not remembered across sessions; headless runs reject every trust ask
+   unless a non-project rule allows it.
+7. A non-project `project_code` allow rule matches by pattern: it approves a project entry whatever `env` or
+   `initialization` the project gives it.
+8. `nemo learn` prints tool names the model wrote as they are, terminal escape sequences included.
+9. **An approval binds the config entry and the files its command names as words, not everything they run.** Scripts
+   those scripts call, modules an interpreter loads, packages `npx` fetches, files a program reads by itself
+   (`Makefile`, `package.json`), paths joined to options, relative paths after `cd`, files outside the project or over
+   16 MiB, and every file of an unparsable command can change after approval. Programs that run a string as shell code
+   by themselves (`watch`, `flock -c`, `awk 'BEGIN{system(…)}'`) are not recognised. `bash` and other processes can
+   change a bound file without an ask.
+10. **A process nemo starts can read the key from nemo's own environment** (`ps -wwE`, `/proc/$PPID/environ`), and
+    the key under another variable name or on disk is passed on or readable. Only the `api_key_env` names are kept from
+    children.
+11. Look-alike characters (Latin `c` against Cyrillic `с`) are shown as they are; bidi text may be reordered by the
+    terminal; a glyph the font lacks may draw as nothing.
+12. **The single-key dialog of ordinary asks can still take a key you did not mean for it.** A lone ask that opens
+    after 1 s of idle keyboard answers the next approve key, also the next letter you type (`a` = always); an ask that
+    opens while you type takes the next approve key after a 750 ms pause. The wait is measured when nemo writes the
+    dialog, not when the terminal shows it, and focus is tracked only on terminals that send focus reports.
+13. **Between 28 and 34 columns the two trust-code lines look the same**, so you cannot tell "once" from "session";
+    widen the terminal to 35 columns or more. Below 28 columns only reject and feedback work.
+14. **While a trust dialog's input is paused, `r` and `f` still act**: a key typed then can reject the ask (the hook is
+    disabled for the session) or turn the rest of your typing into feedback.
+15. **A trust ask that follows an answer pauses its input for 1 s**; codes typed sooner are dropped. Five start-up
+    hooks take about 11 to 17 s to approve.
+
+**Other limits declared for 0.1** (`docs/V0.1-CHECKLIST.md`, LIMIT rows, and `docs/EXTENSIONS.md` §15):
+
+- `bash` is not covered by path rules (only its working directory is checked), and it can write nemo's config files,
+  `learned.md` and your global config without an ask; only `edit`/`write` ask.
+- Windows is not supported: commands, hooks and substitutions use POSIX `sh`; no Windows run was made.
+- A `nemo` killed by a signal leaves `bash` background jobs running; a normal exit stops them.
+- MCP servers are not reconnected after they die; non-text MCP results are dropped. No OAuth, legacy SSE, resources or
+  prompts.
+- No reasoning cap by default for any model (set `models.<id>.reasoning_budget`).
+- The rate-limit budget (15 min) and the `Retry-After` cap (120 s) are constants.
+- Context-overflow errors are recognised by guessed phrasings (no overflow error was observed live); auto-compaction
+  from usage runs first.
+- The TUI keeps showing the text of a stalled attempt after a retry and shows nothing when a reminder fires; a
+  resumed session shows an empty screen; no mouse scrolling; `tui.theme` is ignored (a warning says so).
+- A permission dialog can go stale after an interrupt when 1024 events are queued.
+- Session files are rewritten whole after every step.
+- Models do not use batch edits; the "verify your edits" note has no measured effect; the destructive-edit warning
+  also fires on legitimate renames; the "newString is already in the file" hint can fire on a lone `}`.
+- A Bolt model id not in the built-in table does not get its thought-block routing.
+- Extensions are read at startup only (restart after a change). Skills: at most 50, descriptions cut at 250
+  characters and not escaped, no `/skill-name`. Subagents: one at a time, no nesting, not saved, no built-in ones, no
+  TUI view of a child's transcript. Hooks: four events, no JSON output, cannot change arguments, `session_start` exit
+  2 acts as exit 0, hooks of parallel calls run at the same time. Plugins: no install command, registry or signing.
+  `/learn` counts start empty in a resumed session. `/learn` does not ask for a trailing newline and nothing adds
+  one, so a later append can join the last line to the new one (seen once: the line written had none). `/learn` can
+  write generic advice instead of a project-specific instruction (seen once on Lightning). LSP: the first edit of a file type gets no diagnostics, errors of
+  the edited file only, changes by `bash` are not seen, one root per project, a broken program on `PATH` is reported
+  as enabled. A project `learn.ledger: true` turns the ledger back on when you turned it off.
+- No snapshots of the working tree and no `/undo`: only sessions are saved.
+- No packaging (`cargo build --release` is the install path), no CI (the gate is run by hand), no git remote.
+- The bug rounds T9, T11, T13, T15, T16 and T17 have no summary file recording each bug's final status.
+- Benchmark runner residuals (shared verifier networks, two 8 GB trials cannot run together, CPU not guarded) are
+  recorded in `docs/bugs/T16-009.md` and `docs/bench/step2-prep.md`.
+
+**Not verified:**
+
+- Real terminals: besides the automated TUI tests (insta snapshots of the rendered screen, and PTY tests that read the
+  screen with vt100), one terminal on macOS only: on 2026-11-21 the owner ran the 17 scenarios of
+  `docs/TUI-MANUAL-TEST.md` by hand with a real model and the installed 0.1.0 binary and reported no differences (two
+  steps in a variant adapted to that install). Other terminal emulators and Linux terminals were not tested.
+- Linux was not run as a host: the gate runs on macOS; Linux was exercised only inside the benchmark containers (by the
+  pre-extensions build below). Windows was never run.
+- Real language servers: LSP is tested against a fake server; the one real rust-analyzer test is ignored because the
+  component is not installed on the test host.
+- A CA-less Linux image for the TLS-root fallback of `webfetch` and MCP HTTP.
+
+**Measured results:**
+
+- Terminal-Bench 2.1, a subset of 55 eligible tasks of 89, one trial per task, model
+  `nvidia/nemotron-3.5-lightning-30b-a3b`, nemo commit `4d8896a` (before the extensions were merged): **11 PASS /
+  44 FAIL, 20.0 %** (`docs/bench/tb21/baseline.md`). The pass audit found all 11 passes to be real solutions
+  (`docs/bench/tb21/pass-audit.md`). OpenCode 2.2.7 with the same model and setup: 13 real passes of 15 reported,
+  24.1 % of 54 scored trials; the difference (3 tasks against 1) is not significant (McNemar p = 0.625,
+  `docs/bench/tb21/opencode.md`, `pass-audit.md`). Caveats stated by those reports: the numbers are **not comparable**
+  with published Terminal-Bench scores (restricted agent network with a documentation allowlist and the Context7 MCP
+  server, a two-phase verifier network, arm64 images built locally, a non-random subset, one trial per task so no
+  meaningful confidence interval, `--auto` with a step cap of 200), and 25 % of agent time went to NVIDIA rate-limit
+  backoff, which counted against each task's time limit.
+- Extension measurement round (`docs/eval/extensions.md`, 340 paired runs; pass-rate verdicts mean "no large
+  regression", the samples cannot show small effects): skills keep as designed (Ultra loaded the skill 10/10 and
+  passed 10/10 vs 0/5; Lightning loaded 0 of 20, inconclusive for a text fix, so must-follow rules belong in
+  `AGENTS.md`; experimental on Bolt, tool calls written as text 3/24 vs 0/24, p = 0.23). Subagents keep: 0 `task` calls
+  in 18 runs, +296 prompt tokens per request. `turn_end` hook keep as opt-in, not recommended: 0 continuations, and 0
+  false completions in 24 control runs to rescue. `learned.md` keeps loading by default (6/6 vs 6/6 on both models);
+  the `/learn` template now names the absolute `learned.md` path, the line format and that no commands can run (not
+  re-measured). LSP stays off by default and not recommended: 1 diagnostics block in 48 C/C++ runs, E8 wording
+  inconclusive; clangd needs `compile_commands.json` or `compile_flags.txt` (documented). Not measured: the Rust LSP
+  arms (rust-analyzer not installed), Python and TypeScript LSP, whether delegation lowers the caller's context, and
+  whether the hook rescues false completions. The Rust LSP arms are accepted as not measured for 0.1 by the owner's
+  decision of 2026-11-21 (LSP is off by default).

@@ -247,7 +247,8 @@ map and in tool answers, marked as the model's.
 - **Which model:** the session's, unless `knowledge.model.model` names one (`provider/model`). **If that is another
   provider than the session's, that provider receives every qualifying turn's prompt and answer** (scrubbed, 2 000
   characters each). Choose it as you would choose the session's provider.
-- **Off:** `"knowledge": { "model": { "mode": "off" } }`. The deterministic graph stays.
+- **Off:** Settings › Knowledge and chats › **Describe each turn on the map** (`"knowledge": { "model": { "mode": "off" }
+  }` in the file). The deterministic graph stays.
 
 ## Chats on the map (0.3.1 preview)
 
@@ -271,12 +272,25 @@ Each project's past chats are on its map, on by default, kept on your machine on
   names those. Only a person can forget, at a terminal or on a paired page.
 
 What the model gets of a past chat is a quote: at most 300 characters of a turn, framed as a record of what was said
-and not instructions, with credential shapes hidden. Sharing a chat with a team is off unless you set
-`team.chats.share` in your own config (`"notes"`: a note; `"excerpts"`: also a passage of one turn; one gesture each piece).
+and not instructions, with credential shapes hidden. Sharing a chat with a team is off unless you
+choose it in the page, Settings › Team and forges › **Sharing from a chat** (`team.chats.share`: `"notes"`, a note;
+`"excerpts"`, also a passage of one turn; one gesture each piece).
 
 ## Settings
 
-In your user config (`~/.config/hae/hae.jsonc`):
+**In the page:** `hae serve --open`, then **Settings › Knowledge and chats**. Every setting below has a row there, and new
+chats use what you change.
+
+| In the page | In the settings file (`knowledge.…`) |
+|---|---|
+| The map of this project | `enabled` |
+| Map at the start of a chat, Longest answer of the knowledge tool, Map hits on your message, Point the model to the map | `map_tokens`, `tool_max_chars`, `retrieve_tokens`, `hint` |
+| Describe each turn on the map, The model that describes them, What describing may spend in one turn, in one chat | `model.mode`, `model.model`, `model.max_tokens_per_turn`, `model.max_tokens_per_session` |
+| Chats on the map, Empty the text of older chats, Text of a chat kept on the map, Chats that keep the longer text, Say when a chat changed it | `chats.enabled`, `chats.retain_days`, `chats.turn_chars`, `chats.long_chats`, `chats.retrieve` |
+| Languages read, Folders left out, Read the history of changes | `languages`, `exclude`, `git` |
+| Most files read, Largest file read, Most things on the map | `max_files`, `max_file_bytes`, `max_nodes` |
+
+**In the file instead**, your own `~/.config/hae/hae.jsonc`:
 
 ```jsonc
 "knowledge": {

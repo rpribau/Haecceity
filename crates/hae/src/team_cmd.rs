@@ -230,9 +230,7 @@ fn data_dir() -> Result<PathBuf> {
 /// The configured team (`team.repository`).
 fn configured(loaded: &LoadedConfig) -> Result<TeamPaths> {
     let Some(remote) = loaded.config.team.repository.as_deref() else {
-        bail!(
-            "no team is configured: set `team.repository` in your config (after `hae team join`)"
-        );
+        bail!("no team yet: start or join one in the web page (Team), or run `hae team join`");
     };
     Ok(TeamPaths::new(&data_dir()?, remote))
 }
@@ -580,7 +578,7 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
 fn hint(loaded: &LoadedConfig, remote: &str, json: bool) {
     if !json && loaded.config.team.repository.as_deref() != Some(remote) {
         println!(
-            "set `\"team\": {{\"repository\": \"{}\"}}` in your user config so hae uses this team",
+            "set `\"team\": {{\"repository\": \"{}\"}}` in your settings file so hae uses this team",
             safe_url(remote)
         );
     }
@@ -652,7 +650,7 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
 
 fn print_status(s: &TeamStatus) {
     let Some(team) = &s.team else {
-        println!("no team is configured (team.repository)");
+        println!("no team yet");
         return;
     };
     let name = if team.name.is_empty() {
@@ -708,7 +706,9 @@ fn publish_session(
 ) -> Result<ExitCode> {
     let config = &loaded.config.team;
     if config.publish == "off" {
-        println!("team.publish is off: nothing is built");
+        println!(
+            "publishing is off (web page: Settings › Team and forges › At the end of a session): nothing is built"
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let team = configured(loaded)?;

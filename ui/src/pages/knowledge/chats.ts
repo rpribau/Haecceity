@@ -79,7 +79,7 @@ export const W = {
   joinFirst: "Join a team first: Team, in the sidebar.",
   withTheTeam: "With the team",
   shareWithTeam: "Share with the team…",
-  shareFine: (level: string) => `team.chats.share is “${level}” in your config file. You see the piece exactly as it would leave before it is signed.`,
+  shareFine: (level: string) => `You may share ${level === "excerpts" ? "notes and excerpts" : "notes"} from a chat (Settings › Team and forges changes it). You see the piece exactly as it would leave before it is signed.`,
   drop: "Drop",
   dropped: "Note dropped.",
   keepAs: "Keep as a note…",

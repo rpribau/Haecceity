@@ -3,7 +3,7 @@
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":3,"event":{"type":"turn_started"}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"step_started","step":1}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"tool_call_started","call":{"id":"t1","name":"task","arguments":"{\"description\":\"find hello\",\"prompt\":\"Find the word hello in this project and report where it is.\"}"}}}}
-{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"subagent","parent_call_id":"t1","session_id":null,"agent":"explore","event":{"type":"turn_started"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"subagent","parent_call_id":"t1","session_id":null,"agent":"explore","start":{"read_only":true},"event":{"type":"turn_started"}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"subagent","parent_call_id":"t1","session_id":null,"agent":"explore","event":{"type":"step_started","step":1}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"subagent","parent_call_id":"t1","session_id":null,"agent":"explore","event":{"type":"tool_call_started","call":{"id":"g1","name":"grep","arguments":"{\"pattern\":\"hello\"}"}}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":9,"event":{"type":"subagent","parent_call_id":"t1","session_id":null,"agent":"explore","event":{"type":"tool_call_finished","call_id":"g1","title":"hello","output":"Found 1 matches\n[project]/notes.txt:\n  Line 1: hello\n","is_error":false,"metadata":{"matches":1,"truncated":false}}}}}

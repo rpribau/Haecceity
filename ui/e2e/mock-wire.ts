@@ -114,7 +114,7 @@ function webReply(args: string): { text: string; data: never } {
     return { text, data: { sources } as never };
   }
   const text = [
-    "web: on for this session (config web.enabled: true); /web on|off",
+    "web: on for this session (your settings: on); /web on|off",
     "sources: 34 usable, 1 skipped (/web sources)",
     "  github: needs a key: GITHUB_TOKEN is not set",
     "index: 12 pages, 3 hosts, 1.2 MB",
@@ -438,7 +438,7 @@ export function createMockWire(options: MockWireOptions = {}) {
           const row = rows.find((r) => r.key === key);
           const value = JSON.parse(rest.join(" ")) as unknown;
           if (!row || key === "permission" || value === "yolo") {
-            emit(slot, { type: "command_reply", name: "config", format: "plain", text: `${key} cannot be set from here; edit ~/.config/hae/hae.jsonc yourself`, is_error: true });
+            emit(slot, { type: "command_reply", name: "config", format: "plain", text: `${key} cannot be set from here; look for it in the web page (hae serve --open), Settings`, is_error: true });
             return {};
           }
           const old = row.value;

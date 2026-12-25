@@ -13,6 +13,7 @@ import type { HostRowFixture } from "../e2e/settings-host";
 import { loadSettings, settingsData } from "../src/pages/settings/data";
 import { noWords, yesWords } from "../src/pages/settings/Confirm";
 import { change, confirmPending, keepIt, notes, pending, saveSetting, undo } from "../src/pages/settings/save";
+import { app } from "../src/state/app";
 import { findSettings } from "../src/pages/settings/search";
 import { covers, defFor, labelOf, SECTIONS } from "../src/pages/settings/sections";
 import { Settings } from "../src/pages/settings/Settings";
@@ -270,6 +271,15 @@ describe("Settings against the mock wire", () => {
     await settle(3);
     expect(mock.settingsHost!.rows.find((x) => x.key === "provider.max_retries")!.mine).toBeUndefined();
     expect(notes.getState()["provider.max_retries"]?.text).toContain("Back to the default (5)");
+  });
+
+  it("a refused private confirmation, which has no row, is said in a toast (T86-001)", async () => {
+    const { mock } = await open("memory");
+    mock.settingsHost!.handle = () => ({ error: [-32000, "the settings file became a link", {}] }) as never;
+    pending.setState({ current: { view: { id: "x", hash: "y" } as never, rows: [], changes: [], from: "layers", at: 0 } });
+    await act(async () => confirmPending(ctx()));
+    expect(pending.getState().current).toBeNull();
+    expect(app.getState().toasts.at(-1)?.text).toContain("the settings file became a link");
   });
 
   it("confirm_waits_for_the_end_300_ms_and_focus: the host's view, Cancel first, a single-use confirm", async () => {

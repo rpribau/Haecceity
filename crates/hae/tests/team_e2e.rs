@@ -1352,7 +1352,7 @@ async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
     // a level-3 gesture at level 2
     let (said, error, _) = web.command("team", "share turn 1").await;
     assert!(
-        error && (said == EXCERPTS_OFF || said.contains("\"excerpts\"")),
+        error && (said == EXCERPTS_OFF || said.contains("Notes and excerpts")),
         "{said}"
     );
     // `[A14]` rule 3: a confirm names the bytes it was shown

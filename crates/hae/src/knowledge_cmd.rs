@@ -203,7 +203,9 @@ pub fn refuse_under_session(verb: &str) -> Result<()> {
 pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
     let config = &loaded.config.knowledge;
     if !config.enabled {
-        eprintln!("hae: the knowledge core is off (knowledge.enabled: false)");
+        eprintln!(
+            "hae: the knowledge core is off (the web page turns it on: Settings › Knowledge and chats)"
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let Some(data_dir) = hae_config::data_dir() else {
@@ -261,7 +263,7 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
                 print_status(&dir.join("core.sqlite"), &stats);
                 if stats.nodes >= config.max_nodes {
                     println!(
-                        "incomplete  knowledge.max_nodes ({}) reached: later symbols may be missing",
+                        "incomplete  the map is full ({} nodes): later symbols may be missing (web page: Settings › Knowledge and chats › Most things on the map)",
                         config.max_nodes
                     );
                 }

@@ -507,15 +507,10 @@ pub fn plan(l: &Looked) -> TeamPlan {
             place: Where::Config,
             what: match &l.configured_other {
                 Some(old) => format!(
-                    "In your config {}: \"team\": {{ \"repository\": \"{}\" }}; it replaces {} (one team per person).",
-                    l.config_file,
-                    l.repository,
+                    "Your settings will name this team, in place of {} (one team per person).",
                     visible(old)
                 ),
-                None => format!(
-                    "In your config {}: \"team\": {{ \"repository\": \"{}\" }}.",
-                    l.config_file, l.repository
-                ),
+                None => "Your settings will name this team.".to_owned(),
             },
             files: vec![l.config_file.clone()],
         });

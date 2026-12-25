@@ -756,7 +756,7 @@ fn status(core: &KnowledgeCore, session: &str, (provider, model): (String, Strin
         match core.git_skipped() {
             Some(why) => visible(&why),
             None if core.reads_git() => "git history: read".to_owned(),
-            None => "git history: off (knowledge.git: false)".to_owned(),
+            None => "git history: off (web page: Settings › Knowledge and chats › Read the history of changes)".to_owned(),
         },
         format!("projects registered: {projects}"),
         match orphans.as_slice() {
@@ -811,7 +811,10 @@ fn status(core: &KnowledgeCore, session: &str, (provider, model): (String, Strin
 fn chats_line(core: &KnowledgeCore) -> String {
     use hae_knowledge::words;
     if !core.config().chats.enabled {
-        return format!("{}: off (knowledge.chats.enabled: false)", words::CHATS);
+        return format!(
+            "{}: off (web page: Settings › Knowledge and chats › Chats on the map)",
+            words::CHATS
+        );
     }
     let (_, sessions, root, _) = core.chat_context();
     let Some(sessions) = sessions else {

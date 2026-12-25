@@ -8,6 +8,7 @@
 //! commands) through `visible` (escaped, as the asks show them), prose and output through the
 //! markdown wrappers (controls and bidi stripped).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -73,11 +74,23 @@ struct Ctx {
     now: Instant,
     /// Configured MCP servers: a tool named `<server>_…` is an `mcp` row.
     mcp: Vec<String>,
-    /// The open asks, in order: the call each waits on and, from a subagent, its `task` call.
-    asks: Vec<(Option<String>, Option<String>)>,
+    /// The open asks, in order.
+    asks: Vec<OpenAsk>,
     /// Subagents of running `task` calls that got their place, the first `task` call whose
     /// child waits for one, and why it waits.
     queue: (usize, Option<String>, String),
+}
+
+/// What an open ask says of who waits on it.
+struct OpenAsk {
+    /// The call it waits on.
+    call: Option<String>,
+    /// From a subagent: its `task` call.
+    task: Option<String>,
+    /// The session that asks: a subagent's own.
+    session: String,
+    /// A `task` ask's agent and brief: which item of a batch it is about.
+    brief: Option<(String, String)>,
 }
 
 /// One turn being assembled: its lines and what its ledger line says.
@@ -200,8 +213,13 @@ impl AppState {
             asks: (self.pending.iter())
                 .filter(|r| !self.replied.contains(&r.id))
                 .map(|r| {
-                    let child = r.child.as_ref().map(|c| c.call_id.clone());
-                    (r.tool_call_id.clone(), child)
+                    let text = |k: &str| Some(r.metadata.get(k)?.as_str()?.to_owned());
+                    OpenAsk {
+                        call: r.tool_call_id.clone(),
+                        task: r.child.as_ref().map(|c| c.call_id.clone()),
+                        session: r.session_id.clone(),
+                        brief: text("agent").zip(text("brief")),
+                    }
                 })
                 .collect(),
             queue: self.queue(),
@@ -212,10 +230,11 @@ impl AppState {
         let asked = (self.trust_screen.is_none())
             .then(|| self.front_request())
             .flatten()
-            .filter(|r| !crate::app::is_plan(r))
+            // a child's call is no row of this transcript, whatever its id (T82-006)
+            .filter(|r| !crate::app::is_plan(r) && r.child.is_none())
             .and_then(|r| r.tool_call_id.clone());
-        let is_asked =
-            |e: &Entry| matches!(&e.block, Block::Tool(r) if Some(&r.call.id) == asked.as_ref());
+        // A batch's row stays: the ask is about one of its items, and the others may run.
+        let is_asked = |e: &Entry| matches!(&e.block, Block::Tool(r) if Some(&r.call.id) == asked.as_ref() && batch_rows(r).is_none());
         let evidence = self
             .evidence_open
             .then(|| evidence_lines(g, self.verdict.as_ref()));
@@ -438,17 +457,29 @@ impl AppState {
             .collect()
     }
 
+    /// [`Self::running_tasks`] with each batch as its items, those that ended left out.
+    fn running_children(&self) -> Vec<Cow<'_, ToolRow>> {
+        (self.running_tasks().into_iter())
+            .flat_map(|r| match batch_rows(r) {
+                Some(items) => items.into_iter().map(Cow::Owned).collect(),
+                None => vec![Cow::Borrowed(r)],
+            })
+            .filter(|r| running(r))
+            .collect()
+    }
+
     /// Subagents that got their place, the first `task` call whose child waits for one (a
     /// running call that has sent no event while another runs: SA7a W7), and the reason that
     /// row gives: one child at a time is the engine's rule while only one runs.
     fn queue(&self) -> (usize, Option<String>, String) {
-        let rows = self.running_tasks();
+        let rows = self.running_children();
         let started: usize = rows.iter().map(|r| r.subagent.len()).sum();
         let first = (rows.iter().find(|r| r.subagent.is_empty())).map(|r| r.call.id.clone());
         let provider = (self.models.iter())
             .find(|m| m.answers_to(&self.model))
             .map(|m| visible(&m.provider));
         let why = match provider {
+            _ if self.one_at_a_time => "waits its turn: the provider limited requests".to_owned(),
             _ if started != 1 => "waits its turn".to_owned(),
             Some(p) => format!("waits its turn: {p} runs one subagent at a time"),
             None => "waits its turn: one subagent runs at a time".to_owned(),
@@ -459,7 +490,7 @@ impl AppState {
     /// The status line while subagents run (SA7a W2): `1 subagent 12s`, `3 subagents 12s`, and
     /// `1 of 3 subagents 12s` when some wait their turn; the seconds of the one running longest.
     pub(crate) fn subagent_words(&self) -> Option<String> {
-        let rows = self.running_tasks();
+        let rows = self.running_children();
         let total: usize = rows.iter().map(|r| r.subagent.len().max(1)).sum();
         let live: Vec<Instant> = rows
             .iter()
@@ -478,23 +509,15 @@ impl AppState {
 
     /// Running `task` calls' children, counted as `esc stops all 3` counts them.
     pub(crate) fn subagents_running(&self) -> usize {
-        (self.running_tasks().iter())
+        (self.running_children().iter())
             .map(|r| r.subagent.len().max(1))
             .sum()
     }
 
-    /// The subagent behind an ask (§7.2): the harness's field when the engine sets it, else the
-    /// running child whose current call is the one that asks. Its agent and its task's label.
+    /// The subagent behind an ask (§7.2): the harness's field alone. A server that numbers each
+    /// response's calls gives the parent and a child the same ids (T82-006).
     pub(crate) fn child_of(&self, request: &PermissionRequest) -> Option<(String, String)> {
-        if let Some(c) = &request.child {
-            return Some((c.agent.clone(), c.label.clone()));
-        }
-        let id = request.tool_call_id.as_ref()?;
-        (self.running_tasks().into_iter()).find_map(|r| {
-            let child =
-                (r.subagent.iter()).find(|c| c.call.as_ref().is_some_and(|c| c.id == *id))?;
-            Some((child.agent.clone(), task_label(r)))
-        })
+        (request.child.as_ref()).map(|c| (c.agent.clone(), c.label.clone()))
     }
 
     /// While a command runs, the status line says it in its own words (§4.11:
@@ -732,7 +755,12 @@ fn work(
 /// A tool call as a work row (§4.4).
 fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
     if keys::is_task(&row.call.name) {
-        return task_lines(row, ctx);
+        return match batch_rows(row) {
+            Some(items) => (items.iter())
+                .flat_map(|item| task_lines(item, ctx, Some(&row.call.id)))
+                .collect(),
+            None => task_lines(row, ctx, None),
+        };
     }
     let g = ctx.g;
     let args = args(row);
@@ -834,6 +862,89 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
 /// What a `task` call returns when Esc stopped it (`ToolError::Cancelled`).
 const INTERRUPTED: &str = "[Tool execution was interrupted]";
 
+/// SUBAGENTS SA5: a batch (`tasks` instead of `prompt`) as one `task` row per item, each with its
+/// own child, record and part of the result, so an item is drawn as a single call is. `None` for
+/// any other call, and for a batch that returned something else than one block per item (refused
+/// or rejected whole): that is one row.
+fn batch_rows(row: &ToolRow) -> Option<Vec<ToolRow>> {
+    if !keys::is_task(&row.call.name) {
+        return None;
+    }
+    let args = args(row);
+    let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+    let tasks =
+        (args.get("tasks")?.as_array()).filter(|t| !t.is_empty() && prompt.trim().is_empty())?;
+    let stopped = row.is_error && row.output.as_deref().map(str::trim) == Some(INTERRUPTED);
+    let blocks = match &row.output {
+        Some(output) if !stopped => Some(task_blocks(output)).filter(|b| b.len() == tasks.len()),
+        _ => Some(Vec::new()),
+    }?;
+    let mut rows = Vec::new();
+    for (i, task) in tasks.iter().enumerate() {
+        let mut item = ToolRow::new(hae_protocol::ToolCall {
+            id: format!("{}#{i}", row.call.id),
+            name: row.call.name.clone(),
+            arguments: task.to_string(),
+        });
+        let mine = |n: Option<u64>| n == Some(i as u64);
+        item.subagent = (row.subagent.iter())
+            .filter(|c| mine(c.start.item.map(u64::from)))
+            .cloned()
+            .collect();
+        item.children = (row.children.iter())
+            .filter(|r| mine(r.get("item").and_then(Value::as_u64)))
+            .cloned()
+            .collect();
+        (item.started, item.secs) = (row.started, row.secs);
+        if let Some((failed, text)) = blocks.get(i) {
+            item.output = Some(text.clone());
+            item.is_error = *failed;
+        } else if stopped {
+            item.output.clone_from(&row.output);
+            item.is_error = true;
+        } else if let Some(end) = item.subagent.first().and_then(|c| c.end.clone()) {
+            // its report comes with the whole result
+            let failed = match end {
+                hae_protocol::TurnEnd::Failed { message } => Some(message),
+                _ => None,
+            };
+            item.is_error = failed.is_some();
+            item.output = Some(failed.unwrap_or_default());
+        }
+        rows.push(item);
+    }
+    Some(rows)
+}
+
+/// The blocks of a batch's result, each `(it is an error, its text)`: a report whole, an error
+/// without the lines around it. The engine writes the tags; no child's text holds one
+/// (`task.rs`, `escape_body`).
+fn task_blocks(output: &str) -> Vec<(bool, String)> {
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("<task ") {
+            blocks.push(Vec::new());
+        }
+        if let Some(block) = blocks.last_mut() {
+            block.push(line);
+        }
+    }
+    (blocks.into_iter())
+        .map(|lines| {
+            let status =
+                (lines[0].split_once("\" status=\"")).and_then(|(_, s)| s.split('"').next());
+            let failed = matches!(status, Some("refused" | "failed"));
+            if !failed {
+                return (false, lines.join("\n"));
+            }
+            let text = (lines[1..].iter().copied())
+                .take_while(|l| *l != "</task>")
+                .filter(|l| !l.starts_with("<files "));
+            (true, text.collect::<Vec<_>>().join("\n"))
+        })
+        .collect()
+}
+
 /// The agent of a `task` row, for the label column: the record's, the child's, the call's.
 fn task_agent(row: &ToolRow) -> String {
     let record = row.children.first().and_then(|r| r.get("agent")?.as_str());
@@ -854,6 +965,11 @@ pub(crate) fn task_label(row: &ToolRow) -> String {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
     if !s("description").trim().is_empty() {
         return s("description").to_owned();
+    }
+    if let Some(tasks) = args.get("tasks").and_then(Value::as_array)
+        && s("prompt").trim().is_empty()
+    {
+        return format!("{} tasks", tasks.len());
     }
     s("prompt").chars().take(40).collect()
 }
@@ -946,6 +1062,17 @@ struct Facts {
     reads: usize,
     changed: Vec<String>,
     person: bool,
+    /// The limit it hit: seconds or tokens, as `status` says.
+    limit: Option<u64>,
+    /// Its model when it is not the chat's, as `on <model>`.
+    on: String,
+}
+
+/// `on glm-5.3-flash`: a subagent's own model, or nothing. Config text.
+fn on_model(id: Option<&str>) -> String {
+    id.map_or(String::new(), |id| {
+        format!("on {}", visible(crate::render::model_label(id)))
+    })
 }
 
 impl Facts {
@@ -983,6 +1110,8 @@ impl Facts {
             read: list("read"),
             changed: list("changed"),
             person: r.get("by").and_then(Value::as_str) == Some("person"),
+            limit: r.get("limit").and_then(Value::as_u64),
+            on: on_model(r.get("model").and_then(Value::as_str)),
         }
     }
 
@@ -1000,6 +1129,8 @@ impl Facts {
             reads: c.read.len(),
             changed: Vec::new(),
             person: false,
+            limit: None,
+            on: on_model(c.start.model.as_deref()),
         }
     }
 
@@ -1009,8 +1140,18 @@ impl Facts {
             "completed" => return None,
             "needs_input" => "came back with a question".to_owned(),
             "max_steps" => format!("hit its step limit ({})", self.steps),
-            "timeout" => "hit its time limit".to_owned(),
-            "budget" => "hit this turn's token limit".to_owned(),
+            "timeout" => match self.limit {
+                Some(s) if s >= 60 && s % 60 == 0 => format!("hit its time limit ({} min)", s / 60),
+                Some(s) => format!("hit its time limit ({})", duration(s)),
+                None => "hit its time limit".to_owned(),
+            },
+            "budget" => match self.limit {
+                Some(n) => format!(
+                    "hit this turn's {} token limit",
+                    crate::render::tokens(n).replace(".0k", "k")
+                ),
+                None => "hit this turn's token limit".to_owned(),
+            },
             other => visible(other),
         };
         Some((words, Role::Attn))
@@ -1029,7 +1170,9 @@ impl Facts {
 /// task as the object, and under it where the child is while it runs (its step and call, or
 /// that it waits its turn or for you) and, once it ended, what it read and changed, how it ended
 /// and what it cost; ctrl+o opens the report the model read. Every value through `visible`.
-fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
+///
+/// `batch`: the call `row` is an item of.
+fn task_lines(row: &ToolRow, ctx: &Ctx, batch: Option<&String>) -> Vec<L> {
     let g = ctx.g;
     let dot = theme::glyph(theme::SEP);
     let q = |t: String| styled(t, Role::Quiet);
@@ -1042,18 +1185,35 @@ fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
     // the built-in `explore` has a fixed read-only tool list no layer widens (§2.2, S14)
     let read_only = (row.children.first())
         .and_then(|r| r.get("read_only")?.as_bool())
+        .or_else(|| {
+            row.subagent
+                .first()
+                .map(|c| c.start.read_only)
+                .filter(|r| *r)
+        })
         .unwrap_or(agent == "explore");
     let ro = if read_only { "read-only" } else { "" };
-    let ask = (ctx.asks.iter()).position(|(call, child)| {
-        child.as_ref() == Some(&row.call.id)
-            || (row.subagent.iter()).any(|c| {
-                c.call
-                    .as_ref()
-                    .is_some_and(|c| Some(&c.id) == call.as_ref())
-            })
+    let ask = (ctx.asks.iter()).position(|a| match batch {
+        // of a batch: the child whose session asks, or the item the call itself asks about
+        Some(_) if a.task.is_some() => {
+            a.task.as_ref() == batch && row.subagent.iter().any(|c| c.session == a.session)
+        }
+        Some(_) => {
+            let brief = args(row)
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            a.call.as_ref() == batch
+                && row.subagent.is_empty()
+                && (a.brief.as_ref()).is_some_and(|(who, text)| {
+                    brief.starts_with(text) && (*who == agent || agent == "agent")
+                })
+        }
+        None => a.task.as_ref() == Some(&row.call.id),
     });
     let ask = ask.filter(|_| live);
-    let waiting = live && row.subagent.is_empty() && ctx.queue.0 > 0;
+    let waiting = live && ask.is_none() && row.subagent.is_empty() && ctx.queue.0 > 0;
 
     let mut facts: Vec<Facts> = (row.children.iter())
         .map(|r| Facts::of_record(r, if row.children.len() == 1 { output } else { "" }))
@@ -1144,6 +1304,17 @@ fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
             };
             out.extend(under(g, vec![q(why)], Vec::new()));
         }
+        let asks_you = |n: usize, lead: String| {
+            let of = ctx.asks.len();
+            let mut left = vec![q(lead), styled("waits for you", Role::Attn)];
+            if of > 1 {
+                left.push(q(format!(" {dot} {} of {of}", n + 1)));
+            }
+            under(g, left, Vec::new())
+        };
+        if let Some(n) = ask.filter(|_| row.subagent.is_empty() && batch.is_some()) {
+            out.extend(asks_you(n, String::new()));
+        }
         let many = row.subagent.len() > 1;
         for c in &row.subagent {
             let who = if many {
@@ -1157,18 +1328,12 @@ fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
                 String::new()
             };
             if let Some(n) = ask {
-                let of = ctx.asks.len();
                 let lead = if step.is_empty() {
                     who
                 } else {
                     format!("{who}{step} {dot} ")
                 };
-                let mut left = vec![q(lead)];
-                left.push(styled("waits for you", Role::Attn));
-                if of > 1 {
-                    left.push(q(format!(" {dot} {} of {of}", n + 1)));
-                }
-                out.extend(under(g, left, Vec::new()));
+                out.extend(asks_you(n, lead));
                 continue;
             }
             let call = c.call.as_ref().map(|call| {
@@ -1177,12 +1342,21 @@ fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
                 let (verb, object) = verb(&r, &a, &ctx.mcp);
                 let object = object.lines().next().unwrap_or("").to_owned();
                 if matches!(call.name.as_str(), keys::GREP | keys::GLOB) {
-                    format!("{verb} \"{object}\"")
+                    let within = a.get("path").and_then(Value::as_str);
+                    let within = within.map_or(String::new(), |p| format!(" in {}", visible(p)));
+                    format!("{verb} \"{object}\"{within}")
                 } else {
                     format!("{verb} {object}")
                 }
             });
-            let left = format!("{who}{}", join(vec![step, call.unwrap_or_default()]));
+            let left = format!(
+                "{who}{}",
+                join(vec![
+                    step,
+                    call.unwrap_or_default(),
+                    on_model(c.start.model.as_deref())
+                ])
+            );
             let tokens =
                 (c.tokens > 0).then(|| format!("{} tokens", crate::render::tokens(c.tokens)));
             out.extend(under(g, vec![q(left)], tokens.map(q).into_iter().collect()));
@@ -1217,8 +1391,16 @@ fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
                 list.push(f.changed_words());
             }
             out.extend(ended_lines(g, &who, word, &join(list), report));
+        } else if row.children.is_empty() {
+            // ended, its call not yet: what it changed and its report come with the result
+            list.push(f.on.clone());
+            out.extend(under(
+                g,
+                vec![q(format!("{who}{}", join(list)))],
+                Vec::new(),
+            ));
         } else {
-            list.push(f.changed_words());
+            list.extend([f.changed_words(), f.on.clone()]);
             out.extend(under(g, vec![q(format!("{who}{}", join(list)))], report));
         }
         if many && !stopped && !failed {
@@ -1241,7 +1423,7 @@ fn task_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
             Vec::new(),
         ));
     }
-    if ctx.open && !row.children.is_empty() {
+    if ctx.open && !row.children.is_empty() && !failed {
         out.extend(report_lines(g, output, &facts));
     }
     out

@@ -533,7 +533,7 @@ mod tls {
             hae_forge::adapter(&host, Some(&config(false, true)), Some(data.path())).unwrap();
         match refused.whoami().await {
             Err(ForgeError::Failed(text)) => {
-                assert!(text.contains("allow_private"), "{text}");
+                assert!(text.contains("It is on my own network"), "{text}");
                 assert!(!text.contains(GITEA_ALICE_TOKEN));
             }
             other => panic!("{other:?}"),
@@ -542,7 +542,9 @@ mod tls {
         let untrusted =
             hae_forge::adapter(&host, Some(&config(true, false)), Some(data.path())).unwrap();
         match untrusted.whoami().await {
-            Err(ForgeError::Failed(text)) => assert!(text.contains("ca_file"), "{text}"),
+            Err(ForgeError::Failed(text)) => {
+                assert!(text.contains("It uses our own certificate"), "{text}")
+            }
             other => panic!("{other:?}"),
         }
         assert_eq!(forge.seen().len(), before);

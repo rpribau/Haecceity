@@ -8,6 +8,7 @@ import { bashAsk, capabilities, planAsk, questionAsk, waitingOn } from "./ask-fi
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
 import { settingsOptions } from "./settings-fixtures";
 import { st6rOptions } from "./settings-st6r-fixtures";
+import { batchAsking, batchHistory, batchLimited, batchRunning } from "./batch-fixtures";
 import { AGENTS, asking, BRIEF, finished, history, personRunning, running, taskAsking, taskHelp } from "./subagent-fixtures";
 import { teamFixture } from "./team-fixtures";
 
@@ -145,6 +146,33 @@ const SCENES: Record<string, Scene> = {
     options: { snapshot: { history: subAsked, busy: true }, script: taskAsking(), pace: 5 },
     before: still,
     ready: async (page) => expect(main(page).locator(".ask-brief")).toBeVisible(),
+  },
+  // SA7d: the mock's `three-running` and `rate-limited`, here as one batch call; its result; two of its items asking.
+  "subagent-batch": {
+    options: { snapshot: { history: subAsked, busy: true }, script: batchRunning(), pace: 5 },
+    before: still,
+    ready: async (page) => expect(childLine(page).nth(2)).toContainText("on glm-5.3-flash"),
+  },
+  "subagent-limited": {
+    options: { snapshot: { history: subAsked, busy: true }, script: batchLimited(), pace: 5 },
+    before: still,
+    ready: async (page) => {
+      await expect(page.locator(".status-line.state-warn")).toContainText("subagents now run one at a time");
+      await expect(childLine(page).nth(1)).toContainText("Reading src/headers.rs");
+    },
+  },
+  "subagent-batch-done": {
+    options: { snapshot: { history: batchHistory() } },
+    act: async (page) => {
+      for (const at of [2, 0]) await main(page).locator(".work > .block > .tool-row > details:not(.subagent) > summary").nth(at).click();
+      await blurred(page);
+    },
+    ready: async (page) => expect(main(page).locator(".sa-facts")).toBeVisible(),
+  },
+  "subagent-batch-ask": {
+    options: { snapshot: { history: subAsked, busy: true }, script: batchAsking(), pace: 5 },
+    before: still,
+    ready: async (page) => expect(main(page).locator(".ask-queued")).toBeVisible(),
   },
   "subagent-reloaded": {
     options: { snapshot: { history: history() } },

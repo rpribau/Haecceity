@@ -1,4 +1,11 @@
-# MCP servers from the command line
+# MCP servers
+
+**In the page** (`hae serve --open`): **Settings › Connections › Add a server**, from the registry, at an address, or a
+program on this computer ([WEB-UI.md](WEB-UI.md#connections-add-a-server)). A server's name in the list opens its waits,
+its tools and **Remove**; the switch uses or stops it in this project. A sign-in, and a server that needs a secret, are
+still done with the commands below. The page and the commands write the same file.
+
+## From the command line
 
 `hae mcp` manages MCP servers without touching your `hae.jsonc` (MC4). It is a CLI subcommand only: the
 model cannot run it (it is neither a slash command nor a tool), because a server you add here is yours and starts
@@ -62,8 +69,8 @@ the server `mcp_catalog.url` names in your own config): **Settings › Connectio
 `<config_dir>/mcp.json`, made by `hae serve` with the same writer and the same secret rule, one server at a time:
 
 - **Only remote servers** whose address the registry gives as public `https`, with headers you name a variable for.
-  A server that needs a program on this machine (npm, PyPI, a container) is counted, not offered: add it here with
-  `hae mcp add <name> -- <command>`.
+  A server that needs a program on this machine (npm, PyPI, a container) is counted, not offered: add it as **A
+  program on this computer**, or with `hae mcp add <name> -- <command>`.
 - **Variables, never values.** For each header you give the name of an environment variable; the entry holds
   `{env:NAME}` and the page shows only whether it is set where `hae serve` runs. A variable that already holds
   another credential (a provider's key, a forge token, a web search key, `HAE_*`, the TLS and proxy variables) is
@@ -71,13 +78,15 @@ the server `mcp_catalog.url` names in your own config): **Settings › Connectio
 - **What is shown is what is written.** The page shows the exact entry before the add; the add is refused unless that
   entry was shown at least 300 ms before, from this window, and the registry's record still hashes the same.
 - **Only a person adds one.** The add needs a paired browser window; `hae run`, `--auto`, ACP, `serve --stdio`, a
-  tool, a skill and the model cannot reach it. `"mcp_catalog": {"enabled": false}` turns the catalog off.
+  tool, a skill and the model cannot reach it. **Look for servers in the registry** (Settings ›
+  Connections; `"mcp_catalog": {"enabled": false}` in the file) turns the catalog off.
 - **The address is checked once, when you add it.** The chat's MCP client connects later to whatever the name then
   resolves to; a name that changes to a private address is not refused again.
 - **After adding**, the server is yours as with `hae mcp add`: it starts in your next chat without a trust approval;
   a sign-in is `hae mcp login <name>`. Nothing updates by itself: when the registry changes the record, its recipe
-  says so; remove and add it again to take the new one. Where it came from is `<data_dir>/mcp-catalog.json`; the page
-  removes only a server listed there whose entry still points at the same host (`hae mcp remove` removes any).
+  says so; remove and add it again to take the new one. Where it came from is `<data_dir>/mcp-catalog.json`; **Remove**
+  in the list is for a server listed there whose entry still points at the same host; any other is removed in its
+  sheet, or with `hae mcp remove`.
 
 What a search and a lookup reveal to the registry: the search words or the server's name, the time, and the client's
 name and version (`Haecceity-Fetch/<version>`); nothing is asked in the background ([WEB.md](WEB.md)).
@@ -128,9 +137,9 @@ before it expires, and sent only to that server's exact URL, by a client that fo
 - **Changed settings**: a sign-in is tied to the server's `oauth` client and scope; after you change them, sign in
   again (the old token is not used).
 
-## Servers and the isolation (macOS)
+## Servers and the isolation
 
-On macOS a local server runs, like every command the agent runs, inside the isolation
+On macOS and Linux a local server runs, like every command the agent runs, inside the isolation
 ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)): it cannot read the sign-in tokens in
 `<data_dir>/mcp-auth/`, the stored model keys or the other sign-ins, and cannot write `mcp.json`, `hae.jsonc` or
 the trust store. The server's program is looked up on Haecceity's own `PATH` (only the check that it exists uses the
@@ -141,8 +150,8 @@ isolation, or, with `$BROWSER` set, by the program it names when that is an abso
 started inside the isolation.
 
 A local server that must sign in through a browser by itself, or keep a token in a folder of Haecceity's, fails
-inside. Name it in `isolation.outside` in your own config (`"isolation": {"outside": ["mcp:<name>"]}`) and it
-starts with no policy, reading and writing as you; a project server of the same name does not get this. Give its
+inside. Name it in `isolation.outside` in your settings file, by hand (`"isolation": {"outside": ["mcp:<name>"]}`) and it
+starts with no policy, reading and writing as you, with `PATH` set to `/usr/bin:/bin:/usr/sbin:/sbin`; a project server of the same name does not get this. Give its
 `command` as an absolute path to a program in a folder the agent's commands cannot write (`/usr/bin/…`): a
 program found on your `PATH`, a relative path, a script in your home folder or the project, or one that starts with
 `#!/usr/bin/env` starts inside, and Haecceity says so at start. `npx`, `uvx` and `node server.js` act on files the

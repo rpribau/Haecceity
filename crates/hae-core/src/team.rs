@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 /// The `Error` text for `Op::TeamSync` and `Op::CardLink` while no team is open.
-pub const TEAM_OFF: &str = "no team is configured (team.repository in your config)";
+pub const TEAM_OFF: &str = "no team yet: start or join one in Team";
 
 /// The key prefixes the `knowledge` tool sends to the team store (§8.3 step 4, audit F10).
 pub const TEAM_PREFIXES: [&str; 6] = [

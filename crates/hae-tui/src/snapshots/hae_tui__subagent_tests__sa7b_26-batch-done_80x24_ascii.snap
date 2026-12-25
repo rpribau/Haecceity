@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, 80, 24, true)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+  Where is the wait before an upload retry decided, and what calls it?       1
+
+    explore  Find the retry wait and its callers.           41s - 18.4k tokens
+             12 calls - read 6 files - changed nothing           ctrl+o report
+  x explore  Find where Retry-After is parsed.                6s - 3.0k tokens
+             failed - 12 calls - read 6 files
+             Subagent explore failed: the provider answered 502 Bad Gateway
+  x docs     Say what the docs promise about retries.
+             task: 8 subagents already ran in this turn (the limit). Do the...
+
+> enter queues a message                                             esc stops
+  manual - working 12s - nemotron-3-ultra - high                           hae

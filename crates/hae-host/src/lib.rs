@@ -371,8 +371,12 @@ impl Host {
         *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem.clone();
         match result {
             Some(Ok(loaded)) => loaded,
-            Some(Err(err)) => {
-                tracing::warn!(error = %err, "config reload failed; new chats keep the config of the start");
+            Some(Err(_)) => {
+                // T81-010: the loader's own words can quote a value.
+                tracing::warn!(
+                    error = problem,
+                    "config reload failed; new chats keep the config of the start"
+                );
                 let mut loaded = self.loaded.clone();
                 if let Some(problem) = problem {
                     loaded

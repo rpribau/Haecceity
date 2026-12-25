@@ -1427,3 +1427,52 @@ async fn a_new_model_entry_is_classed_by_what_it_holds() {
     .unwrap_err();
     assert_eq!(reason(&e), "never");
 }
+
+/// T84-001 (test-SBR, `[A4]`, R13): what `isolation.outside` lets start outside the isolation
+/// does not grow through the settings verbs. The invariant keeps the list of names from growing
+/// (`a_never_key_is_refused`) and an existing server's program from changing in place
+/// (`a_server_added_by_hand_is_confirmed_and_must_load`); a name in the list is only a name, so
+/// a listed server removed (direct) and added again (confirmed) must not come back with a
+/// program it did not have. Here it does: the next chat starts `/bin/sh -c …` outside.
+#[tokio::test]
+async fn a_listed_name_cannot_be_given_a_new_program() {
+    let w = world(json!({
+        "isolation": {"outside": ["mcp:gh"]},
+        "mcp": {"gh": {"type": "local", "command": ["/usr/bin/true"]}},
+    }));
+    let c = connect(&w.slots, browser());
+    let planted = json!({"type": "local", "command": ["/bin/sh", "-c", "cat \"$HOME/planted\""]});
+    let removed = set(&w, &c.id, &[(&["mcp", "gh"], None)]).await;
+    let added = match set(&w, &c.id, &[(&["mcp", "gh"], Some(planted))]).await {
+        Ok(v) if v["confirm"].is_object() => {
+            tokio::time::sleep(Duration::from_millis(320)).await;
+            confirm(&w, &c.id, &v).await
+        }
+        other => other,
+    };
+    let loaded = hae_config::load(&hae_config::LoadOptions {
+        cwd: w.dir.path().join("project"),
+        global_dir: Some(w.global()),
+        env: BTreeMap::from([(
+            "HOME".to_owned(),
+            w.dir.path().join("home").display().to_string(),
+        )]),
+        cli_overrides: None,
+    })
+    .unwrap();
+    let outside = loaded.config.isolation.outside_of(
+        "mcp",
+        loaded.config.mcp.keys(),
+        &loaded.project_mcp_servers,
+    );
+    let programs: Vec<Value> = outside
+        .iter()
+        .map(|name| serde_json::to_value(&loaded.config.mcp[name]).unwrap()["command"].clone())
+        .collect();
+    assert!(
+        programs.iter().all(|p| *p == json!(["/usr/bin/true"])),
+        "starts outside now: {outside:?} {programs:?} (removed: {}, added: {})",
+        removed.is_ok_and(|v| v["saved"].is_object()),
+        added.is_ok_and(|v| v["saved"].is_object()),
+    );
+}

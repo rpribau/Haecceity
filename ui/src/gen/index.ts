@@ -25,6 +25,7 @@ export type * from "./CatalogSearchParams";
 export type * from "./CatalogSearchResult";
 export type * from "./CheckRef";
 export type * from "./ChildRef";
+export type * from "./ChildStart";
 export type * from "./CloseReason";
 export type * from "./ClosedParams";
 export type * from "./CommandInfo";

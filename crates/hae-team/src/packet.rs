@@ -199,7 +199,7 @@ pub fn build(
             let glob = globset::GlobBuilder::new(g)
                 .literal_separator(false)
                 .build()
-                .map_err(|e| Refusal::Store(format!("team.redact {g:?}: {e}")))?;
+                .map_err(|e| Refusal::Store(format!("{} {g:?}: {e}", crate::NEVER_FILES)))?;
             set.add(glob);
         }
         set.build().map_err(|e| Refusal::Store(e.to_string()))?
@@ -207,7 +207,7 @@ pub fn build(
     let label_res = (input.redact_labels.iter())
         .map(|r| {
             regex::Regex::new(r)
-                .map_err(|e| Refusal::Store(format!("team.redact_labels {r:?}: {e}")))
+                .map_err(|e| Refusal::Store(format!("{} {r:?}: {e}", crate::NEVER_WORDS)))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let clean = |text: &str, max: usize| -> String {

@@ -194,7 +194,7 @@ impl Tool for TaskTool {
             }
             let Some(tasks) = tasks else {
                 let label = args["description"].as_str();
-                let done = self.child(&args, label, &ctx, result_bytes).await;
+                let done = self.child(&args, None, label, &ctx, result_bytes).await;
                 let done = done.map_err(|missed| missed.error)?;
                 return Ok(ToolOutput {
                     title: format!("{}: {}", attr(&done.agent), done.label),
@@ -209,17 +209,15 @@ impl Tool for TaskTool {
             };
             // SUBAGENTS SA5 (§3.2): each item is a child of its own (its brief, place, ask, gate
             // and caps), and has half of a report's room.
-            let items = tasks
-                .iter()
-                .map(|t| self.child(t, None, &ctx, result_bytes / 2));
+            let items = (0u32..)
+                .zip(tasks)
+                .map(|(i, t)| self.child(t, Some(i), None, &ctx, result_bytes / 2));
             let ended = futures::future::join_all(items).await;
             if ctx.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
             let failed = ended.iter().all(Result::is_err);
             let (mut blocks, mut children) = (Vec::new(), Vec::new());
-            // shortcut: the chat's journal links one child per call, the first; upgrade
-            // `Line::Child` when the batch form is offered by default.
             let mut first = serde_json::Value::Null;
             for (item, ended) in tasks.iter().zip(ended) {
                 match ended {
@@ -326,11 +324,12 @@ impl TaskTool {
         }
     }
 
-    /// Runs `task` (a call's arguments, or one item of its list) as a child; its report is cut
-    /// at `max_bytes`.
+    /// Runs `task` (a call's arguments, or item `item` of its list) as a child; its report is
+    /// cut at `max_bytes`.
     async fn child(
         &self,
         task: &serde_json::Value,
+        item: Option<u32>,
         label: Option<&str>,
         ctx: &ToolContext,
         max_bytes: usize,
@@ -422,7 +421,7 @@ impl TaskTool {
         let run = self.ctx.run(
             who,
             prompt,
-            read_only,
+            (item, read_only),
             &child_cancel,
             log.clone(),
             stop.clone(),
@@ -485,7 +484,8 @@ impl TaskTool {
                 };
                 let log = lock(&log);
                 let header = header(&agent, "failed", &run, &log);
-                let record = child_record(&agent, &label, "failed", &run, &log, self.person);
+                let mut record = child_record(&agent, &label, "failed", &run, &log, self.person);
+                mark(&mut record, item, None);
                 return Err(Missed {
                     ran: Some(Box::new((header, record))),
                     ..error.into()
@@ -505,7 +505,14 @@ impl TaskTool {
             .unwrap_or(body);
         claim.reported();
         let log = lock(&log);
-        let record = child_record(&agent, &label, status, &run, &log, self.person);
+        let mut record = child_record(&agent, &label, status, &run, &log, self.person);
+        let limit = match status {
+            "timeout" => Some(caps.seconds),
+            "budget" => Some(caps.tokens_per_turn),
+            "max_steps" => Some(u64::from(run.step_limit)),
+            _ => None,
+        };
+        mark(&mut record, item, limit);
         let header = header(&agent, status, &run, &log);
         Ok(Done {
             block: format!("{header}\n{body}\n</task>\n{closing}"),
@@ -807,6 +814,7 @@ impl ChildStop {
             step_limit: 0,
             seconds: 0,
             read_only: false,
+            model: None,
         });
         run.end = TurnEnd::Interrupted;
         run.answer.clear();
@@ -891,6 +899,22 @@ fn clean(text: &str, max: usize) -> String {
         .chars()
         .take(max)
         .collect()
+}
+
+/// A model id as a child's events and record carry it.
+pub(crate) fn shown(model: &str) -> String {
+    clean(model, MAX_RECORD_TEXT)
+}
+
+/// SUBAGENTS SA7d: what a front end draws beside the record's facts: which item of the call's
+/// list the child ran, and the limit it hit (seconds, tokens or steps, as `status` says).
+fn mark(record: &mut serde_json::Value, item: Option<u32>, limit: Option<u64>) {
+    if let Some(item) = item {
+        record["item"] = item.into();
+    }
+    if let Some(limit) = limit {
+        record["limit"] = limit.into();
+    }
 }
 
 /// [`clean`] for an attribute value: it cannot end the quote or open a tag.
@@ -1010,7 +1034,7 @@ fn child_record(
     };
     let mut calls = log.entries.clone();
     let record = |calls: &[serde_json::Value]| {
-        json!({
+        let mut out = json!({
             "v": 1,
             "agent": clean(agent, MAX_RECORD_TEXT),
             "session": run.session_id,
@@ -1026,7 +1050,11 @@ fn child_record(
             "more_calls": log.calls as usize - calls.len(),
             "read": keep(&log.read),
             "changed": keep(&log.changed),
-        })
+        });
+        if let Some(model) = &run.model {
+            out["model"] = model.as_str().into();
+        }
+        out
     };
     let mut out = record(&calls);
     while out.to_string().len() > MAX_RECORD_BYTES && calls.pop().is_some() {

@@ -414,7 +414,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
         !run.success
             && run
                 .stderr
-                .contains(&format!("set forge.\"{host}\".kind = \"gitea\"")),
+                .contains("Settings › Team and forges › Add your own Gitea"),
         "{run:?}"
     );
     let mut entry = alice.config(false);
@@ -423,7 +423,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     assert!(
         !run.success
             && run.stderr.contains(&format!(
-                "add \"allow_private\": true to forge.\"{host}\" in your own config"
+                "Settings › Team and forges › {host} (or Add your own Gitea) › It is on my own network"
             )),
         "{run:?}"
     );
@@ -764,7 +764,9 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     let run = bob.cli(&bare, &["team", "sync"]).await;
     assert!(
         run.stdout.contains("(offline: git does not trust ")
-            && run.stdout.contains(".ca_file")
+            && run
+                .stdout
+                .contains("choose its certificate in the web page")
             && !run.stdout.contains("the clone as it is")
             && !run.stdout.contains(GITEA_ACCESS_TOKEN),
         "{run:?}"

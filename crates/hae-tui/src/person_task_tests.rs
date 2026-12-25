@@ -214,6 +214,7 @@ fn the_persons_task_row_says_by_you_while_it_runs() {
         parent_call_id: "call_person_0123456789abcdef".into(),
         session_id: "ses_child".into(),
         agent: "explore".into(),
+        start: None,
         event: Box::new(AgentEvent::TurnStarted),
     });
     let f = frame(&mut s, 80, 24);

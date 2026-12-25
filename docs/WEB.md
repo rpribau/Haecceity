@@ -25,7 +25,7 @@ run`'s stderr; in the web UI it shows as a "config:" line in the first chat):
 ```
 Web tools are on. A search sends your query to the public sites chosen for it (each result lists them) and keeps
 the pages it reads in a local index (<data_dir>/web/index). Nothing goes to Haecceity's authors or to a search
-company. /web for settings · "web": {"index": {"record": false}} stops recording · "web": {"enabled": false} turns it off.
+company. /web says how it is set · Settings › Web in the web page stops the recording or turns it off.
 ```
 
 It is shown once per data directory (the marker is `<data_dir>/web/notice-shown`).
@@ -81,7 +81,7 @@ toward its caller. Per search: at most 6 sources, 12 discovery requests, 8 page 
 | `this page needs JavaScript; see docs/MCP.md for the browser preset` | A JavaScript-only page and no fallback (`.md` twin, `<noscript>`, embedded data) worked: add the browser MCP preset |
 | `<host> is on your deny list` / `<host> is not on the allow list` | Your `web.deny_domains` / `web.allow_domains` |
 | `not a text page (<content-type>)` | Images, archives, binaries are not read |
-| `web is off (/web on, or "web": {"enabled": true})` | `web.enabled: false` or `/web off` |
+| `web is off (/web on for this chat, or Settings › Web in the web page)` | turned off in Settings › Web (`web.enabled: false`) or with `/web off` |
 | `limit reached: 8 web searches this turn; answer with what you have` | `web.limits` |
 
 Stack Exchange: without a key the API allows 300 requests per day **per IP address**, shared with everyone behind the
@@ -136,6 +136,20 @@ No model and no API key; the same engine, rules, cache, log and index as a chat.
 
 ## Config
 
+**In the page:** `hae serve --open`, then **Settings › Web**. A change that lets the agent read more asks first.
+
+| In the page | In the settings file (`web.…`) |
+|---|---|
+| Search the web and read pages | `enabled` |
+| Only these sites, Never these sites | `allow_domains`, `deny_domains` |
+| Searches in one turn, Searches in one chat, Pages read in one turn | `limits.*` |
+| Where it searches | `sources.<id>.enabled` |
+| Remember the pages it read | `index.record` |
+| Not in the page yet: the longest wait, the space used, the background reader, your own server, the request list, the language | `fetch`, `cache`, `index.max_gb`, `crawl`, `server`, `log`, `lang` |
+| Never in the page: a source's key variable | `sources.<id>.key_env` |
+
+**In the file instead**, your own `~/.config/hae/hae.jsonc`:
+
 ```jsonc
 "web": {
   "enabled": true,
@@ -153,7 +167,7 @@ No model and no API key; the same engine, rules, cache, log and index as a chat.
 }
 ```
 
-**A change to `web` in a config file applies at the next start of Haecceity** (the TUI, `hae serve`, `hae
+**A change to the web settings, in the page or the file, applies at the next start of Haecceity** (the TUI, `hae serve`, `hae
 run`): one engine is built per process, so every chat shares one per-host rate limit. `/web on|off` is the live switch,
 per session.
 
@@ -261,7 +275,8 @@ logged with its key's name). Haecceity does not make these decisions for them. T
 - **Stack Exchange `today's API quota is used up`**: the 300-per-IP daily quota is spent (maybe by someone else on
   your network); it resets at 00:00 UTC.
 - **"no network"**: check the connection; it is not "nothing found".
-- **The web tools are missing**: `/web` says whether they are off for the session or in the config; a project's
+- **The web tools are missing**: `/web` says whether they are off for the session or in your settings (Settings › Web
+  turns them on); a project's
   `"web": {"enabled": false}` turns them off and you cannot turn them on from that project's config (`/web on` can,
   for the session).
 - **What did it send?** `/web log` (this process) and `hae web log` (the file).

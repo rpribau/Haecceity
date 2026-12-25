@@ -243,7 +243,7 @@ fn address(env: &Env, remote: &str) -> Result<Address, Refused> {
         Host::Unknown => Err(Refused::new(
             Reason::UnsupportedForge,
             format!(
-                "Teams work on GitHub and on your own Gitea. This repository is on {}; if it is a Gitea, it needs an entry in your config first (docs/TEAM.md, On your own Gitea)",
+                "Teams work on GitHub and on your own Gitea. This repository is on {}; if it is your own Gitea, add it first in the web page: Settings › Team and forges › Add your own Gitea",
                 visible(&slug.host)
             ),
         )),
@@ -469,7 +469,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
         Refused::new(
             Reason::PushRefused,
             format!(
-                "On {host}: nothing was written · On this machine: {machine} · Your config: unchanged"
+                "On {host}: nothing was written · On this machine: {machine} · Your settings: unchanged"
             ),
         )
     };
@@ -539,7 +539,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
             let r = Refused::new(
                 Reason::ConfigFailed,
                 visible(&format!(
-                    "The team exists on {host} · {why} · Your config: unchanged"
+                    "The team exists on {host} · {why} · Your settings: unchanged"
                 )),
             );
             return Confirmed::DoneWithoutConfig(done, r);
@@ -612,7 +612,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
                 0,
                 Next {
                     what: format!(
-                        "The team exists on {host}, and your config could not be written: add this line to {} by hand",
+                        "The team exists on {host}, and your settings file {} could not be written: add this line to it by hand",
                         done.config_file
                     ),
                     text: None,
@@ -623,7 +623,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
             let r = Refused::new(
                 Reason::ConfigFailed,
                 format!(
-                    "The team exists on {host}; your config {} could not be written. Add {line} by hand",
+                    "The team exists on {host}; your settings file {} could not be written. Add {line} by hand",
                     done.config_file
                 ),
             );

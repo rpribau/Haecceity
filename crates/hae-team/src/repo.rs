@@ -537,11 +537,12 @@ impl std::fmt::Display for Why {
         match self {
             Self::Certificate(Some(host)) => write!(
                 f,
-                "git does not trust {host}'s certificate: set forge.\"{host}\".ca_file, or git config \
-                 --global http.https://{host}/.sslCAInfo <root.pem>"
+                "git does not trust {host}'s certificate: choose its certificate in the web page \
+                 (Settings › Team and forges › {host}), or git config --global \
+                 http.https://{host}/.sslCAInfo <root.pem>"
             ),
             Self::Certificate(None) => f.write_str(
-                "git does not trust the forge's certificate: set ca_file in its forge entry",
+                "git does not trust the forge's certificate: choose it in the web page (Settings › Team and forges)",
             ),
             Self::Redirect(Some(host)) => {
                 write!(f, "{host} answered a redirect; redirects are not followed")
@@ -1597,7 +1598,7 @@ mod tests {
         let text = said(cert, Some("git.home.arpa:3000")).unwrap();
         assert_eq!(
             text,
-            "git does not trust git.home.arpa:3000's certificate: set forge.\"git.home.arpa:3000\".ca_file, or git config --global http.https://git.home.arpa:3000/.sslCAInfo <root.pem>"
+            "git does not trust git.home.arpa:3000's certificate: choose its certificate in the web page (Settings › Team and forges › git.home.arpa:3000), or git config --global http.https://git.home.arpa:3000/.sslCAInfo <root.pem>"
         );
         assert!(!text.contains("sslVerify"));
         let gnutls = "fatal: unable to access 'https://git.home.arpa:3000/a/b.git/': server certificate verification failed. CAfile: none CRLfile: none";

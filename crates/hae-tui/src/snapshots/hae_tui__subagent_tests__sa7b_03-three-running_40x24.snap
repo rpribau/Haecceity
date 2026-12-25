@@ -20,7 +20,7 @@ expression: "frame(&mut s, w, h, false)"
                            3.0k tokens
   … docs     what the docs promise
              about retries
-                                    7s
+                        read-only · 7s
              step 3 · search "Retry-A…
                            2.2k tokens
 

@@ -409,7 +409,7 @@ fn states() -> Vec<(&'static str, AppState)> {
     answer(
         &mut s,
         "knowledge",
-        "unknown: chats are off (knowledge.chats.enabled)",
+        "unknown: chats are off (web page: Settings, Knowledge and chats)",
         json!({"chats": []}),
         false,
     );
@@ -688,7 +688,7 @@ fn chats_off_and_hostile_titles_are_said_as_text() {
         .unwrap();
     let out = frame(s, 80, 24, false);
     assert!(
-        out.contains("unknown: chats are off (knowledge.chats.enabled)"),
+        out.contains("unknown: chats are off (web page: Settings, Knowledge and chats)"),
         "{out}"
     );
     assert!(out.contains("Your notes still work"), "{out}");

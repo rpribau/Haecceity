@@ -227,16 +227,9 @@ fn a_hook_before_a_tool_is_a_guard() {
             rev: String::new(),
             value: before.clone(),
         };
-        classify(
-            &f.ctx,
-            &snap,
-            Some(&f.load(before)),
-            &f.load(after),
-            &[],
-            &[],
-        )
-        .map(|(c, _, _)| c)
-        .unwrap()
+        classify(&f.ctx, &snap, &f.load(before), &f.load(after), &[])
+            .map(|(c, _, _)| c)
+            .unwrap()
     };
     assert_eq!(
         class(hook("pre_tool", true), hook("pre_tool", false)),
@@ -276,15 +269,7 @@ fn every_row_that_moves_is_decided() {
             rev: String::new(),
             value: before.clone(),
         };
-        classify(
-            &f.ctx,
-            &snap,
-            Some(&f.load(before)),
-            &f.load(after),
-            &[],
-            &[],
-        )
-        .map(|(c, w, _)| (c, w))
+        classify(&f.ctx, &snap, &f.load(before), &f.load(after), &[]).map(|(c, w, _)| (c, w))
     };
     // A whole `web` object replaced: the allow list emptied inside it is still "any site".
     assert_eq!(

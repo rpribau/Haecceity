@@ -270,7 +270,7 @@ test("Ask about it returns to the chat with a reference to the node in the compo
 });
 
 test("an engine error is shown in words", async ({ page }) => {
-  await open(page, { knowledge: { error: "the knowledge core is off (knowledge.enabled: false)" } });
+  await open(page, { knowledge: { error: "the knowledge core is off (the web page turns it on: Settings › Knowledge and chats)" } });
   await expect(page.getByRole("alert")).toContainText("the knowledge core is off");
   await expect(page.getByRole("main", { name: "Knowledge" })).toContainText("No knowledge map for this project yet.");
 });

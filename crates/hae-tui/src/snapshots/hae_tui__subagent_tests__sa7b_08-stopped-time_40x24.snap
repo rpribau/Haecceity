@@ -9,7 +9,6 @@ expression: "frame(&mut s, w, h, false)"
 
 
 
-
   Where is the wait before an        1
   upload retry decided, and what
   calls it?
@@ -17,7 +16,8 @@ expression: "frame(&mut s, w, h, false)"
     explore  retry wait and its
              callers
                 10m 04s · 44.7k tokens
-             hit its time limit
+             hit its time limit (10
+             min)
              26 calls · read 12 files
                          ctrl+o report
 

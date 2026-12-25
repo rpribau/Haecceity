@@ -173,7 +173,7 @@ function Form({ how, env }: { how: "address" | "program"; env: ControlEnv }) {
               Add an argument
             </button>
           </fieldset>
-          <Field id="srv-cwd" label="The folder it starts in" placeholder="Empty: your home folder" value={cwd} set={setCwd} mono />
+          <Field id="srv-cwd" label="The folder it starts in" placeholder="Empty: the folder Haecceity runs in" value={cwd} set={setCwd} mono />
         </>
       )}
       {(problem || refused) && (

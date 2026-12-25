@@ -16,8 +16,8 @@ expression: "frame(&mut s, w, h, false)"
     explore  retry wait and its
              callers
                  4m 40s · 92.3k tokens
-             hit this turn's token
-             limit
+             hit this turn's 200k
+             token limit
              31 calls · read 14 files
                          ctrl+o report
 

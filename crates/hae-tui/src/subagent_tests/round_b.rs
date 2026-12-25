@@ -36,7 +36,6 @@ fn from_line(text: &str) -> &str {
 /// call and a running child's can have the same id. The parent's ask stays the parent's: its
 /// "always" lasts for the chat, and saying "until this subagent ends" makes it look smaller.
 #[test]
-#[ignore = "T82-006"]
 fn an_ask_of_the_parent_is_never_drawn_as_a_childs() {
     let mut s = state();
     turn(&mut s, &[("call_1", "explore", LABEL)]);
@@ -51,7 +50,6 @@ fn an_ask_of_the_parent_is_never_drawn_as_a_childs() {
 
 /// The other way: a child's ask changes no row of the parent's that has its call's id.
 #[test]
-#[ignore = "T82-006"]
 fn an_ask_of_a_child_changes_no_row_of_the_parent() {
     let mut s = state();
     s.apply(&AgentEvent::TurnStarted);
@@ -86,7 +84,6 @@ fn an_ask_of_a_child_changes_no_row_of_the_parent() {
 
 /// The label is the model's: it cannot close its own quotes and go on in the harness's words.
 #[test]
-#[ignore = "T82-007"]
 fn a_label_does_not_leave_its_quotes() {
     let mut s = state();
     turn(&mut s, &[("t1", "explore", LABEL)]);

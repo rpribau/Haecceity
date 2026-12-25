@@ -6,7 +6,7 @@
 import { useState, type ReactNode } from "react";
 import type { JsonValue, SettingRow } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
-import { app, toast } from "../../state/app";
+import { app } from "../../state/app";
 import type { SettingsTab } from "../../state/dialogs";
 import { connection, useStore } from "../../state/store";
 import { controller } from "../../start";
@@ -57,20 +57,6 @@ export function show(key: string, v: unknown): string {
   const o = v as Record<string, unknown>;
   if (typeof o.set === "boolean") return o.set ? "Set" : "Not set";
   return Object.keys(o).join(", ") || "None";
-}
-
-/** Today's exact change with Copy: only Connections still uses it (its texts are ST6m's and ST7b's). */
-export function How({ word, text, open }: { word: string; text: string; file: string | null; open?: boolean }) {
-  const copy = () => void navigator.clipboard?.writeText(text).then(() => toast("Copied."), () => toast("Copy did not work: select the text instead."));
-  return (
-    <details className="how" open={open || undefined}>
-      <summary>{word}</summary>
-      <code className="how-text">{visible(text)}</code>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>
-        Copy
-      </button>
-    </details>
-  );
 }
 
 const APPLIES_WORDS = { now: "Applies at once", next_chat: "Applies to new chats", next_start: "Applies the next time Haecceity starts" } as const;

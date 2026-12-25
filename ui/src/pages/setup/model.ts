@@ -48,9 +48,9 @@ export function stateWords(p: SetupProvider): { text: string; code?: string; aft
   if (p.key === "not_needed") return { text: "No key needed" };
   switch (p.key_source) {
     case "env":
-      return { text: "Key in ", code: varsOf(p), after: " (your environment)" };
+      return { text: "Key provided by this computer (", code: varsOf(p), after: ")" };
     case "config":
-      return { text: "Key in your config" };
+      return { text: "Key written in your settings file" };
     case "file":
       return { text: p.saved_at_ms ? `Key saved ${savedOn(p.saved_at_ms)}` : "Key saved" };
   }

@@ -170,6 +170,9 @@ pub enum AgentEvent {
         parent_call_id: String,
         session_id: String,
         agent: String,
+        /// Only on the child's first event (its `TurnStarted`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<crate::ChildStart>,
         event: Box<AgentEvent>,
     },
     /// A configured hook ran (also when it exited 0).

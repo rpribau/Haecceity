@@ -101,10 +101,7 @@ pub(crate) fn listing(
     agents: &BTreeMap<String, AgentProfile>,
     named: &[(String, String)],
 ) -> (String, serde_json::Value) {
-    let builtin: Vec<String> = crate::agent::builtin_agents()
-        .into_iter()
-        .map(|a| a.name)
-        .collect();
+    let builtin = crate::agent::builtin_agents();
     let width = named
         .iter()
         .map(|(n, _)| visible(n).chars().count())
@@ -117,7 +114,12 @@ pub(crate) fn listing(
     let mut data = Vec::new();
     for (name, description) in named {
         let model = agents.get(name).and_then(|a| a.model.clone());
-        let built_in = builtin.contains(name);
+        // By its words too, not its name alone: a file may have rewritten them (T82-005).
+        let built_in = agents.get(name).is_some_and(|own| {
+            builtin.iter().any(|b| {
+                (&b.name, &b.description, &b.prompt) == (&own.name, &own.description, &own.prompt)
+            })
+        });
         let origin = match (&model, built_in) {
             (_, true) => "(built in)".to_owned(),
             (Some(model), false) => format!("(configured, on {})", visible(model)),

@@ -109,7 +109,7 @@ export function createCatalogHost(o: CatalogOptions = {}, servers: { server: str
     provenance.set(a.local, { name: f.name, version: f.version, recipe_hash: a.changed ? "0000" : hashOf(r), host: r.remotes[0]!.host, added_at_ms: now - 86_400_000 });
     servers.push({ server: a.local, type: "remote", project: false, status: null, tools: [], origin: "mcp_list", path: MCP_FILE, auth: "none", catalog: { name: f.name, version: f.version } });
   }
-  const gateRead = (): Result | null => (o.registry === "off" ? refuse("disabled", "the catalog is off (mcp_catalog.enabled)") : o.unpaired ? refuse("not_paired", "servers are added from the catalog only from a paired browser a person reads") : null);
+  const gateRead = (): Result | null => (o.registry === "off" ? refuse("disabled", "the registry is off (Settings › Connections turns it on)") : o.unpaired ? refuse("not_paired", "servers are added from the catalog only from a paired browser a person reads") : null);
   const registryDown = (): Result | null => {
     if (o.registry === "down") return refuse("registry", `${source} did not answer in 15 s`);
     if (o.registry === "limited") return refuse("registry", `${source} asked to wait 120 s (429)`);
@@ -207,7 +207,7 @@ export function createCatalogHost(o: CatalogOptions = {}, servers: { server: str
         const g = gateRead();
         if (g) return g;
         const local = String(p.local_name);
-        if (!provenance.has(local)) return refuse("bad_name", `${local} was not added from the catalog; remove it in a terminal: hae mcp remove ${local}`);
+        if (!provenance.has(local)) return refuse("bad_name", `${local} was not added from the catalog; open it by its name in Settings › Connections and use Remove there`);
         writes.push(`remove ${local}`);
         // The running chat's `/mcp` still lists it until a new chat loads the config without it.
         provenance.delete(local);

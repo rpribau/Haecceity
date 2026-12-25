@@ -15,7 +15,7 @@ expression: "frame(&mut s, w, h, false)"
 
     explore  retry wait and its callers
                                      4m 40s · 92.3k tokens
-             hit this turn's token limit · 31 calls · rea…
+             hit this turn's 200k token limit · 31 calls …
                                              ctrl+o report
 
   The wait is decided in `Retry::next_delay`.

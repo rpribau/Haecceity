@@ -78,7 +78,7 @@ export const teamRows: HostRowFixture[] = [
 ];
 
 const FINGERPRINT = "4F:2A:91:C0:7B:3E:5D:18:A2:66:0F:E4:93:1B:7C:D5:28:4A:B9:03:6E:F1:52:8D:C7:10:3A:9E:64:B2:0D:9C";
-const COPY = "/Users/dana/.config/hae/forge-ca/git.home.lan-4f2a91c07b3e5d18.pem";
+const COPY = "/Users/me/.config/hae/forge-ca/git.home.lan-4f2a91c07b3e5d18.pem";
 
 /** The pretend host with the team rows and the forges: `signedIn` puts a sign-in on git.home.lan. */
 export function teamHost(signedIn = false): SettingsHostFixture {

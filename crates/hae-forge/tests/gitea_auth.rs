@@ -410,7 +410,7 @@ async fn the_sign_in_over_tls_through_the_host_rule() {
     )
     .await
     .unwrap_err();
-    assert!(err.to_string().contains("allow_private"), "{err}");
+    assert!(err.to_string().contains("It is on my own network"), "{err}");
     assert_eq!(f.seen().len(), before);
 }
 

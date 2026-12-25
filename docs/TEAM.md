@@ -68,17 +68,18 @@ reader of the repository can read those.
 ### A piece of a chat (off by default)
 
 A chat's transcript never leaves your machine: no verb, level, role or setting sends a session file, a list of turns,
-a tool's output or reasoning anywhere. With `team.chats.share` on, you may share **one piece** of a chat at a time:
+a tool's output or reasoning anywhere. With Settings › Team and forges › **Sharing from a chat** on (`team.chats.share` in the file), you
+may share **one piece** of a chat at a time:
 
 | `team.chats.share` | What a teammate can get | How |
 |---|---|---|
-| `"off"` (the default) | nothing said in any chat | the share commands answer `chat sharing is off: set team.chats.share in your own config` |
+| `"off"` (the default) | nothing said in any chat | the share commands answer that chat sharing is off and where to turn it on |
 | `"notes"` | a note you saved (`/note`), up to 600 characters | `/team share note <id>` |
 | `"excerpts"` | also a passage of one turn's prompt and final answer, up to 2 000 characters | `/team share turn <n> [--from <a> --to <b>]` (one gesture per piece: the view, then `--yes <hash>`; the same confirm sent twice is one piece, and `/team withdraw <id>` takes it back) |
 
-`team.chats.share` counts **only in your own config file** (`~/.config/hae/hae.jsonc`): a project's config, a
+It counts **only in your own settings** (the page, or `~/.config/hae/hae.jsonc`): a project's config, a
 plugin, `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, `--config` and anything run under a Haecceity session cannot turn it on.
-There is no `/config set` for it; `/team` shows the level. Nothing is shared by itself: `team.publish: "auto"` is for
+The page asks before it lets more be shared; there is no `/config set` for it; `/team` shows the level. Nothing is shared by itself: `team.publish: "auto"` is for
 work records, and **a piece has no automatic path**.
 
 **The gesture.** `/team share note <id>` (web: **Share with the team…**) shows the piece exactly as it would leave:
@@ -128,10 +129,17 @@ tools cannot read the pieces in the team clone.
 - A person who leaves the team keeps their clone and everything in it. Removing their access on the forge stops what
   comes next, not what they already have.
 
-**Settings only you can change** (your own `~/.config/hae/hae.jsonc`; a project's config cannot set any
-`team.*` or `forge.*` key): `team.publish` (`ask`, `auto`, `off`; `auto` is shown in red in `/team` and the web UI),
-`team.level`, `team.redact`, `team.redact_labels`, `team.chats.share` (`off`, `notes`, `excerpts`; the config file
-only, see above). A lead cannot raise your level, turn on your chat sharing or change your redaction.
+**Settings only you can change** (a project's config cannot set any `team.*` or `forge.*` key): in the page, **Settings
+› Team and forges**; or in your own `~/.config/hae/hae.jsonc`.
+
+| In the page | In the settings file |
+|---|---|
+| At the end of a session | `team.publish` (`ask`, `auto`, `off`; `auto` is shown in red in `/team` and the web UI) |
+| What is published | `team.level` (`work`, `notes`) |
+| Sharing from a chat | `team.chats.share` (`off`, `notes`, `excerpts`; see above) |
+| Never published: files, Never published: words | `team.redact`, `team.redact_labels` |
+
+A choice that publishes more asks first in the page; one that publishes less is saved at once. A lead cannot raise your level, turn on your chat sharing or change your redaction.
 
 **Never published:** `hae run`, `--auto` runs and subagents build no record. `hae team publish --session
 <id>` is the explicit way from a shell; it shows the record and asks unless `--yes`.
@@ -139,7 +147,7 @@ only, see above). A lead cannot raise your level, turn on your chat sharing or c
 ## Signing in and joining
 
 **From a chat, before there is a team** (0.3.1). With no team open, `/team` answers what this machine knows: the
-repository you are in and its forge, whether you are signed in, a team address your config names and this machine
+repository you are in and its forge, whether you are signed in, a team address your settings name and this machine
 never joined, and the people of this clone's history (names as git writes them, with their commit counts and last
 day; never an e-mail address, read on this machine only; they are not members). Nothing is sent to the forge for it.
 
@@ -147,11 +155,11 @@ day; never an e-mail address, read on this machine only; they are not members). 
   whether it is empty or holds a team) and prints the plan: every write, where it lands and what is not done, and a
   hash. `/team start <address> --confirm <hash>` makes the plan again, refuses if anything changed, then writes in
   the order that loses least: your publishing key and the copy on this machine, the one push to the forge, then
-  `team.repository` in your own config. The team starts **scoped to the repository you are in** (widen it with
+  the team's address in your own settings (`team.repository`). The team starts **scoped to the repository you are in** (widen it with
   `hae team roster scope add <host>/<owner>`). Haecceity creates no repository: make it, empty, on the forge first
   (GitHub's <https://github.com/new>, your Gitea's `/repo/create`).
-- `/team join <address> [--lead-key SHA256:…] --plan`, then `--confirm <hash>`: the same for joining; a config that
-  already names the address is left as it is.
+- `/team join <address> [--lead-key SHA256:…] --plan`, then `--confirm <hash>`: the same for joining; settings that
+  already name the address is left as it is.
 - `/team people --forge` asks the forge, on that command only, who can push to the repository you are in.
 
 Only a person can start or join: the terminal UI and a paired page take these commands; `hae run`, `--auto`, an
@@ -183,7 +191,8 @@ board at the next sync with no step of yours. A sync stays within 30 seconds: in
 repositories it did not reach are polled first by the next one. Add others with
 `hae team roster scope add github.com/<org>` or `… scope add repo:github.com/<owner>/<name>`.
 
-3. Set the team in your own config (`~/.config/hae/hae.jsonc`; `init` prints the line):
+3. Name the team in your settings. **Team** in the page (and `/team start`, `/team join`) does it for you; after `hae team
+   init` or `hae team join` in a shell, add it to `~/.config/hae/hae.jsonc` (`init` prints the line):
 
 ```jsonc
 { "team": { "repository": "https://github.com/acme/team-knowledge" } }
@@ -268,7 +277,12 @@ second person is in the repository's test script.
    `hae team init` prints the same recipe. Members are collaborators with **Write**, readers with **Read**; keep the
    leads and the repository's admins the same people.
 
-**Each person's config** (your own `~/.config/hae/hae.jsonc`; a project's `hae.jsonc` can never set `forge.*`, and
+**Each person adds the Gitea.** In the page: **Settings › Team and forges › Add your own Gitea**: its address, **It is on
+my own network**, and **It uses our own certificate** (choose the file your administrator gives you). The page does not
+take the application's client id yet: add `client_id` to the entry it made in your settings file. Then start or join the
+team in **Team**, which names it in your settings.
+
+Or write the whole entry in your own `~/.config/hae/hae.jsonc` (a project's `hae.jsonc` can never set `forge.*`, and
 says so with a warning that `hae extensions` shows):
 
 ```jsonc
@@ -292,7 +306,7 @@ your sign-in are right, and what to do when one is not; with `--repo <owner>/<na
 
 **`allow_private`: a forge on your own network.** Without it a forge host must be a public name with public
 addresses: a reserved name (`*.home.arpa`, `*.lan`, `localhost`, …) or a private address is refused before anything is
-sent, with the sentence that names the key. With it, and only for `kind: "gitea"`, the host may be a reserved name,
+sent, with the sentence that names its place in the page (**It is on my own network**). With it, and only for `kind: "gitea"`, the host may be a reserved name,
 use any port, and resolve to `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7` or loopback. Never allowed,
 even then: link-local (`169.254/16`, `fe80::/10`), the cloud metadata addresses, multicast, `0/8`, `240/4` and the
 documentation ranges. For **every** forge host, public ones included, the name is resolved before each connection,
@@ -312,7 +326,7 @@ the root of an authority that issued the server's certificate: a server's own se
 supported (Linux refuses it as a server certificate, macOS may not, so it would work for one person and not the
 other). Installing the root in the system's store instead also works, but then it vouches for every site in every
 program of that machine. TLS is always verified: there is no switch to turn it off, and `http.sslVerify=false` is
-never the answer. When git, not Haecceity, refuses the certificate, Haecceity says so and names `ca_file` (or
+never the answer. When git, not Haecceity, refuses the certificate, Haecceity says so and names the page's row (or
 `git config --global http.https://<host>/.sslCAInfo <root.pem>`).
 
 **Signing in.** `hae forge login <host>` opens your browser on the Gitea's own page
@@ -452,7 +466,7 @@ runs nothing; every tool call still asks as usual.
 
 ## In the web UI
 
-The sidebar's **Team** appears when a team is configured (bare `/team` or `/kanban` opens it too). Its head says the
+The sidebar's **Team** is always there, and with no team it is the place to start or join one (bare `/team` or `/kanban` opens it too). Its head says the
 team, your role, the last sync (**Sync now**), records waiting for your answer, and withheld files with their reason.
 Five views:
 
@@ -502,7 +516,7 @@ A person's name anywhere opens their page in place (Esc goes back).
   dedicated account to limit it.
 - Board fields are not written to the forge; cards mirror the forge one way.
 - The proposer uses no model; its accuracy is the line in Triage.
-- An excerpt of a chat (level 3) is off until `team.chats.share: "excerpts"` is in your own config; `/knowledge forget` withdraws a piece only when the chat's work record was published (a piece shared from a chat whose record you did not publish names no chat: `/team withdraw <id>`).
+- An excerpt of a chat (level 3) is off until you choose Notes and excerpts in **Sharing from a chat**; `/knowledge forget` withdraws a piece only when the chat's work record was published (a piece shared from a chat whose record you did not publish names no chat: `/team withdraw <id>`).
 - A withdrawn piece, like a withdrawn record, stays in the team repository's git history and in every clone already
   made. A teammate on an older Haecceity does not see pieces.
 - `/team share --about` names files of the project folder; in a project that is a sub-folder of its repository the

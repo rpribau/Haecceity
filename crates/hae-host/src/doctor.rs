@@ -50,7 +50,7 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
         .filter_map(|l| l.path.as_ref().map(|p| p.display().to_string()))
         .collect();
     let found = if files.is_empty() {
-        "no config file, the defaults apply".to_owned()
+        "no settings file yet, the built-in values apply".to_owned()
     } else {
         format!("valid: {}", files.join(", "))
     };
@@ -95,8 +95,7 @@ pub async fn key_rows(
                 what,
                 format!("{id}: absent (tried {})", tried.join(", ")),
                 Some(format!(
-                    "export {}=<your key>, or use another provider (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md)",
-                    key_var(&tried)
+                    "save a key: web page, Settings › Providers and keys, or hae key set {id}; other ways and other providers: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md"
                 )),
             ));
             if models {
@@ -227,7 +226,7 @@ pub fn isolation_rows(
     let what = "isolation";
     let fix = |why: &Reason| match why {
         Reason::Disabled => {
-            Some("remove \"isolation\": {\"children\": \"off\"} from your config".into())
+            Some("remove \"isolation\": {\"children\": \"off\"} from your settings file".into())
         }
         Reason::Env => Some("start hae without HAE_ISOLATION=off".into()),
         // SB2 (Q6): the one step that changes it, and what it changes for the whole system.

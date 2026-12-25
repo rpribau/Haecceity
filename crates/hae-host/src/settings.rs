@@ -37,7 +37,7 @@
 //! [`Memory`], owned by [`crate::Host`], keyed by the connection's id and dropped when the
 //! connection closes.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -445,6 +445,23 @@ fn list_error(path: &[String], e: &mcp_write::McpFileError) -> RpcError {
     }
 }
 
+/// T81-008: whether a local server would run a file of whatever folder Haecceity is in: a
+/// program (or a `./` argument) by a relative path with no full folder, or a relative folder. Its
+/// approval holds in every project.
+// shortcut: an argument that names a file with no `./` (`node server.js`) is not told from a word;
+// bind the approval to the project when this matters.
+fn from_any_folder(entry: &Value) -> bool {
+    let full = |s: &str| Path::new(s).is_absolute();
+    if let Some(cwd) = entry["cwd"].as_str() {
+        return !full(cwd);
+    }
+    let words = entry["command"].as_array();
+    let mut words = words.into_iter().flatten().filter_map(Value::as_str);
+    let program = words.next().unwrap_or_default();
+    (program.contains('/') && !full(program))
+        || words.any(|w| w.starts_with("./") || w.starts_with("../"))
+}
+
 /// After a write of the server list (T54B): a server the person added through a confirmation is
 /// approved by it, as the registry's add is; a server they changed keeps its approval only when
 /// it had one; a removed server's registry line goes.
@@ -465,6 +482,9 @@ fn after_list(slots: &Slots, ctx: &Ctx, l: &ListWrite, confirmed: bool) {
     let approve = if l.expect == ABSENT {
         // A new entry is always confirmed (the map's add is): the confirm is the approval.
         confirmed
+    } else if ctx.load_error.is_some() {
+        // T81-002: `ctx.loaded` is then the start's config, not what the list held before.
+        false
     } else {
         (ctx.loaded.config.mcp.get(&l.name)).is_some_and(|before| {
             store.approves(
@@ -532,7 +552,7 @@ fn replace_all(value: &Value, f: &impl Fn(&str) -> String) -> Value {
 }
 
 fn is_url(row: &Row) -> bool {
-    row.pattern.ends_with("url") || row.pattern.ends_with("repository")
+    log::address_key(row.pattern)
 }
 
 /// The value of a row as it may leave the host (R6): a secret map as its names, a key as
@@ -571,7 +591,8 @@ fn shown(ctx: &Ctx, row: &Row, value: &Value, effective: bool) -> Value {
     v
 }
 
-/// The value as one line of a confirmation: words, never JSON.
+/// The value as one line of a confirmation: words, never JSON. Never cut (T81-003): the confirm
+/// approves what was drawn, and each row's own check bounds its value.
 fn words(ctx: &Ctx, row: Option<&Row>, value: Option<&Value>) -> String {
     let Some(value) = value.filter(|v| !v.is_null()) else {
         return "The default".into();
@@ -589,6 +610,7 @@ fn words(ctx: &Ctx, row: Option<&Row>, value: Option<&Value>) -> String {
         Value::Array(a) => a
             .iter()
             .map(|i| i.as_str().map_or_else(|| i.to_string(), str::to_owned))
+            .map(word)
             .collect::<Vec<_>>()
             .join(" "),
         Value::Object(o) => o
@@ -601,7 +623,37 @@ fn words(ctx: &Ctx, row: Option<&Row>, value: Option<&Value>) -> String {
             .join(", "),
         Value::Null => "The default".into(),
     };
-    let text: String = text.chars().take(400).collect();
+    visible(&text)
+}
+
+/// One item of a list, quoted when the space between items would not tell where it ends.
+fn word(text: String) -> String {
+    let plain = !text.is_empty()
+        && !text.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
+    if plain {
+        return text;
+    }
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+const SERVER_URL: &str = "mcp.*.url";
+/// The longest address a confirmation draws (the row's own limit).
+const MAX_ADDRESS: usize = 2048;
+
+/// T81-009 (owner's decision, SETTINGS-UI R5): the confirmation of a server's address, for the
+/// connection that typed it, keeps the path, so two servers of one host differ. User info, query
+/// and fragment stay hidden; every other place keeps [`url_shown`].
+fn address_to_confirm(ctx: &Ctx, address: &str) -> String {
+    let (mut text, more) = log::url_with_path(address);
+    for secret in &ctx.secrets {
+        text = text.replace(secret.as_str(), log::HIDDEN);
+    }
+    if let Some((at, _)) = text.char_indices().nth(MAX_ADDRESS) {
+        text = format!("{}… (cut)", &text[..at]);
+    }
+    if more {
+        text.push_str(" (and a part that is not shown)");
+    }
     visible(&text)
 }
 
@@ -1044,6 +1096,33 @@ fn load_candidate(
             .open(dir.0.join(name))?;
         f.write_all(bytes)
     };
+    // T81-001: the rest of the config folder (plugins, agents, commands, …) is what the next chat
+    // loads too, so a server or anything else it brings exists for the check. Links, never copies;
+    // the folder's removal does not follow them.
+    match std::fs::read_dir(user_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(io)?;
+                let name = entry.file_name();
+                let ours = [
+                    "hae.json",
+                    "hae.jsonc",
+                    "sentinel.json",
+                    "sentinel.jsonc",
+                    "mcp.json",
+                ];
+                if !ours.iter().any(|n| name == *n) {
+                    std::os::unix::fs::symlink(
+                        std::path::absolute(entry.path()).map_err(io)?,
+                        dir.0.join(name),
+                    )
+                    .map_err(io)?;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
     write("hae.json", value.to_string().as_bytes()).map_err(io)?;
     // ST6m: the server list as the plan would leave it, or (when it cannot be read) as it is.
     let file = user_dir.join("mcp.json");
@@ -1149,9 +1228,8 @@ fn plan(
     if reqs.is_empty() || reqs.len() > MAX_CHANGES {
         return Err(refuse(SettingsRefusal::BadValue, "send 1 to 16 changes"));
     }
-    let mut targets = Vec::new();
     for req in reqs {
-        targets.push(target(ctx, req)?);
+        target(ctx, req)?;
     }
     for (path, checked) in certificates_of(user_dir, reqs) {
         if let Err(e) = checked {
@@ -1258,16 +1336,60 @@ fn plan(
         }
         None => load_candidate(options, user_dir, state, value, None),
     };
-    let before = candidate(&snap.value).ok();
     let after = candidate(&after_value).map_err(|e| bad_value(&reqs[0].path, &load_problem(&e)))?;
+    // T81-002: "before" is what the files hold now, never the config of the start: with a file that
+    // does not load, the files without the values that stop it.
+    let mut loadable = snap.value.clone();
+    let mut broken = false;
+    let before = loop {
+        match candidate(&loadable) {
+            Ok(loaded) => break loaded,
+            Err(e) if strip(&mut loadable, &e, |v| candidate(v).is_ok()) => broken = true,
+            Err(_) => {
+                return Err(refuse(
+                    SettingsRefusal::FileInvalid,
+                    "your settings file does not load; put it right by hand",
+                ));
+            }
+        }
+    };
+    if broken {
+        keeps_written_servers(&snap.value, &after_value)?;
+    }
+    // T81-004: a field of a server nothing defines is an add, and an add is the whole entry, with
+    // the server list's checks. So is an add while that list cannot be read.
+    for req in reqs
+        .iter()
+        .filter(|r| r.path[0] == "mcp" && r.value.is_some())
+    {
+        let Some(name) = req.path.get(1) else {
+            continue;
+        };
+        let held = snap.get(&req.path[..2]).is_some() || before.config.mcp.contains_key(name);
+        if !held && req.path.len() > 2 {
+            return Err(bad_value(&req.path, "a new server as the whole entry"));
+        }
+        if !held && ctx.listed.is_none() {
+            return Err(file_refused("your list of servers cannot be read now"));
+        }
+    }
     let list = match list {
         Some(name) => {
             let entry_path = ["mcp".to_owned(), name.clone()];
             let entry = at(&after_value, &entry_path);
             let entry = (!entry.is_null()).then_some(entry);
             if let Some(entry) = &entry {
-                mcp_write::check_user_entry(&name, entry)
+                mcp_write::check_user_entry(&name, snap.get(&entry_path), entry)
                     .map_err(|e| list_error(&entry_path, &e))?;
+                // An add: a held server's program never changes (`invariant`), and it can still
+                // be turned off.
+                if snap.get(&entry_path).is_none() && from_any_folder(entry) {
+                    return Err(bad_value(
+                        &entry_path,
+                        "a program named by its full path, by a name alone, or with the full path \
+                         of the folder it starts in",
+                    ));
+                }
             }
             Some(ListWrite {
                 expect: snap.h(&entry_path),
@@ -1278,9 +1400,8 @@ fn plan(
         }
         None => None,
     };
-    let (class, weakening, mut means) =
-        classify(ctx, snap, before.as_ref(), &after, reqs, &targets)?;
-    invariant(ctx, before.as_ref().unwrap_or(&ctx.loaded), &after)?;
+    let (class, weakening, mut means) = classify(ctx, snap, &before, &after, reqs)?;
+    invariant(ctx, &before, &after)?;
     let (title, mut lines) = view(ctx, snap, reqs);
     // ST6d: what a person compares before trusting a certificate (§9.6).
     for (_, checked) in certificates_of(user_dir, reqs) {
@@ -1318,45 +1439,103 @@ fn plan(
     })
 }
 
+/// Takes out of `value` what a load error names (a key, or the strings of a `{file:}` that cannot
+/// be read); `false` when that removes nothing, so a caller's loop ends.
+fn strip(value: &mut Value, error: &ConfigError, loads: impl Fn(&Value) -> bool) -> bool {
+    // The path of the key `at` names, when the value holds it.
+    fn at_key(value: &Value, at: &str) -> Option<Vec<String>> {
+        let object = value.as_object()?;
+        // An id may hold dots (a host name), so the longest key that fits.
+        let key = (object.keys())
+            .filter(|k| {
+                at.strip_prefix(k.as_str())
+                    .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+            })
+            .max_by_key(|k| k.len())?;
+        let deeper =
+            (at[key.len()..].strip_prefix('.')).and_then(|rest| at_key(&object[key], rest));
+        let mut path = vec![key.clone()];
+        path.extend(deeper.unwrap_or_default());
+        Some(path)
+    }
+    fn holding(value: &mut Value, text: &str) -> bool {
+        let Some(object) = value.as_object_mut() else {
+            return false;
+        };
+        let len = object.len();
+        object.retain(|_, v| !v.to_string().contains(text) || v.is_object());
+        let mut removed = object.len() != len;
+        for v in object.values_mut() {
+            removed |= holding(v, text);
+        }
+        removed
+    }
+    match error {
+        ConfigError::Invalid { at, .. } => {
+            let Some(path) = at_key(value, at) else {
+                return false;
+            };
+            // The loader may name a whole entry (a server), or a good field of it, for one bad
+            // field: take out one field alone wherever on the path that is enough, so the rest of
+            // the entry stays an existing one.
+            for depth in (1..=path.len()).rev() {
+                let fields: Vec<String> = (path[..depth].iter())
+                    .try_fold(&*value, |v, k| v.get(k))
+                    .and_then(Value::as_object)
+                    .map(|o| o.keys().cloned().collect())
+                    .unwrap_or_default();
+                for field in fields {
+                    let mut less = value.clone();
+                    let mut one = path[..depth].to_vec();
+                    one.push(field);
+                    if edit(&mut less, &one, None).is_ok() && loads(&less) {
+                        *value = less;
+                        return true;
+                    }
+                }
+            }
+            edit(value, &path, None).is_ok()
+        }
+        ConfigError::Substitution { placeholder, .. } => holding(value, placeholder),
+        _ => false,
+    }
+}
+
+/// T81-002: a file that does not load may lose a whole server to [`strip`], so every server it
+/// writes is also held to its own text: the address, the program and (of a relative program) the
+/// folder of an entry that stays are those written.
+fn keeps_written_servers(before: &Value, after: &Value) -> Result<(), RpcError> {
+    let Some(servers) = before.get("mcp").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    for (name, old) in servers {
+        let new = at(after, &["mcp", name]);
+        if new.is_null() {
+            continue;
+        }
+        let relative = old["command"][0]
+            .as_str()
+            .is_some_and(|c| !Path::new(c).is_absolute());
+        for field in ["url", "command", "cwd"] {
+            let held = !old[field].is_null() || (field == "cwd" && relative);
+            if held && old[field] != new[field] {
+                let path = ["mcp", name, field].map(str::to_owned);
+                return Err(never(&path, SERVER_TARGET));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Step 3: every row of the table between the two loads.
 fn classify(
     ctx: &Ctx,
     snap: &Snapshot,
-    before: Option<&LoadedConfig>,
+    before: &LoadedConfig,
     after: &LoadedConfig,
     reqs: &[Req],
-    targets: &[Target],
 ) -> Result<(SettingClass, bool, Vec<String>), RpcError> {
     let a = config_json(&after.config);
-    // A file that does not load now: only the rows asked for, from the file's own values.
-    let Some(before) = before else {
-        let mut class = SettingClass::Direct;
-        let mut weak = false;
-        let mut means = Vec::new();
-        for (req, target) in reqs.iter().zip(targets) {
-            let row = match target {
-                Target::Row(row) => *row,
-                Target::Entry(_) => {
-                    return Err(refuse(
-                        SettingsRefusal::FileInvalid,
-                        "your settings file does not load; only one setting at a time can be put back to its default until it does",
-                    ));
-                }
-            };
-            let old = snap.get(&req.path).cloned().unwrap_or(Value::Null);
-            let new = req.value.clone().unwrap_or(Value::Null);
-            match row.class_of(&old, &new) {
-                SettingClass::Direct => {}
-                SettingClass::Never => return Err(never(&req.path, row.why)),
-                SettingClass::Confirmed => {
-                    class = SettingClass::Confirmed;
-                    weak |= row.weakening;
-                    means.push(row.why.to_owned());
-                }
-            }
-        }
-        return Ok((class, weak, means));
-    };
     let b = config_json(&before.config);
     let mut class = SettingClass::Direct;
     let mut weak = false;
@@ -1471,6 +1650,39 @@ fn classify(
 
 /// Step 4, R13: what no sequence of settings calls may do, checked on the loads, whatever the
 /// rows say.
+/// Each item `isolation.outside` starts with no policy, by `(kind, name)`, with its definition.
+fn starts_outside(loaded: &LoadedConfig) -> BTreeMap<(&'static str, String), Value> {
+    let c = &loaded.config;
+    let mut found = BTreeMap::new();
+    let mut add = |kind: &'static str, defs: Value, project: &BTreeSet<String>| {
+        let Value::Object(defs) = defs else { return };
+        for name in c.isolation.outside_of(kind, defs.keys(), project) {
+            let mut def = defs[&name].clone();
+            if let Some(def) = def.as_object_mut() {
+                def.remove("enabled");
+            }
+            found.insert((kind, name), def);
+        }
+    };
+    let json = |v: serde_json::Result<Value>| v.unwrap_or_default();
+    add(
+        "mcp",
+        json(serde_json::to_value(&c.mcp)),
+        &loaded.project_mcp_servers,
+    );
+    add(
+        "lsp",
+        json(serde_json::to_value(&c.lsp.servers)),
+        &loaded.project_lsp_servers,
+    );
+    add(
+        "hook",
+        json(serde_json::to_value(&c.hooks)),
+        &loaded.project_hooks,
+    );
+    found
+}
+
 fn invariant(ctx: &Ctx, before: &LoadedConfig, after: &LoadedConfig) -> Result<(), RpcError> {
     let (b, a) = (config_json(&before.config), config_json(&after.config));
     let p = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
@@ -1493,6 +1705,22 @@ fn invariant(ctx: &Ctx, before: &LoadedConfig, after: &LoadedConfig) -> Result<(
         return Err(never(
             &outside,
             table::row_for(&outside).map_or("", |r| r.why),
+        ));
+    }
+    // T84-001: a listed name is only a name. Whatever starts outside afterwards is the very
+    // definition that started outside before (`enabled` apart): removed and added again, changed,
+    // or new, it is `never`.
+    let before_outside = starts_outside(before);
+    if let Some((kind, name)) = (starts_outside(after).into_iter())
+        .find(|(item, def)| before_outside.get(item) != Some(def))
+        .map(|(item, _)| item)
+    {
+        return Err(never(
+            &outside,
+            &format!(
+                "{kind}:{} runs outside the isolation, so what it starts is changed in your settings file, by hand.",
+                visible(&name)
+            ),
         ));
     }
     // YOLO is never a start mode (R9).
@@ -1653,7 +1881,12 @@ fn view(ctx: &Ctx, snap: &Snapshot, reqs: &[Req]) -> (String, Vec<SettingsConfir
         let row = table::row_for(path);
         let before = snap.get(path).map(|v| words(ctx, row, Some(v)));
         let after = match value {
-            Some(v) => words(ctx, row, Some(v)),
+            Some(v) => match v.as_str() {
+                Some(url) if row.is_some_and(|r| r.pattern == SERVER_URL) => {
+                    address_to_confirm(ctx, url)
+                }
+                _ => words(ctx, row, Some(v)),
+            },
             None if table::map_for(path).is_some() => "Removed".into(),
             None => "The default".into(),
         };
@@ -1835,12 +2068,33 @@ fn maps(ctx: &Ctx, snap: Option<&Snapshot>) -> Vec<SettingMap> {
         .collect()
 }
 
-/// An entry is undoable when no value was hidden and every key still holds its new value.
-fn can_undo(entry: &log::Entry, snap: Option<&Snapshot>) -> bool {
-    let (Some(undo), Some(snap)) = (entry.undo(), snap) else {
-        return false;
-    };
-    undo.iter().all(|u| snap.get(&u.path) == u.holds.as_ref())
+/// The changes that would undo `entry`, when no value of it was hidden and every key still holds
+/// what it wrote.
+fn undo_reqs(entry: &log::Entry, snap: &Snapshot) -> Result<Vec<Req>, &'static str> {
+    let undo = entry
+        .undo()
+        .ok_or("a secret is not kept, so this cannot be undone; add it again")?;
+    if !undo.iter().all(|u| snap.get(&u.path) == u.holds.as_ref()) {
+        return Err("this changed again since; nothing was undone");
+    }
+    Ok((undo.into_iter())
+        .map(|mut u| {
+            fold_host(&mut u.path);
+            Req {
+                h: snap.h(&u.path),
+                path: u.path,
+                value: u.put,
+            }
+        })
+        .collect())
+}
+
+/// T81-007: Undo is offered when `settings/undo` would take it: the same decision, so a removal of
+/// something the page may not write back is not offered as undoable.
+fn can_undo(ctx: &Ctx, entry: &log::Entry, snap: Option<&Snapshot>) -> bool {
+    snap.is_some_and(|snap| {
+        undo_reqs(entry, snap).is_ok_and(|reqs| plan(ctx, snap, &reqs, None).is_ok())
+    })
 }
 
 /// §7.4: the state of the person's file, and where it does not load (a position and a fixed
@@ -1869,12 +2123,15 @@ fn file_state(ctx: &Ctx, snap: &Result<Snapshot, WriteError>) -> SettingsFile {
             if !present {
                 file.state = SettingsFileState::Absent;
             }
-            if let Some(ConfigError::Invalid { at, .. }) = &ctx.load_error {
+            // T81-011: whatever stops the load, never a value of it.
+            if let Some(error) = &ctx.load_error {
                 file.state = SettingsFileState::InvalidValue;
-                file.problem = Some(format!(
-                    "at {}: not a value this setting takes",
-                    visible(at)
-                ));
+                file.problem = Some(match error {
+                    ConfigError::Invalid { at, .. } => {
+                        format!("at {}: not a value this setting takes", visible(at))
+                    }
+                    other => crate::start_notice::problem(other),
+                });
             }
         }
         Err(e) => {
@@ -1933,7 +2190,7 @@ pub async fn get(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcE
         .as_deref()
         .and_then(|s| log::read(s).ok())
         .unwrap_or_default();
-    let served = |e: &log::Entry| table::log_entry(e, can_undo(e, snap.as_ref()));
+    let served = |e: &log::Entry| table::log_entry(e, can_undo(&ctx, e, snap.as_ref()));
     let recent = entries.iter().rev().take(RECENT).map(served).collect();
     let since = (entries.iter().rev())
         .filter(|e| e.unseen_by(Viewer::Web))
@@ -2156,10 +2413,19 @@ fn write_plan(
 /// The line in the terminal of `hae serve` (§6.5): what changed, from where, when. Built from
 /// the view, which holds no secret (R5).
 fn terminal_line(plan: &Plan) -> String {
+    let server_address = label(&["mcp", "x", "url"].map(str::to_owned));
     let what: Vec<String> = (plan.lines.iter())
-        .map(|l| match &l.before {
-            Some(b) => format!("{} {} (was {})", l.label, l.after, b),
-            None => format!("{} {}", l.label, l.after),
+        .map(|l| {
+            // T81-009: the path is for the confirmation only.
+            let after = if l.label == server_address {
+                url_shown(&l.after)
+            } else {
+                l.after.clone()
+            };
+            match &l.before {
+                Some(b) => format!("{} {after} (was {b})", l.label),
+                None => format!("{} {after}", l.label),
+            }
         })
         .collect();
     let time = chrono::Local::now().format("%H:%M");
@@ -2172,7 +2438,11 @@ fn terminal_line(plan: &Plan) -> String {
         "settings: {}, confirmed on the web page, {time}{weak}",
         what.join("; ")
     );
-    visible(&line.chars().take(600).collect::<String>())
+    // The line is only a note of a change already confirmed; a cut one says so.
+    match line.char_indices().nth(600) {
+        Some((at, _)) => visible(&format!("{}… (cut)", &line[..at])),
+        None => visible(&line),
+    }
 }
 
 /// `settings/confirm`.
@@ -2297,23 +2567,7 @@ pub async fn undo(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
         log::read(state).map_err(|_| file_refused("the record of changes cannot be read"))?;
     let entry = (entries.iter().find(|e| e.id == p.entry))
         .ok_or_else(|| nothing("this changed again since; nothing was undone"))?;
-    let undo = entry
-        .undo()
-        .ok_or_else(|| nothing("a secret is not kept, so this cannot be undone; add it again"))?;
-    if !undo.iter().all(|u| snap.get(&u.path) == u.holds.as_ref()) {
-        return Err(nothing("this changed again since; nothing was undone"));
-    }
-    let reqs: Vec<Req> = undo
-        .into_iter()
-        .map(|mut u| {
-            fold_host(&mut u.path);
-            Req {
-                h: snap.h(&u.path),
-                path: u.path,
-                value: u.put,
-            }
-        })
-        .collect();
+    let reqs = undo_reqs(entry, &snap).map_err(nothing)?;
     let plan = plan(&ctx, &snap, &reqs, None)?;
     decide(
         slots,

@@ -877,7 +877,9 @@ fn remove(loaded: &LoadedConfig, config_dir: Option<PathBuf>, name: &str) -> Res
                 bail!("{name} is defined by a project config; edit that file")
             }
             Some(_) => {
-                bail!("{name} is defined in your config file, not by `hae mcp add`; edit it there")
+                bail!(
+                    "{name} is defined in your settings file, not by `hae mcp add`; remove it in the web page (hae serve --open): Settings › Connections › {name}"
+                )
             }
         }
     }

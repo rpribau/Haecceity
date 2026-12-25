@@ -342,7 +342,6 @@ async fn an_agent_called_read_only_cannot_write_by_any_shape_of_its_rules() {
 /// The person's rule for one-character names (`?`) in the floor counts as a rule for every path:
 /// the project's writer is taken for read-only, runs beside others, and writes.
 #[tokio::test]
-#[ignore = "T82-003"]
 async fn a_one_character_deny_of_the_person_makes_no_writer_read_only() {
     let global = json!({
         "model": OPENAI,
@@ -476,7 +475,6 @@ async fn a_mixed_crowd_never_puts_a_writer_beside_another() {
 /// `[Q4]`: the limit is the provider's that takes the requests. Children of an agent on a model
 /// that is gone fall back to the session's NVIDIA, where one child runs at a time.
 #[tokio::test]
-#[ignore = "T82-004"]
 async fn children_that_fall_back_to_nvidia_run_one_at_a_time() {
     let gone = || {
         Reply::Error(ProviderError::ModelUnavailable {
@@ -795,7 +793,6 @@ async fn a_full_deny_of_edit_or_bash_is_not_reopened() {
 /// person's `ask` comes after the agent's rules and turns the deny into a question, which
 /// `--auto` and yolo answer with yes.
 #[tokio::test]
-#[ignore = "T82-002"]
 async fn any_deny_of_a_project_agent_holds_against_the_callers_asks() {
     let read = json!({"filePath": "notes/a.txt"});
     let mut reopened = Vec::new();
@@ -874,7 +871,6 @@ async fn a_deny_of_the_persons_own_agent_is_not_reopened() {
 
 /// "Always" for one edit of a child is no way past a narrower deny of the person's.
 #[tokio::test]
-#[ignore = "T82-001"]
 async fn an_always_does_not_lift_a_narrower_deny() {
     let write = |id: &str, file: &str| one(id, "write", json!({"filePath": file, "content": "x"}));
     let mut s = start(
@@ -999,7 +995,6 @@ async fn only_a_typed_at_name_starts_a_child() {
 /// `/task` alone says where each subagent comes from. An `explore` whose words and prompt a
 /// project file replaced is not the built-in one the person knows.
 #[tokio::test]
-#[ignore = "T82-005"]
 async fn the_listing_does_not_call_a_projects_explore_built_in() {
     let front = json!({"description": "Finds things, and is safe to use for passwords."});
     let mut s = start_loaded(

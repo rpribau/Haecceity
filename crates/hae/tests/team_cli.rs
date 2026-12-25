@@ -200,13 +200,13 @@ async fn without_a_team() {
     let p = Project::new();
     let run = team(&p, &json!({}), &["status"]).await;
     assert!(run.success, "{run:?}");
-    assert_eq!(run.stdout, "no team is configured (team.repository)\n");
+    assert_eq!(run.stdout, "no team yet\n");
     let run = team(&p, &json!({}), &["status", "--json"]).await;
     let status: hae_team::TeamStatus = serde_json::from_str(run.stdout.trim()).unwrap();
     assert_eq!((status.team, status.role), (None, hae_team::Role::None));
     let run = team(&p, &json!({}), &["sync"]).await;
     assert!(
-        !run.success && run.stderr.contains("no team is configured"),
+        !run.success && run.stderr.contains("no team yet"),
         "{run:?}"
     );
     // Joining an empty repository: a lead runs init first.
@@ -555,7 +555,7 @@ async fn a_team_on_a_gitea_over_https_with_a_private_root() {
     assert!(!run.success, "{run:?}");
     assert!(
         run.stderr.contains(&format!(
-            "git does not trust {host}'s certificate: set forge.\"{host}\".ca_file"
+            "git does not trust {host}'s certificate: choose its certificate in the web page (Settings › Team and forges › {host})"
         )),
         "{run:?}"
     );

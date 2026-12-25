@@ -574,21 +574,6 @@
   grid-column: 1 / -1;
 }
 
-.how-text {
-  padding: 6px 10px;
-  border-radius: var(--r-m);
-  background: var(--sunk);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.how-file {
-  grid-column: 1 / -1;
-}
-
 .switch {
   position: relative;
   flex: none;

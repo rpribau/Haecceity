@@ -158,12 +158,12 @@ fn address(
                 format!("providers.{id}.base_url")
             };
             let layer = match loaded.layer_of(&key).map(|l| l.origin) {
-                Some(hae_config::ConfigOrigin::Global) => "your config",
+                Some(hae_config::ConfigOrigin::Global) => "your settings file",
                 Some(hae_config::ConfigOrigin::EnvFile) => "HAE_CONFIG",
                 Some(hae_config::ConfigOrigin::EnvContent) => "HAE_CONFIG_CONTENT",
                 Some(hae_config::ConfigOrigin::Cli) => "the command line",
                 Some(hae_config::ConfigOrigin::Project) => "a project file",
-                None => "your config",
+                None => "your settings file",
             };
             Some(format!("not {}'s own address; set in {layer}", label(id)))
         }

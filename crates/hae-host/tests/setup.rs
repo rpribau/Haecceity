@@ -209,7 +209,7 @@ fn a_changed_address_is_named_with_its_layer() {
     assert_eq!(openai.host.as_deref(), Some("http://127.0.0.1:9"));
     assert_eq!(
         openai.host_note.as_deref(),
-        Some("not OpenAI's own address; set in your config")
+        Some("not OpenAI's own address; set in your settings file")
     );
 }
 

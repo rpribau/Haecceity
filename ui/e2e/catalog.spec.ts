@@ -300,9 +300,9 @@ test("a name taken in your config and a bad name are said before any click", asy
   const name = page.getByRole("textbox", { name: "Name" });
   await name.fill("github");
   await name.press("Enter");
-  await expect(page.locator("#cat-local-why")).toHaveText("github is taken in your config");
+  await expect(page.locator("#cat-local-why")).toHaveText("github is taken in your settings");
   await readToEnd(page).catch(() => {});
-  await expect(page.locator("#cat-why-add")).toHaveText("github is taken in your config");
+  await expect(page.locator("#cat-why-add")).toHaveText("github is taken in your settings");
   await name.fill("no spaces");
   await name.press("Enter");
   await expect(page.locator("#cat-local-why")).toHaveText("Letters, digits, - and _, 32 at most");

@@ -300,7 +300,7 @@ impl Screen {
                     "key saved {}",
                     date(p.saved_at_ms.unwrap_or(self.setup.now * 1000) / 1000)
                 ),
-                Some(SetupKeySource::Config) => "key in your config".into(),
+                Some(SetupKeySource::Config) => "key in your settings file".into(),
                 Some(SetupKeySource::Env) => match p.key_vars.first() {
                     Some(var) => format!("key in {}", visible(var)),
                     None => "key in an env file".into(),

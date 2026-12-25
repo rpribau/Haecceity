@@ -150,8 +150,8 @@ provider ("NVIDIA", "Claude subscription", …), each row the model's name, its 
 listed once. ↓ from the search goes to the rows, ↑ ↓ move, Home/End jump, → reaches a row's star and ← comes back,
 Enter in the search picks the first match. The model in use is ticked.
 
-The star (★) adds a model to your favourites or takes it out: it saves `ui.favorite_models` in your own config with
-`/config set` (a person's click or key only, as every Settings control), so the TUI, other tabs and Settings › Models ›
+The star (★) adds a model to your favourites or takes it out: it saves the list in your own settings (a person's
+click or key only, as every Settings control), so the TUI, other tabs and Settings › Models ›
 Favourite models see the same list.
 
 At the foot, **Thinking for <model>** shows the levels of the model in use only: `off`, `low` and `medium` where the
@@ -198,8 +198,8 @@ another window." Offline, every answer is off with "Answers wait until the conne
   focus, never from its field), **Or answer in your own words** with **Send**, and **Skip, end the turn**.
 
 A failed turn ends with what happened, that nothing changed, and the actions (**Retry the turn**, **Choose another
-model**). A model without a key says **No key for <provider>**, **Set it up here** (the set-up, below), the variable to
-set as a command with **Copy the command**, and a model that has a key; the block itself has no field for the key.
+model**). A model without a key says **No key for <provider>**, **Set it up here** (the set-up, below) and a model that
+has a key; the block itself has no field for the key.
 
 ## The set-up
 
@@ -208,9 +208,9 @@ The page opens on it by itself when the main model's provider has no key (`initi
 the terminal's five steps (`hae setup`, docs/design/V0.3.1.md §5.1):
 
 1. **Choose how to talk to a model.** NVIDIA, OpenAI, Anthropic, OpenRouter, **A local server**, and **Claude plan,
-   through the Claude Code CLI · experimental** (last, never the first choice), then the providers of your own config
-   that need a key. Each row says its state before anything is asked (`Key in NVIDIA_API_KEY (your environment)`,
-   `Key saved 21 Dec`, `Key in your config`, `Needs a key`, `claude found` / `claude not found`); what is usable now
+   through the Claude Code CLI · experimental** (last, never the first choice), then the providers of your own settings
+   that need a key. Each row says its state before anything is asked (`Key provided by this computer (NVIDIA_API_KEY)`,
+   `Key saved 21 Dec`, `Key written in your settings file`, `Needs a key`, `claude found` / `claude not found`); what is usable now
    stands first under **Ready now**. Under the sentence, the reading of the project: `Reading <project> · Files 412 of
    1,003` with a meter, then the phase's word alone (Git history, Memory files), `Past sessions 12 of 38`, then nothing
    (the knowledge map needs no model). **A local server** asks first: **Look** asks the usual ports of Ollama, LM Studio,
@@ -228,18 +228,18 @@ the terminal's five steps (`hae setup`, docs/design/V0.3.1.md §5.1):
    list the provider gives to anyone saves the key and says it proves nothing: your first message will.
 4. **Choose a model · <provider>**: the provider's own list (or the one Haecceity knows, when the check was skipped),
    the measured models first and marked, a rule, the rest; the filter narrows a long list (60 drawn, the rest
-   counted); any id typed is offered as itself. **Use for new chats** saves `model` with `/config set` (a click or a key
-   of yours; an id the picker does not know is refused there, and the page shows the line to put in your config).
-5. **Ready**: `New chats use <model>, saved in <config>`, and **Start the first chat**. No restart: the key is used by
+   counted); any id typed is offered as itself. **Use for new chats** saves it as the model for new chats (a click or a
+   key of yours; an id the picker does not know is refused there, and the page says so).
+5. **Ready**: `New chats use <model>, saved in your settings`, and **Start the first chat**. No restart: the key is used by
    the next request.
 
 Esc goes one step back (on the first step it leaves). The key lives only in that field while its three steps are
 open: it is cleared when a key is saved, when you leave the step, and when the tab was hidden for more than a minute.
 It is never in the page's storage, a URL, a toast or the console, and nothing the server sends carries it.
 
-Afterwards **Settings › Providers and keys** shows each key's source in words: `In OPENAI_API_KEY (your environment).
-A restart of hae serve picks up a changed variable.`, or `Saved 21 Dec · in ~/.local/share/hae/model-keys/keys.json`
-with **Replace** (the set-up at that key) and **Remove** (it asks once). No character of a key is ever shown, because
+Afterwards **Settings › Providers and keys** shows each provider with its key's source in words: `This
+computer already provides a key for OpenAI. …` (a restart of `hae serve` picks up a changed variable), or `Saved here on
+21 Dec.` with **Replace** (the set-up at that key) and **Remove** (it asks once). No character of a key is ever shown, because
 none is ever sent back.
 
 ## The outcome
@@ -277,26 +277,85 @@ with **Save it** and **Don't save it**. Nothing reaches a later session's prompt
 
 ## Settings
 
-**Settings** (the sidebar, the palette, or bare `/config`) has fifteen sections in five groups and an **Overview**:
-**Needs you** (a model in use without its key, a server that needs a sign-in, config warnings, what waits in Review)
-and **At a glance** (the model and mode for new chats, who receives your turns, connections, skills, the map).
-**Find a setting** (and the palette, ⌘K) finds a row by its name, its meaning or its config key and lands on it.
+**Settings** (the sidebar, the palette, or bare `/config`) is where you change how Haecceity works. No file to edit and
+no name to remember: each row says what it does in words and has its own control. On the left are the sections, in
+groups; **Find a setting** above them (and the palette, ⌘K) finds a row by its name, its meaning or its name in the
+settings file. On a narrow screen the sections come first and one opens on its own, with **‹ Settings** to go back.
 
-Every row says what it does, shows its value in words, its config key, where the value comes from (**Default**, **Your
-config**, **Project**, **Environment**, … with the file in its tooltip), and how to change it: the exact JSON for your
-file or the command, with **Copy**. A key is shown as **Set** or **Not set** with its variable name, never its value.
+| Section | What you change there |
+|---|---|
+| **Overview** | Nothing: what needs you, the settings at a glance, and **Recent changes** |
+| **Models** | The model for new chats and how much it thinks, the models to try when it is not available, favourites |
+| **Providers and keys** | Set up a model, replace or remove a saved key; the waits, the tries after a failure, requests a minute |
+| **Permissions** | How a new chat starts (Manual, Accept edits, Plan, Auto). YOLO is never set from the page |
+| **Isolation** | Turn the isolation of the agent's commands back on; take a program off the list started outside it |
+| **Connections** | The MCP servers: add one, use or stop one in this project, its waits and tools, remove it |
+| **Web** | Web search on or off, only these sites, never these sites, the searches in a turn and a chat, where it searches |
+| **Knowledge and chats** | The map, what a model describes and may spend, chats on the map, what is read and left out |
+| **Memory and context** | Shortening long chats, long tool results, learning from calls that failed |
+| **Team and forges** | What is published and when, sharing from a chat, what is never published, your own Gitea |
+| **Checks**, **Code helpers** | Remind the model to check; check the code after each edit |
+| **Agents and commands** | How new chats work (the agent they start in) |
+| **Appearance**, **Terminal** | The page's theme (this browser only); the terminal's theme, motion, plain characters, thinking, mouse |
+| **Skills and plugins**, **Server and data** | Nothing yet: what is installed; the address, **Export this chat** |
+| **Settings file**, **About** | The files in the order they apply, with their notes; **Check the setup** (what `hae doctor` checks) |
 
-**What Settings can write.** The eleven keys of the table in "In the terminal only" have a control (a switch, a
-choice, a list): a click or a key of yours saves it to your config with `/config set`; the row says what changed and
-offers **Undo**; a script's click saves nothing. A saved value applies to new chats. The rows show what your config
-files say now (what a new chat starts with); where the open chat started with another value the row adds "This chat
-still uses <value>", also after a reload. **New chat** starts with the saved value. In **Connections**, each server's
-switch uses or stops it in this project (`/mcp enable|disable`, never your config). One more write, from the
-MCP registry only: **one remote MCP server at a time** into your `<config_dir>/mcp.json` (and removing a server added
-that way); see "In the terminal only".
+**A row** shows its value in words and, only when it is not the built-in one, where it comes from (you, this project,
+how Haecceity was started). **Reset** goes back to the built-in value. **Details** has the rest: the setting's name in
+the settings file, the built-in value, the file the value comes from and who can change it. A key or another secret is
+shown as **Set** or **Not set**, never its value.
 
-**Connections › Add a server** (0.3.1). The row right under the list of servers opens the catalog in place of the
-section (the section list stays; "‹ Connections" goes back). Nothing is asked until you submit a search (three to 64
+**What happens when you change one.** There are three kinds of change:
+
+- **Most are saved at once.** The row says so and offers **Undo**. A change is used by new chats (**New chat** is right
+  there); where the open chat still has another value the row says "This chat still uses …". A few apply when Haecceity
+  starts again, and the row says that.
+- **A change that makes Haecceity less careful, sends more somewhere or runs something asks first**: Auto for every new
+  chat, reading more sites, publishing without asking, a new server, a Gitea on your own network. `hae serve` itself
+  writes what the question shows (now, after, what it means); the button works once the end has been on screen for a
+  moment, for your own click or key only, and the question lapses after two minutes. Going the careful way never asks.
+- **A few are never changed from the page**, and the row says why: turning the isolation off, starting a program
+  outside it, YOLO, the variable a key is read from. They stay in the settings file or the command line, by hand.
+
+**Recent changes** (on the Overview) lists every change to your settings, from the page, the terminal or a command: when,
+the values before and after, from where, and **Undo**. An undo that makes Haecceity less careful asks like any other
+change. A change nobody at this page made since you last looked is shown at the top with **Undo** and **Keep it**. The
+list is kept in `~/.local/state/hae/settings-log.jsonl`, on this machine, with no secret in it.
+
+**When your settings cannot be read** (a hand edit left a mistake, other accounts can write the file, it is a link), a
+line says so on every section, new chats go on with the settings Haecceity had, and nothing is saved over the file.
+**Settings file** shows where the mistake is; **Make it private to me** closes a file other accounts can change.
+
+**What is not in the page yet** has the tag "Not in this page yet" and shows its value only: your rules, hooks, your own
+agents and commands, language servers, the check that proves the project works, a model's fine tuning, a provider's
+address and headers, a server's secret and sign-in, the team's waits and limits, the background reader, your own search
+server, the terminal's keys. Those are changed in the settings file (next), or with the commands under "In the terminal
+only".
+
+### The settings file
+
+The page writes `~/.config/hae/hae.jsonc` (or `hae.json` when that is the one you have) and, for servers,
+`~/.config/hae/mcp.json`. You can edit them yourself instead: the names are in each row's **Details** and in the guide of
+each subject ([PROVIDERS](PROVIDERS.md), [WEB](WEB.md#config), [KNOWLEDGE](KNOWLEDGE.md#settings), [TEAM](TEAM.md),
+[MCP](MCP.md), [VERIFY](VERIFY.md#5-config-keys), [EXTENSIONS](EXTENSIONS.md#13-config-keys)). The page changes only the
+value you changed: your comments, the order and the formatting stay. It never writes a project's files; where a project
+sets or limits a value, the row says so and keeps your own choice for your other projects.
+
+### Connections: add a server
+
+**Add a server**, under the list, has three ways:
+
+- **From the registry**: search the public list of servers (below).
+- **At an address**: a server someone gave you an address for: its name and its address.
+- **A program on this computer**: a name, the program and its arguments, one per field. It runs as you.
+
+Each ends with the question of `hae serve` ("Add the server …?"), and the server starts in your next chat. A server's
+name in the list opens its own sheet: the tools it offers, whether a chat stops when it cannot start, its waits, and
+**Remove**. The switch in the list uses or stops it in this project only. A server that needs a sign-in or a secret can
+be added, but the sign-in is still done in a terminal ([MCP.md](MCP.md)).
+
+**From the registry.** The catalog opens in place of the section (the section list stays; "‹ Connections" goes back).
+Nothing is asked until you submit a search (three to 64
 characters; the line under the box names the registry your words go to). Each result reads who published it first
 (the GitHub account or the domain the registry checked, a letter tile instead of any icon), then the registry name,
 the version and its age, then the publisher's title and description behind a rule, then the host; the ones that
@@ -309,17 +368,22 @@ sent to <host> with every request"; a variable that already holds another creden
 "What will be written" is the host's own entry; **Add this server** is at the end, enabled once the end of the
 details has been on screen and 300 ms have passed, from your click or a key whose focus arrived by Tab (a script's
 click adds nothing). A refusal says why in words; a record the registry changed in between is read again. After an
-add: the file, the entry, **Undo**, **New chat** (this chat goes on without it) and, for a server without a header,
-`hae mcp login <name>` with **Copy**. Connections then lists it ("Starts in your next chat" until a new chat loads it)
+add: the file, the entry, **Undo** and **New chat** (this chat goes on without it). Connections then lists it ("Starts in your next chat" until a new chat loads it)
 with "From the registry: <name> <version>" (its recipe, which says when the registry's record changed since) and
-**Remove**; a server added any other way is removed in a terminal.
+**Remove**; any other server of yours is removed in its sheet.
 
-**What it cannot write.** Every other row says how to change it (the file and the JSON, or the command) and has no
-control: providers, keys of anything but a model provider (those are the set-up's), headers, permission rules, hooks, MCP servers, plugins, agents, commands, `verify.command`,
-skill paths, a project's config files. A pending project server links to **Review**; a server that needs a sign-in
-shows `hae mcp login <server>`. **Settings › Knowledge** shows the store (counts, size, path, last build) with
-**Open the map** and **Rebuild…** (it asks first). On a narrow screen the sections list comes first and a section opens
-on its own, with **‹ Settings** to go back.
+### Team and forges: your own Gitea
+
+**Add your own Gitea** takes three short steps: its address, **It is on my own network**, and **It uses our own
+certificate** (choose the certificate file your administrator gives you). Then `hae serve` asks once with all three.
+The host's row opens the same two answers later; a host you are signed in to cannot be changed until you sign out. The
+sign-in itself needs one more thing the page does not take yet, the application's id: [TEAM.md](TEAM.md#on-your-own-gitea).
+
+### Knowledge and chats: the store
+
+The section also shows the store (counts, size, path, last build) with **Open the map** and **Rebuild…** (it asks
+first). Turning off chats on the map, or emptying the text of older chats, says how many chats it reaches before it
+does it.
 
 ## Knowledge
 
@@ -354,12 +418,12 @@ another project's own map opens from that project's `hae serve`.
 
 **Before there is a team** (0.3.1): **Team** is always in the sidebar, and with no team open it is the **start page**,
 one important thing per state: "A team follows work in a git repository" (this folder is in none), "This repository
-has no remote" (with `git remote add origin <address>` to copy), "Teams do not work on <host>" (a Gitea needs a
-`forge` entry first), "GitHub Enterprise is not supported for teams", "Start a team for <owner>/<name>" with "Sign in
+has no remote" (with `git remote add origin <address>` to copy), "Teams do not work on <host>" (your own Gitea is
+added first, in Settings › Team and forges), "GitHub Enterprise is not supported for teams", "Start a team for <owner>/<name>" with "Sign in
 to <host> first" (`hae forge login <host>` to copy; **Check again** reads this machine only), "Start a team for
 <owner>/<name>" (signed in: the team repository's address, suggested beside the working one and editable, a link to
-the forge's page for a new repository, **Look at this repository**), and "Join the team your config names"
-(`team.repository` set, never joined: **Look at this team**). **Invited to a team? Join it** opens **Join a team**
+the forge's page for a new repository, **Look at this repository**), and "Join the team your settings name"
+(named there, never joined: **Look at this team**). **Invited to a team? Join it** opens **Join a team**
 from every state (the address, an optional lead fingerprint). Under it, **People in this repository** "from this
 clone's history": the author names as git has them, their commits and last day, never an e-mail address; "They are
 not members". **Ask GitHub who can push here** (or Gitea) lists the forge's collaborators in a separate list, on
@@ -367,12 +431,12 @@ that click only.
 
 **Look** sends `/team start|join <address> --plan` (the forge is asked about the repository, your role there, and
 whether it is empty or holds a team; nothing is written) and draws the engine's plan: the facts, each step with where
-it lands (**On this machine**, **On <host>**, **In your config**) and its files, **Not done**, **End of the plan**.
+it lands (**On this machine**, **On <host>**, **In your settings**) and its files, **Not done**, **End of the plan**.
 **Start the team ↵** / **Join the team ↵** opens only after the end was on screen and 300 ms passed, from your own
 pointer or a key whose focus arrived by Tab (as Review's approve); it sends `--confirm <hash>`. A repository that
 already holds a team offers **Join this team**; one that is missing, holds other files or gives you read access only
 says so ("Nothing was written anywhere"). A refused write says what happened at each place (on the forge, on this
-machine, your config); the result lists what to do next (the fingerprint to read out, the key to add, the branch
+machine, your settings); the result lists what to do next (the fingerprint to read out, the key to add, the branch
 protection, how to invite: Haecceity sends no invitation) and **New chat ↵**, whose chats open the team. The host
 takes the two writing verbs only from a paired browser a person uses (as `/config set`); [`TEAM.md`](TEAM.md)
 "Signing in and joining" says what each step writes. Every name, login and forge sentence is shown as text.
@@ -431,9 +495,23 @@ Pairing).
 
 The page takes one kind of secret, in one place: a model provider's key, in the set-up, sent once to `hae serve` on
 this machine over the paired connection (not encrypted; it does not leave this machine), written to your key file and
-never sent back. Every other secret (an MCP header, a token, a forge sign-in) stays in the terminal. It can write **one file**, your own config
-(`~/.config/hae/hae.jsonc`, or `hae.json` when that is the one you have), and only these keys, one at a
-time, with `/config set <key> <json>` (S2):
+never sent back. Every other secret and sign-in stays in the terminal:
+
+- `hae mcp login <server>` (and `logout`): MCP sign-in. A server that needs a secret in a header or a variable:
+  `hae mcp add <name> <url> --header 'NAME={env:VAR}'` ([MCP.md](MCP.md)).
+- `hae mcp import`: copy the servers of another tool.
+- `hae forge login <host>`: the sign-in to GitHub or your own Gitea ([TEAM.md](TEAM.md)).
+- `hae skills install <identifier>` and the other `skills` commands.
+- Provider keys from the environment: set them where `hae serve` runs and restart it (a key typed in the set-up needs
+  no restart). `hae key set|list|remove` manages the key file from a terminal.
+
+**Who can change a setting.** Only a person: a paired browser (from a real click or key, like a trust decision) or the
+terminal. `hae run`, `--auto`, an editor over ACP, a `hae serve --stdio` client and anything a model does (its answer, a
+subagent, a skill or a project command's text) cannot. The page never writes a project's files, the trust store, the
+memory files or a path that comes from what it sends, and a file that is a link, writable by other users or not valid is
+left byte for byte as it was. The registry has a switch of its own (**Look for servers in the registry**).
+
+**In the terminal UI**, `/config` shows the settings, and `/config set <key> <json>` changes these:
 
 | Key | Values |
 |---|---|
@@ -445,40 +523,7 @@ time, with `/config set <key> <json>` (S2):
 | `knowledge.model.mode` | `turn_end` or `off` |
 | `knowledge.enabled`, `compaction.auto`, `learn.ledger`, `lsp.enabled`, `verify.remind` | `true` or `false` |
 
-The change is an edit of the file's text: your comments, key order and formatting stay. It is written atomically and
-applies to new chats (**New chat** on the page; the open chat keeps its settings and Settings says so; the terminal reads
-it the next time `hae` starts); the reply shows the old and the new value and the file. It is refused, and the file left byte for byte as it was, when the file
-is a symbolic link, writable by other users, or not valid JSONC. Only a person can send it: a paired browser
-(the page sends it from a real click or key, like a trust decision) or the terminal. `hae run`, `--auto`, an
-editor over ACP, a `hae serve --stdio` client and anything a model does (its answer, a subagent, a skill or a
-project command's text) cannot.
-
-**One MCP server from the registry (0.3.1).** The page can also add **one remote MCP server at a time, only from the
-MCP registry**, to `<config_dir>/mcp.json` only, and remove a server it added. The host (`hae serve`) fetches the
-registry's record, never the page; you read what will be written (the address and its host, every header name, which
-are secrets, and for each the name of the environment variable whose value is sent with every request), and your
-click adds exactly that entry, with the same writer as `hae mcp add` (atomic, 0600; refused when the file is a link,
-writable by others or not plain JSON). The page sends choices only (a registry name, a version, a remote's number,
-variable names, a local name), never an address, a header, a command or a secret: secrets stay `{env:NAME}`
-references. The host refuses the add unless this paired browser asked for that record and was shown that exact entry
-at least 300 ms before, and the record, fetched again, is unchanged; a variable that already holds another
-credential (a provider's key, a forge token, a web key, `HAE_*`, the TLS and proxy variables) is refused. Where each
-such server came from is kept in `<data_dir>/mcp-catalog.json`, and only a server listed there whose entry is still a
-remote on that host can be removed from the page. A server that needs a local program, a project's servers and
-anything with a secret value stay in the terminal. `hae run`, `--auto`, an editor over ACP, a `hae serve --stdio`
-client and anything a model does cannot add or remove one; `"mcp_catalog": {"enabled": false}` turns it off.
-
-The page **never** writes: a project's config files, any other key (permission rules, hooks, MCP servers, plugins,
-providers, base URLs, keys, headers, `extensions`, `verify.command`, agents, commands; refused with the file to edit
-instead), the trust store, the memory files, the knowledge store, or a path that comes from what it sends. These stay
-commands:
-
-- `hae mcp login <server>` (and `logout`): MCP sign-in.
-- `hae mcp add`, `hae mcp import`, `remove`, `enable`, `disable`: MCP configuration (docs/MCP.md), except the one
-  registry server at a time above.
-- `hae skills install <identifier>` and the other `skills` commands.
-- Provider keys from the environment: set them where `hae serve` runs and restart it (a key typed in the set-up needs
-  no restart). `hae key set|list|remove` manages the key file from a terminal.
+Everything else is changed in the page or in the settings file.
 
 ## Security, in plain words
 
@@ -505,8 +550,8 @@ or remote script (CSP). No TLS: loopback only, by design.
 - A command line (`/review …`) appears only in the tab that sent it; a turn a command starts can mark a waiting prompt
   as started one turn early until the turn ends (the transcript is right afterwards).
 - A queued prompt cannot be withdrawn.
-- MCP sign-in, adding servers, installing skills and every secret but a model provider's key stay in the terminal
-  (above).
+- MCP and forge sign-in, installing skills and every secret but a model provider's key stay in the terminal
+  (above); the settings the page does not take yet are listed under [Settings](#settings).
 - The set-up's key crosses from the browser to `hae serve` unencrypted, on this machine only (root can read loopback
   traffic); a key is not wiped from the browser tab's memory; a page that was taken over can replace or remove a saved
   key, never read one. A browser may still offer to remember the field: decline.
@@ -516,7 +561,7 @@ or remote script (CSP). No TLS: loopback only, by design.
 
 | You see | Meaning and fix |
 |---|---|
-| `hae: no API key found: set NVIDIA_API_KEY (tried: NVIDIA_API_KEY)` (exit 1) | The main model's provider has no key: export it in this shell, or pick another model (docs/PROVIDERS.md) |
+| `hae: no API key found: set NVIDIA_API_KEY (tried: NVIDIA_API_KEY)` (exit 1) | The main model's provider has no key: save one (`hae key set <provider>`, or export the variable), or pick another model (docs/PROVIDERS.md) |
 | `hae: cannot listen on 127.0.0.1:N: Address already in use (os error 48)` (exit 2) | Another program uses that port: pick another `--port`, or omit it |
 | `hae: --yolo needs a git repository, so its changes can be reviewed and undone` (exit 2) | `--yolo` outside a git repository (or as root): drop `--yolo` or use a repository |
 | "That pairing link was already used or has expired. …" | Press p then Enter in the terminal and open the new link |
@@ -526,7 +571,7 @@ or remote script (CSP). No TLS: loopback only, by design.
 | "Reconnecting to hae serve…" | The server stopped or the network dropped: start it again, or **Retry now** |
 | `open http://127.0.0.1:N` | You opened `localhost` or another name: use the printed `127.0.0.1` address |
 | **Review** with a count in the sidebar | Project code or a memory write waits for your decision |
-| **No key for <provider>** in a turn | The chosen model's provider has no key in the server's environment: set it, or choose a model that has one |
+| **No key for <provider>** in a turn | The chosen model's provider has no key: **Set it up here**, or choose a model that has one |
 
 ## Scripts and editors
 

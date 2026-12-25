@@ -931,7 +931,7 @@ async fn connect(
                 |text: String| Failure::new(McpFailure::Config, format!("{shown}: {text}"));
             let (program, args) = command
                 .split_first()
-                .ok_or_else(|| config_error("the command is empty (mcp.<name>.command).".into()))?;
+                .ok_or_else(|| config_error("the command is empty.".into()))?;
             // T54-024: a program with nothing to run is a failed server, worded here; one that is
             // there starts through the launcher, whose `PATH` and folder are the child's.
             if let Some(kind) = hae_config::child::missing(

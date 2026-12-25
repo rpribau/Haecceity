@@ -263,6 +263,7 @@ pub fn outside_warnings(
     config: &hae_config::Config,
     project_mcp: &std::collections::BTreeSet<String>,
     project_lsp: &std::collections::BTreeSet<String>,
+    project_hooks: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
     use hae_config::McpServerConfig;
     if !matches!(
@@ -281,6 +282,22 @@ pub fn outside_warnings(
         .iter()
         .filter_map(|(id, server)| Some(("lsp", id, server.command.as_ref()?.first()?)));
     let mut said = Vec::new();
+    // T84-003: a listed hook starts with `PATH` set to the system folders.
+    for (id, hook) in &config.hooks {
+        if (config.isolation)
+            .outside_of("hook", [id], project_hooks)
+            .is_empty()
+        {
+            continue;
+        }
+        if let Some(word) = unfound_program(&hook.command) {
+            said.push(format!(
+                "isolation.outside: hook:{id} runs with PATH={} and `{word}` is not there. Name \
+                 it by an absolute path in a folder your own commands cannot write",
+                hae_config::child::OUTSIDE_PATH
+            ));
+        }
+    }
     for (kind, name, program) in mcp.chain(lsp) {
         let project = if kind == "mcp" {
             project_mcp
@@ -302,6 +319,23 @@ pub fn outside_warnings(
         }
     }
     said
+}
+
+/// The first word of a hook's shell line, when it is a bare program name the outside `PATH` does
+/// not have.
+// shortcut: the first word only; a later program of the line fails as "not found" when it runs.
+fn unfound_program(command: &str) -> Option<&str> {
+    const SHELL: &[&str] = &[
+        "cd", "if", "for", "while", "case", "set", "exec", "export", "eval", "command", "read",
+        "test", "echo", "printf", "true", "false", "exit", "trap", "unset", "umask", "wait",
+    ];
+    let word = command.split_whitespace().next()?;
+    let bare = word
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
+    (bare && word != "." && !SHELL.contains(&word))
+        .then_some(word)
+        .filter(|w| hae_config::child::outside_program(OsStr::new(w)).is_err())
 }
 
 /// The mode of this process: the person's config (`isolation.children`), then `HAE_ISOLATION`
@@ -598,6 +632,23 @@ mod tests {
     /// §4.1: every pattern of the credential gate, every guarded file of the person's folders and
     /// the trust store are under a row, read from the lists themselves: a credential place added
     /// later (the chats folder, a new sign-in folder) fails here until it is covered.
+    /// T84-003: the start-up line of a listed hook names a bare program the outside `PATH` lacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_hooks_bare_program_outside_the_system_folders_is_named() {
+        assert_eq!(unfound_program("t84-format --write ."), Some("t84-format"));
+        for ok in [
+            "sh x.sh",
+            "/opt/x/fmt .",
+            "cd sub && fmt",
+            "A=1 fmt",
+            ". ./env",
+            "",
+        ] {
+            assert_eq!(unfound_program(ok), None, "{ok}");
+        }
+    }
+
     #[test]
     fn isolation_covers_every_credential_and_guarded_place() {
         let tmp = tempfile::tempdir().unwrap();

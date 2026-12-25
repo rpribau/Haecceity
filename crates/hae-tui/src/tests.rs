@@ -231,6 +231,7 @@ fn subagent_status_line() {
         parent_call_id: "t1".into(),
         session_id: "ses_child".into(),
         agent: "review".into(),
+        start: None,
         event: Box::new(event),
     };
     let task = |id: &str| AgentEvent::ToolCallStarted {
@@ -280,6 +281,7 @@ fn subagent_status_line() {
         parent_call_id: "t2".into(),
         session_id: "ses_child2".into(),
         agent: "review".into(),
+        start: None,
         event: Box::new(AgentEvent::StepStarted { step: 1 }),
     });
     assert!(text(&mut s).contains("step 1"));

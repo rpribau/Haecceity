@@ -84,7 +84,7 @@ test("step 1, three rows ready: Ready now first with their states; the reading e
   await open(page, { ready: "all", readMs: 1500 }, true);
   await expect(page.getByRole("heading", { name: "Ready now" })).toBeVisible();
   const now = page.getByRole("list", { name: "Ready now" }).locator(".setup-row");
-  await expect(now).toHaveText([/^NVIDIA · in useKey in NVIDIA_API_KEY \(your environment\)Check and choose a model ›$/, /^OpenRouterKey saved 21 DecCheck and choose a model ›$/, /^Claude plan, through the Claude Code CLI · experimentalclaude foundCheck and choose a model ›$/]);
+  await expect(now).toHaveText([/^NVIDIA · in useKey provided by this computer \(NVIDIA_API_KEY\)Check and choose a model ›$/, /^OpenRouterKey saved 21 DecCheck and choose a model ›$/, /^Claude plan, through the Claude Code CLI · experimentalclaude foundCheck and choose a model ›$/]);
   await expect(page.getByRole("list", { name: "Other providers" }).locator(".setup-row")).toHaveText([/^OpenAI/, /^Anthropic/, /^A local server/]);
   await expect(page.getByRole("status", { name: "Reading my-project" })).toHaveCount(0, { timeout: 10_000 });
   await expect(page.locator(".setup .lede").first()).toContainText("Haecceity has read my-project");
@@ -128,7 +128,7 @@ test("the five steps by keyboard only: the key typed, checked, saved; a model ch
   await page.getByRole("searchbox", { name: /Filter the models/ }).focus();
   await page.keyboard.press("Enter");
   await expect(h2(page)).toHaveText("Ready");
-  await expect(page.locator(".setup .lede")).toHaveText("New chats use openai/gpt-5-mini, saved in ~/.config/hae/hae.jsonc.");
+  await expect(page.locator(".setup .lede")).toHaveText("New chats use openai/gpt-5-mini, saved in your settings.");
   await shot(page, "06-ready");
   await expect(page.getByRole("button", { name: /Start the first chat/ })).toBeFocused();
   await page.keyboard.press("Enter");

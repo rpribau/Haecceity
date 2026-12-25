@@ -33,9 +33,9 @@ async fn doctor_with_no_key_fails_on_the_key_only() {
     assert_eq!(run.code, Some(1), "{run:?}");
     let out = &run.stdout;
     for line in [
-        "ok    config      no config file, the defaults apply\n",
+        "ok    config      no settings file yet, the built-in values apply\n",
         "fail  api key     nvidia: absent (tried NVIDIA_API_KEY)\n",
-        "                  fix: export NVIDIA_API_KEY=<your key>, or use another provider (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md)\n",
+        "                  fix: save a key: web page, Settings › Providers and keys, or hae key set nvidia; other ways and other providers: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md\n",
         "warn  models      not checked: no key\n",
         "ok    web bundle  web UI ",
         // SB0: the isolation row ("off: not built") is the second warning; SB1, SB2: where it

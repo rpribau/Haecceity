@@ -33,7 +33,7 @@ describe("the words (refusalText of §4.6)", () => {
     expect(refusalWords(refusal("disabled"))).toContain('The registry is off: turn on "Look for servers in the registry"');
     expect(refusalWords(refusal("stale_recipe"))).toContain("read it again before adding");
     expect(refusalWords(refusal("file_refused", "mcp.json is a symbolic link"))).toBe("Nothing was written: mcp.json is a symbolic link.");
-    expect(refusalWords(refusal("bad_name", "x was not added from the catalog; remove it in a terminal: hae mcp remove x"))).toBe("This server is no longer as the registry added it. Open it by its name in Connections and use Remove there.");
+    expect(refusalWords(refusal("bad_name", "x was not added from the catalog; open it by its name in Settings › Connections and use Remove there"))).toBe("This server is no longer as the registry added it. Open it by its name in Connections and use Remove there.");
     expect(refusalWords(new RpcError(-32602, "that looks like a key or a token"))).toBe("that looks like a key or a token");
   });
 
@@ -71,7 +71,7 @@ describe("the words (refusalText of §4.6)", () => {
     expect(localNameProblem("ok_name-1", [])).toBeNull();
     expect(localNameProblem("no spaces", [])).toMatch(/Letters, digits/);
     expect(localNameProblem("x".repeat(33), [])).toMatch(/32 at most/);
-    expect(localNameProblem("github", ["github"])).toBe("github is taken in your config");
+    expect(localNameProblem("github", ["github"])).toBe("github is taken in your settings");
     // T54-008: a name that reads as, or starts with `<existing>_`, clashes; one that only shares letters does not.
     expect(localNameProblem("GitHub", ["github"])).toMatch(/taken/);
     expect(localNameProblem("github_tools", ["github"])).toMatch(/taken/);

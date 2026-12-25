@@ -87,7 +87,7 @@ fn web(slots: &Slots) -> Result<Arc<WebStack>, RpcError> {
     slots.host().web().ok_or_else(|| {
         refused_with(
             CatalogRefusal::Registry,
-            "the web engine did not start, so the registry cannot be read (see `hae doctor`)"
+            "the web engine did not start, so the registry cannot be read (see Settings › About › Check the setup)"
                 .into(),
         )
     })
@@ -397,7 +397,7 @@ pub async fn remove(slots: &Slots, conn: &str, params: Value) -> Result<Value, R
         refused_with(
             CatalogRefusal::BadName,
             format!(
-                "{name} was not added from the catalog; remove it in a terminal: hae mcp remove {name}"
+                "{name} was not added from the catalog; open it by its name in Settings › Connections and use Remove there"
             ),
         )
     };

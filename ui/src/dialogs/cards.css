@@ -527,3 +527,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.turn-error-note code {
+  overflow-wrap: anywhere;
+}

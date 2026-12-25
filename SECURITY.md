@@ -44,7 +44,7 @@ The code in this repository, as released:
 - the local web UI and its server (`serve`: pairing, the wire on 127.0.0.1, the embedded page);
 - the MCP and ACP clients, the provider clients (TLS, redirects, where requests go), the web engine (fetching,
   prompt injection defences that the docs promise), the skills store, the team and forge layers.
-- the isolation of the commands the agent runs (macOS, 0.3.1): a command, hook or server started under it that
+- the isolation of the commands the agent runs (macOS from 0.3.1, Linux from 0.3.2): a command, hook or server started under it that
   reads a stored key, a sign-in, a team's publishing key, a session or the knowledge store, or writes Haecceity's
   config, data or state folder or the running `hae`, is in scope however it got there, as is an isolation that is
   off while Haecceity says it is on. What it does not claim is listed in its known limits

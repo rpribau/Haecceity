@@ -123,15 +123,21 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
             found.push(format!("env {name}"));
         }
     }
-    if let [url] = target.as_slice()
-        && url.contains("://")
-    {
-        let after = &url[url.find("://").unwrap() + 3..];
+    if let [url] = target.as_slice() {
+        // T81-005: as the parser that connects reads it (`https:/u:p@h` has user info), and an
+        // address it cannot read with an `@` in it (a password with `/` or `#`).
+        let user_info = match url::Url::parse(url) {
+            Ok(u) => u.has_host() && (!u.username().is_empty() || u.password().is_some()),
+            Err(_) => remote && url.contains('@'),
+        };
+        let after = url.find("://").map_or(url.as_str(), |i| &url[i + 3..]);
         let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.contains('@') && !is_ref(authority) {
+        if (user_info || (url.contains("://") && authority.contains('@'))) && !is_ref(authority) {
             found.push("the URL's user info".to_owned());
         }
-        if let Some(query) = url.split_once('?').map(|(_, q)| q) {
+        if url.contains("://")
+            && let Some(query) = url.split_once('?').map(|(_, q)| q)
+        {
             for part in query.split(['&', '#']) {
                 let (k, v) = part.split_once('=').unwrap_or((part, ""));
                 if secretish(k) && !is_ref(v) {
@@ -141,21 +147,31 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
         }
         return found;
     }
-    let mut words = target.iter().skip(1).peekable();
-    while let Some(word) = words.next() {
+    let words: Vec<&str> = target.iter().map(String::as_str).collect();
+    found.extend(
+        secret_words(&words)
+            .into_iter()
+            .map(|(_, flag, _)| format!("argument --{flag}")),
+    );
+    found
+}
+
+/// The words of a program that are secrets by its flags (`--token <value>`, `--api-key=<value>`):
+/// the word's index, the flag, and whether the value is in the flag's own word.
+pub(crate) fn secret_words<'a>(words: &[&'a str]) -> Vec<(usize, &'a str, bool)> {
+    let mut found = Vec::new();
+    for (i, word) in words.iter().enumerate().skip(1) {
         let Some(flag) = word.strip_prefix('-').map(|f| f.trim_start_matches('-')) else {
             continue;
         };
         match flag.split_once('=') {
-            Some((name, value)) if secretish(name) && !is_ref(value) => {
-                found.push(format!("argument --{name}"))
-            }
+            Some((name, value)) if secretish(name) && !is_ref(value) => found.push((i, name, true)),
             None if secretish(flag) => {
-                if let Some(value) = words.peek()
+                if let Some(value) = words.get(i + 1)
                     && !value.starts_with('-')
                     && !is_ref(value)
                 {
-                    found.push(format!("argument --{flag}"));
+                    found.push((i + 1, flag, false));
                 }
             }
             _ => {}
@@ -262,15 +278,27 @@ pub fn read_user_servers(config_dir: &Path) -> Result<Map<String, Value>, McpFil
 /// The checks an entry of the person's server list passes before it is written (the name, the
 /// loader's shape, the secret rule): the host's settings verbs check before they draw a
 /// confirmation.
-pub fn check_user_entry(name: &str, entry: &Value) -> Result<(), McpFileError> {
-    check_entry(name, entry, false)
+pub fn check_user_entry(
+    name: &str,
+    old: Option<&Value>,
+    entry: &Value,
+) -> Result<(), McpFileError> {
+    // T81-012: the secret rule is for what a change writes. A secret the person stored stays
+    // while the server's kind, address, program, variables and headers are the ones held.
+    let kept = old.is_some_and(|old| {
+        ["type", "url", "command", "environment", "headers"]
+            .iter()
+            .all(|k| old.get(k) == entry.get(k))
+    });
+    check_entry(name, entry, kept)
 }
 
 /// ST6m (SETTINGS-UI §7.1, §9.4): the host's settings verbs put the whole entry `name` of
 /// `<config_dir>/mcp.json` (`Some`), or remove it (`None`), under the folder's lock, only when the
 /// file holds what the caller decided on: `expect` is [`crate::write::h`] of the entry the caller
 /// read (`absent` for none), else [`McpFileError::Stale`] and nothing is written. A new entry
-/// passes [`check_user_entry`] (never a secret in clear). Returns the entry the file held.
+/// passes [`check_user_entry`] against the entry held (no new secret in clear). Returns the entry
+/// the file held.
 pub fn replace_user_server(
     config_dir: &Path,
     name: &str,
@@ -279,7 +307,7 @@ pub fn replace_user_server(
 ) -> Result<Option<Value>, McpFileError> {
     check_name(name)?;
     if let Some(entry) = entry {
-        check_entry(name, entry, false)?;
+        check_entry(name, entry, true)?;
     }
     let path = crate::mcp_file(config_dir);
     if entry.is_none() && path.symlink_metadata().is_err() {
@@ -293,6 +321,9 @@ pub fn replace_user_server(
     update(&path, Kind::User, |_, mcp| {
         if crate::write::h(mcp.get(name)) != expect {
             return Err(McpFileError::Stale(name.to_owned()));
+        }
+        if let Some(e) = entry {
+            check_user_entry(name, mcp.get(name), e)?;
         }
         old = match entry {
             Some(e) => mcp.insert(name.to_owned(), e.clone()),

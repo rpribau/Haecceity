@@ -291,12 +291,12 @@ test("a missing provider key: which provider, the variable as a command, a model
   await open(page, { script: [{ type: "turn_started" }, { type: "turn_finished", reason: { type: "failed", message: "no API key found: set NVIDIA_API_KEY (tried: NVIDIA_API_KEY)" } }], pace: 10 });
   const block = page.locator(".no-key");
   await expect(block.getByRole("heading", { name: "No key for nvidia" })).toBeVisible();
-  await expect(block).toContainText("export NVIDIA_API_KEY=…");
-  await expect(block.getByRole("button", { name: "Copy the command" })).toBeVisible();
+  await expect(block).toContainText("needs a key. Set it up here: it is used at once, with no restart.");
+  await expect(block.getByRole("button", { name: "Set it up here" })).toBeVisible();
   await expect(block.locator("input, textarea")).toHaveCount(0);
   await block.getByRole("button", { name: "Choose a model that has a key" }).click();
   const picker = page.getByRole("dialog", { name: "Model and thinking" });
-  await expect(picker.getByRole("button", { name: /^small/ })).toContainText("no key: set NVIDIA_API_KEY where hae serve runs");
+  await expect(picker.getByRole("button", { name: /^small/ })).toContainText("No key yet: Settings › Providers and keys adds one");
 });
 
 test("pairing: the terminal lines with the link marked; a used link says how to get a new one", async ({ page }) => {

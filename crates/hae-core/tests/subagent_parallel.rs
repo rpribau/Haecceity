@@ -342,6 +342,22 @@ async fn nvidia_runs_one_at_a_time_by_default() {
         assert_eq!(most_at_once(&events), most, "{extra}");
         let met_ = if most == 1 { "alone" } else { "met" };
         assert_eq!(met(&events), [met_; 2], "{extra}");
+        // SA7d: a child says its model on its first event and in its record, only when it is
+        // not the session's.
+        let own = extra["agent"].is_object().then(|| nvidia.to_owned());
+        let starts: Vec<_> = (events.iter())
+            .filter_map(|e| match e {
+                AgentEvent::Subagent { start, event, .. } => {
+                    let first = matches!(**event, AgentEvent::TurnStarted);
+                    assert_eq!(start.is_some(), first, "{event:?}");
+                    start.clone()
+                }
+                _ => None,
+            })
+            .map(|s| (s.item, s.read_only, s.model))
+            .collect();
+        assert_eq!(starts, vec![(None, true, own.clone()); 2], "{extra}");
+        assert_eq!(record(&events, "t1")["model"], json!(own), "{extra}");
     }
 }
 

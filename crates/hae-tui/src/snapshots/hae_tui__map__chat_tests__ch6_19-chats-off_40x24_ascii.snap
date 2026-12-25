@@ -9,8 +9,8 @@ expression: "frame(&mut s, 40, 24, true)"
     first, and what each produced; the
     text stays in each session file
 
-  unknown: chats are off
-  (knowledge.chats.enabled)
+  unknown: chats are off (web page:
+  Settings, Knowledge and chats)
   No chat is on the map and the model
   tier does not run. Session files are
   not touched: /search still reads

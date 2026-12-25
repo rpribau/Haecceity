@@ -2,7 +2,7 @@
 // measure, the outcome at the end. Each block is memoised on its identity (only what changed re-renders while
 // streaming). The ask sits at its waiting work line (`AskSlot`, W3 fills it).
 import { createContext, memo, useContext, type ReactNode } from "react";
-import type { PermissionRequest, Todo } from "../gen";
+import type { Todo } from "../gen";
 import type { Block, ToolBlock } from "../state/slot";
 import { TurnError } from "../dialogs/FirstRun";
 import { Icon } from "../icons/Icon";
@@ -16,8 +16,8 @@ import { Outcome } from "./Outcome";
 import { Reasoning } from "./Reasoning";
 import { Todos } from "./Todos";
 import { AsksContext, ToolRow } from "./ToolRow";
-import { byPerson, groupWords, isWork, queuedTasks, turns, type Item, type Turn, isTask } from "./turns";
-import { childAsk } from "./Subagent";
+import { byPerson, groupWords, isWork, queuedTasks, turns, type Item, type Turn } from "./turns";
+import { asksHere } from "./batch";
 import { openSheet } from "../dialogs/ChatSheets";
 import { W } from "../pages/knowledge/chats";
 
@@ -40,9 +40,7 @@ function Call({ tool, open, turn }: { tool: ToolBlock; open: boolean; turn: Turn
   const { pending, offline } = useContext(AsksContext);
   // By call id, not `waiting`: a subagent's ask arrives at the top level and is drawn at its visible `task` row
   // (SUBAGENTS.md §8.4), found by its typed `child` or by the id of the child's own call.
-  const here = (r: PermissionRequest) =>
-    r.tool_call_id === tool.id || (isTask(tool.name) && (tool.subagents ?? []).some((c) => childAsk(tool.id, c, [r]) === r)) || r.child?.call_id === tool.id;
-  const asks = tool.status === "running" ? pending.flatMap((r, i) => (here(r) ? [i] : [])) : [];
+  const asks = (tool.batch?.of ?? tool).status === "running" ? pending.flatMap((r, i) => (asksHere(tool, r) ? [i] : [])) : [];
   const q = queuedTasks(turn.items.flatMap((i) => (i.kind === "tool" ? [i.tool] : []))).get(tool.id);
   return (
     <>

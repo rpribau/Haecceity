@@ -110,3 +110,12 @@ test("a second hae serve in another project (same user): another port, only its 
     second.remove();
   }
 });
+
+// T86-002: until the new chat is open the slot on screen is the old one, which the page has left: the message waits.
+test("T86-002: a message sent right after New chat reaches the new chat", async ({ page, serve, provider }) => {
+  await pair(page, serve);
+  provider.push(answer("heard you"));
+  await send(page, "/new");
+  await send(page, "are you there");
+  await expect(transcript(page)).toContainText("heard you");
+});

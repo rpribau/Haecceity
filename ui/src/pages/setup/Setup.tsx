@@ -329,7 +329,7 @@ export function Setup() {
           It is not shown. It is kept in <code>{visible(status.key_file ?? "your key file")}</code>, readable by you only
           {p.key_vars.length > 0 && (
             <>
-              ; <code>{visible(varsOf(p))}</code>, when set where hae serve runs, wins
+              ; a key this computer already provides (<code>{visible(varsOf(p))}</code>) is used first
             </>
           )}
           .
@@ -474,7 +474,7 @@ export function Setup() {
       <>
         <h2 tabIndex={-1}>Ready</h2>
         <p className="lede">
-          New chats use <code>{visible(step.ref)}</code>, saved in {visible(status.config_file || "your config")}.
+          New chats use <code>{visible(step.ref)}</code>, saved in your settings.
         </p>
         <div className="setup-actions">
           <span className="grow" />
@@ -603,7 +603,7 @@ function Providers({ status, project, things, go }: { status: SetupStatusResult;
       <ul className={`setup-list${now.length ? " setup-rest" : ""}`} aria-label={now.length ? "Other providers" : "Providers"}>
         {rest.map(row)}
       </ul>
-      <p className="fine2">Keys stay out of the project: in the environment of hae serve, or in Haecceity's own key file.</p>
+      <p className="fine2">Keys stay out of the project: this computer provides them, or Haecceity keeps them in its own key file.</p>
       <div className="setup-actions">
         <button type="button" className="btn btn-ghost" onClick={() => openPage(null)}>
           Not now

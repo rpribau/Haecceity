@@ -90,7 +90,7 @@ export function startStore(fx: StartFixture) {
               what: `On github.com, in ${slug}, as alice: one commit \`hae team join\` pushed to main: your login and your key's public half. The lead's key is trusted ${leadKeys.length ? "by the fingerprint you typed" : "by the forge (the lead's signing keys)"}.`,
               files: ["people/alice/identity.json", "people/alice/identity.json.sig"],
             },
-        ...(verb === "join" && f.state === "configured" ? [] : [{ where: "config", what: `In your config ${CONFIG_FILE}: "team": { "repository": "${remote}" }.`, files: [CONFIG_FILE] }]),
+        ...(verb === "join" && f.state === "configured" ? [] : [{ where: "config", what: "Your settings will name this team.", files: [CONFIG_FILE] }]),
       ],
       not_done: [
         "Nobody is invited or given access.",
@@ -132,8 +132,8 @@ export function startStore(fx: StartFixture) {
         : [{ what: "Ask a lead to vouch for your key:", copy: "hae team roster add alice --key SHA256:Zt7cN2pQe5hW1yR9uJ0kL3mX8vB4aS6dF2gH7jK1lPo" }];
     const done = { verb, repository: remote, account: "acct:github.com/alice", branch: "main", commit: "9c1e4f27a0b3d5e6", config_file: CONFIG_FILE, config_written: f.push !== "config", next };
     if (f.push === "config") {
-      done.next.unshift({ what: `The team exists on github.com, and your config could not be written: add this line to ${CONFIG_FILE} by hand`, copy: `"team": { "repository": "${remote}" }` });
-      return { text: "started", data: { done, refused: { reason: "config_failed", text: `The team exists on github.com; your config ${CONFIG_FILE} could not be written` } } };
+      done.next.unshift({ what: `The team exists on github.com, and your settings file ${CONFIG_FILE} could not be written: add this line to it by hand`, copy: `"team": { "repository": "${remote}" }` });
+      return { text: "started", data: { done, refused: { reason: "config_failed", text: `The team exists on github.com; your settings file ${CONFIG_FILE} could not be written` } } };
     }
     return { text: verb === "start" ? "team started" : "joined", data: { done } };
   }

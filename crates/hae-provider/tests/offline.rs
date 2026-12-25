@@ -88,7 +88,7 @@ fn api_key_resolution() {
     );
     assert_eq!(
         missing(&["/p/.env"]),
-        "no API key found: set provider.api_key_env to the variable that holds it (tried: /p/.env)"
+        "no API key found: save one in the web page (Settings › Providers and keys) or with hae key set (tried: /p/.env)"
     );
 
     let key = ApiKey::resolve(&config(None, Some(".env")), &empty, root).unwrap();

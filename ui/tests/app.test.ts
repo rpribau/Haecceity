@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, MOCK_MODELS, type MockWireOptions } from "../e2e/mock-wire";
 import type { ModelChoice } from "../src/gen";
 import { app, Controller, groupSessions, levels, levelWord, modeCycle, type WebActions } from "../src/state/app";
-import { emptySlot } from "../src/state/slot";
+import { emptySlot, ONE_AT_A_TIME } from "../src/state/slot";
 import { connection, slot } from "../src/state/store";
 import { saveToken } from "../src/wire/pair";
 import { FakeSocket, mockFactory } from "./fake-socket";
@@ -99,6 +99,22 @@ describe("controller", () => {
     expect(slot.getState().blocks.some((b) => b.kind === "notice" && b.text === "interrupted")).toBe(true);
   });
 
+  it("holds what is sent during New chat (twice) for the chat that opens (T86-002)", async () => {
+    const { c, sockets } = await connected();
+    const before = slot.getState().slot;
+    c.submit("/new", none);
+    c.submit("/new", none);
+    expect(c.submit("are you there", none)).toBe(true);
+    await until(() => blocks().includes("assistant: echo: are you there"));
+    const sent = sockets[0]!.sent.map((f) => JSON.parse(f) as { method: string; params: { slot?: string; op?: { type: string } } });
+    const input = sent.filter((f) => f.params.op?.type === "user_input");
+    expect(input).toHaveLength(1);
+    expect(input[0]!.params.slot).toBe(slot.getState().slot);
+    expect(slot.getState().slot).not.toBe(before);
+    expect(sent.filter((f) => f.method === "session/detach")).toHaveLength(2);
+    expect(c.switching).toBe(false);
+  });
+
   it("reconnects after a drop and replays what it missed, once", async () => {
     const { mock, c } = await connected();
     c.submit("before", none);
@@ -123,6 +139,14 @@ describe("controller", () => {
     const failing = sockets.length;
     expect(failing).toBe(1);
     expect(connection.getState().retry).toEqual({ attempt: 1, at: 500 });
+  });
+
+  it("the rate limit of subagents is a status, not a toast (SA7d)", async () => {
+    const { mock } = await connected();
+    const before = app.getState().toasts.length;
+    mock.emit("s1", { type: "error", message: ONE_AT_A_TIME });
+    await until(() => slot.getState().oneAtATime === true);
+    expect(app.getState().toasts.length).toBe(before);
   });
 
   it("a startup line is drawn once and not toasted; an engine error is toasted (WE14)", async () => {

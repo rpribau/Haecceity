@@ -242,6 +242,7 @@ fn one_of_each() -> Vec<AgentEvent> {
             parent_call_id: "c".into(),
             session_id: "s".into(),
             agent: "explore".into(),
+            start: None,
             event: Box::new(AgentEvent::TextDelta { text: "t".into() }),
         },
         AgentEvent::HookFinished {
@@ -468,6 +469,7 @@ fn subagent_and_hook_events_round_trip() {
         parent_call_id: "call-1".into(),
         session_id: "ses-child".into(),
         agent: "explore".into(),
+        start: None,
         event: Box::new(AgentEvent::TurnFinished {
             reason: TurnEnd::Completed,
         }),
@@ -722,6 +724,7 @@ fn turn_verdict_round_trips_every_enum_value() {
             parent_call_id: "c".into(),
             session_id: "s".into(),
             agent: "general".into(),
+            start: None,
             event: Box::new(event),
         };
         let back: AgentEvent =

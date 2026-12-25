@@ -45,7 +45,7 @@ pub const LONG_PATH: usize = 200;
 /// `webfetch`'s refusal when the page is a JavaScript shell after every fallback (§1.1).
 pub const NEEDS_JS: &str = "this page needs JavaScript; see https://github.com/rpribau/Haecceity/blob/main/docs/MCP.md for the browser preset";
 /// S15: `/web off` or `web.enabled: false`.
-pub const WEB_OFF: &str = "web is off (/web on, or \"web\": {\"enabled\": true})";
+pub const WEB_OFF: &str = "web is off (/web on for this chat, or Settings › Web in the web page)";
 
 /// WE8's exchange-level record rows (§3.11, §4.4): only a 2xx answer without `Cache-Control: no-store`, fetched
 /// without a source key, may reach `Index::record`. `hae_index::policy::response_recordable` is this

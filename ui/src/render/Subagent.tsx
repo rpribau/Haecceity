@@ -7,11 +7,14 @@ import { useEffect, useState } from "react";
 import type { PermissionRequest } from "../gen";
 import type { Child, ChildRecord, ToolBlock } from "../state/slot";
 import { slot, useStore } from "../state/store";
+import { app } from "../state/app";
+import { findModel, nameOf } from "../state/models";
 import { askSummary } from "../dialogs/Cards";
 import { Icon } from "../icons/Icon";
 import { visible } from "../text/visible";
 import { Lines } from "./Lines";
 import { ToolRow } from "./ToolRow";
+import { wasStopped } from "./batch";
 
 /** Every word a person reads about a subagent (SA7a's words W4 to W17, as approved). */
 export const SA = {
@@ -20,13 +23,14 @@ export const SA = {
   running: "running",
   queued: "waits its turn",
   queuedWhy: (provider: string) => `${provider} runs one subagent at a time`,
+  queuedLimited: "the provider limited requests",
   queuedNext: "It starts when the one before it ends.",
   asks: "waits for you",
   done: "done",
   question: "came back with a question",
   steps: (n: number) => `hit its step limit (${n})`,
-  time: "hit its time limit",
-  tokens: "hit this turn's token limit",
+  time: (s?: number) => (s === undefined ? "hit its time limit" : `hit its time limit (${s >= 60 && s % 60 === 0 ? `${s / 60} min` : secs(s)})`),
+  tokens: (n?: number) => (n === undefined ? "hit this turn's token limit" : `hit this turn's ${kilo(n).replace(".0k", "k")} token limit`),
   failed: "failed",
   stopped: "stopped by you",
   stoppedBody: "Stopped before it reported.",
@@ -40,11 +44,13 @@ export const SA = {
   stopAll: "Esc or Stop ends them all with the turn",
 } as const;
 
-const STATUS: Record<string, string> = { completed: SA.done, needs_input: SA.question, timeout: SA.time, budget: SA.tokens };
+const STATUS: Record<string, string> = { completed: SA.done, needs_input: SA.question, failed: SA.failed };
 
 /** A finished child's state in words (never colour alone). */
 export function statusWords(r: ChildRecord): string {
-  if (r.status === "max_steps") return SA.steps(r.steps);
+  if (r.status === "max_steps") return SA.steps(r.limit ?? r.steps);
+  if (r.status === "timeout") return SA.time(r.limit);
+  if (r.status === "budget") return SA.tokens(r.limit);
   return STATUS[r.status] ?? visible(r.status);
 }
 
@@ -75,7 +81,7 @@ export function taskLabel(block: ToolBlock): string {
   if (kept) return kept;
   const a = args(block);
   if (typeof a.description === "string" && a.description.trim()) return a.description.trim();
-  if (typeof a.prompt === "string") return [...a.prompt.trim()].slice(0, 40).join("");
+  if (typeof a.prompt === "string" && a.prompt.trim()) return [...a.prompt.trim()].slice(0, 40).join("");
   return block.title ?? "";
 }
 
@@ -123,7 +129,7 @@ export function taskState(block: ToolBlock, queued: boolean, asking: boolean, pe
     return { word: SA.running + by, tone: "", spin: true };
   }
   if (block.status === "error") {
-    if (block.output?.startsWith("Cancelled")) return { word: SA.stopped, tone: "", spin: false };
+    if (wasStopped(block.output)) return { word: SA.stopped, tone: "", spin: false };
     return { word: SA.failed, tone: " tool-failed", spin: false };
   }
   const records = (block.subagents ?? []).flatMap((c) => (c.record ? [c.record] : []));
@@ -159,9 +165,9 @@ function Facts({ r }: { r: ChildRecord }) {
 
 /** What the task row opens to. */
 export function TaskBody({ block }: { block: ToolBlock }) {
-  if (block.status === "running") return <p className="quiet">no output yet</p>;
+  if (block.status === "running" || block.output === undefined) return <p className="quiet">no output yet</p>;
   if (block.status === "error") {
-    if (block.output?.startsWith("Cancelled")) return <p className="quiet">{SA.stoppedBody}</p>;
+    if (wasStopped(block.output)) return <p className="quiet">{SA.stoppedBody}</p>;
     return <Lines text={block.output ?? ""} className="plain tool-output tool-error-output" />;
   }
   const output = block.output ?? "";
@@ -184,7 +190,11 @@ export function ChildLine({ c, ask }: { c: Child; ask?: PermissionRequest }) {
   const seconds = useSeconds(c.sessionId, c.running);
   const tools = c.blocks.filter((b): b is ToolBlock => b.kind === "tool");
   // The built-in explore has a fixed read-only tool list (SUBAGENTS.md [B1]); any other agent says so from its record.
-  const readOnly = r ? r.readOnly : c.agent === "explore";
+  const readOnly = r ? r.readOnly : c.start?.read_only || c.agent === "explore";
+  const models = useStore(app, (s) => s.models);
+  const model = r?.model ?? c.start?.model;
+  // Its name in the catalog; a model the catalog lacks by its id's last part, as Settings names one.
+  const on = model ? ` · on ${findModel(models, model) ? nameOf(models, model) : visible(model.slice(model.lastIndexOf("/") + 1) || model)}` : "";
   let obj: React.ReactNode;
   let res: string;
   if (c.running) {
@@ -197,13 +207,13 @@ export function ChildLine({ c, ask }: { c: Child; ask?: PermissionRequest }) {
           : {askSummary(ask)}
         </>
       );
-    } else obj = last ? `${step} · ${NOW[last.name] ?? `Using ${visible(last.name)}`} ${cut(visible(callArg(last)), 120)}` : step;
+    } else obj = last ? `${step} · ${NOW[last.name] ?? `Using ${visible(last.name)}`} ${cut(visible(callArg(last)), 120)}${on}` : step + on;
     res = [readOnly && SA.readOnly, secs(seconds), c.tokens ? `${kilo(c.tokens)} tokens` : null].filter(Boolean).join(" · ");
   } else if (r) {
-    obj = `${callsWord(r.calls.length + r.moreCalls)} · ${filesWord(r.read.length)} · ${changedWord(r.changed.length)}`;
+    obj = `${callsWord(r.calls.length + r.moreCalls)} · ${filesWord(r.read.length)} · ${changedWord(r.changed.length)}${on}`;
     res = `${r.steps} ${r.steps === 1 ? "step" : "steps"} · ${secs(r.seconds)} · ${kilo(r.promptTokens + r.completionTokens)} tokens`;
   } else {
-    obj = callsWord(tools.length);
+    obj = callsWord(tools.length) + on;
     res = c.tokens ? `${kilo(c.tokens)} tokens` : "";
   }
   // Live rows (with their outputs, until a reload); after a reload the record's calls, opening to nothing.
@@ -254,7 +264,9 @@ export function ChildLine({ c, ask }: { c: Child; ask?: PermissionRequest }) {
 export function QueuedLine({ block, first }: { block: ToolBlock; first: boolean }) {
   const provider = useStore(slot, (s) => s.settings?.model.split("/")[0] ?? "");
   // The reason holds only on the default of one at a time (`nvidia`, SUBAGENTS.md §6.3); elsewhere it just waits.
-  const why = first && provider === "nvidia" ? `${SA.queued}: ${SA.queuedWhy(provider)}` : SA.queued;
+  const limited = useStore(slot, (s) => !!s.oneAtATime);
+  const reason = limited ? SA.queuedLimited : provider === "nvidia" ? SA.queuedWhy(provider) : null;
+  const why = first && reason ? `${SA.queued}: ${reason}` : SA.queued;
   const agent = agentOf(block);
   return (
     <details className="subagent">

@@ -116,7 +116,7 @@ async fn off_by_default_and_never_without_the_index() {
         s.warnings
             .iter()
             .any(|w| w.contains("background crawler did not start")
-                && w.contains("web.index.record")),
+                && w.contains("Remember the pages it read")),
         "{:?}",
         s.warnings
     );

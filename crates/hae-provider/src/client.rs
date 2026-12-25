@@ -75,7 +75,7 @@ impl ApiKey {
             Err(ProviderError::MissingApiKey { mut tried }) => {
                 if under_session && given {
                     tried.push(format!(
-                        "api_key in your config (not used: {SESSION_STARTED})"
+                        "the key written in your settings file (not used: {SESSION_STARTED})"
                     ));
                 }
                 let Some(stored) = stored else {
@@ -99,7 +99,7 @@ impl ApiKey {
                     ));
                 } else if config.foreign_base_url {
                     tried.push(format!(
-                        "{} (not used: this provider's address comes from the environment or --config; set it in your own config file)",
+                        "{} (not used: this provider's address was set where Haecceity was started, not in your own settings)",
                         hae_config::keys::FILE
                     ));
                 } else if !hae_config::keys::secure(&now) {
@@ -550,8 +550,10 @@ mod tests {
             panic!("the config's key was used under a session");
         };
         assert!(
-            tried.iter().any(|t| t.contains("api_key in your config")
-                && t.contains("a Haecceity session started"))
+            tried
+                .iter()
+                .any(|t| t.contains("the key written in your settings file")
+                    && t.contains("a Haecceity session started"))
         );
         // A key the command's own environment holds is still its own.
         let env = [("NVIDIA_API_KEY".to_owned(), "from-environment".to_owned())].into();

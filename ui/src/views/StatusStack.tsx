@@ -2,7 +2,7 @@
 // line, the subagents' line. Each says its state in words.
 import { Icon } from "../icons/Icon";
 import { openPage } from "../state/dialogs";
-import { trustWaiting, type SlotState } from "../state/slot";
+import { ONE_AT_A_TIME, trustWaiting, type SlotState } from "../state/slot";
 import { visible } from "../text/visible";
 import { SA } from "../render/Subagent";
 import { childCounts } from "../render/turns";
@@ -44,6 +44,12 @@ export function StatusStack({ slot }: { slot: SlotState }) {
         <p className="status-line retry">
           <Icon name="rotate-cw" />
           Retrying in {Math.round(slot.retry.delayMs / 1000)} s (attempt {slot.retry.attempt}): {visible(slot.retry.message)}
+        </p>
+      )}
+      {slot.oneAtATime && (
+        <p className="status-line state-warn">
+          <Icon name="pause" />
+          {ONE_AT_A_TIME}
         </p>
       )}
       <SubagentsLine slot={slot} />

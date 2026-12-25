@@ -128,16 +128,13 @@ fn start_verb(ctx: &CommandCtx, words: &[&str]) -> Result<Reply, String> {
     use hae_team::start::Verb;
     if !ctx.config_write {
         return Err(format!(
-            "/team {} writes to a forge and your config file, so only a person can use it: in \
+            "/team {} writes to a forge and your settings, so only a person can use it: in \
              the terminal or on the web page (not hae run, an editor or a model)",
             words[0]
         ));
     }
     if ctx.team.is_some() {
-        return Err(
-            "a team is open on this machine: one team per person (team.repository in your config)"
-                .into(),
-        );
+        return Err("a team is open on this machine: one team per person".into());
     }
     let verb = if words[0] == "start" {
         Verb::Start
@@ -213,7 +210,7 @@ fn plan_text(p: &hae_team::start::TeamPlan) -> String {
         let place = match s.place {
             Where::Machine => "on this machine",
             Where::Forge => "on the forge",
-            Where::Config => "in your config",
+            Where::Config => "in your settings",
         };
         out.push(format!("- {place}: {}", s.what));
     }
@@ -310,8 +307,8 @@ fn share_line(level: &str) -> String {
         "notes" => {
             "chat sharing: notes (a note can leave, one gesture each, read in full first)".into()
         }
-        _ => "chat sharing: off (nothing said in a chat leaves; team.chats.share in your own \
-             config)"
+        _ => "chat sharing: off (nothing said in a chat leaves; the web page changes it: \
+             Settings › Team and forges › Sharing from a chat)"
             .into(),
     }
 }
@@ -394,9 +391,7 @@ fn share(ctx: &CommandCtx, team: &TeamCore, rest: &str) -> Result<Reply, String>
                 return Err(hae_team::chat::EXCERPTS_OFF.into());
             }
             if team.config().chats.level() != "excerpts" {
-                return Err(
-                    "sharing a turn needs team.chats.share: \"excerpts\" in your own config".into(),
-                );
+                return Err(hae_team::chat::NEEDS_EXCERPTS.into());
             }
             let n: u32 = which.parse().map_err(|_| SHARE_USAGE)?;
             let chat = super::saved_session(ctx)?;

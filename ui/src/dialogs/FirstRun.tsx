@@ -1,11 +1,10 @@
 // Errors in the turn and the first run (UI-DESIGN-2 §6.4, §6.8). A failed turn ends with one block: what happened,
 // what it means, and the actions as buttons (Retry the turn, Choose another model). A missing key names the
-// provider, the variable and where to set it as a copyable command, and opens the set-up (0.3.1 FR4), whose key field
-// is the page's only one. The pairing screen shows the terminal lines a person is looking for, the link highlighted.
+// provider and opens the set-up (0.3.1 FR4), whose key field is the page's only one. The pairing screen shows the
+// terminal lines a person is looking for, the link highlighted.
 import { findModel } from "../state/models";
 import "./cards.css";
 import type { ModelChoice, Settings } from "../gen";
-import { CopyButton } from "../render/Code";
 import { app } from "../state/app";
 import { openPage } from "../state/dialogs";
 import type { Block } from "../state/slot";
@@ -58,7 +57,6 @@ function NoKey({ message }: { message: string }) {
   const settings = useStore(slot, (s) => s.settings);
   const variable = keyVariable(message);
   const provider = variable ? providerOf(variable, models, settings) : null;
-  const command = `export ${variable ?? "NVIDIA_API_KEY"}=…   # then: hae serve --open`;
   return (
     <section className="turn-error no-key" aria-labelledby="no-key-title" role="alert">
       <h2 className="turn-error-title" id="no-key-title">
@@ -67,23 +65,13 @@ function NoKey({ message }: { message: string }) {
       <p>
         {settings ? (
           <>
-            The model <code>{visible(settings.model)}</code> needs
+            The model <code>{visible(settings.model)}</code> needs a key.
           </>
         ) : (
-          "The model needs"
+          "The model needs a key."
         )}{" "}
-        <code>{visible(variable ?? "its API key")}</code> in the environment of <code>hae serve</code>, or a key saved
-        by the set-up. Set it up here (no restart), or set the variable where the server runs and start it again:
+        Set it up here: it is used at once, with no restart.
       </p>
-      <div className="turn-error-cmd">
-        <pre>
-          <span className="prompt" aria-hidden="true">
-            ${" "}
-          </span>
-          {visible(command)}
-        </pre>
-        <CopyButton text={command.split("   #")[0]!} label="Copy the command" />
-      </div>
       <div className="turn-error-actions">
         <button type="button" className="btn ask-btn primary" onClick={() => openPage("setup")}>
           Set it up here

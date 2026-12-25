@@ -490,7 +490,7 @@ fn allowed(key: &str) -> Option<Check> {
 fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     if !ctx.config_write {
         return Err(
-            "/config set changes your config file, so only a person can use it: in the \
+            "/config set changes your settings, so only a person can use it: in the \
                     terminal or on the web page (not hae run, an editor or a model)"
                 .to_owned(),
         );
@@ -509,7 +509,7 @@ fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let shown = display_path(&path, &ctx.loaded.project_root);
     let Some(check) = allowed(key) else {
         return Err(format!(
-            "{} cannot be set from here; edit {shown} yourself (or a command: https://github.com/rpribau/Haecceity/blob/main/docs/WEB-UI.md)",
+            "{} cannot be set from here; look for it in the web page (hae serve --open), Settings, or see https://github.com/rpribau/Haecceity/blob/main/docs/WEB-UI.md",
             hae_protocol::visible(key)
         ));
     };
@@ -538,7 +538,7 @@ fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     {
         let (code, file) = origin_code(&ctx.loaded, Some(layer));
         text.push_str(&format!(
-            "\nnote: {} also sets {key} and wins over your config.",
+            "\nnote: {} also sets {key} and wins over your own choice.",
             file.unwrap_or_else(|| code.to_owned())
         ));
     }

@@ -8,7 +8,7 @@ use std::time::Duration;
 fn missing_key(tried: &[String]) -> String {
     let set = match tried.iter().find(|t| !t.contains(['/', '\\'])) {
         Some(name) => format!("no API key found: set {name}"),
-        None => "no API key found: set provider.api_key_env to the variable that holds it".into(),
+        None => "no API key found: save one in the web page (Settings › Providers and keys) or with hae key set".into(),
     };
     if tried.is_empty() {
         set

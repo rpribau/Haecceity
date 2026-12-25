@@ -471,11 +471,13 @@ impl AppState {
         let child = self.child_of(request);
         if let Some((agent, label)) = &child {
             let dot = theme::glyph(theme::SEP);
-            let label = chrome::cut(&visible(label), 60);
+            // a quote of theirs would end the harness's quotes early (T82-007)
+            let unquoted = |s: &str| visible(s).replace(['"', '“', '”', '„', '‟', '＂'], "'");
+            let label = chrome::cut(&unquoted(label), 60);
             let value = vec![
                 styled("subagent ", Role::Ink),
                 styled(
-                    chrome::cut(&visible(agent), chrome::LABEL - 1),
+                    chrome::cut(&unquoted(agent), chrome::LABEL - 1),
                     Role::Strong,
                 ),
                 styled(format!(" {dot} \"{label}\""), Role::Ink),

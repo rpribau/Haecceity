@@ -93,7 +93,7 @@ fn every_refusal_names_its_reason() {
     let excerpt = "Retry three times with a doubling wait";
     assert!(
         refused(draft("notes", PieceKind::Excerpt, excerpt, &turn, &scope))
-            .contains("\"excerpts\"")
+            .contains("Notes and excerpts")
     );
     let off = PieceDraft {
         excerpts: false,
@@ -280,7 +280,7 @@ fn the_piece_holds_what_the_box_showed_and_nothing_adjacent() {
         v.lines
     );
     assert!(
-        v.lines.iter().any(|l| l.contains("team.redact")),
+        v.lines.iter().any(|l| l.contains("never published")),
         "{:?}",
         v.lines
     );

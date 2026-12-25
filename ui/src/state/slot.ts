@@ -2,6 +2,7 @@
 // not newer than the state's and any unknown event type, so a replay or a resync is idempotent.
 import type {
   AgentEvent,
+  ChildStart,
   JsonValue,
   McpStatus,
   Message,
@@ -41,6 +42,8 @@ export interface ToolBlock {
   askId?: string;
   /** The subagents this call (`task`) started, one per child session (a batch has several). */
   subagents?: Child[];
+  /** Drawing only (`render/batch.ts`): this row is item `index` of the batch call `of`. */
+  batch?: { of: ToolBlock; index: number };
 }
 
 /** One child's kept record: `metadata.children[]` of its `task` call (SUBAGENTS.md §4.4). Harness facts; every string
@@ -60,6 +63,10 @@ export interface ChildRecord {
   moreCalls: number;
   read: string[];
   changed: string[];
+  /** Its item of a batch's list; its model when it is not the chat's; the limit it hit (seconds, tokens or steps). */
+  item?: number;
+  model?: string;
+  limit?: number;
 }
 
 /** A subagent under its call: live from its wrapped events, and after the turn (or a reload) from its record. */
@@ -72,6 +79,10 @@ export interface Child {
   step: number;
   tokens: number;
   record?: ChildRecord;
+  /** What the harness said of it when it started (its first event). */
+  start?: ChildStart;
+  /** Its provider's error, when it failed before its call returned. */
+  failed?: string;
 }
 
 export type Block =
@@ -103,6 +114,8 @@ export interface SlotState {
   usage?: UsageSnapshot | null;
   verdict?: Verdict | null;
   retry?: { attempt: number; delayMs: number; message: string };
+  /** A rate limit lowered the subagents at once to one, for the rest of this chat (SA7a W18). */
+  oneAtATime?: boolean;
   compacting: boolean;
   mcp: Record<string, McpStatus>;
   trust: TrustEntry[];
@@ -144,6 +157,10 @@ export function startupLine(message: string): { tone: "info" | "warn"; text: str
   const text = message.slice(STARTUP_PREFIX.length);
   return { tone: text.startsWith(WEB_NOTICE) ? "info" : "warn", text };
 }
+
+/** The engine's notice that a rate limit lowered the subagents at once to one (`hae_protocol::text`,
+ * `SUBAGENTS_ONE_AT_A_TIME`): a state of the chat, not an error of a turn. */
+export const ONE_AT_A_TIME = "The provider limited requests: subagents now run one at a time in this chat.";
 
 /** Nothing has happened in this chat yet: no blocks, or only startup lines (the empty chat still shows). */
 export function emptyChat(blocks: Block[]): boolean {
@@ -204,6 +221,9 @@ export function childRecords(metadata: JsonValue | undefined): ChildRecord[] {
       moreCalls: num(c.more_calls),
       read: strs(c.read),
       changed: strs(c.changed),
+      ...(typeof c.item === "number" && { item: c.item }),
+      ...(typeof c.model === "string" && { model: c.model }),
+      ...(typeof c.limit === "number" && { limit: c.limit }),
     });
   }
   return out;
@@ -395,7 +415,7 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
       // Children of one call fold by their session id (a batch has several under one call).
       const list = t.subagents ?? [];
       const at = list.findIndex((c) => c.sessionId === e.session_id);
-      const sub = at >= 0 ? list[at]! : { agent: e.agent, sessionId: e.session_id, blocks: [], running: true, step: 0, tokens: 0 };
+      const sub = at >= 0 ? list[at]! : { agent: e.agent, sessionId: e.session_id, blocks: [], running: true, step: 0, tokens: 0, ...(e.start && { start: e.start }) };
       const inner = applyBlocks(sub.blocks, b.next, e.event);
       b.next = inner.next;
       const ev = e.event;
@@ -403,6 +423,7 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
         ...sub,
         blocks: inner.blocks,
         running: ev.type === "turn_finished" ? false : sub.running,
+        ...(ev.type === "turn_finished" && ev.reason.type === "failed" && { failed: ev.reason.message }),
         step: ev.type === "step_started" ? ev.step : sub.step,
         tokens: ev.type === "usage_updated" ? ev.usage.total_tokens : sub.tokens,
       };
@@ -503,7 +524,7 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       return { ...s, mode: e.mode };
     case "session_loaded": {
       const b = fromHistory(e.messages, { blocks: [], next: s.next });
-      return { ...s, sessionId: e.session_id, title: e.title, blocks: b.blocks, next: b.next, pending: [], todos: [], waiting: [], card: null };
+      return { ...s, sessionId: e.session_id, title: e.title, blocks: b.blocks, next: b.next, pending: [], todos: [], oneAtATime: false, waiting: [], card: null };
     }
     case "turn_started": {
       // The oldest waiting prompt is what this turn runs (a turn a command started takes it early: UI3 limit).
@@ -521,6 +542,9 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       break;
     case "permission_resolved":
       s = { ...s, pending: s.pending.filter((r) => r.id !== e.request_id) };
+      break;
+    case "error":
+      if (e.message === ONE_AT_A_TIME) return { ...s, oneAtATime: true };
       break;
     case "retrying":
       return { ...s, retry: { attempt: e.attempt, delayMs: e.delay_ms, message: e.message } };

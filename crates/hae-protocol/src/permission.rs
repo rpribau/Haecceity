@@ -172,6 +172,21 @@ pub struct ChildRef {
     pub label: String,
 }
 
+/// What the harness knows of a subagent when it starts (docs/design/SUBAGENTS.md §8.3): which
+/// child of its call it is, before it has a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ChildStart {
+    /// Its place in the call's `tasks` list, from 0; absent when the call has one task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    pub read_only: bool,
+    /// Its model, when that is not the session's. Config text: show it through
+    /// [`crate::visible`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// The user's answer to a [`PermissionRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

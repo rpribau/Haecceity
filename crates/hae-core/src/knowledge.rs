@@ -464,7 +464,9 @@ pub fn build_standalone(
     let config = &loaded.config.knowledge;
     if !config.enabled {
         progress.off();
-        anyhow::bail!("the knowledge core is off (knowledge.enabled: false)");
+        anyhow::bail!(
+            "the knowledge core is off (the web page turns it on: Settings › Knowledge and chats)"
+        );
     }
     let _one = crate::run::lock(&progress.one);
     let now = now_secs();
@@ -488,8 +490,9 @@ pub fn build_standalone(
         let cut = bound_nodes(&store, &mut project, config.max_nodes);
         if cut > 0 {
             notes.push(format!(
-                "knowledge.max_nodes reached: {cut} new nodes of this build were not stored \
-                 (raise knowledge.max_nodes or add knowledge.exclude)"
+                "the map is full: {cut} new nodes of this build were not stored (the web page, \
+                 Settings › Knowledge and chats: raise Most things on the map, or add Folders \
+                 left out)"
             ));
         }
         let mut applied = store.apply(project, now)?;
@@ -1535,16 +1538,13 @@ impl KnowledgeCore {
                 at,
             });
         }
-        if keys::is_task(tool)
-            && let Some(child) = facts.metadata["session_id"]
-                .as_str()
-                .filter(|c| plain_id(c))
-        {
-            let agent = facts.metadata["agent"]
-                .as_str()
-                .unwrap_or("agent")
-                .to_owned();
-            let task = task_text(facts.args, &self.opts.secrets);
+        let children = match keys::is_task(tool) {
+            true => task_children(facts.metadata),
+            false => Vec::new(),
+        };
+        for (child, record) in children {
+            let agent = record["agent"].as_str().unwrap_or("agent").to_owned();
+            let task = task_text(item_args(facts.args, record), &self.opts.secrets);
             lines.push(Line::Child {
                 turn,
                 seq,
@@ -2005,7 +2005,7 @@ pub fn bound_nodes(store: &dyn Store, batch: &mut Batch, max: u64) -> usize {
     if cut > 0 {
         tracing::warn!(
             max_nodes = max,
-            "knowledge.max_nodes reached: {cut} new nodes of this build were not stored"
+            "the map is full: {cut} new nodes of this build were not stored"
         );
     }
     cut
@@ -2692,7 +2692,13 @@ pub fn chat_observations(
                 && let Some(seq) = seq_of(call_id)
             {
                 let (args, metadata) = calls.get(call_id.as_str()).cloned().unwrap_or_default();
+                // A batch's call names no agent and no task of its own: the child's item does.
+                let kept = task_children(&metadata);
+                let record =
+                    (kept.iter()).find_map(|(id, record)| (id == child).then_some(*record));
+                let args = record.map_or(&args, |record| item_args(&args, record));
                 let agent = (args["subagent_type"].as_str())
+                    .or(record.and_then(|r| r["agent"].as_str()))
                     .or(metadata["agent"].as_str())
                     .unwrap_or("agent")
                     .to_owned();
@@ -2702,7 +2708,7 @@ pub fn chat_observations(
                     seq,
                     child: child.clone(),
                     agent,
-                    task: task_text(&args, secrets),
+                    task: task_text(args, secrets),
                     at: ts(*turn),
                 });
             }
@@ -2904,6 +2910,27 @@ fn plain_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The children a `task` call's result names, each `(session, record)`: its records, or (a
+/// result without them) the one child of its own fields.
+fn task_children(metadata: &serde_json::Value) -> Vec<(&str, &serde_json::Value)> {
+    let records = metadata["children"].as_array().filter(|c| !c.is_empty());
+    let found: Vec<_> = match records {
+        Some(records) => records.iter().map(|r| (&r["session"], r)).collect(),
+        None => vec![(&metadata["session_id"], metadata)],
+    };
+    (found.into_iter())
+        .filter_map(|(id, r)| id.as_str().filter(|id| plain_id(id)).map(|id| (id, r)))
+        .collect()
+}
+
+/// The arguments of the child `record` tells of: its item of a batch's list, else the call's.
+fn item_args<'a>(args: &'a serde_json::Value, record: &serde_json::Value) -> &'a serde_json::Value {
+    match record["item"].as_u64() {
+        Some(i) => &args["tasks"][i as usize],
+        None => args,
+    }
 }
 
 /// A `task` call's task as the journal keeps it (§3.4): its description, else its prompt;

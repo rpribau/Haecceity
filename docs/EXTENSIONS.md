@@ -62,11 +62,11 @@ agent    learn          built-in                        ok
 agent    reviewer       .claude/agents/reviewer.md      ok
 agent    review         .hae/agents/review.md  ok
 command  test           .hae/commands/test.md  ok
-lsp      clangd         built-in                        off (lsp.enabled is false)
-lsp      gopls          built-in                        off (lsp.enabled is false)
-lsp      pyright        built-in                        off (lsp.enabled is false)
-lsp      rust-analyzer  built-in                        off (lsp.enabled is false)
-lsp      typescript     built-in                        off (lsp.enabled is false)
+lsp      clangd         built-in                        off (the web page turns it on: Settings › Code helpers)
+lsp      gopls          built-in                        off (the web page turns it on: Settings › Code helpers)
+lsp      pyright        built-in                        off (the web page turns it on: Settings › Code helpers)
+lsp      rust-analyzer  built-in                        off (the web page turns it on: Settings › Code helpers)
+lsp      typescript     built-in                        off (the web page turns it on: Settings › Code helpers)
 warning: .claude/agents/reviewer.md: field `color` is not supported; ignored
 warning: agent reviewer: model `sonnet` is not a Nemotron >= 3 id; using the session model
 ```
@@ -80,7 +80,7 @@ later one may override only some fields); `overrides built-in` (a project markdo
 memo, $NOTION_API_KEY, web_search`, or `fallback: not needed, terminal available`. An item a plugin defines ends with `(plugin <name>)`. LSP rows
 add the server's availability: `enabled (on PATH)`, `disabled (not on PATH)`, `disabled (not installed)` (a rustup
 proxy whose toolchains lack the component), `disabled`, or
-`off (lsp.enabled is false)`. When `.hae/learned.md` exists, a `learned` row shows its size.
+`off (the web page turns it on: Settings › Code helpers)`. When `.hae/learned.md` exists, a `learned` row shows its size.
 
 The same warnings are shown when a session starts: as toasts in the TUI, and on stderr by `hae run`
 (`[error] config: <warning>`, or `error` events with `--format json`). A warning never stops startup; the item it
@@ -853,7 +853,8 @@ in that project, after the `AGENTS.md` files and before `instructions`, as `Inst
 
 With LSP on, after each `edit` or `write` of a file a language server handles, the errors the server reports for that
 file are appended to the tool result, so the model sees compiler errors right after its change. Off by default; hae
-starts only servers already on your `PATH` and downloads nothing.
+starts only servers already on your `PATH` and downloads nothing. Turn it on in the page: **Settings › Code helpers ›
+Check the code after each edit** (or `"lsp": {"enabled": true}` in your settings file).
 
 **Measured (`docs/eval/extensions.md`, B7).** Opt-in and not recommended yet: on 4 C/C++ tasks the diagnostics block
 appeared once in 48 runs with LSP on, and steps to the first green build moved +6 % (Lightning) and −6 % (Ultra), so
@@ -1406,6 +1407,10 @@ JSON output from hooks is not read.
 ---
 
 ## 13. Config keys
+
+In the page (`hae serve --open`), Settings changes three things of this table: **Learn from calls that failed** (Memory and
+context, `learn.ledger`), **Check the code after each edit** (Code helpers, `lsp.enabled`) and **Remind the model to
+check** (Checks, `verify.remind`). It shows the others, which are changed in your settings file for now.
 
 Every key added by the extensions, with its default. All are optional; the full key table of hae is in
 [ARCHITECTURE.md §6](ARCHITECTURE.md#6-configuration).

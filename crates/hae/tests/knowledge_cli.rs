@@ -123,7 +123,11 @@ async fn a_disabled_core_writes_nothing() {
     let off = json!({"knowledge": {"enabled": false}});
     let run = hae(&p, &off, &["knowledge", "build"]).await;
     assert!(run.success, "{run:?}");
-    assert!(run.stderr.contains("knowledge.enabled: false"), "{run:?}");
+    assert!(
+        run.stderr
+            .contains("the knowledge core is off (the web page turns it on"),
+        "{run:?}"
+    );
     assert!(!p.home.path().join("data/hae/knowledge").exists());
 }
 
@@ -464,13 +468,11 @@ async fn max_nodes_cut_is_reported() {
     let config = json!({"knowledge": {"max_nodes": 50}});
     let run = hae(&p, &config, &["knowledge", "build"]).await;
     assert!(run.success, "{run:?}");
-    assert!(
-        run.stderr.contains("knowledge.max_nodes reached:"),
-        "{run:?}"
-    );
+    assert!(run.stderr.contains("the map is full:"), "{run:?}");
     let run = hae(&p, &config, &["knowledge", "status"]).await;
     assert!(
-        run.stdout.contains("incomplete  knowledge.max_nodes"),
+        run.stdout
+            .contains("incomplete  the map is full (50 nodes)"),
         "{run:?}"
     );
 }

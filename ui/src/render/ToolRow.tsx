@@ -10,6 +10,7 @@ import { mapKeyOf } from "../pages/knowledge/links";
 import { Diff, diffCounts } from "./Diff";
 import { Lines } from "./Lines";
 import { ChildLine, childAsk, QueuedLine, TaskBody, taskLabel, taskState } from "./Subagent";
+import { asksHere } from "./batch";
 import { refused, verb, whoDecided, isTask } from "./turns";
 
 /** What the transcript knows beyond the blocks: the open asks, whether the connection is down, and which calls this
@@ -52,10 +53,13 @@ function facts(block: ToolBlock): string | null {
 /** `queued`: a `task` call waiting for a place in the gate ("first": the first such row of its turn, which says why);
  * `person`: the person started it (`/task`, `@agent`). */
 export const ToolRow = memo(function ToolRow({ block, open = false, queued, person = false }: { block: ToolBlock; open?: boolean; queued?: "first" | "next"; person?: boolean }) {
-  const { byYou, pending } = useContext(AsksContext);
+  const { byYou, pending: all } = useContext(AsksContext);
   const task = isTask(block.name);
-  const asks = task && block.status === "running" ? (block.subagents ?? []).map((c) => childAsk(block.id, c, pending)) : [];
-  const childAsking = asks.some(Boolean) || (task && block.status === "running" && pending.some((r) => r.child?.call_id === block.id));
+  // An item of a batch: only the asks that are its own.
+  const pending = block.batch ? all.filter((r) => asksHere(block, r)) : all;
+  const callId = block.batch?.of.id ?? block.id;
+  const asks = task && block.status === "running" ? (block.subagents ?? []).map((c) => childAsk(callId, c, pending)) : [];
+  const childAsking = asks.some(Boolean) || (task && block.status === "running" && (block.batch ? pending.length > 0 : pending.some((r) => r.child?.call_id === block.id)));
   const waiting = block.status === "running" && (block.waiting || childAsking);
   const no = refused(block);
   const { word, named } = verb(block);
@@ -105,7 +109,7 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
         )}
       </details>
       {block.subagents?.map((c, i) => <ChildLine key={c.sessionId} c={c} ask={asks[i]} />)}
-      {queued && !block.subagents?.length && <QueuedLine block={block} first={queued === "first"} />}
+      {queued && !childAsking && !block.subagents?.length && <QueuedLine block={block} first={queued === "first"} />}
     </div>
   );
 });

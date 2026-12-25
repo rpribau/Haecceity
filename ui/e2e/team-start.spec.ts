@@ -98,7 +98,7 @@ test("the config could not be written: the team exists, the line to add is the f
   await page.getByText("End of the plan").scrollIntoViewIfNeeded();
   await page.getByRole("button", { name: /^Start the team/ }).click();
   await expect(heading(page)).toHaveText("Team team-knowledge started");
-  await expect(page.locator(".note")).toContainText("Your config was not changed.");
+  await expect(page.locator(".note")).toContainText("Your settings were not changed.");
   await expect(page.locator(".ts-next > li").first()).toContainText(`"team": { "repository": "${SUGGESTED}" }`);
 });
 

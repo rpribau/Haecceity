@@ -80,8 +80,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
             format!("api key {}", p.id)
         };
         let fix = format!(
-            "export {}, or set providers.{}.api_key_env",
-            p.key_names.first().map_or("a key variable", String::as_str),
+            "save a key: web page, Settings › Providers and keys, or hae key set {}",
             p.id
         );
         checks.push(match &p.key {
@@ -97,7 +96,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
                 Fail,
                 &what,
                 format!("absent (tried {})", p.key_names.join(", ")),
-                Some("export NVIDIA_API_KEY, or set provider.api_key_env or provider.env_file"),
+                Some(&fix),
             ),
             None => check(
                 Fail,
@@ -201,7 +200,12 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
             }
         }
     } else {
-        checks.push(check(Ok, "lsp", "off (lsp.enabled is false)", None));
+        checks.push(check(
+            Ok,
+            "lsp",
+            "off (the web page turns it on: Settings › Code helpers)",
+            None,
+        ));
     }
 
     let mut warnings = Vec::new();

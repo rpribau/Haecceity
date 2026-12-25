@@ -295,7 +295,13 @@ fn dangling_target(path: &Path) -> PathBuf {
         let Ok(target) = current.read_link() else {
             break;
         };
-        current = normalize(&current.parent().unwrap_or(Path::new("/")).join(target));
+        // The folder as the kernel walks it (T84-002): `d/../x` through a linked `d` is not the
+        // lexical `x`.
+        let next = current.parent().unwrap_or(Path::new("/")).join(target);
+        current = match (next.parent().and_then(real_path), next.file_name()) {
+            (Some(dir), Some(name)) => dir.join(name),
+            _ => normalize(&next),
+        };
     }
     current
 }
@@ -393,6 +399,28 @@ impl FileText {
 
 #[cfg(test)]
 mod tests {
+    /// T84-002: `write` and `edit` are the in-engine tools that change a file the model names, and
+    /// both ask `edit` with it, which is where a protected place is judged (`hae-core`
+    /// `permission::protected_edit`). A new tool here must be judged too, and tested in
+    /// `crates/hae/tests/isolation.rs` `t84_every_file_tool_…` if it writes.
+    #[test]
+    fn the_built_in_tools_are_known() {
+        let names: Vec<String> = super::all().iter().map(|t| t.name().to_owned()).collect();
+        assert_eq!(
+            names,
+            [
+                "read",
+                "write",
+                "edit",
+                "bash",
+                "glob",
+                "grep",
+                "list",
+                "todowrite"
+            ]
+        );
+    }
+
     use std::path::Path;
 
     use super::{FileText, real_path, suggestions};

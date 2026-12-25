@@ -38,6 +38,9 @@ use std::path::{Path, PathBuf};
 
 /// Every file of the team repository carries this `v` (bumped only with a migration of readers).
 pub const FILE_VERSION: u32 = 1;
+/// The two lists of what is never published, as Settings › Team and forges names them.
+pub(crate) const NEVER_FILES: &str = "Never published: files, the pattern";
+pub(crate) const NEVER_WORDS: &str = "Never published: words, the pattern";
 
 /// Why a team operation failed. `Failed` never carries a token or a URL with credentials.
 #[derive(Debug, thiserror::Error)]

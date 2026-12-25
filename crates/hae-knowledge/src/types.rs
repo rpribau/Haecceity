@@ -868,7 +868,7 @@ pub mod unknown {
     pub const OLDER_THAN_READ: &str = "older than the commits read (the last 500)";
     pub const CHATS_OFF: &str = concat!(
         crate::chat_word!(chats),
-        " are off (knowledge.chats.enabled)"
+        " are off (web page: Settings, Knowledge and chats)"
     );
     pub const JOURNAL_FULL: &str =
         concat!("the journal of that ", crate::chat_word!(chat), " is full");

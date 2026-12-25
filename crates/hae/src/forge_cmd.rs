@@ -172,16 +172,15 @@ async fn check(loaded: &LoadedConfig, data_dir: &Path, host: &str, repo: Option<
             "config",
             "fail",
             format!(
-                "no forge.\"{shown_host}\" entry in your own config; for your own Gitea add \
-                 {{ \"kind\": \"gitea\", \"client_id\": \"…\", \"allow_private\": true, \
-                 \"ca_file\": \"…\" }} to it"
+                "{shown_host} is not in your forges; add your own Gitea in the web page (hae serve \
+                 --open): Settings › Team and forges › Add your own Gitea"
             ),
         )),
         _ if !matches!(kind.as_str(), "gitea" | "github") => rows.push(row(
             "config",
             "fail",
             format!(
-                "forge.\"{shown_host}\".kind is {}: Haecceity has no adapter for it (gitea or github)",
+                "{shown_host} is set as {}: Haecceity has no adapter for it (gitea or github)",
                 visible(&kind)
             ),
         )),
@@ -617,9 +616,10 @@ async fn login(
     // `adapter`'s kind rules; the sign-in itself uses no stored token and no cache.
     match hae_forge::adapter(host, Some(&plain), None) {
         Err(ForgeError::Unsupported) => bail!(
-            "{host} is not a forge Haecceity can sign in to yet: for your own Gitea set \
-             forge.\"{host}\".kind = \"gitea\" in your own config (hae forge check {host} says what \
-             else it needs); for GitHub Enterprise Server set it to \"github\"",
+            "{host} is not a forge Haecceity can sign in to yet: add your own Gitea in the web \
+             page (hae serve --open): Settings › Team and forges › Add your own Gitea (hae forge \
+             check {host} says what else it needs); for GitHub Enterprise Server \
+             set forge.\"{host}\".kind = \"github\" in your settings file",
             host = visible(host)
         ),
         other => drop(other.map_err(|e| anyhow::anyhow!(shown(&e)))?),

@@ -114,7 +114,7 @@ export function refusalWords(e: unknown): string {
         ? "This server is no longer as the registry added it. Open it by its name in Connections and use Remove there."
         : "That name cannot be used: letters, digits, - and _, 32 at most.";
     case "name_taken":
-      return "That name is taken in your config: choose another.";
+      return "That name is taken in your settings: choose another.";
     case "bad_variable":
       return `${message}.`;
     case "file_refused":
@@ -177,7 +177,7 @@ export function localNameFor(name: string, taken: string[]): string {
 /** Why a local name cannot be used, in words; null when it can (the host checks again: `bad_name`, `name_taken`). */
 export function localNameProblem(name: string, taken: string[]): string | null {
   if (!LOCAL_NAME.test(name)) return "Letters, digits, - and _, 32 at most";
-  if (taken.some((t) => namesClash(t, name))) return `${name} is taken in your config`;
+  if (taken.some((t) => namesClash(t, name))) return `${name} is taken in your settings`;
   return null;
 }
 

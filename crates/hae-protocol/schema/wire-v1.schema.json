@@ -704,6 +704,17 @@
             "agent": {
               "type": "string"
             },
+            "start": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChildStart"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only on the child's first event (its `TurnStarted`)."
+            },
             "event": {
               "$ref": "#/$defs/AgentEvent"
             }
@@ -1683,6 +1694,34 @@
         "label"
       ],
       "description": "The subagent behind a [`PermissionRequest`] (docs/design/SUBAGENTS.md §7.2)."
+    },
+    "ChildStart": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its place in the call's `tasks` list, from 0; absent when the call has one task."
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its model, when that is not the session's. Config text: show it through\n[`crate::visible`]."
+        }
+      },
+      "required": [
+        "read_only"
+      ],
+      "description": "What the harness knows of a subagent when it starts (docs/design/SUBAGENTS.md §8.3): which\nchild of its call it is, before it has a record."
     },
     "CloseReason": {
       "type": "string",

@@ -388,7 +388,7 @@ pub fn catalog_vars(
         if !catalog_var_allowed(var, refused) {
             return bad(format!(
                 "{shown} holds a credential or setting of something else; it is never sent to a \
-                 server from the catalog (write the entry with `hae mcp add` if you mean it)"
+                 server from the registry"
             ));
         }
     }
@@ -398,7 +398,7 @@ pub fn catalog_vars(
 /// The -32021 error of `reason`, with `message` (already escaped) or the reason's own words.
 pub fn catalog_error(reason: CatalogRefusal, message: Option<String>) -> RpcError {
     let why = match reason {
-        CatalogRefusal::Disabled => "the catalog is off (mcp_catalog.enabled)",
+        CatalogRefusal::Disabled => "the registry is off (Settings › Connections turns it on)",
         CatalogRefusal::NotPaired => {
             "servers are added from the catalog only from a paired browser a person reads"
         }

@@ -97,7 +97,7 @@ async fn status() {
     let (text, error, data) = command(&mut h, "web", "").await;
     assert!(!error, "{text}");
     assert!(
-        text.starts_with("web: on for this session (config web.enabled: true)"),
+        text.starts_with("web: on for this session (your settings: on)"),
         "{text}"
     );
     assert!(text.contains(" usable, "), "{text}");
@@ -193,7 +193,7 @@ async fn config_off_refuses() {
         command(&mut h, "web", "")
             .await
             .0
-            .starts_with("web: off for this session (config web.enabled: false)")
+            .starts_with("web: off for this session (your settings: off)")
     );
     assert!(w.fixture.requests().is_empty());
 }

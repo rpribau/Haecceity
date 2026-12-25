@@ -11,9 +11,9 @@ use futures::future::{BoxFuture, join_all};
 use hae_config::{Config, DEFAULT_MODEL, HookConfig, HookEvent, McpServerConfig, SkillInfo};
 use hae_mcp::McpManager;
 use hae_protocol::{
-    AgentEvent, ChildRef, Evidence, FinishReason, Gap, McpStatus, Message, Op, PermissionAction,
-    PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo, ToolCall, TurnEnd, Usage, Verdict,
-    keys,
+    AgentEvent, ChildRef, ChildStart, Evidence, FinishReason, Gap, McpStatus, Message, Op,
+    PermissionAction, PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo, ToolCall,
+    TurnEnd, Usage, Verdict, keys,
 };
 use hae_provider::{
     ChatRequest, ModelProfile, Provider, ProviderError, ReasoningRequest, ToolChoice,
@@ -36,7 +36,7 @@ use crate::hooks::{HookOutcome, HookRun, Hooks};
 use crate::learn::learn_prompt;
 use crate::ledger::LEDGER_VERSION;
 use crate::lsp::Lsp;
-use crate::permission::{ModeCell, denied_everywhere, rule, wildcard_match};
+use crate::permission::{ModeCell, denied_at_star, denied_everywhere, rule, wildcard_match};
 use crate::retry::random_u64;
 use crate::skill::SkillTool;
 use crate::task::{
@@ -1271,12 +1271,17 @@ struct Engine {
     /// The `task` call that started this engine; set for a subagent, whose events are wrapped
     /// in `AgentEvent::Subagent` and whose session is not saved.
     parent_call: Option<String>,
+    /// SUBAGENTS SA7d: goes with a subagent's first event, then empty.
+    child_start: Mutex<Option<ChildStart>>,
     /// The caller's session, for a subagent (hooks get it as `parent_session_id`).
     parent_session: Option<String>,
     /// SUBAGENTS SA2 (§4.4): a subagent's calls, for its `task` call's result and record.
     child_log: Option<Arc<Mutex<crate::task::ChildLog>>>,
     /// SUBAGENTS SA4 (§6.2): which children of a top-level engine run at the same time.
     gate: Arc<ChildGate>,
+    /// A child on a provider that takes one child at a time holds [`ChildGate::single`] until it
+    /// ends (T82-004).
+    single: tokio::sync::OnceCell<tokio::sync::OwnedMutexGuard<()>>,
     /// SUBAGENTS SA4 `[B12]`: a child that shares the gate; no MCP tool is ever in its registry.
     shared: bool,
     /// Usage of subagents run by this turn's `task` calls, added to `total_usage` after them.
@@ -1394,6 +1399,8 @@ pub(crate) struct ChildRun {
     pub step_limit: u32,
     pub seconds: u64,
     pub read_only: bool,
+    /// SUBAGENTS SA7d: `Engine::own_model`.
+    pub model: Option<String>,
 }
 
 impl ChildContext {
@@ -1430,7 +1437,7 @@ impl ChildContext {
     fn restrictions_of(&self, agent: &AgentProfile) -> Ruleset {
         let mut rules = self.restrictions.clone();
         for key in [keys::EDIT, keys::BASH] {
-            if denied_everywhere(key, &[&agent.permission]) {
+            if denied_at_star(key, &[&agent.permission]) {
                 rules.0.push(rule(key, "*", PermissionAction::Deny));
             }
         }
@@ -1453,7 +1460,7 @@ impl ChildContext {
         &self,
         who: ChildRef,
         prompt: String,
-        read_only: bool,
+        (item, read_only): (Option<u32>, bool),
         cancel: &CancellationToken,
         log: Arc<Mutex<crate::task::ChildLog>>,
         stop: Arc<crate::task::ChildStop>,
@@ -1482,6 +1489,7 @@ impl ChildContext {
             step_limit,
             seconds: 0,
             read_only,
+            model: None,
         });
         let mut restrictions = self.restrictions_of(&self.agents[agent]);
         restrictions.0.extend([
@@ -1545,9 +1553,11 @@ impl ChildContext {
             trusted_agent_permission: self.trusted_agent_permission.clone(),
             key_names: Vec::new(),
             parent_call: Some(call_id.to_owned()),
+            child_start: Mutex::default(),
             parent_session: Some(self.session_id.clone()),
             child_log: Some(log),
             gate: self.gate.clone(),
+            single: Default::default(),
             shared: read_only,
             child_usage: Arc::default(),
             turn_children: Arc::default(),
@@ -1578,6 +1588,15 @@ impl ChildContext {
         child.warn_project_models().await;
         let started = Instant::now();
         tracing::info!(agent, session = %session_id, "subagent started");
+        let model = child.own_model();
+        if let Some(seed) = lock(&stop.seed).as_mut() {
+            seed.model.clone_from(&model);
+        }
+        *lock(&child.child_start) = Some(ChildStart {
+            item,
+            read_only,
+            model,
+        });
         child.emit(AgentEvent::TurnStarted).await;
         let prompt = child.with_knowledge(prompt).await;
         child
@@ -1648,6 +1667,7 @@ impl ChildContext {
             step_limit,
             seconds,
             read_only,
+            model: child.own_model(),
         }
     }
 }
@@ -1698,6 +1718,7 @@ impl Engine {
             &config,
             &deps.config.project_mcp_servers,
             &deps.config.project_lsp_servers,
+            &deps.config.project_hooks,
         ));
         // WE9 (§1.5): the web engine's warnings and its first-use notice, once per process.
         if let Some(web) = &deps.web {
@@ -1964,9 +1985,11 @@ impl Engine {
             startup_warnings,
             restrictions: Ruleset::default(),
             parent_call: None,
+            child_start: Mutex::default(),
             child_log: None,
             parent_session: None,
             gate: Arc::default(),
+            single: Default::default(),
             shared: false,
             child_usage: Arc::default(),
             turn_children: Arc::default(),
@@ -2116,6 +2139,7 @@ impl Engine {
                 parent_call_id: call_id.clone(),
                 session_id: self.session.id.clone(),
                 agent: self.session.agent.clone(),
+                start: lock(&self.child_start).take(),
                 event: Box::new(event),
             },
             None => event,
@@ -2218,12 +2242,15 @@ impl Engine {
         &self.agents[name]
     }
 
-    /// Agent rules plus an allow for the spill directory, which truncation hints point at. The
-    /// manager spells path rules per request (`PermissionManager::decide`).
+    /// Agent rules, and apart from them a subagent's caller's (T82-002), each with an allow for
+    /// the spill directory, which truncation hints point at. The manager spells path rules per
+    /// request (`PermissionManager::decide`).
     fn apply_ruleset(&self) {
         let mut rules = self.agent().permission.clone();
-        rules.0.extend(self.restrictions.0.iter().cloned());
         rules.0.push(self.spill_rule());
+        let mut inherited = self.restrictions.clone();
+        inherited.0.push(self.spill_rule());
+        self.permissions.set_inherited(inherited);
         self.permissions.set_ruleset(rules, &self.project_root);
         self.permissions.set_floor(self.floor(&self.agent().name));
     }
@@ -2256,8 +2283,9 @@ impl Engine {
 
     /// `permission.skill` denies `name` for `agent` (its rules, the session's, or the floor).
     fn skill_denied(&self, agent: &AgentProfile, name: &str) -> bool {
-        let rules = [&agent.permission, &self.restrictions];
-        evaluate(keys::SKILL, name, &rules) == PermissionAction::Deny
+        [&agent.permission, &self.restrictions]
+            .iter()
+            .any(|rules| evaluate(keys::SKILL, name, &[rules]) == PermissionAction::Deny)
             || evaluate(keys::SKILL, name, &[&self.floor(&agent.name)]) == PermissionAction::Deny
     }
 
@@ -2375,6 +2403,14 @@ impl Engine {
             &self.trusted_permission,
             &self.trusted_agent_permission,
         )
+    }
+
+    /// SUBAGENTS SA7d: a child's model as shown (`on <model>`), when it is not the session's.
+    fn own_model(&self) -> Option<String> {
+        let model = self.effective_model();
+        let same =
+            self.config.parse_model_ref(&model) == self.config.parse_model_ref(&self.session_ref());
+        (!same).then(|| crate::task::shown(&model))
     }
 
     fn effective_model(&self) -> String {
@@ -4188,7 +4224,8 @@ impl Engine {
             // Plan mode denies every edit and `todowrite` before any rule, so the model is not
             // offered them; the plan is the checklist (T39-001).
             !(plan && [keys::EDIT, keys::TODOWRITE].contains(&permission_key(name)))
-                && !denied_everywhere(permission_key(name), &[&agent.permission, &self.restrictions])
+                && !denied_everywhere(permission_key(name), &[&agent.permission])
+                && !denied_everywhere(permission_key(name), &[&self.restrictions])
                 // A tool the user's non-project rules deny stays hidden (T25-003).
                 && !denied_everywhere(permission_key(name), &[&floor])
         };
@@ -4368,6 +4405,14 @@ impl Engine {
         for (model, name) in lock(&self.rejected).iter() {
             if *model == reference {
                 request.without_param(name);
+            }
+        }
+        let provider = self.config.parse_model_ref(&reference).0;
+        if self.parent_call.is_some() && crate::task::parallel(&self.config, &provider) == 1 {
+            // shortcut: the wait counts against the child's seconds; only a fallback waits here.
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(StepError::Interrupted(Box::default())),
+                _ = self.single.get_or_init(|| self.gate.single.clone().lock_owned()) => {}
             }
         }
         let mut failures = 0;

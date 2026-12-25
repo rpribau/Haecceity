@@ -211,11 +211,13 @@ async fn extensions_lists_hooks_and_lsp_servers() {
     assert!(has("hook fmt ~/config/hae/hae.jsonc trusted"), "{run:?}");
     assert!(has("hook check hae.jsonc needs approval"), "{run:?}");
     assert!(
-        has("lsp acme-ls hae.jsonc needs approval, off (lsp.enabled is false)"),
+        has(
+            "lsp acme-ls hae.jsonc needs approval, off (the web page turns it on: Settings › Code helpers)"
+        ),
         "{run:?}"
     );
     assert!(
-        has("lsp rust-analyzer built-in off (lsp.enabled is false)"),
+        has("lsp rust-analyzer built-in off (the web page turns it on: Settings › Code helpers)"),
         "{run:?}"
     );
 

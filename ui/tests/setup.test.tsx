@@ -155,7 +155,7 @@ describe("the set-up against the mock wire", () => {
     expect(lists[0]!.getAttribute("aria-labelledby")).toBe("setup-now");
     const now = [...lists[0]!.querySelectorAll(".setup-row")].map((r) => r.textContent);
     expect(now[0]).toContain("NVIDIA");
-    expect(now[0]).toContain("Key in NVIDIA_API_KEY (your environment)");
+    expect(now[0]).toContain("Key provided by this computer (NVIDIA_API_KEY)");
     expect(now[1]).toContain("OpenRouter");
     expect(now[1]).toContain("Key saved 21 Dec");
     expect(now[2]).toContain("Claude plan, through the Claude Code CLI · experimental");
@@ -227,7 +227,7 @@ describe("the set-up against the mock wire", () => {
     await click(button(root, "Use for new chats"));
     await settle(12);
     expect(heading(root)).toBe("Ready");
-    expect(root.textContent).toContain("New chats use openai/gpt-5-mini, saved in ~/.config/hae/hae.jsonc.");
+    expect(root.textContent).toContain("New chats use openai/gpt-5-mini, saved in your settings.");
     nowhere(root, mock);
   });
 
@@ -334,7 +334,7 @@ describe("the set-up against the mock wire", () => {
     await settle();
     await click(button(root, /^NVIDIA/));
     expect(heading(root)).toBe("Check this key with integrate.api.nvidia.com?");
-    expect(root.textContent).toContain("The key: Key in NVIDIA_API_KEY (your environment).");
+    expect(root.textContent).toContain("The key: Key provided by this computer (NVIDIA_API_KEY).");
     await wait();
     await click(button(root, "Check"));
     await settle(12);

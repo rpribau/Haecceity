@@ -640,12 +640,37 @@ the row shape above. Values are written per key (names of headers and env, a pro
 `{set, variable}`, never a value), then scrubbed; every key of `Config` is a row or in `commands/config.rs::NOT_SHOWN`
 (a test walks the schema).
 
-**Writing your config (S2).** `/config set <key> <json>` is the one path that writes a config file:
+**The settings page (0.3.2, `docs/design/SETTINGS-UI.md`).** One table, `hae_config::settings::ROWS`, says for every
+key of the schema: its kind and bounds, its class (`Direct`, `Confirmed`, `Never`) with the direction that tightens
+(going that way is always direct), when a change applies (next chat, next start, now), what a project may do with it and
+whether the page offers it (`page`). A test walks the schema, so a new key without a row fails. The page's rows are
+words over that table (`ui/src/pages/settings/rows/<section>.ts`); the host decides, the page only draws.
+
+- **Reading:** `settings/get` serves each row with its value, the person's own value and its hash (`h`), its origin and
+  the state of the file; a secret is `{set: true}`.
+- **Writing:** `settings/set` (`hae-host/src/settings.rs`) loads the person's files before and after the change set in a
+  private folder and compares every row of the table, so a change is classed by what it does, not by its name; then an
+  invariant holds whatever the class (isolation never off, no YOLO, no key to a new host, no server or signed-in forge
+  moved in place, no new `{env:}`/`{file:}`). A direct change is written; a confirmed one answers a view the host wrote
+  and its SHA-256, taken back by `settings/confirm` once, on the same connection, between 300 ms and 120 s later, after
+  the same decision was made again. A change set carries the `h` it was decided on and is refused when the file moved.
+- **Where:** `hae_config::write` edits the person's `hae.json(c)` in place (comments kept), one server at a time goes to
+  `mcp.json` (`mcp_write`), a chosen certificate to `forge-ca/` (`forge_ca`). Never a project's file.
+- **The log:** `hae_config::settings_log` appends every change of any surface (page, `/config set`, `hae` commands) to
+  `<state_dir>/settings-log.jsonl` with its old and new value, secrets scrubbed; `settings/undo` plans the reverse as a
+  new change, and a weakening a surface has not shown is said at its next start (`start_notice.rs`).
+- **A file that does not load** changes nothing: new chats keep the last configuration that loaded, and the page and the
+  terminal say where the mistake is in fixed words, never quoting the file.
+- **The words:** no sentence the page, the terminal or an error shows tells a person to edit a file or names a key for
+  something the page can change; `ui/tests/no-file-instructions.test.ts` reads the string literals of `ui/src` and of the
+  crates and fails on a new one, with the exceptions and their reasons in `no-file-instructions.allow.ts`.
+
+**Writing one key from the terminal (S2).** `/config set <key> <json>` is the older path, for a closed list of keys:
 `hae_config::write::set_key` edits `write::user_file(LoadedConfig::user_dir)` (your `hae.jsonc`, else an
 existing `hae.json`) in place through the `jsonc-parser` CST (comments, order and formatting kept; the edit must
 parse back to the value), atomically (temporary file + rename, mode kept, 0600 when created), and refuses a symbolic
 link, a non-regular file and a group- or world-writable one. The keys are a closed `match` in
-`commands/config.rs::allowed` (`model`, `fallback_models`, `default_agent`, `tui.permission_mode` but never `yolo`,
+`commands/config.rs::allowed` (`model`, `ui.favorite_models`, `fallback_models`, `default_agent`, `tui.permission_mode` but never `yolo`,
 `knowledge.model.mode`, `knowledge.model.model`, `knowledge.enabled`, `compaction.auto`, `learn.ledger`,
 `lsp.enabled`, `verify.remind`), each value checked for its type and, for models and agents, that it exists. Two gates
 decide who: the engine answers it only with a person at its front end (`CommandCtx::config_write` =
@@ -940,7 +965,7 @@ rule and the floor below decide who may add items and rules.
   (`PermissionManager::set_floor`, set in `apply_ruleset`; `run.rs::floor`). Only a non-project rule (or the user's
   answer) lifts a default ask. For each pattern the
   decision is the stricter (`deny > ask > allow`) of the session rules and the floor's last matching rule (no match →
-  no constraint); a session "always" approval still overrides both. So a project `allow` at the same key, or through
+  no constraint); a session "always" approval then answers an `ask`, never a `deny` (T82-001). So a project `allow` at the same key, or through
   a broader pattern, cannot undo the user's `deny`/`ask`, and a project `deny` stricter than the user's `allow` holds.
   `load` warns once per overridden project rule: `<file>: project rule [agent.<a>.]permission <key> <pattern> <Action>
   is overridden by your <Action> rule (a project config cannot loosen your permissions)`, or, for a default no
@@ -949,7 +974,8 @@ rule and the floor below decide who may add items and rules.
   not named). Project markdown agents
   are project layers, so their frontmatter `permission`, `tools` and `disallowedTools` rules are under the same
   floor. A tool the session rules or the floor deny for every pattern (`permission::denied_everywhere`: the last `*` rule denies and no later narrower rule allows or asks, T28-001), and a skill the floor denies by name, is not offered to the model. A subagent's child engine gets its own agent's
-  floor, and the caller's floor `ask`/`deny` rules join the inherited restrictions (`child_context`).
+  floor, and the caller's floor `ask`/`deny` rules join the inherited restrictions (`child_context`), which are judged apart from the agent's rules:
+  the stricter decides, so neither turns the other's `deny` into an `ask` (T82-002).
   `learn` keeps its own re-application of its rules in `resolve_agents`. Every rule of a built-in agent
   (`agent::builtin_rules`: `learn`'s) heads that agent's floor (`run.rs::floor`, T27-008), before the non-project
   rules: so no project rule (general or `agent.<built-in>.permission`) loosens it. The old `plan` agent's lock

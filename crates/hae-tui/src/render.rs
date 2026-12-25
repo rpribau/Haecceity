@@ -574,6 +574,9 @@ impl AppState {
             let text = format!("retry {} in {secs}s", retry.attempt);
             right.push((1, vec![styled(text, Role::Attn)]));
         }
+        if self.one_at_a_time {
+            right.push((1, vec![styled("subagents one at a time", Role::Attn)]));
+        }
         let failed: Vec<&String> = (self.mcp.iter())
             .filter(|(_, s)| matches!(s, McpStatus::Failed { .. } | McpStatus::NeedsAuth { .. }))
             .map(|(name, _)| name)

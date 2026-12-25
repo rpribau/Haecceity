@@ -156,7 +156,7 @@ pub struct CardView {
 /// text holds a credential shape (`hide_credentials(text) != text`): nothing is masked and sent.
 pub fn build_card(draft: &CardDraft<'_>, id: &str, created: &str) -> Result<CardView, String> {
     let res = (draft.redact_labels.iter())
-        .map(|r| regex::Regex::new(r).map_err(|e| format!("team.redact_labels {r:?}: {e}")))
+        .map(|r| regex::Regex::new(r).map_err(|e| format!("{} {r:?}: {e}", crate::NEVER_WORDS)))
         .collect::<Result<Vec<_>, _>>()?;
     let clean = |text: &str| {
         let mut t = hae_protocol::text::scrub(text, draft.secrets);

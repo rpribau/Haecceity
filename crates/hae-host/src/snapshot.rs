@@ -348,6 +348,7 @@ mod tests {
                     parent_call_id: "t".into(),
                     session_id: session.into(),
                     agent: "explore".into(),
+                    start: None,
                     event,
                 },
             )

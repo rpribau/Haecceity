@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+    read
+      crates/tamarind-http/src/upload/
+      retry.rs, crates/tamarind-http/s
+      rc/upload/client.rs,
+      crates/tamarind-http/src/upload/
+      mod.rs, +3 more
+    changed
+      nothing
+    cost
+      7 steps · 12 calls · 41s ·
+      18.4k tokens (17.0k in, 1.4k
+      out)
+  ✗ explore  Find where Retry-After
+             is parsed.
+                      6s · 3.0k tokens
+             failed
+             12 calls · read 6 files
+             Subagent explore failed:…
+  ✗ docs     Say what the docs
+             promise about retries.
+             task: 8 subagents alread…
+
+▌ enter queues a message     esc stops
+  manual · working 12s             hae

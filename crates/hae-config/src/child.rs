@@ -110,7 +110,7 @@ impl Reason {
     /// The reason in a few words, for the start line and `hae doctor`.
     pub fn sentence(&self) -> String {
         match self {
-            Self::Disabled => "turned off in your config (isolation.children)".into(),
+            Self::Disabled => "turned off in your settings".into(),
             Self::Env => "turned off for this process (HAE_ISOLATION=off)".into(),
             Self::NotBuilt => "not built for this system".into(),
             Self::AlreadySandboxed => "Haecceity already runs inside a sandbox".into(),
@@ -260,7 +260,7 @@ fn launched(
     program: &OsStr,
     class: Class,
     cwd: Option<&Path>,
-) -> Option<(&'static PathBuf, Vec<OsString>)> {
+) -> Option<(&'static PathBuf, Vec<OsString>, bool)> {
     let launcher = LAUNCHER.get()?;
     // T60-002: a program that starts with no policy is never one a child can replace; one that
     // is, starts inside (the engine says so at start, `outside_problem`).
@@ -277,15 +277,18 @@ fn launched(
     }
     let mut args = vec![OsString::from(LAUNCH_ARG)];
     args.extend(iso_arg(class).map(OsString::from));
+    let starts_outside = outside.is_some();
     args.push(
         outside.unwrap_or_else(|| found(program, cwd, None).unwrap_or_else(|| program.to_owned())),
     );
-    Some((launcher, args))
+    Some((launcher, args, starts_outside))
 }
 
 /// Where a program that starts with no policy is looked up when it has no `/`: system folders
-/// only, never the engine's own `PATH` (T60-002).
-const OUTSIDE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// only, never the engine's own `PATH` (T60-002). It is also the `PATH` such a child starts with
+/// (T84-003): a program it runs by a bare name is never one a command planted. A caller that sets
+/// `PATH` itself afterwards (the person's `environment` of a server) keeps its own.
+pub const OUTSIDE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// T60-002: the file an outside item's `program` is, by its resolved absolute path; or why it
 /// cannot start with no policy. The program (a name with no `/` is looked up in
@@ -381,9 +384,12 @@ pub fn command_in_as(
 ) -> tokio::process::Command {
     let program = program.as_ref();
     match launched(program, class, cwd) {
-        Some((launcher, args)) => {
+        Some((launcher, args, outside)) => {
             let mut cmd = tokio::process::Command::new(launcher);
             cmd.args(args);
+            if outside {
+                cmd.env("PATH", OUTSIDE_PATH);
+            }
             cmd
         }
         None => tokio::process::Command::new(program),
@@ -401,9 +407,12 @@ pub fn std_command(program: impl AsRef<OsStr>) -> std::process::Command {
 pub fn std_command_as(program: impl AsRef<OsStr>, class: Class) -> std::process::Command {
     let program = program.as_ref();
     match launched(program, class, None) {
-        Some((launcher, args)) => {
+        Some((launcher, args, outside)) => {
             let mut cmd = std::process::Command::new(launcher);
             cmd.args(args);
+            if outside {
+                cmd.env("PATH", OUTSIDE_PATH);
+            }
             cmd
         }
         None => std::process::Command::new(program),

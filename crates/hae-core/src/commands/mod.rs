@@ -181,8 +181,8 @@ pub(crate) struct CommandCtx {
 }
 
 /// `/knowledge` and `Op::KnowledgeRebuild` without a core.
-pub(crate) const KNOWLEDGE_OFF: &str = "the knowledge core is off (knowledge.enabled is false, or \
-     its store could not be opened: see the log)";
+pub(crate) const KNOWLEDGE_OFF: &str = "the knowledge core is off (turned off in Settings › Knowledge \
+     and chats of the web page, or its store could not be opened: see the log)";
 
 /// `/memory approve <n>`: the engine re-reads the memory files into the knowledge core after it.
 pub(crate) fn memory_approved(name: &str, args: &str) -> bool {

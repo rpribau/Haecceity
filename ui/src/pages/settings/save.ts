@@ -7,7 +7,7 @@
 // `settings/*` it is a `settings/set` like any other; on an older host it is S2's `/config set` (UID-S2.md).
 import type { JsonValue, SettingRow, SettingsConfirmation, SettingsRefusal, SettingsSetResult } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
-import { app, commandFor } from "../../state/app";
+import { app, commandFor, toast } from "../../state/app";
 import { refusalText, type SettingsTab } from "../../state/dialogs";
 import { createStore } from "../../state/store";
 import { controller } from "../../start";
@@ -144,6 +144,7 @@ function settled(res: SettingsSetResult, rows: SettingRow[], ctx: { from: Settin
   if (!res.saved) return "refused";
   const saved = res.saved;
   mergeRows(saved.rows, saved.rev);
+  if (!rows.length) return void (controller && reloadHost(controller)), "saved"; // "Make it private to me" changes no row (T86-001)
   const first = rows[0]!;
   const served = saved.rows.find((r) => r.key === first.key);
   const now = served && { ...served, this_chat: served.this_chat !== undefined && served.this_chat !== null ? served.this_chat : first.this_chat }; // the open chat keeps what it started with
@@ -167,7 +168,9 @@ export async function confirmPending(ctx: { label: Labeller; words: Worder }): P
     if (r.reason === "expired" || r.reason === "changed" || r.reason === "too_soon") setPending({ ...p, refused: r.reason });
     else {
       setPending(null);
-      notes.setState((n) => ({ ...n, [p.rows[0]!.key]: { kind: "refused", text: refusalWords(r.reason, ctx.label(p.rows[0]!), r) } }));
+      const row = p.rows[0];
+      if (!row) toast(refusalWords(r.reason, "This", r), "error"); // "Make it private to me" has no row to note on
+      else notes.setState((n) => ({ ...n, [row.key]: { kind: "refused", text: refusalWords(r.reason, ctx.label(row), r) } }));
     }
   }
 }
@@ -177,6 +180,7 @@ export async function askAgain(gesture: { isTrusted: boolean }, ctx: { label: La
   const p = pending.getState().current;
   if (!p || !controller) return;
   setPending(null);
+  if (!p.changes.length && p.undo === undefined) return void makePrivate(gesture); // it changes no row (T86-003)
   if (p.undo !== undefined) return void undo(p.undo, gesture, { ...ctx, from: p.from });
   await reloadHost(controller);
   const rows = settingsData.getState().host?.rows ?? [];

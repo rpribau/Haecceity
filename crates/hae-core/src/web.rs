@@ -36,7 +36,7 @@ const CRAWL_TURN: Duration = Duration::from_secs(3600);
 const CRAWL_IDLE: Duration = Duration::from_secs(600);
 
 /// §1.5: the first-use notice.
-pub const FIRST_USE: &str = "Web tools are on. A search sends your query to the public sites chosen for it (each result lists them) and keeps the pages it reads in a local index (<data_dir>/web/index). Nothing goes to Haecceity's authors or to a search company. /web for settings · \"web\": {\"index\": {\"record\": false}} stops recording · \"web\": {\"enabled\": false} turns it off.";
+pub const FIRST_USE: &str = "Web tools are on. A search sends your query to the public sites chosen for it (each result lists them) and keeps the pages it reads in a local index (<data_dir>/web/index). Nothing goes to Haecceity's authors or to a search company. /web says how it is set · Settings › Web in the web page stops the recording or turns it off.";
 
 impl WebStack {
     /// The engine over a given fetcher (tests: `Net::for_tests` on the fixture web) with no index.
@@ -97,10 +97,9 @@ impl WebStack {
     /// index, the frontier at `db` (`<data_dir>/web/crawl.sqlite`). It runs in turns until [`WebStack::stop_crawl`]
     /// or the stack drops; a kill at any point leaves the frontier consistent and the next start resumes.
     pub fn start_crawl(&self, db: &Path, cfg: &WebCrawlConfig) -> anyhow::Result<()> {
-        let index = self
-            .index
-            .clone()
-            .context("it needs the local index (web.index.record)")?;
+        let index = self.index.clone().context(
+            "it needs the local index (web page: Settings › Web › Remember the pages it read)",
+        )?;
         let rt = tokio::runtime::Handle::try_current().context("no async runtime")?;
         let crawler = Crawler::new(
             self.net.clone(),

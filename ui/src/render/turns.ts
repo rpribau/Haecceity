@@ -3,6 +3,9 @@
 // still running never folds (a group must never hide a failure).
 import type { Todo } from "../gen";
 import type { Block, ToolBlock } from "../state/slot";
+import { batchItems, isTask } from "./batch";
+
+export { isTask };
 
 type Assistant = Extract<Block, { kind: "assistant" }>;
 type User = Extract<Block, { kind: "user" }>;
@@ -72,10 +75,6 @@ const VERBS: Record<string, [string, string, string]> = {
   exit_plan: ["Proposed a plan", "Proposing a plan", "Proposed a plan"],
 };
 
-/** `hae_protocol::keys::is_task`: the registry resolves names without ASCII case, so the model's `Task` is the same
- * tool (T70-001). A regex without `u`: no non-ASCII letter folds onto these. */
-export const isTask = (name: string): boolean => /^task$/i.test(name);
-
 /** The verb of a work line, and whether the tool's own name must follow it (a tool the table does not know). */
 export function verb(t: ToolBlock): { word: string; named: boolean } {
   const known = VERBS[isTask(t.name) ? "task" : t.name];
@@ -137,7 +136,7 @@ export function turns(blocks: Block[]): Turn[] {
     }
     flush();
     if (b.kind === "tool") {
-      turn.items.push({ kind: "tool", key: b.id, tool: b });
+      for (const tool of batchItems(b) ?? [b]) turn.items.push({ kind: "tool", key: tool.id, tool });
       if (hasDiff(b)) turn.lastEdit = b.id;
     } else if (b.kind === "assistant") {
       if (b.reasoning) turn.items.push({ kind: "thinking", key: `${b.id}-r`, block: b });
@@ -189,10 +188,10 @@ export function byPerson(turn: Turn, t: ToolBlock): boolean {
   return isTask(t.name) && t.id.startsWith("call_person_") && first?.key === t.id && /^(\/task\s+\S|@\S)/.test(turn.request?.text.trim() ?? "");
 }
 
-/** The calls of the last turn (after the last user block), for the status line. */
+/** The calls of the last turn (after the last user block), a batch as its items, for the status line. */
 export function lastTurnTools(blocks: Block[]): ToolBlock[] {
   const from = blocks.findLastIndex((b) => b.kind === "user");
-  return blocks.slice(from + 1).filter((b): b is ToolBlock => b.kind === "tool");
+  return blocks.slice(from + 1).filter((b): b is ToolBlock => b.kind === "tool").flatMap((t) => batchItems(t) ?? [t]);
 }
 
 /** Children running now, and calls waiting for a place (the status line's numbers). */
