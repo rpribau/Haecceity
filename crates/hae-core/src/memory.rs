@@ -416,11 +416,16 @@ pub(crate) fn touches(dir: &Path, words: &[String], cwd: &Path) -> Vec<String> {
                     .as_ref()
                     .is_some_and(|h| path.starts_with(&format!("{h}/"))))
     };
+    // T87-009: the literal spelling and the file names are this folder's own (the knowledge
+    // store's and the team folder's asks call this too).
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let literal = name.as_ref().map(|n| format!("hae/{n}"));
+    let memory_names = name.as_deref() == Some("memory");
     let mut hits = Vec::new();
     for (token, paths) in named(words, cwd) {
         let low = token.to_lowercase();
-        let found = low.contains("hae/memory")
-            || (low.contains('$') && FILE_NAMES.iter().any(|n| low.ends_with(n)))
+        let found = literal.as_ref().is_some_and(|l| low.contains(l.as_str()))
+            || (memory_names && low.contains('$') && FILE_NAMES.iter().any(|n| low.ends_with(n)))
             || paths.iter().any(|path| protected(&lower(&real(path))));
         if found && !hits.contains(&token) {
             hits.push(token);

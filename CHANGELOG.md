@@ -5,6 +5,93 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-prerelease-5] - 2026-12-25
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-5`). It is a security release: it replaces every earlier 0.3.1 pre-release.
+
+### New in this one
+
+- **The file tools decide on the file they actually opened.** In automatic and yolo modes the engine's own open files,
+  and a differently-cased or look-alike spelling of a start-up folder that does not exist yet, are now asked about
+  (automatic mode refuses them), and a link swapped while a question is open no longer moves the write: it goes where
+  you were asked about. Earlier 0.3.1 pre-releases wrote these without asking, or sent an approved write elsewhere.
+- **What you may notice.** `write` and `edit` refuse devices, pipes and sockets, refuse a dangling link used as a
+  folder, and do not overwrite a file that appears while the question is open.
+- One write into the memory or the team folder now asks once, not several times.
+- A file of your own in the config folder (a command, an agent, a plugin's file) can be allowed "always" for the chat,
+  for exactly that file. Until the chat ends it is then written without asking again, in every mode but plan.
+- In automatic mode a refused write to a protected place no longer ends the run: the model is told and goes on.
+- A write into the memory folder no longer also asks about the knowledge store and the team folder.
+- Editors connected with `hae acp` are now told why a protected place asks.
+
+Everything else is as in 0.3.1-prerelease-4, repeated here.
+
+### What changed
+
+- **Team.** The Team place shows your team's cards and repositories, and `hae team init` run at a terminal writes the
+  team into your config. Starting or joining a team on a repository that already has content works again on macOS.
+- **The web page answers while the agent works.** Settings and the Team place no longer wait for it to finish.
+- **Models.** The `claude-subscription` picker lists your account's models. Pictures (PNG, JPEG, GIF, WebP) can be
+  read with the Anthropic API and `claude-subscription`.
+- **Fewer false refusals.** Plan mode and the check for recursive reads no longer refuse ordinary look-only commands.
+- **The knowledge map.** Its naming step uses the model you are chatting with, and it matches Spanish messages and
+  capitalised names better.
+- **Turns.** The "checked" verdict no longer counts build output as your changes, and a command no longer runs before
+  the file it needs is written.
+- **Two permission fixes.** Answering "always" never lifts a `deny` rule of yours, and a subagent's own `deny` stays a
+  refusal when your rules would only ask.
+- **A security fix.** In automatic and yolo modes the model's file
+  tools can no longer write to Haecceity's own program, its config, data and state folders, or the system's start-up
+  folders without asking. 0.3.1-prerelease-3 and older had this.
+
+### Known limits
+
+- Pictures: other providers (NVIDIA, OpenRouter, OpenAI, local and custom ones) still say they cannot read images.
+  A picture you let the model read is stored in the session file.
+- `claude-subscription`: the picture reading and the live model list were not tried against the real Claude Code. The
+  terminal UI shows the new list from its next start, and the web page does not announce that it changed.
+- While the agent works, `/memory approve` and `reject` and the Doctor and Export buttons of Settings still wait.
+  The terminal UI still holds these commands in the editor until the turn ends.
+- Plan mode still refuses a command with `$` or a quoted `>` in it. A quoted text holding a `/` and the name of a
+  reading command can still be taken for a recursive read.
+- Looking things up in the knowledge map does not cross languages: a Spanish message will not match an English
+  heading, and singular and plural are different words.
+- Team: a repository appears after a sync has reached it, the board shows the current repository's cards (use
+  `/kanban --all` for the others), and `hae team status --json` does not list repositories.
+- A file excluded by an ignore rule written before the turn, and not protected or a check file, is not noticed when
+  a command changes it.
+- MCP tools and commands in one step now run one at a time, so their questions come one after another.
+- On macOS, stopping an idle stdio MCP server can leave processes it started running.
+- The new file checks were not tried on Linux beyond the automatic tests.
+- Directories are still read by name.
+- Programs that start outside the isolation (listed hooks, MCP and language servers, and a browser you name in
+  `BROWSER`) are found through your `PATH`. A command the agent runs can write into the project, temporary folders and
+  any `PATH` folder your account can write (Homebrew, `~/.local/bin`, cargo, nvm), so it could place or replace a
+  program that a hook or server then runs with no isolation. Until a later release narrows this, name those programs by
+  full path in a folder only an administrator can write, or review what the agent ran.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T87-001 (high): `write` and `read` reached the engine's open files through `/dev/fd/<n>` on macOS with no ask. The
+  tools now open first and judge the path the kernel reports for the handle.
+- T87-002 (high): a link swapped while an ask was open sent the approved write into a protected folder. The tools now
+  write through the handle that was judged.
+- T87-003 (medium): a missing `~/Library/LaunchAgents` spelled with a letter the file system folds was written with no
+  ask. The volume is now asked whether the name folds to a protected one.
+
+### Changed
+
+- "Always" is offered for one own file of the config folder (T87-006); `--auto` refuses a protected write with a reason
+  and the turn goes on (T87-007).
+
+### Fixed
+
+- A store folder's ask is the one ask of its write (T87-005), and matches only its own paths (T87-009).
+- `hae acp` sends the reason of an ask (T87-008).
+
 ## [0.3.1-prerelease-4] - 2026-12-25
 
 **This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this

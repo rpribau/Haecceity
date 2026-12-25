@@ -8,6 +8,7 @@ mod edit;
 mod glob;
 mod grep;
 mod list;
+mod opened;
 mod read;
 mod search;
 mod todo;
@@ -226,6 +227,17 @@ fn file_patterns(ctx: &ToolContext, path: &Path) -> Vec<String> {
     let mut patterns = vec![relative(ctx, path)];
     if !patterns.contains(&resolved) {
         patterns.push(resolved);
+    }
+    patterns
+}
+
+/// [`file_patterns`] of a file that was opened (T87-001): the path as written and where the opened
+/// object is.
+fn opened_patterns(ctx: &ToolContext, path: &Path, real: &Path) -> Vec<String> {
+    let mut patterns = vec![relative(ctx, path)];
+    let real = relative(ctx, real);
+    if !patterns.contains(&real) {
+        patterns.push(real);
     }
     patterns
 }

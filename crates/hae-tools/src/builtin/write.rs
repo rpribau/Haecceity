@@ -50,7 +50,6 @@ impl Tool for WriteTool {
             let args: WriteArgs = super::parse(args)?;
             let path = super::resolve(&ctx, &args.file_path);
             let rel = super::relative(&ctx, &path);
-            super::check_external(&ctx, &path, false).await?;
             let _guard = super::lock_file(&path).await;
 
             if path.is_dir() {
@@ -59,30 +58,27 @@ impl Tool for WriteTool {
                     path.display()
                 )));
             }
-            let exists = path.exists();
-            let old = match tokio::fs::read(&path).await {
-                Ok(bytes) => FileText::decode(&String::from_utf8_lossy(&bytes)),
-                Err(_) => FileText::decode(""),
-            };
+            // T87-001/002: judged on what the path names now, and written through what was opened.
+            let opened = super::opened::Opened::open_for_write(&path).await?;
+            super::check_external(&ctx, &opened.real, false).await?;
+            let exists = opened.exists();
+            let old = FileText::decode(&String::from_utf8_lossy(
+                &opened.read(u64::MAX).unwrap_or_default(),
+            ));
             let new = args.content.replace("\r\n", "\n");
             let diff = super::unified_diff(&rel, &old.text, &new);
             super::ask(
                 &ctx,
                 keys::EDIT,
-                super::file_patterns(&ctx, &path),
+                super::opened_patterns(&ctx, &path, &opened.real),
                 vec!["*".into()],
                 json!({ "filepath": path, "diff": diff }),
             )
             .await?;
 
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| super::io_error(parent, e))?;
-            }
-            tokio::fs::write(&path, old.encode(&new))
-                .await
-                .map_err(|e| super::io_error(&path, e))?;
+            opened
+                .write_async(&path, old.encode(&new).into_bytes())
+                .await?;
             Ok(ToolOutput {
                 title: rel,
                 output: "Wrote file successfully.".into(),

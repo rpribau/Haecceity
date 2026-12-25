@@ -453,6 +453,10 @@ fn ask_content(request: &PermissionRequest) -> Vec<acp::ToolCallContent> {
         if let Some(message) = meta_str(request, "message") {
             items.push(content(clean(message)));
         }
+        // T87-008: why it asks (T54-022), the engine's words, as the terminal and the page say it.
+        if let Some(because) = meta_str(request, "because") {
+            items.push(content(format!("because {}", clean(because))));
+        }
         // WE12: the hosts a `web_search` plan contacts, as the TUI's `contacts:` line: the engine's fact, in a
         // block of its own.
         let hosts: Vec<String> = (request.permission == keys::WEB_SEARCH)
