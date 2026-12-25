@@ -72,9 +72,13 @@ const VERBS: Record<string, [string, string, string]> = {
   exit_plan: ["Proposed a plan", "Proposing a plan", "Proposed a plan"],
 };
 
+/** `hae_protocol::keys::is_task`: the registry resolves names without ASCII case, so the model's `Task` is the same
+ * tool (T70-001). A regex without `u`: no non-ASCII letter folds onto these. */
+export const isTask = (name: string): boolean => /^task$/i.test(name);
+
 /** The verb of a work line, and whether the tool's own name must follow it (a tool the table does not know). */
 export function verb(t: ToolBlock): { word: string; named: boolean } {
-  const known = VERBS[t.name];
+  const known = VERBS[isTask(t.name) ? "task" : t.name];
   const i = refused(t) ? 2 : t.status === "running" ? 1 : 0;
   if (known) return { word: known[i]!, named: false };
   return { word: ["Used", "Using", "Did not use"][i]!, named: true };
@@ -174,7 +178,7 @@ export function toolIds(blocks: Block[], into = new Set<string>()): Set<string> 
 export function queuedTasks(tools: ToolBlock[]): Map<string, boolean> {
   const out = new Map<string, boolean>();
   if (!tools.some((t) => t.subagents?.some((c) => c.running))) return out;
-  for (const t of tools) if (t.name === "task" && t.status === "running" && !t.subagents?.length) out.set(t.id, out.size === 0);
+  for (const t of tools) if (isTask(t.name) && t.status === "running" && !t.subagents?.length) out.set(t.id, out.size === 0);
   return out;
 }
 
@@ -182,7 +186,7 @@ export function queuedTasks(tools: ToolBlock[]): Map<string, boolean> {
  * typed so, with the engine's id. Drawing only, while it runs; a finished call's record says who (`by`). */
 export function byPerson(turn: Turn, t: ToolBlock): boolean {
   const first = turn.items.find((i) => i.kind === "tool" || i.kind === "group");
-  return t.name === "task" && t.id.startsWith("call_person_") && first?.key === t.id && /^(\/task\s+\S|@\S)/.test(turn.request?.text.trim() ?? "");
+  return isTask(t.name) && t.id.startsWith("call_person_") && first?.key === t.id && /^(\/task\s+\S|@\S)/.test(turn.request?.text.trim() ?? "");
 }
 
 /** The calls of the last turn (after the last user block), for the status line. */

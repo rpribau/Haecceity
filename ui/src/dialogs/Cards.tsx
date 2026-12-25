@@ -236,6 +236,25 @@ function FromChild({ request }: { request: PermissionRequest }) {
   );
 }
 
+/** T70-003: what the child is told, not only the label the model wrote for it (the TUI's `brief` quote). The engine
+ * sends the first 200 characters and the count of the rest; the cut here holds whatever a request carries. */
+const BRIEF_CHARS = 200;
+
+function Brief({ request }: { request: PermissionRequest }) {
+  const brief = request.permission === "task" ? metaText(request, "brief") : null;
+  if (brief === null) return null;
+  const chars = [...brief];
+  const sent = (request.metadata as { brief_more?: unknown }).brief_more;
+  const more = (typeof sent === "number" && Number.isSafeInteger(sent) && sent > 0 ? sent : 0) + Math.max(0, chars.length - BRIEF_CHARS);
+  return (
+    <>
+      <p className="ask-meta">brief</p>
+      <blockquote className="ask-ctx ask-quote ask-brief">{visible(chars.slice(0, BRIEF_CHARS).join(""))}</blockquote>
+      {more > 0 && <p className="ask-meta ask-cut">cut here: {more} more characters not shown</p>}
+    </>
+  );
+}
+
 function PermissionAsk({ request, total, reason, offline }: { request: PermissionRequest; total: number; reason: string; offline: boolean }) {
   const { send, busy, error } = useAnswer(request);
   const mode = useStore(slot, (s) => s.mode);
@@ -293,6 +312,7 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
         </pre>
       )}
       {more("cmd", cmdBox)}
+      <Brief request={request} />
       {extra && (
         <pre className="ask-cmd ask-runs" {...runsBox.props}>
           <span>{visibleLines(runs)}</span>

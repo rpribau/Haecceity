@@ -16,7 +16,7 @@ import { Outcome } from "./Outcome";
 import { Reasoning } from "./Reasoning";
 import { Todos } from "./Todos";
 import { AsksContext, ToolRow } from "./ToolRow";
-import { byPerson, groupWords, isWork, queuedTasks, turns, type Item, type Turn } from "./turns";
+import { byPerson, groupWords, isWork, queuedTasks, turns, type Item, type Turn, isTask } from "./turns";
 import { childAsk } from "./Subagent";
 import { openSheet } from "../dialogs/ChatSheets";
 import { W } from "../pages/knowledge/chats";
@@ -41,7 +41,7 @@ function Call({ tool, open, turn }: { tool: ToolBlock; open: boolean; turn: Turn
   // By call id, not `waiting`: a subagent's ask arrives at the top level and is drawn at its visible `task` row
   // (SUBAGENTS.md §8.4), found by its typed `child` or by the id of the child's own call.
   const here = (r: PermissionRequest) =>
-    r.tool_call_id === tool.id || (tool.name === "task" && (tool.subagents ?? []).some((c) => childAsk(tool.id, c, [r]) === r)) || r.child?.call_id === tool.id;
+    r.tool_call_id === tool.id || (isTask(tool.name) && (tool.subagents ?? []).some((c) => childAsk(tool.id, c, [r]) === r)) || r.child?.call_id === tool.id;
   const asks = tool.status === "running" ? pending.flatMap((r, i) => (here(r) ? [i] : [])) : [];
   const q = queuedTasks(turn.items.flatMap((i) => (i.kind === "tool" ? [i.tool] : []))).get(tool.id);
   return (

@@ -8,7 +8,7 @@ import { bashAsk, capabilities, planAsk, questionAsk, waitingOn } from "./ask-fi
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
 import { settingsOptions } from "./settings-fixtures";
 import { st6rOptions } from "./settings-st6r-fixtures";
-import { AGENTS, asking, BRIEF, finished, history, personRunning, running, taskHelp } from "./subagent-fixtures";
+import { AGENTS, asking, BRIEF, finished, history, personRunning, running, taskAsking, taskHelp } from "./subagent-fixtures";
 import { teamFixture } from "./team-fixtures";
 
 const verdict: Verdict = {
@@ -140,6 +140,11 @@ const SCENES: Record<string, Scene> = {
     options: { snapshot: { history: subAsked, busy: true }, script: asking(), pace: 5 },
     before: still,
     ready: async (page) => expect(main(page).locator(".ask-from")).toContainText("From subagent explore"),
+  },
+  "subagent-task-ask": {
+    options: { snapshot: { history: subAsked, busy: true }, script: taskAsking(), pace: 5 },
+    before: still,
+    ready: async (page) => expect(main(page).locator(".ask-brief")).toBeVisible(),
   },
   "subagent-reloaded": {
     options: { snapshot: { history: history() } },

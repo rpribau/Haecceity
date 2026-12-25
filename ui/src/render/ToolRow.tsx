@@ -10,7 +10,7 @@ import { mapKeyOf } from "../pages/knowledge/links";
 import { Diff, diffCounts } from "./Diff";
 import { Lines } from "./Lines";
 import { ChildLine, childAsk, QueuedLine, TaskBody, taskLabel, taskState } from "./Subagent";
-import { refused, verb, whoDecided } from "./turns";
+import { refused, verb, whoDecided, isTask } from "./turns";
 
 /** What the transcript knows beyond the blocks: the open asks, whether the connection is down, and which calls this
  * window answered (`pages.mine` through the ask ids). */
@@ -53,7 +53,7 @@ function facts(block: ToolBlock): string | null {
  * `person`: the person started it (`/task`, `@agent`). */
 export const ToolRow = memo(function ToolRow({ block, open = false, queued, person = false }: { block: ToolBlock; open?: boolean; queued?: "first" | "next"; person?: boolean }) {
   const { byYou, pending } = useContext(AsksContext);
-  const task = block.name === "task";
+  const task = isTask(block.name);
   const asks = task && block.status === "running" ? (block.subagents ?? []).map((c) => childAsk(block.id, c, pending)) : [];
   const childAsking = asks.some(Boolean) || (task && block.status === "running" && pending.some((r) => r.child?.call_id === block.id));
   const waiting = block.status === "running" && (block.waiting || childAsking);

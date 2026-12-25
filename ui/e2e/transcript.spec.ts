@@ -3,7 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { AgentEvent, Message, Verdict } from "../src/gen";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
-import { AGENTS, finished, history, HOSTILE, personRunning } from "./subagent-fixtures";
+import { AGENTS, finished, history, HOSTILE, personRunning, taskAsking } from "./subagent-fixtures";
 
 async function open(page: Page, options: MockWireOptions) {
   await page.addInitScript(() => {
@@ -242,4 +242,14 @@ test("@name where a file has that name: the list says so and takes no key", asyn
   await box.pressSequentially("@explore x");
   await box.press("Enter");
   await expect.poll(() => sent).toEqual(["@explore x"]);
+});
+
+test("a `task` ask quotes the brief as text, says what is cut, and is answered (T70-003)", async ({ page }) => {
+  await open(page, { snapshot: { history: [{ role: "user", content: "look at the README" }], busy: true }, script: taskAsking("Task"), pace: 5 });
+  const ask = main(page).locator("section.ask");
+  await expect(ask.locator(".ask-brief")).toContainText("\\n<b>Then</b> **stop**, \\u{202e}and");
+  await expect(ask.locator(".ask-brief *")).toHaveCount(0);
+  await expect(ask.locator(".ask-cut")).toHaveText("cut here: 180 more characters not shown");
+  await ask.getByRole("button", { name: "Allow once" }).click();
+  await expect(ask).toHaveCount(0);
 });

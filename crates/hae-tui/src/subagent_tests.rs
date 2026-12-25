@@ -16,6 +16,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::AppState;
 use crate::theme::{self, Depth, Look, Motion, Theme};
 
+/// Security round B (T82).
+mod round_b;
+
 const SIZES: [(u16, u16); 6] = [
     (120, 40),
     (80, 24),

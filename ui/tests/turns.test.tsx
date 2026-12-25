@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, PermissionRequest, Verdict } from "../src/gen";
 import { Outcome } from "../src/render/Outcome";
-import { foldable, groupWords, stepsWords, turns } from "../src/render/turns";
+import { foldable, groupWords, stepsWords, turns, isTask } from "../src/render/turns";
 import { pages } from "../src/state/dialogs";
 import type { ToolBlock } from "../src/state/slot";
 import type { AskSlotProps } from "../src/views/places";
@@ -179,4 +179,9 @@ describe("Steps and the outcome", () => {
     expect(pages.getState()).toMatchObject({ page: "knowledge", node: "file:src/lib.rs" });
     expect(root.textContent).not.toContain("Learned");
   });
+});
+
+it("isTask matches the engine's `is_task`: ASCII case only", () => {
+  for (const name of ["task", "Task", "TASK"]) expect(isTask(name)).toBe(true);
+  for (const name of ["tasks", " task", "tas\u212a"]) expect(isTask(name)).toBe(false);
 });

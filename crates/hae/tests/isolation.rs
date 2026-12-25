@@ -2684,14 +2684,23 @@ M=mcp
         }
         let h = Home::new();
         let (model, git) = h.policies();
-        // SAFETY: this test binary's other tests start children with `env_clear` and their own
-        // values; nothing here reads these variables in another thread.
-        unsafe {
-            std::env::set_var("HOME", &h.home);
-            std::env::set_var("XDG_CONFIG_HOME", h.home.join("config"));
-            std::env::set_var("XDG_DATA_HOME", h.home.join("data"));
-            std::env::set_var("XDG_STATE_HOME", h.home.join("state"));
-            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // The probe reads the person's global git config: run this very test again with a
+        // cleared environment (a temp HOME and XDG folders) and do the work only there.
+        if std::env::var_os("HAE_T71_INNER").is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["the_start_probe_clones_under_the_policy", "--nocapture"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &h.home)
+                .env("XDG_CONFIG_HOME", h.home.join("config"))
+                .env("XDG_DATA_HOME", h.home.join("data"))
+                .env("XDG_STATE_HOME", h.home.join("state"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HAE_T71_INNER", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            return;
         }
         hae_config::child::set_launcher(PathBuf::from(BIN));
         hae_config::child::set_isolation(hae_config::child::Mode::Full, model, git);

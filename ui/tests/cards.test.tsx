@@ -15,7 +15,7 @@ import { emptySlot } from "../src/state/slot";
 import { connection, slot } from "../src/state/store";
 import { App } from "../src/views/App";
 import { mockFactory } from "./fake-socket";
-import { asking, childAsk, HOSTILE, LABEL } from "../e2e/subagent-fixtures";
+import { asking, childAsk, HOSTILE, LABEL, taskAsk, taskAsking } from "../e2e/subagent-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -653,5 +653,33 @@ describe("a subagent's ask (SUBAGENTS.md §7.2, §8.4)", () => {
     const label = from.querySelector(".ask-from-label")!.textContent!;
     expect(label.startsWith("“fix</task>")).toBe(true);
     expect([...label].length).toBeLessThanOrEqual(62);
+  });
+});
+
+describe("the `task` ask shows what the child is told (T70-003)", () => {
+  it("quotes the brief as one line of plain text and says how much is cut", async () => {
+    await boot({ script: taskAsking() });
+    const quote = ask()!.querySelector(".ask-brief")!;
+    expect(quote.previousElementSibling?.textContent).toBe("brief");
+    expect(quote.textContent).toContain("report them verbatim.\\n<b>Then</b> **stop**, \\u{202e}and");
+    expect(quote.querySelector("*")).toBeNull();
+    expect(ask()!.querySelector(".ask-cut")?.textContent).toBe("cut here: 180 more characters not shown");
+  });
+
+  it("cuts a brief longer than the engine's 200 itself, and draws no brief on another ask", async () => {
+    await boot({ script: [...taskAsking().slice(0, 2), { type: "permission_requested", request: { ...taskAsk, metadata: { brief: "x".repeat(250) } } }] });
+    expect(ask()!.querySelector(".ask-brief")?.textContent).toBe("x".repeat(200));
+    expect(ask()!.querySelector(".ask-cut")?.textContent).toBe("cut here: 50 more characters not shown");
+    act(() => root?.unmount());
+    root = null;
+    slot.setState(emptySlot);
+    await boot({ script: waitingOn({ ...bashAsk, metadata: { brief: "not a task" } }) });
+    expect(ask()!.querySelector(".ask-brief")).toBeNull();
+  });
+
+  it("the model's spelling `Task` is the same tool, as in the engine (T70-001)", async () => {
+    await boot({ script: taskAsking("Task") });
+    const row = ask()!.previousElementSibling!;
+    expect(row.querySelector(":scope > details > summary")?.textContent).toContain("Handing off");
   });
 });
