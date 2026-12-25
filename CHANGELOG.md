@@ -24,6 +24,9 @@ one (`HAE_VERSION=0.3.1-prerelease-4`). It fixes what the first real use of 0.3.
   the file it needs is written.
 - **Two permission fixes.** Answering "always" never lifts a `deny` rule of yours, and a subagent's own `deny` stays a
   refusal when your rules would only ask.
+- **A security fix: replace earlier 0.3.1 pre-releases with this one.** In automatic and yolo modes the model's file
+  tools can no longer write to Haecceity's own program, its config, data and state folders, or the system's start-up
+  folders without asking. Earlier 0.3.1 pre-releases had this.
 
 ### Known limits
 
@@ -48,6 +51,10 @@ one (`HAE_VERSION=0.3.1-prerelease-4`). It fixes what the first real use of 0.3.
 
 ### Security
 
+- T84-002 (critical): the model's `write` and `edit` tools run in the engine, outside the isolation, and on macOS could
+  write the running `hae`, the launch agents folder and Haecceity's config, data and state folders with no ask in
+  `hae run --auto` and `--yolo`; the next command then ran what was written. Such a write is now a forced ask: no allow
+  rule, "always" or mode lifts it, and `--auto` refuses it.
 - Answering "always" never lifts a `deny` rule of yours. (T82-001)
 - A subagent's own `deny` stays a refusal when your rules would only ask. (T82-002)
 

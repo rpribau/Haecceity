@@ -568,20 +568,47 @@ pub(crate) fn guarded_edit(pattern: &str) -> bool {
         || no_write_place(pattern, &crate::isolation::no_write_rows())
 }
 
-/// `pattern` (absolute, in any case, as spelled or through its links) is at or under one of
-/// `rows`.
+/// `pattern` (absolute) is at or under one of `rows`, judged by the file it names and not only by
+/// its spelling: a link, `/private`, a firmlink, another case and (a file row) a hard link all
+/// meet the same device and inode. A row not made yet is matched by the names below its nearest
+/// existing folder, in any case.
 fn no_write_place(pattern: &str, rows: &[PathBuf]) -> bool {
-    let spellings: Vec<String> = std::iter::once(pattern.to_owned())
-        .chain(resolved_spelling(pattern))
-        .map(|p| p.trim_end_matches('/').to_ascii_lowercase())
-        .collect();
+    let path = Path::new(pattern);
+    if !path.is_absolute() {
+        return false;
+    }
+    let path = crate::isolation::resolve(path);
+    let names = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
     rows.iter().any(|row| {
-        let row = row.to_string_lossy().to_ascii_lowercase();
-        spellings
-            .iter()
-            .any(|p| *p == row || p.starts_with(&format!("{row}/")))
+        let Some(base) = row.ancestors().find(|a| a.exists()) else {
+            return false;
+        };
+        let below = names(row.strip_prefix(base).unwrap_or(row));
+        path.ancestors().any(|a| {
+            path.strip_prefix(a)
+                .is_ok_and(|rest| names(rest).starts_with(&below))
+                && same_file(a, base)
+        })
     })
 }
+
+/// `[SA7]` (T84-002): an `edit` naming a place under a `no_write` row, a forced ask: no rule,
+/// "always" or mode lifts it. The rows are the ones the kernel policy is built from. Not the ask
+/// `run.rs::guarded_paths` raises for the paths a `bash` command names (it carries `command`): a
+/// child is held by the kernel, and `ls $XDG_DATA_HOME/hae/web` writes nothing (T54-015).
+fn protected_edit(permission: &str, patterns: &[String], metadata: &serde_json::Value) -> bool {
+    permission == keys::EDIT && metadata["command"].is_null() && {
+        let rows = crate::isolation::no_write_rows();
+        patterns.iter().any(|p| no_write_place(p, &rows))
+    }
+}
+
+/// What the dialog of a [`protected_edit`] says.
+const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running program, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
 
 /// A `read` the built-in rules ask for (a `.env` file), in any case.
 pub(crate) fn guarded_read(pattern: &str) -> bool {
@@ -1519,7 +1546,11 @@ impl PermissionManager {
                 // Other pending requests that the new rules now allow resolve on their own.
                 let (now_allowed, still): (Vec<_>, Vec<_>) = pending.drain(..).partition(|p| {
                     matches!(
-                        self.decision(&p.request.permission, &p.request.patterns),
+                        self.decision(
+                            &p.request.permission,
+                            &p.request.patterns,
+                            &p.request.metadata,
+                        ),
                         Ok(true)
                     )
                 });
@@ -1542,7 +1573,7 @@ impl PermissionManager {
     /// [`Self::decision`] as `(all allowed, first denied pattern)`, the shape the older tests use.
     #[cfg(test)]
     fn decide(&self, permission: &str, patterns: &[String]) -> (bool, Option<String>) {
-        match self.decision(permission, patterns) {
+        match self.decision(permission, patterns, &serde_json::Value::Null) {
             Ok(allowed) => (allowed, None),
             Err(ToolError::PermissionDenied { pattern, .. }) => (false, Some(pattern)),
             Err(e) => panic!("not a decision: {e}"),
@@ -1550,7 +1581,12 @@ impl PermissionManager {
     }
 
     /// Whether all `patterns` are allowed under the current rules, or the denial.
-    fn decision(&self, permission: &str, patterns: &[String]) -> Result<bool, ToolError> {
+    fn decision(
+        &self,
+        permission: &str,
+        patterns: &[String],
+        metadata: &serde_json::Value,
+    ) -> Result<bool, ToolError> {
         let mode = self.mode();
         // Plan mode is read-only before any rule or approval: an "always" given earlier, or the
         // user's own allow rule, would otherwise lift a rule (v0.2.1 §B2 2, T39-001).
@@ -1635,7 +1671,7 @@ impl PermissionManager {
         // A bash command the check cannot parse, or code fed to an interpreter, may run anything:
         // no allow rule (`* allow` included) vouches for it, so it asks. `exit_plan` always asks.
         // A deny above still denies.
-        if is_marked(permission, patterns) {
+        if is_marked(permission, patterns) || protected_edit(permission, patterns, metadata) {
             all_allowed = false;
         }
         if mode == PermissionMode::Yolo && !yolo_keeps(permission, patterns) {
@@ -1685,12 +1721,19 @@ impl PermissionManager {
         };
         if ask.permission == keys::EDIT {
             let root = lock(&self.root).clone();
+            let rows = crate::isolation::no_write_rows();
             let other: Vec<String> = patterns
                 .iter()
-                .filter_map(|p| {
-                    config_spelling(p, &root)
+                .flat_map(|p| {
+                    let spelled = config_spelling(p, &root)
                         .or_else(|| store_spelling(p))
-                        .or_else(|| user_config_file(p))
+                        .or_else(|| user_config_file(p));
+                    // A path inside the project is written relative: judged, and asked, absolute
+                    // too, so a project that holds a protected place (the home folder) hides none.
+                    let absolute = root.join(p).to_string_lossy().into_owned();
+                    let absolute =
+                        (absolute != *p && no_write_place(&absolute, &rows)).then_some(absolute);
+                    spelled.into_iter().chain(absolute)
                 })
                 .collect();
             for spelling in other {
@@ -1705,7 +1748,7 @@ impl PermissionManager {
                 )));
             }
         }
-        let all_allowed = self.decision(&ask.permission, &patterns)?;
+        let all_allowed = self.decision(&ask.permission, &patterns, &ask.metadata)?;
         Ok((patterns, all_allowed))
     }
 
@@ -1765,7 +1808,14 @@ impl PermissionManager {
         }
         // No "always" rule could cover a marked command (see `decide`), so none is offered; nor in
         // plan mode, whose approvals would outlive the plan (v0.2.1 §B2 6).
-        let always = if is_marked(&ask.permission, &patterns) || self.mode() == PermissionMode::Plan
+        let protected = protected_edit(&ask.permission, &patterns, &ask.metadata);
+        let mut request = request;
+        if protected {
+            request.metadata["because"] = PROTECTED_BECAUSE.into();
+        }
+        let always = if protected
+            || is_marked(&ask.permission, &patterns)
+            || self.mode() == PermissionMode::Plan
         {
             Vec::new()
         } else if ask.always.iter().any(|a| a == "*") && self.narrow_ask(&ask.permission, &patterns)
@@ -3438,10 +3488,97 @@ mod mode_tests {
             *lock(&cell) = mode;
             assert_eq!(action(&m, "edit", &[&file]), Ask, "{mode:?} after always");
         }
-        // A file beside the store is not covered.
-        let beside = format!("{}-not/x.json", store.display());
+        // [SA7] (T84-002): a file beside the store is in the state folder, so it asks too; one
+        // beside the state folder does not.
         let (m, _, _) = manager(Yolo, &[], &[]);
-        assert_eq!(action(&m, "edit", &[&beside]), Allow);
+        let beside = format!("{}-not/x.json", store.display());
+        assert_eq!(action(&m, "edit", &[&beside]), Ask);
+        let outside = format!("{}-not/x.json", hae_config::state_dir().unwrap().display());
+        assert_eq!(action(&m, "edit", &[&outside]), Allow);
+    }
+
+    /// `[SA7]` (T84-002): every `no_write` row asks in every mode, under the person's own allow
+    /// rule, after an `edit *` "always", named absolute or relative to a root that holds it; the
+    /// ask offers no "always" and `--auto` refuses it.
+    #[tokio::test]
+    async fn permission_matrix_protected_edit_asks_in_every_mode() {
+        let rows = crate::isolation::no_write_rows();
+        assert!(rows.len() >= 4, "{rows:?}");
+        let allow = [rule("edit", "*", Allow), rule("*", "*", Allow)];
+        for row in &rows {
+            // The running binary is a file row: itself. A folder row: a file in it.
+            let file = match row.is_file() {
+                true => row.display().to_string(),
+                false => format!("{}/t84/x", row.display()),
+            };
+            for mode in [Manual, AcceptEdits, Plan, Auto, Yolo] {
+                let (m, _, _) = manager(mode, &allow, &[]);
+                let want = if mode == Plan { Deny } else { Ask };
+                assert_eq!(action(&m, "edit", &[&file]), want, "{mode:?} {file}");
+            }
+            let parent = row.parent().unwrap();
+            let relative = file
+                .strip_prefix(&format!("{}/", parent.display()))
+                .unwrap();
+            let (m, _, _) = manager(Yolo, &allow, &[]);
+            *lock(&m.root) = parent.to_owned();
+            assert_eq!(action(&m, "edit", &[relative]), Ask, "relative {relative}");
+            assert_eq!(
+                unattended("edit", &m.decided(&ask("edit", &[relative])).unwrap().0),
+                Unattended::Refuse,
+                "{relative}"
+            );
+        }
+        let file = format!("{}/t84-x", rows[1].display());
+        let (m, _, mut rx) = manager(Manual, &[], &[]);
+        let (_, result) = asked(&m, &mut rx, ask("edit", &["a.rs"]), PermissionReply::Always).await;
+        assert!(result.is_ok());
+        let (request, _) = asked(&m, &mut rx, ask("edit", &[&file]), PermissionReply::Always).await;
+        assert!(request.always.is_empty(), "{request:?}");
+        assert_eq!(request.metadata["because"], PROTECTED_BECAUSE);
+        assert_eq!(action(&m, "edit", &[&file]), Ask, "asked again");
+    }
+
+    /// The same file by any name: a link, `..` behind a link, another case, `/private`, a hard
+    /// link of a file row, and a row not made yet.
+    #[cfg(unix)]
+    #[test]
+    fn a_protected_place_is_met_by_every_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(top.join("Data/sub")).unwrap();
+        std::fs::write(top.join("hae"), "bin").unwrap();
+        std::fs::hard_link(top.join("hae"), top.join("other-name")).unwrap();
+        std::os::unix::fs::symlink(top.join("Data"), top.join("link")).unwrap();
+        let rows = vec![
+            top.join("Data"),
+            top.join("hae"),
+            top.join("Library/Agents"),
+        ];
+        let at = |p: &str| no_write_place(&format!("{}/{p}", top.display()), &rows);
+        for p in [
+            "Data",
+            "Data/x",
+            "Data/new/deep/x",
+            "link/x",
+            "link/new/x",
+            "hae",
+            "other-name",
+            "Library/Agents/p.plist",
+        ] {
+            assert!(at(p), "{p}");
+        }
+        for p in ["Datax", "other/x", "Library/x", "hae2"] {
+            assert!(!at(p), "{p}");
+        }
+        // The spelling as the person's temporary folder gives it (`/var` for `/private/var`).
+        let spelled = format!("{}/Data/x", dir.path().display());
+        assert!(no_write_place(&spelled, &rows), "{spelled}");
+        if ignores_case(&top.join("Data")) {
+            for p in ["data/x", "DATA/X", "HAE", "library/agents/p"] {
+                assert!(at(p), "{p}");
+            }
+        }
     }
 
     /// T54-001, T54-002: `hae mcp add|import|remove` in `bash` and an edit of the user's `mcp.json` or

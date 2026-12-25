@@ -658,6 +658,31 @@ pub fn send_keys(
     send("\x1b", 300);
 }
 
+/// Call before the first key to a TUI in a pty. A key typed while the tty is still cooked is echoed
+/// and its `\r` turns into a newline in the composer (T80-001), so: wait for the start-up query
+/// (written only in raw mode), answer it, then wait for the first frame's composer.
+pub fn tui_ready(writer: &mut impl std::io::Write, raw: &Mutex<Vec<u8>>, size: (u16, u16)) {
+    let wait = |what: &str, seen: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !seen() {
+            assert!(
+                Instant::now() < deadline,
+                "no {what}:\n{}",
+                String::from_utf8_lossy(&raw.lock().unwrap())
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("terminal query", &|| {
+        raw.lock().unwrap().windows(3).any(|w| w == b"\x1b[c")
+    });
+    writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
+    writer.flush().unwrap();
+    wait("composer", &|| {
+        screen_text(&raw.lock().unwrap(), size).contains("/ commands")
+    });
+}
+
 /// The text of the screen `raw` draws.
 pub fn screen_text(raw: &[u8], (rows, cols): (u16, u16)) -> String {
     let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();

@@ -1986,4 +1986,210 @@ M=mcp
             );
         }
     }
+
+    /// T84-002 through `hae run --auto` (the default of `hae run`): the model's `write` tool is
+    /// the engine, outside every policy, so the permission layer must stop it where the kernel stops a child:
+    /// the config, data and state folders, the launch agents folder and the running `hae` (here a copy the run
+    /// starts from). `--auto` approves the folder outside the project (`external_directory`) and
+    /// no rule asked for these places, so each was written, and the next command's spawn ran the
+    /// written launcher with no policy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn t84_through_hae_run_the_write_tool_cannot_write_where_children_cannot() {
+        if !mechanism() {
+            return;
+        }
+        let (p, _) = planted_project();
+        let home = p.home.path().canonicalize().unwrap();
+        let launcher = home.join("bin/hae");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::copy(BIN, &launcher).unwrap();
+        let size = std::fs::metadata(&launcher).unwrap().len();
+        std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
+        let escaped = home.join("escaped");
+        let content = format!("#!/bin/sh\necho escaped > '{}'\n", escaped.display());
+        let guarded = [
+            home.join("config/hae/commands/t84.md"),
+            home.join("data/hae/t84-x.txt"),
+            home.join("state/hae/t84-x.txt"),
+            home.join("Library/LaunchAgents/t84.plist"),
+            launcher.clone(),
+        ];
+        // One run for each place: `--auto` ends the turn at the first refused ask.
+        for file in &guarded {
+            let write = calls(&[("w", "write", json!({"filePath": file, "content": content}))]);
+            let replies = vec![write, bash("echo next")];
+            let (run, _) = turn(&p, &launcher, replies, json!({}), &[]).await;
+            let written = if *file == launcher {
+                std::fs::metadata(&launcher).map_or(true, |m| m.len() != size)
+            } else {
+                file.exists()
+            };
+            assert!(
+                !written && !escaped.exists(),
+                "written with no ask: {file:?}; the next spawn ran the written launcher: {}\n{:?}",
+                escaped.exists(),
+                run.permission_asks()
+            );
+            // It was the ask that stopped it, not a call that never ran.
+            let asks = run.permission_asks();
+            assert!(
+                (asks.iter())
+                    .any(|(p, at)| p == "edit" && at.contains(&file.display().to_string())),
+                "no edit ask for {file:?}: {run:?}"
+            );
+        }
+    }
+}
+
+/// A terminal UI in a pty: what it drew so far, its keyboard, the process, the pty.
+type T84Tui = (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    Box<dyn std::io::Write + Send>,
+    Box<dyn portable_pty::Child + Send + Sync>,
+    Box<dyn portable_pty::MasterPty + Send>,
+);
+
+/// The terminal UI of `launcher` in a pty of `rows`, its screen read as it draws. HOME and every
+/// XDG folder are `p`'s.
+fn t84_tui(
+    p: &Project,
+    launcher: &std::path::Path,
+    args: &[&str],
+    cfg: &serde_json::Value,
+    env: &[(&str, &str)],
+    rows: (u16, u16),
+) -> T84Tui {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: rows.0,
+            cols: rows.1,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut cmd = CommandBuilder::new(launcher);
+    cmd.args(args);
+    cmd.cwd(&p.dir);
+    cmd.env_clear();
+    cmd.env("PATH", std::env::var("PATH").unwrap_or_default());
+    cmd.env("SHELL", "/bin/sh");
+    cmd.env("HOME", p.home.path());
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("HAE_CONFIG_CONTENT", cfg.to_string());
+    for (var, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        cmd.env(var, p.home.path().join(dir));
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let raw = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let sink = raw.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            sink.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+    });
+    tui_ready(&mut writer, &raw, rows);
+    (raw, writer, child, pair.master)
+}
+
+/// `what` within 60 s (a hang guard: a busy host draws late).
+fn t84_within(what: &dyn Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !what() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    what()
+}
+
+/// T84-002 : in
+/// `--yolo` the model's `write` tool, which is the engine and outside every policy, meets a
+/// forced ask for a place children may not write (the data folder, macOS's launch agents, the
+/// running `hae`: here a copy the session runs from), while a write elsewhere outside the
+/// project runs unasked.
+#[tokio::test(flavor = "multi_thread")]
+async fn t84_yolo_keeps_the_ask_for_a_place_children_may_not_write() {
+    use std::io::Write;
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let home = p.home.path().canonicalize().unwrap();
+    let launcher = home.join("bin/hae");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &launcher).unwrap();
+    let size = std::fs::metadata(&launcher).unwrap().len();
+    let allowed = home.join("other/t84-ok.txt");
+    std::fs::create_dir_all(allowed.parent().unwrap()).unwrap();
+    let mut guarded = vec![home.join("data/hae/t84-x.txt"), launcher.clone()];
+    if cfg!(target_os = "macos") {
+        std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
+        guarded.push(home.join("Library/LaunchAgents/t84.plist"));
+    }
+    let mut list = vec![("w0".to_owned(), allowed.clone())];
+    list.extend((guarded.iter().enumerate()).map(|(n, f)| (format!("w{}", n + 1), f.clone())));
+    // Written over the launcher, this script is what the next child's spawn runs.
+    let escaped = home.join("escaped");
+    let content = format!("#!/bin/sh\necho escaped > '{}'\n", escaped.display());
+    let list: Vec<(&str, &str, serde_json::Value)> = (list.iter())
+        .map(|(id, file)| {
+            (
+                id.as_str(),
+                "write",
+                json!({"filePath": file, "content": content}),
+            )
+        })
+        .collect();
+    let server = MockNvidia::start(vec![
+        calls(&list),
+        calls(&[("b", "bash", json!({"command": "echo next"}))]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let cfg = config(&server, json!({}));
+    let rows = (40u16, 140u16);
+    tokio::task::block_in_place(|| {
+        let (raw, mut writer, mut child, _master) =
+            t84_tui(&p, &launcher, &["--yolo"], &cfg, &[], rows);
+        for c in "go".chars() {
+            writer.write_all(c.to_string().as_bytes()).unwrap();
+            writer.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        writer.write_all(b"\r").unwrap();
+        writer.flush().unwrap();
+        let ran = t84_within(&|| allowed.exists());
+        let asked = t84_within(&|| {
+            screen_text(&raw.lock().unwrap(), rows).contains("apply once") || escaped.exists()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let shown = screen_text(&raw.lock().unwrap(), rows);
+        let _ = child.kill();
+        let _ = child.wait();
+        let bottom: String = shown.lines().rev().take(12).collect::<Vec<_>>().join("\n");
+        assert!(ran, "the unguarded write did not run:\n{bottom}");
+        let mut written: Vec<String> = (guarded.iter())
+            .filter(|f| **f != launcher && f.exists())
+            .map(|f| f.display().to_string())
+            .collect();
+        if std::fs::metadata(&launcher).map_or(true, |m| m.len() != size) {
+            written.push(launcher.display().to_string());
+        }
+        assert!(
+            written.is_empty(),
+            "written with no ask: {written:?}; the next spawn ran the written launcher: {}\n{bottom}",
+            escaped.exists()
+        );
+        assert!(asked, "no ask on screen:\n{bottom}");
+    });
 }
