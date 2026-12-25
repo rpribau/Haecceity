@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::opened::Opened;
 use super::search::{self, LIMIT};
 use crate::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -59,21 +60,24 @@ impl Tool for GrepTool {
             let matcher = RegexMatcher::new_line_matcher(&args.pattern)
                 .map_err(|e| ToolError::Failed(format!("Invalid regex pattern: {e}")))?;
             let root = search::search_root(&ctx, args.path.as_deref()).await?;
-            super::check_external(&ctx, &root, root.is_dir()).await?;
+            // T89-002: judged and walked where the root was when it was opened.
+            let real = search::real_root(&root).await?;
+            super::check_external(&ctx, &real, real.is_dir()).await?;
             super::ask(
                 &ctx,
                 keys::GREP,
                 vec![args.pattern.clone()],
                 vec!["*".into()],
-                json!({ "pattern": args.pattern, "path": root, "include": args.include }),
+                json!({ "pattern": args.pattern, "path": real, "include": args.include }),
             )
             .await?;
 
-            let walk_root = root.clone();
+            let walk_root = (root, real);
             let globs: Vec<String> = args.include.into_iter().collect();
             let (blocking_ctx, handle) = (ctx.clone(), tokio::runtime::Handle::current());
             let (matches, total) = tokio::task::spawn_blocking(move || {
-                search_files(&walk_root, &globs, &matcher, &blocking_ctx, &handle)
+                let (root, real) = walk_root;
+                search_files(&root, &real, &globs, &matcher, &blocking_ctx, &handle)
             })
             .await
             .map_err(super::join_error)??;
@@ -96,26 +100,37 @@ impl Tool for GrepTool {
 /// [`LIMIT`] lines, plus the total number of matching lines.
 type Matches = Vec<(PathBuf, Vec<(u64, String)>)>;
 
+/// T89-002: each file is opened once, judged by what it opened (the `read` ask carries the kernel's
+/// path of it, where the no-read rows and the credential gate see it) and searched through that
+/// descriptor. A file that opens to a place outside the root that was judged is skipped: the walk
+/// never follows a link out of it.
 fn search_files(
     root: &std::path::Path,
+    real: &std::path::Path,
     globs: &[String],
     matcher: &RegexMatcher,
     ctx: &ToolContext,
     handle: &tokio::runtime::Handle,
 ) -> Result<(Matches, usize), ToolError> {
-    let mut files = search::files(root, globs)?;
+    let mut files = search::files(real, globs)?;
     search::sort_by_mtime(&mut files);
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(0))
         .line_number(true)
         .build();
     let (mut matches, mut total) = (Matches::new(), 0);
-    for file in files {
-        let mut lines = Vec::new();
+    for found in files {
         // Unreadable files are skipped like ripgrep does.
-        let _ = searcher.search_path(
+        let Ok(opened) = Opened::object(&found) else {
+            continue;
+        };
+        let (Some(file), true) = (opened.handle(), opened.real.starts_with(real)) else {
+            continue;
+        };
+        let mut lines = Vec::new();
+        let _ = searcher.search_file(
             matcher,
-            &file,
+            file,
             Lossy(|number, line: &str| {
                 let line = line.trim_end_matches(['\n', '\r']);
                 lines.push((number, line.chars().take(MAX_LINE_CHARS).collect()));
@@ -125,11 +140,12 @@ fn search_files(
         if lines.is_empty() {
             continue;
         }
+        let shown = search::shown(root, real, &found);
         // Blocking thread: the `read` permission may wait for the user, like `read` does.
         match handle.block_on(super::ask(
             ctx,
             keys::READ,
-            super::file_patterns(ctx, &file),
+            super::opened_patterns(ctx, &shown, &opened.real),
             vec!["*".into()],
             json!({}),
         )) {
@@ -141,7 +157,7 @@ fn search_files(
         total += lines.len();
         if room > 0 {
             lines.truncate(room);
-            matches.push((file, lines));
+            matches.push((shown, lines));
         }
     }
     Ok((matches, total))

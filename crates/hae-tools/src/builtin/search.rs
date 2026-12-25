@@ -45,6 +45,25 @@ pub(super) fn sort_by_mtime(paths: &mut [PathBuf]) {
     paths.sort_by_cached_key(|p| (std::cmp::Reverse(mtime(p)), p.clone()));
 }
 
+/// T89-002: where the kernel says `root` is once it is opened (a link is what it named then). The
+/// walk goes below this path, so a link swapped later at the name given changes nothing; a file
+/// of the walk that is read is judged again by what it opens to (`grep`).
+pub(super) async fn real_root(root: &Path) -> Result<PathBuf, ToolError> {
+    super::opened::Opened::open_object(root)
+        .await?
+        .map(|o| o.real)
+        .map_err(|e| super::io_error(root, e))
+}
+
+/// `shown` as the person gave it: `found` (below `real`) put back below `root`.
+pub(super) fn shown(root: &Path, real: &Path, found: &Path) -> PathBuf {
+    match found.strip_prefix(real) {
+        Ok(rest) if rest.as_os_str().is_empty() => root.to_owned(),
+        Ok(rest) => root.join(rest),
+        Err(_) => found.to_owned(),
+    }
+}
+
 /// `path` argument (default cwd) resolved and checked to exist.
 pub(super) async fn search_root(
     ctx: &crate::ToolContext,

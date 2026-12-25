@@ -502,7 +502,8 @@ async fn t87_a_memory_file_is_not_called_the_knowledge_store_or_the_team_folder(
 /// T87-006: a protected place offers no "always" (`[SA7]`), so a person who lets the agent keep
 /// one of their own files (here a user command, `<config>/hae/commands/t87.md`) answers every
 /// write of the same file, in every session; before fix-T84 "always" covered it for the chat.
-/// Expected: a second write of the file the person allowed is not asked again in the same chat.
+/// Expected (T89-003, which withdraws this for the config folder): every write of the file is
+/// asked, and no "always" is offered.
 #[tokio::test(flavor = "multi_thread")]
 async fn t87_the_same_protected_file_is_asked_once_a_chat() {
     let p = Project::new();
@@ -534,11 +535,20 @@ async fn t87_the_same_protected_file_is_asked_once_a_chat() {
         })
         .collect();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+    // T89-003 withdraws T87-006's "always" for the config folder: every write is asked, with no
+    // "always" offered.
     assert_eq!(
         edits.len(),
-        1,
+        2,
         "the same file asked {} times, options {:?}",
         edits.len(),
+        edits.iter().map(|a| options(a)).collect::<Vec<_>>()
+    );
+    assert!(
+        edits
+            .iter()
+            .all(|a| !options(a).iter().any(|o| o == "allow_always")),
+        "{:?}",
         edits.iter().map(|a| options(a)).collect::<Vec<_>>()
     );
 }

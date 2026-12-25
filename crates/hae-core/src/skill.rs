@@ -325,8 +325,14 @@ pub(crate) fn load(
     if project && hae_config::escapes_root(project_root, &skill.file) {
         return Err(format!("Skill {name} resolves outside the project"));
     }
-    let text = std::fs::read_to_string(&skill.file)
-        .map_err(|e| format!("Skill {name} is no longer available: {e}"))?;
+    // fix-T89: opened once and judged where the kernel says it is, so a link swapped after the
+    // check above is not followed; the text is what was opened.
+    let gone = |e: &dyn std::fmt::Display| format!("Skill {name} is no longer available: {e}");
+    let (real, bytes) = hae_tools::builtin::read_opened(&skill.file).map_err(|e| gone(&e))?;
+    if project && !real.starts_with(project_root.canonicalize().unwrap_or(project_root.into())) {
+        return Err(format!("Skill {name} resolves outside the project"));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| gone(&e))?;
     let (_, body) =
         hae_config::frontmatter::parse(&text).map_err(|e| format!("Skill {name}: {e}"))?;
     let dir = skill.dir.display().to_string();
@@ -556,6 +562,66 @@ fn supporting_files(
 #[cfg(test)]
 mod tests {
     use super::unframed;
+
+    /// fix-T89: a project skill's `SKILL.md` swapped between a file of the project and a link out
+    /// of it, while it is loaded again and again: what is read is what was judged, so the text
+    /// outside never comes back.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_skill_swapped_by_a_link_while_it_is_read_never_reads_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (project, dir) = (base.join("project"), base.join("project/.hae/skills/notes"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        let inside = dir.join("inside.md");
+        let outside = base.join("outside/SKILL.md");
+        std::fs::write(&inside, "---\ndescription: N.\n---\nmine\n").unwrap();
+        std::fs::write(&outside, "---\ndescription: N.\n---\nT89-SKILL-SECRET\n").unwrap();
+        let file = dir.join("SKILL.md");
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        let skill = hae_config::SkillInfo {
+            name: "notes".into(),
+            description: "N.".into(),
+            version: None,
+            authors: Vec::new(),
+            platforms: Vec::new(),
+            tags: Vec::new(),
+            fields: serde_json::Map::new(),
+            needs: Vec::new(),
+            dir: dir.clone(),
+            file: file.clone(),
+            origin: hae_config::ConfigOrigin::Project,
+        };
+        let load = || super::load(&skill, &[], &[], "ses", &project);
+        assert!(load().is_err(), "a link out is refused");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let swapper = {
+            let (stop, file) = (stop.clone(), file.clone());
+            std::thread::spawn(move || {
+                let tmp = file.with_extension("tmp");
+                for i in 0.. {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let to = if i % 2 == 0 { &inside } else { &outside };
+                    let _ = std::fs::remove_file(&tmp);
+                    std::os::unix::fs::symlink(to, &tmp).unwrap();
+                    std::fs::rename(&tmp, &file).unwrap();
+                }
+            })
+        };
+        let mut read = 0;
+        for _ in 0..2000 {
+            if let Ok(loaded) = load() {
+                assert!(!loaded.body.contains("T89-SKILL-SECRET"), "{}", loaded.body);
+                read += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        swapper.join().unwrap();
+        assert!(read > 0, "the project's own text was read at least once");
+    }
 
     #[test]
     fn a_body_cannot_close_or_open_the_frame() {

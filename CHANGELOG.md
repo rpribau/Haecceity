@@ -18,9 +18,14 @@ one (`HAE_VERSION=0.3.1-prerelease-5`). It is a security release: it replaces ev
   you were asked about. Earlier 0.3.1 pre-releases wrote these without asking, or sent an approved write elsewhere.
 - **What you may notice.** `write` and `edit` refuse devices, pipes and sockets, refuse a dangling link used as a
   folder, and do not overwrite a file that appears while the question is open.
+- **The reading tools too.** `read`, `grep`, `glob`, `list` and project skills also decide on the file they actually
+  opened, so a link swapped during a read can no longer return a protected file such as the stored model keys. Earlier
+  0.3.1 pre-releases and 0.3.0 could return it. `read` now refuses devices, pipes, sockets and files it may not open.
 - One write into the memory or the team folder now asks once, not several times.
-- A file of your own in the config folder (a command, an agent, a plugin's file) can be allowed "always" for the chat,
-  for exactly that file. Until the chat ends it is then written without asking again, in every mode but plan.
+- Writes to your config folder (commands, agents, plugin files, scripts) are asked and shown every time, in every
+  mode (automatic mode, with nobody to ask, refuses them). There is no "always" for them, because a listed hook can run
+  such a file outside the isolation; if you approve the content shown, it can still be run that way. A question about
+  reaching the folder may still offer "always": the write is asked all the same.
 - In automatic mode a refused write to a protected place no longer ends the run: the model is told and goes on.
 - A write into the memory folder no longer also asks about the knowledge store and the team folder.
 - Editors connected with `hae acp` are now told why a protected place asks.
@@ -64,7 +69,8 @@ Everything else is as in 0.3.1-prerelease-4, repeated here.
 - MCP tools and commands in one step now run one at a time, so their questions come one after another.
 - On macOS, stopping an idle stdio MCP server can leave processes it started running.
 - The new file checks were not tried on Linux beyond the automatic tests.
-- Directories are still read by name.
+- `grep`, `glob` and `list` still walk a folder by name: one replaced during the walk could show file names, though
+  `grep` does not return the lines of a file outside the folder it was asked about.
 - Programs that start outside the isolation (listed hooks, MCP and language servers, and a browser you name in
   `BROWSER`) are found through your `PATH`. A command the agent runs can write into the project, temporary folders and
   any `PATH` folder your account can write (Homebrew, `~/.local/bin`, cargo, nvm), so it could place or replace a
@@ -81,11 +87,16 @@ Everything else is as in 0.3.1-prerelease-4, repeated here.
   write through the handle that was judged.
 - T87-003 (medium): a missing `~/Library/LaunchAgents` spelled with a letter the file system folds was written with no
   ask. The volume is now asked whether the name folds to a protected one.
+- T89-001 (high): `read` of a link swapped while an ask was open, or raced with no ask, returned the stored model key.
+  `read` now opens every path once, judges what it opened and reads only that. Project skills are read the same way.
+- T89-002 (high): `grep` read each file by name before the file's `read` check. It now searches the handle it judged.
+- T89-003 (medium): an "always" on a config-folder script let the model rewrite, unasked, what a listed hook runs
+  outside the isolation. No "always" is offered for a protected place.
 
 ### Changed
 
-- "Always" is offered for one own file of the config folder (T87-006); `--auto` refuses a protected write with a reason
-  and the turn goes on (T87-007).
+- No "always" is offered for a protected place, the config folder included (T89-003 withdraws T87-006); `--auto`
+  refuses a protected write with a reason and the turn goes on (T87-007).
 
 ### Fixed
 
