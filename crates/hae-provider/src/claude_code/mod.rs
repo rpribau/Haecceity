@@ -697,6 +697,11 @@ impl ClaudeCodeProvider {
         )
     }
 
+    /// The account's live picker, or the one-line reason there is none ([`setup::discover_models`]).
+    pub async fn discover_models(&self) -> Result<Vec<setup::PickerRow>, String> {
+        setup::discover_models(&self.inner.env, &self.inner.settings).await
+    }
+
     /// `claude auth status` for `/doctor`.
     pub fn setup_status(&self) -> setup::SetupStatus {
         setup::setup_status(&self.inner.env, &self.inner.settings)
@@ -833,10 +838,10 @@ impl Provider for ClaudeCodeProvider {
     /// The account's live picker (`initialize` handshake), else the pinned catalog.
     fn list_models(&self) -> BoxFuture<'_, Result<Vec<String>, ProviderError>> {
         async move {
-            let rows = setup::discover_models(&self.inner.env, &self.inner.settings).await;
+            let rows = self.discover_models().await;
             Ok(match rows {
-                Some(rows) => rows.into_iter().map(|r| r.id).collect(),
-                None => catalog::picker_routes()
+                Ok(rows) => rows.into_iter().map(|r| r.id).collect(),
+                Err(_) => catalog::picker_routes()
                     .into_iter()
                     .map(|(r, _)| r)
                     .collect(),

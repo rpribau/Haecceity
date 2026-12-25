@@ -420,7 +420,8 @@ path is not verified**.
    says `claude code: credentials: ✓ (Claude Max)` or the exact command to run.
 3. Pick a model: `hae --model claude-subscription/sonnet`, `"model": "claude-subscription/opus"` in your
    config, `/model claude-subscription/fable`, or a `claude-subscription` row in the `/model` picker (listed when
-   `claude` is installed).
+   `claude` is installed: your account's own models once Claude Code has answered, in the background, the first time
+   the list is asked for; until then, and when it cannot answer, the built-in table, with a line saying why).
 
 Authentication belongs to Claude Code: Haecceity never opens, copies, refreshes or prints its login (the Keychain on
 macOS, `~/.claude/.credentials.json` elsewhere, or `CLAUDE_CODE_OAUTH_TOKEN`). The one thing it touches is an empty
@@ -449,8 +450,8 @@ Short, dotted and `anthropic/…` forms resolve to these. Another Claude id is s
 (Claude Code's own default for an unknown id); an unknown `…[1m]` id gets no window promise. Another vendor's id
 (`gpt-5.1`, `o3`, `gemini-3-pro`) is refused at once with `Model not found for provider claude-subscription: …`,
 so your `fallback_models` serve the turn. `hae models --provider claude-subscription` asks Claude Code for
-your account's own picker (no model request), adding every pinned route it did not name; signed out, it prints the
-table above.
+your account's own picker (no model request), adding every pinned route it did not name; when Claude Code cannot answer (signed out, not
+found, no answer in time), it prints the table above and a line `hae: built-in list: <why>`.
 
 ### 15.3 Thinking
 

@@ -147,7 +147,7 @@ pub(crate) async fn call(
             // Read again: a star saved by `/config set` shows on the next open (UIB1).
             let favorites = host.current().config.ui.favorite_models;
             to_value(ModelsListResult {
-                models: host.catalogs().models.clone(),
+                models: host.models(),
                 favorites,
             })
         }

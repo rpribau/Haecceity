@@ -59,3 +59,59 @@ test("one turn, frame by frame", async ({ page }) => {
   }
   await expect(main.locator(".verdict")).toBeVisible();
 });
+
+// The guided first run, from the empty page to a first answer: one picture per step, joined with a longer delay
+// (docs/assets/README.md). The set-up's host is the pretend one of e2e/setup-fixtures.ts; the key is not a key.
+const answer: AgentEvent[] = [
+  call("r1", "read", { filePath: "crates/billing/src/export.rs" }),
+  done("r1", "crates/billing/src/export.rs", "1 use crate::store::Store;"),
+  { type: "text_delta", text: "`export_csv` writes an account's invoices as CSV, one page of them at a time, " },
+  { type: "text_delta", text: "so a large account does not have to fit in memory." },
+  { type: "turn_finished", reason: { type: "completed" } },
+];
+
+test("the first run, step by step", async ({ page }) => {
+  test.skip(!DIR, "set HAE_FRAMES_DIR");
+  const out = `${DIR}/first-run`;
+  mkdirSync(out, { recursive: true });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1100, height: 720 });
+  // The mock's own reply to a prompt is an echo; with this pace it never arrives, and the answer above is emitted instead.
+  const mock = await installMockWire(page, { project: { root: "/work/billing", name: "billing" }, setup: { ready: "none", check: "ok", reading: "done" }, pace: 3_600_000 });
+  await page.goto(`/#pair=${MOCK_DEFAULTS.secret}`);
+  let n = 0;
+  const frame = async () => {
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400); // past the buttons' colour transition
+    await page.screenshot({ path: `${out}/${String(n++).padStart(2, "0")}.png`, animations: "disabled", caret: "hide" });
+  };
+  const h2 = page.locator(".setup h2");
+  await expect(page.locator(".setup-row").first()).toBeVisible();
+  await frame();
+  await page.locator(".setup-row", { hasText: "NVIDIA" }).click();
+  await expect(h2).toHaveText("A key for NVIDIA");
+  await page.locator("#setup-key").fill("not-a-real-key-000000");
+  await frame();
+  await page.keyboard.press("Enter");
+  await expect(h2).toHaveText(/^Check this key with /);
+  await frame();
+  await page.getByRole("button", { name: /^Check/ }).click();
+  await expect(h2).toHaveText("Choose a model · NVIDIA");
+  await page.getByRole("radio", { name: "nvidia/nemotron-3-ultra-550b-a55b" }).click();
+  await frame();
+  await page.getByRole("searchbox", { name: /Filter the models/ }).press("Enter");
+  await expect(h2).toHaveText("Ready");
+  await frame();
+  await page.getByRole("button", { name: /Start the first chat/ }).click();
+  const box = page.getByRole("combobox", { name: "Message" });
+  await box.fill("What does export_csv do?");
+  await frame();
+  await box.press("Enter");
+  await expect(page.getByRole("main", { name: "Transcript" }).locator("article")).toBeVisible();
+  const slot = [...mock.slots.keys()].at(-1)!;
+  for (const event of answer) {
+    mock.emit(slot, event);
+    await frame();
+  }
+  await expect(page.getByRole("main", { name: "Transcript" })).toContainText("fit in memory.");
+});

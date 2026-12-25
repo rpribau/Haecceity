@@ -183,7 +183,9 @@ board at the next sync with no step of yours. A sync stays within 30 seconds: in
 repositories it did not reach are polled first by the next one. Add others with
 `hae team roster scope add github.com/<org>` or `… scope add repo:github.com/<owner>/<name>`.
 
-3. Set the team in your own config (`~/.config/hae/hae.jsonc`; `init` prints the line):
+3. Set the team in your own config (`~/.config/hae/hae.jsonc`). Run at a terminal with no team configured yet,
+   `init` writes this line itself and says where; otherwise it prints the line for you to add. Then restart a running
+   `hae`:
 
 ```jsonc
 { "team": { "repository": "https://github.com/acme/team-knowledge" } }

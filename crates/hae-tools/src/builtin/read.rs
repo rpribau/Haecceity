@@ -1,10 +1,12 @@
 use std::path::Path;
 
+use base64::Engine;
 use futures::future::BoxFuture;
 use hae_protocol::{ToolDefinition, keys};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
 
 use crate::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -44,6 +46,9 @@ Usage:
 const DEFAULT_LIMIT: usize = 2000;
 const MAX_LINE_CHARS: usize = 2000;
 const MAX_BYTES: usize = 50 * 1024;
+/// The Anthropic API's limits for one image: 5 MB as base64 text, and 8000 px a side.
+const MAX_IMAGE_BYTES: usize = 3_750_000;
+const MAX_IMAGE_SIDE: u32 = 8000;
 
 const BINARY_EXTENSIONS: &[&str] = &[
     "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "exe", "dll", "so", "dylib", "a", "o",
@@ -72,6 +77,18 @@ impl Tool for ReadTool {
             let rel = super::relative(&ctx, &path);
             let metadata = tokio::fs::metadata(&path).await;
             let is_dir = metadata.as_ref().is_ok_and(|m| m.is_dir());
+            let reads_images = ctx.permissions.reads_images();
+            // T76-001: a read that cannot succeed fails before anyone is asked. Regular files
+            // only (a pipe or device would block), and nothing of the content is returned.
+            if metadata.as_ref().is_ok_and(|m| m.is_file())
+                && let Ok(file) = tokio::fs::File::open(&path).await
+            {
+                let mut bytes = Vec::new();
+                let cap = MAX_IMAGE_BYTES as u64 + 1;
+                if file.take(cap).read_to_end(&mut bytes).await.is_ok() {
+                    image_or_text(&path, &bytes, reads_images)?;
+                }
+            }
             super::check_external(&ctx, &path, is_dir).await?;
             super::ask(
                 &ctx,
@@ -93,24 +110,34 @@ impl Tool for ReadTool {
             let limit = args
                 .limit
                 .map_or(DEFAULT_LIMIT, |l| usize::try_from(l).unwrap_or(usize::MAX));
+            let mut metadata = json!({ "filepath": path });
             let output = if is_dir {
                 read_dir(&path, offset, limit).await?
             } else {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|e| super::io_error(&path, e))?;
-                if is_binary(&path, &bytes) {
-                    return Err(ToolError::Failed(format!(
-                        "Cannot read binary file: {}",
-                        path.display()
-                    )));
+                match image_or_text(&path, &bytes, reads_images)? {
+                    Some(image) => {
+                        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        metadata["image"] = json!({ "media_type": image.media_type, "data": data });
+                        format!(
+                            "<path>{}</path>\n<type>image</type>\n({}, {}x{}, {} bytes; the \
+                             picture is attached to this result)",
+                            path.display(),
+                            image.media_type,
+                            image.width,
+                            image.height,
+                            bytes.len()
+                        )
+                    }
+                    None => read_file(&path, &String::from_utf8_lossy(&bytes), offset, limit)?,
                 }
-                read_file(&path, &String::from_utf8_lossy(&bytes), offset, limit)?
             };
             Ok(ToolOutput {
                 title: rel,
                 output,
-                metadata: json!({ "filepath": path }),
+                metadata,
             })
         })
     }
@@ -210,6 +237,108 @@ async fn read_dir(path: &Path, offset: usize, limit: usize) -> Result<String, To
         "<path>{}</path>\n<type>directory</type>\n<entries>\n{body}</entries>\n{trailer}",
         path.display()
     ))
+}
+
+struct Image {
+    media_type: &'static str,
+    width: u32,
+    height: u32,
+}
+
+/// `Ok(None)`: read it as text. `Ok(Some)`: an image to attach. `Err`: it cannot be read.
+fn image_or_text(
+    path: &Path,
+    bytes: &[u8],
+    reads_images: bool,
+) -> Result<Option<Image>, ToolError> {
+    if !is_binary(path, bytes) {
+        return Ok(None);
+    }
+    let refused =
+        |why: &str| ToolError::Failed(format!("Cannot read binary file: {}{why}", path.display()));
+    let Some((media_type, size)) = sniff_image(bytes) else {
+        return Err(refused(""));
+    };
+    if !reads_images {
+        return Err(refused(
+            " (an image, and this session's model cannot read images)",
+        ));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(refused(&format!(
+            " (the image is larger than the limit of {MAX_IMAGE_BYTES} bytes)"
+        )));
+    }
+    let Some((width, height)) = size else {
+        return Err(refused(" (the image's header cannot be read)"));
+    };
+    if width.max(height) > MAX_IMAGE_SIDE {
+        return Err(refused(&format!(
+            " (the image is {width}x{height}; the limit is {MAX_IMAGE_SIDE} px a side)"
+        )));
+    }
+    Ok(Some(Image {
+        media_type,
+        width,
+        height,
+    }))
+}
+
+/// PNG, JPEG, GIF or WebP by their first bytes, with width and height when the header has them.
+fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
+    let be16 = |i: usize| {
+        Some(u32::from(u16::from_be_bytes(
+            b.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let le16 = |i: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            b.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let le32 = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let be32 = |i: usize| Some(be16(i)? << 16 | be16(i + 2)?);
+        return Some(("image/png", be32(16).zip(be32(20))));
+    }
+    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        return Some(("image/gif", le16(6).zip(le16(8))));
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        let size = match b.get(12..16) {
+            Some(b"VP8X") => le32(24)
+                .zip(le32(26))
+                .map(|(w, h)| ((w & 0xff_ffff) + 1, (h >> 8) + 1)),
+            Some(b"VP8 ") => le16(26)
+                .zip(le16(28))
+                .map(|(w, h)| (w & 0x3fff, h & 0x3fff)),
+            Some(b"VP8L") => le32(21).map(|v| ((v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1)),
+            _ => None,
+        };
+        return Some(("image/webp", size));
+    }
+    if !b.starts_with(&[0xff, 0xd8, 0xff]) {
+        return None;
+    }
+    // Segments up to the frame header (SOF0-15, except the tables C4, C8, CC).
+    let mut i = 2;
+    let size = loop {
+        let (Some(&0xff), Some(&marker)) = (b.get(i), b.get(i + 1)) else {
+            break None;
+        };
+        match marker {
+            0xff => i += 1,
+            0x01 | 0xd0..=0xd9 => i += 2,
+            0xc0..=0xcf if ![0xc4, 0xc8, 0xcc].contains(&marker) => {
+                break be16(i + 7).zip(be16(i + 5));
+            }
+            _ => match be16(i + 2) {
+                Some(length) => i += 2 + length as usize,
+                None => break None,
+            },
+        }
+    };
+    Some(("image/jpeg", size))
 }
 
 /// Extension list, a NUL byte, or > 30 % non-printable bytes in the first 4 KiB.

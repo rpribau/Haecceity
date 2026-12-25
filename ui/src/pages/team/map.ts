@@ -70,6 +70,7 @@ export function teamMap(v: TeamViews): MapData {
     put(ref(d.key, "directive", d.title, "user"));
     if (d.author) person(d.author);
   }
+  for (const r of v.status.repositories) repo(r);
   for (const u of v.status.unplanned) repo(u.repository);
   for (const lane of v.board?.lanes ?? []) {
     for (const c of lane.cards) {

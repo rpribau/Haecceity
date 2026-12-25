@@ -53,6 +53,22 @@ async fn doctor_with_no_key_fails_on_the_key_only() {
 }
 
 #[tokio::test]
+async fn doctor_says_what_to_do_about_a_shadowed_skill() {
+    let p = Project::new();
+    let skill = "---\nname: db\ndescription: d\n---\nbody\n";
+    p.write(".agents/skills/db/SKILL.md", skill);
+    p.write(".claude/skills/db/SKILL.md", skill);
+    let run = hae(&p, &json!({}), &["doctor"]).await;
+    let row = run.stdout.split_once("skill 'db' is shadowed by ");
+    let fix = row.and_then(|(_, rest)| rest.lines().nth(1));
+    assert_eq!(
+        fix,
+        Some("                  fix: remove or rename one of the two"),
+        "{run:?}"
+    );
+}
+
+#[tokio::test]
 async fn doctor_with_a_key_lists_the_models_and_never_prints_the_key() {
     let mock = MockNvidia::start(vec![]).await;
     let p = Project::new();

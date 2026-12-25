@@ -1,5 +1,7 @@
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use common::Fixture;
 use hae_protocol::keys;
 use hae_tools::ToolError;
@@ -166,4 +168,84 @@ async fn read_reads_a_numeric_dat_file_as_text() {
     let out = fx.run(&ReadTool, json!({"filePath": path})).await.unwrap();
     assert!(out.output.contains("1: 47183,554644"), "{}", out.output);
     assert!(out.output.contains("2: 47184,1"), "{}", out.output);
+}
+
+/// A PNG header: enough to be recognised and measured.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend(width.to_be_bytes());
+    b.extend(height.to_be_bytes());
+    b
+}
+
+fn message(err: ToolError) -> String {
+    err.to_string()
+}
+
+/// T76-001: nobody is asked about a read that cannot succeed, inside or outside the project.
+#[tokio::test]
+async fn an_unreadable_binary_raises_no_ask() {
+    let fx = Fixture::new();
+    let outside = fx.tmp.path().join("preview.png");
+    std::fs::write(&outside, png(10, 10)).unwrap();
+    let zip = fx.tmp.path().join("a.zip");
+    std::fs::write(&zip, b"PK\x03\x04\0\0").unwrap();
+    for path in [&outside, &zip, &fx.write("in.png", png(1, 1))] {
+        let err = fx
+            .run(&ReadTool, json!({"filePath": path}))
+            .await
+            .unwrap_err();
+        assert!(message(err).starts_with("Cannot read binary file: "));
+    }
+    assert_eq!(fx.gate.asks(), []);
+    let err = fx
+        .run(&ReadTool, json!({"filePath": outside}))
+        .await
+        .unwrap_err();
+    assert!(message(err).contains("cannot read images"));
+}
+
+#[tokio::test]
+async fn an_image_is_attached_by_content_for_a_model_that_reads_images() {
+    let fx = Fixture::new();
+    fx.gate.images.store(true, Ordering::Relaxed);
+    let webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x1f\0\0\x0f\0\0".to_vec();
+    let jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc0\0\x0b\x08\0\x10\0\x20\0".to_vec();
+    let gif = b"GIF89a\x20\0\x10\0\0\0".to_vec();
+    for (name, bytes, kind) in [
+        ("a.png", png(32, 16), "image/png, 32x16"),
+        ("noext", jpeg, "image/jpeg, 32x16"),
+        ("c.bin", gif, "image/gif, 32x16"),
+        ("d.webp", webp, "image/webp, 32x16"),
+    ] {
+        let path = fx.tmp.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let out = fx.run(&ReadTool, json!({"filePath": path})).await.unwrap();
+        assert!(out.output.contains(kind), "{}", out.output);
+        assert!(out.metadata["image"]["data"].as_str().is_some());
+    }
+    // The ask for a path outside the project still applies.
+    assert!(
+        fx.gate
+            .permissions()
+            .contains(&keys::EXTERNAL_DIRECTORY.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_image_is_refused_with_the_limit() {
+    let fx = Fixture::new();
+    fx.gate.images.store(true, Ordering::Relaxed);
+    let mut big = png(10, 10);
+    big.resize(4_000_000, 0);
+    for (bytes, limit) in [(big, "3750000 bytes"), (png(10, 9000), "8000 px")] {
+        let path = fx.tmp.path().join("big.png");
+        std::fs::write(&path, bytes).unwrap();
+        let err = fx
+            .run(&ReadTool, json!({"filePath": path}))
+            .await
+            .unwrap_err();
+        assert!(message(err).contains(limit));
+    }
+    assert_eq!(fx.gate.asks(), []);
 }

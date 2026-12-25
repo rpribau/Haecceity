@@ -94,6 +94,7 @@ fn team_data(pending: usize) -> Value {
         ],
         unplanned: Vec::new(),
         evaluation: None,
+        repositories: Vec::new(),
         people: vec![
             person("alice", Role::Lead, MemberStatus::Active),
             person("bob", Role::Member, MemberStatus::Active),

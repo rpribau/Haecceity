@@ -129,6 +129,8 @@ test("the board: Came from on a teammate's card; New card, a credential shape re
   await title.fill("Per-tenant upload limits");
   await expect(sheet(page).locator(".ch-json")).toContainText('"title": "Per-tenant upload limits"');
   await sheet(page).getByRole("button", { name: "Put it on the board" }).click();
+  await expect(sheet(page).getByRole("status")).toHaveText("Card created: it is on the team board.");
+  await sheet(page).getByRole("button", { name: "Close" }).click();
   await expect(sheet(page)).toHaveCount(0);
   expect(mock.chats.writes).toEqual(["card new Per-tenant upload limits"]);
 });

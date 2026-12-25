@@ -5,15 +5,16 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
+use futures::future::BoxFuture;
 use hae_config::{CommandConfig, CompactionConfig, DEFAULT_MODEL};
 use hae_core::*;
 use hae_protocol::{
     AgentEvent, FinishReason, Message, Op, PermissionAction, PermissionMode, PermissionReply,
-    PermissionRule, Ruleset, TurnEnd, Usage,
+    PermissionRule, Ruleset, ToolDefinition, TurnEnd, Usage,
 };
 use hae_provider::{ProviderError, ProviderEvent, ToolChoice};
-use hae_tools::ToolRegistry;
-use serde_json::json;
+use hae_tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+use serde_json::{Value, json};
 
 const INVALID: &str = "The arguments provided to the tool are invalid: ";
 
@@ -334,6 +335,30 @@ fn count(events: &[AgentEvent], kind: &str) -> usize {
     kinds(events).iter().filter(|k| *k == kind).count()
 }
 
+/// `AskTool` under a look's name: since T75-005 only looks are pending at the same time.
+struct LookAsk;
+
+impl Tool for LookAsk {
+    fn name(&self) -> &str {
+        "list"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "list".into(),
+            ..AskTool.definition()
+        }
+    }
+
+    fn execute(
+        &self,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move { AskTool.execute(args, ctx).await })
+    }
+}
+
 #[tokio::test]
 async fn permissions() {
     // wildcard_match
@@ -414,14 +439,14 @@ async fn permissions() {
 
     // Always auto-resolves the other pending request with the same pattern, and is remembered.
     let both = calls(&[
-        ("c1", "ask", r#"{"pattern":"x"}"#),
-        ("c2", "ask", r#"{"pattern":"x"}"#),
+        ("c1", "list", r#"{"pattern":"x"}"#),
+        ("c2", "list", r#"{"pattern":"x"}"#),
     ]);
     // Extra key: not a third identical call (that would trip the doom-loop guard).
-    let again = calls(&[("c3", "ask", r#"{"pattern":"x","n":1}"#)]);
+    let again = calls(&[("c3", "list", r#"{"pattern":"x","n":1}"#)]);
     let mut h = Harness::start(
         vec![both, again, text("ok")],
-        fake_tools(),
+        registry(vec![Arc::new(LookAsk)]),
         ask_rules.clone(),
     )
     .await;
@@ -451,10 +476,15 @@ async fn permissions() {
 
     // Reject without feedback cascades to every pending request and stops the turn.
     let two = calls(&[
-        ("c1", "ask", r#"{"pattern":"r1"}"#),
-        ("c2", "ask", r#"{"pattern":"r2"}"#),
+        ("c1", "list", r#"{"pattern":"r1"}"#),
+        ("c2", "list", r#"{"pattern":"r2"}"#),
     ]);
-    let mut h = Harness::start(vec![two], fake_tools(), ask_rules.clone()).await;
+    let mut h = Harness::start(
+        vec![two],
+        registry(vec![Arc::new(LookAsk)]),
+        ask_rules.clone(),
+    )
+    .await;
     let mut pending = Vec::new();
     let events = h
         .turn_with("go", |e| match e {

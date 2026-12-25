@@ -28,6 +28,88 @@ fn launch(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// T71-001: a bare repository with one commit, outside every policy, and the script of the
+/// team's harness git calls as `hae-team` makes them (`Git::ProbeClone`, `Clone`, `LsRemote`,
+/// `Fetch`, `Push` with their real arguments), run by the engine-git policy. The folders the
+/// engine makes before git (`.probe-aa/repo`, `t2/repo`) are made by the test, outside.
+#[cfg(target_os = "macos")]
+fn seed_bare(root: &std::path::Path) -> String {
+    let g = |a: &[&str]| {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(a)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{a:?}: {out:?}");
+    };
+    let work = root.join("seed");
+    std::fs::create_dir_all(&work).unwrap();
+    let (bare, w) = (root.join("team.git"), work.to_str().unwrap());
+    g(&["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    g(&["-C", w, "init", "-q", "-b", "main"]);
+    std::fs::write(work.join("README"), "seed").unwrap();
+    g(&["-C", w, "add", "."]);
+    g(&["-C", w, "commit", "-q", "-m", "seed"]);
+    g(&["-C", w, "push", "-q", bare.to_str().unwrap(), "main"]);
+    format!("file://{}", bare.display())
+}
+
+#[cfg(target_os = "macos")]
+fn harness_git(url: &str, data: &std::path::Path) -> String {
+    use hae_team::repo::Git;
+    let url = url.to_owned();
+    for dir in [".probe-aa/repo", "t2/repo"] {
+        std::fs::create_dir_all(data.join("team").join(dir)).unwrap();
+    }
+    let git = |g: Git| {
+        g.args()
+            .iter()
+            .map(|a| format!("'{a}'"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (probe, clone) = (data.join("team/.probe-aa/repo"), data.join("team/t2/repo"));
+    let dir = |d: &std::path::Path| d.to_string_lossy().into_owned();
+    format!(
+        "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0\n\
+         cd \"$D/team\" && git {ls}\n\
+         cd \"$D/team/.probe-aa\" && git {probe}\n\
+         test -d \"$D/team/.probe-aa/repo/.git\"\n\
+         cd \"$D/team/t2\" && git {clone}\n\
+         cd \"$D/team/t2/repo\" && git {fetch}\n\
+         echo more > more && git -c user.name=t -c user.email=t@e -c commit.gpgsign=false add more\n\
+         git -c user.name=t -c user.email=t@e -c commit.gpgsign=false commit -q -m more\n\
+         git {push}\n",
+        ls = git(Git::LsRemote {
+            remote: url.clone()
+        }),
+        probe = git(Git::ProbeClone {
+            remote: url.clone(),
+            dir: dir(&probe),
+            max: 1 << 20
+        }),
+        clone = git(Git::Clone {
+            remote: url.clone(),
+            dir: dir(&clone)
+        }),
+        fetch = git(Git::Fetch),
+        push = git(Git::Push {
+            branch: "main".into()
+        }),
+    )
+}
+
 /// §4.2: a spawn site that forgot the decision is a failed child, never an open one.
 #[test]
 fn the_launcher_refuses_a_child_without_a_decision() {
@@ -991,6 +1073,79 @@ M=mcp
             h.reset_project();
         }
         assert_eq!(h.works(&model, "cat notes.md"), "ordinary notes");
+    }
+
+    /// T71-001: the team's harness git (the start page's probe clone, the clone, the look at the
+    /// remote, fetch, push) runs under the engine-git policy and writes nothing but a
+    /// `<team>/*/repo` (the probe's clone is `.probe-<hex>/repo`); no `.probe-<hex>` file of its
+    /// own, and no model command, can write there.
+    /// T71-001, the bug itself: `hae team start`'s probe (`hae_team::repo::probe`, in this
+    /// process, whose launcher is the built binary and whose policies are this home's real ones)
+    /// reads the roster of a repository and leaves nothing behind. Before the fix its clone was
+    /// `<team>/.probe-<hex>`, which no `writable` row covers: git was refused and the probe failed.
+    #[test]
+    fn the_start_probe_clones_under_the_policy() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        // The probe reads the person's global git config: run this very test again with a
+        // cleared environment (a temp HOME and XDG folders) and do the work only there.
+        if std::env::var_os("HAE_T71_INNER").is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["the_start_probe_clones_under_the_policy", "--nocapture"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &h.home)
+                .env("XDG_CONFIG_HOME", h.home.join("config"))
+                .env("XDG_DATA_HOME", h.home.join("data"))
+                .env("XDG_STATE_HOME", h.home.join("state"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HAE_T71_INNER", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            return;
+        }
+        hae_config::child::set_launcher(PathBuf::from(BIN));
+        hae_config::child::set_isolation(hae_config::child::Mode::Full, model, git);
+        let url = super::seed_bare(&h.root);
+        let probe = hae_team::repo::probe(&h.data, &url).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!probe.empty);
+        assert_eq!(probe.branch.as_deref(), Some("main"));
+        let left: Vec<_> = std::fs::read_dir(h.data.join("team"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().starts_with(".probe-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn the_teams_harness_git_runs_under_the_policy() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        h.works(
+            &git,
+            &super::harness_git(&super::seed_bare(&h.root), &h.data),
+        );
+        assert!(h.data.join("team/.probe-aa/repo/.git").is_dir());
+        // The old shape (a clone straight into `.probe-<hex>`) is still refused to git, and a
+        // model command gets no write place from this fix.
+        h.refused(&git, "/bin/sh", r#"echo x > "$D/team/.probe-aa/file""#);
+        h.refused(&git, "/bin/sh", r#"mkdir "$D/team/.probe-aa/other""#);
+        for script in [
+            r#"echo x > "$D/team/.probe-aa/repo/file""#,
+            r#"echo x > "$D/team/.probe-aa/file""#,
+            r#"mkdir "$D/team/.probe-bb""#,
+        ] {
+            h.refused(&model, "/bin/sh", script);
+        }
     }
 
     /// `[SA4]`: the team clone's git reads and refreshes the forge token and writes its clone,

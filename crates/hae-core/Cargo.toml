@@ -12,6 +12,7 @@ hae-protocol.workspace = true
 hae-config.workspace = true
 hae-provider.workspace = true
 hae-tools.workspace = true
+ignore.workspace = true
 hae-mcp.workspace = true
 hae-lsp.workspace = true
 hae-skills.workspace = true

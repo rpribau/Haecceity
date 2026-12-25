@@ -7,10 +7,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use hae_protocol::{AgentEvent, Evidence, PermissionReply, Verdict};
+
+use crate::permission::wildcard_match;
 use serde::{Deserialize, Serialize};
 
 /// `v` of the header line; bump when a record changes shape.
@@ -27,6 +29,8 @@ const MAX_DIGEST_RECORDS: usize = 256;
 /// Working-tree scan budget per `bash` call (§B2).
 pub const SCAN_MAX_ENTRIES: usize = 20_000;
 pub const SCAN_MAX_TIME: Duration = Duration::from_millis(250);
+/// The budget of the search for `protected` files, wider: a miss there loses a flag.
+const PROTECTED_MAX_TIME: Duration = Duration::from_secs(2);
 /// Directories the scan never enters (plus `verify.ignore` and `build/CMakeFiles`).
 const SKIPPED_DIRS: &[&str] = &[
     ".git",
@@ -37,6 +41,10 @@ const SKIPPED_DIRS: &[&str] = &[
     "venv",
     ".cache",
     "dist",
+    // Each writes itself a `.gitignore` of `*`, which would turn the ignore rules off (T75-004).
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
 ];
 /// Programs that look at or move files but check nothing: a `bash` call of only these is `Look`.
 pub const LOOK_ONLY: &[&str] = &[
@@ -1342,10 +1350,11 @@ const MTIME_SLACK: Duration = Duration::from_millis(100);
 /// whole-second modification time (a coarse-mtime file system) counts from the second before
 /// `since`'s; a finer one from `since` less [`MTIME_SLACK`], so a file written a moment before the
 /// call is not the call's. Symlinks are not followed and not recorded; [`SKIPPED_DIRS`],
-/// `build/CMakeFiles` and `ignore` are not entered. Stops after [`SCAN_MAX_ENTRIES`] directory
+/// `build/CMakeFiles` and `ignore` are not entered, and what the project's `.gitignore` and
+/// `.ignore` files exclude is neither walked nor counted (T75-004). Stops after [`SCAN_MAX_ENTRIES`] directory
 /// entries or [`SCAN_MAX_TIME`] with `capped`.
 pub fn scan_tree(root: &Path, since: SystemTime, ignore: &[String]) -> TreeDelta {
-    scan_tree_dirs(root, since, ignore).0
+    scan_tree_dirs(root, since, ignore, Some(since), &[]).0
 }
 
 /// [`scan_tree`], and what else changed that the trace does not count, for plan mode's
@@ -1355,24 +1364,31 @@ pub fn scan_tree(root: &Path, since: SystemTime, ignore: &[String]) -> TreeDelta
 /// change time moved but not its modification time (written, then its time set back), and
 /// `.git`'s `config`, `config.worktree` and `hooks` (git runs them). On non-Unix systems change
 /// times are not read.
+///
+/// `rules`: the start of the turn, to leave out what the ignore files exclude; `None` (plan mode:
+/// a write to an ignored `.env` is still a write) walks it too. The rules are also dropped when
+/// an ignore file of a walked directory changed since then: a turn cannot hide its own writes.
+/// A changed file matching a `protected` glob is seen and listed first, ignored or not.
 pub(crate) fn scan_tree_dirs(
     root: &Path,
     since: SystemTime,
     ignore: &[String],
+    rules: Option<SystemTime>,
+    protected: &[String],
 ) -> (TreeDelta, Vec<String>) {
     let fine = since - MTIME_SLACK;
     let secs = since
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let coarse = SystemTime::UNIX_EPOCH + Duration::from_secs(secs.saturating_sub(1));
-    let changed_since = |m: SystemTime| {
+    let changed_since = move |m: SystemTime| {
         m >= fine
             || (m >= coarse
                 && m.duration_since(SystemTime::UNIX_EPOCH)
                     .is_ok_and(|d| d.subsec_nanos() == 0))
     };
     // Either time: a writer can set the modification time back, not the change time.
-    let touched = |path: &Path| {
+    let touched = move |path: &Path| {
         std::fs::symlink_metadata(path).is_ok_and(|m| {
             m.modified().is_ok_and(changed_since) || change_time(&m).is_some_and(changed_since)
         })
@@ -1380,79 +1396,113 @@ pub(crate) fn scan_tree_dirs(
     let started = Instant::now();
     let mut delta = TreeDelta::default();
     let mut changed = Vec::new();
-    let mut moved_dirs = Vec::new();
     let mut unseen = Vec::new();
     let mut entries = 0usize;
-    let mut dirs = vec![root.to_path_buf()];
-    'walk: while let Some(dir) = dirs.pop() {
-        if touched(&dir) {
-            moved_dirs.push(relative(&dir, root));
+    // Filled from the walk's filter: skipped directories that moved, and `.git`'s watched files.
+    let pruned: Arc<Mutex<(Vec<String>, Vec<String>)>> = Arc::default();
+    let filter = {
+        let (pruned, root, ignore) = (pruned.clone(), root.to_path_buf(), ignore.to_vec());
+        move |entry: &ignore::DirEntry| {
+            if entry.depth() == 0 || !entry.file_type().is_some_and(|t| t.is_dir()) {
+                return true;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy();
+            if name == ".git" {
+                // Not `.git` itself, whose index git rewrites on a plain `git status`.
+                let hooks = path.join("hooks");
+                let hook_files = std::fs::read_dir(&hooks)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path());
+                for watched in [
+                    path.join("config"),
+                    path.join("config.worktree"),
+                    hooks.clone(),
+                ]
+                .into_iter()
+                .chain(hook_files)
+                {
+                    if touched(&watched) {
+                        crate::run::lock(&pruned).1.push(relative(&watched, &root));
+                    }
+                }
+                false
+            } else if skipped(path, &name, &ignore) {
+                if touched(path) {
+                    crate::run::lock(&pruned).0.push(relative(path, &root));
+                }
+                false
+            } else {
+                true
+            }
         }
-        let Ok(read) = std::fs::read_dir(&dir) else {
+    };
+    // T75-004: what the project's `.gitignore` and `.ignore` files exclude is not walked, with
+    // or without a repository; nothing outside the project root decides it.
+    let walk = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .parents(false)
+        .ignore(rules.is_some())
+        .git_ignore(rules.is_some())
+        .git_global(false)
+        .git_exclude(false)
+        .require_git(false)
+        .filter_entry(filter)
+        .build();
+    let mut moved_dirs = Vec::new();
+    for entry in walk.flatten() {
+        let path = entry.path();
+        if entry.depth() > 0 {
+            entries += 1;
+        }
+        if entries > SCAN_MAX_ENTRIES || started.elapsed() > SCAN_MAX_TIME {
+            delta.capped = true;
+            break;
+        }
+        let Some(kind) = entry.file_type() else {
             continue;
         };
-        for entry in read.flatten() {
-            entries += 1;
-            if entries > SCAN_MAX_ENTRIES || started.elapsed() > SCAN_MAX_TIME {
-                delta.capped = true;
-                break 'walk;
+        if kind.is_dir() {
+            if let Some(turn) = rules
+                && [".gitignore", ".ignore"]
+                    .iter()
+                    .any(|name| rewritten(&path.join(name), turn))
+            {
+                return scan_tree_dirs(root, since, ignore, None, protected);
             }
-            let Ok(kind) = entry.file_type() else {
+            if touched(path) {
+                moved_dirs.push(relative(path, root));
+            }
+        } else if kind.is_file() {
+            let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if kind.is_dir() {
-                let cmake =
-                    name == "CMakeFiles" && dir.file_name().is_some_and(|parent| parent == "build");
-                if name == ".git" {
-                    // Not `.git` itself, whose index git rewrites on a plain `git status`.
-                    let hooks = path.join("hooks");
-                    let hook_files = std::fs::read_dir(&hooks)
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .map(|e| e.path());
-                    for watched in [
-                        path.join("config"),
-                        path.join("config.worktree"),
-                        hooks.clone(),
-                    ]
-                    .into_iter()
-                    .chain(hook_files)
-                    {
-                        if touched(&watched) {
-                            unseen.push(relative(&watched, root));
-                        }
-                    }
-                } else if SKIPPED_DIRS.contains(&name.as_ref())
-                    || ignore.iter().any(|i| *i == name)
-                    || cmake
-                {
-                    if touched(&path) {
-                        moved_dirs.push(relative(&path, root));
-                    }
-                } else {
-                    dirs.push(path);
-                }
-            } else if kind.is_file() {
-                let Ok(meta) = entry.metadata() else {
-                    continue;
-                };
-                if meta.modified().is_ok_and(changed_since) {
-                    delta.count += 1;
-                    changed.push(relative(&path, root));
-                } else if change_time(&meta).is_some_and(changed_since) {
-                    unseen.push(format!(
-                        "{} (changed, its modification time set back)",
-                        relative(&path, root)
-                    ));
-                }
+            if meta.modified().is_ok_and(changed_since) {
+                delta.count += 1;
+                changed.push(relative(path, root));
+            } else if change_time(&meta).is_some_and(changed_since) {
+                unseen.push(format!(
+                    "{} (changed, its modification time set back)",
+                    relative(path, root)
+                ));
             }
         }
     }
-    changed.sort();
+    let (skipped, watched) = std::mem::take(&mut *crate::run::lock(&pruned));
+    moved_dirs.extend(skipped);
+    unseen.extend(watched);
+    if !protected.is_empty() {
+        // Found apart from the walk above, which the ignore rules or its budget may keep from them.
+        let seen: HashSet<&String> = changed.iter().collect();
+        let (mut found, capped) = protected_changes(root, ignore, protected, changed_since);
+        found.retain(|path| !seen.contains(path));
+        delta.count += found.len() as u32;
+        delta.capped |= capped;
+        changed.extend(found);
+    }
+    changed.sort_by_cached_key(|path| (!matches_any(path, protected), path.clone()));
     // A directory whose entries changed with no changed file in it lost, gained or renamed one.
     for dir in moved_dirs {
         let has_change = changed.iter().any(|file| {
@@ -1471,6 +1521,75 @@ pub(crate) fn scan_tree_dirs(
     changed.truncate(MAX_PATHS);
     delta.changed = changed;
     (delta, unseen)
+}
+
+fn skipped(path: &Path, name: &str, ignore: &[String]) -> bool {
+    let cmake = name == "CMakeFiles"
+        && (path.parent().and_then(Path::file_name)).is_some_and(|p| p == "build");
+    SKIPPED_DIRS.contains(&name) || ignore.iter().any(|i| i == name) || cmake
+}
+
+/// Whether the ignore file at `path` (or what it links to) changed since `turn`.
+fn rewritten(path: &Path, turn: SystemTime) -> bool {
+    let fine = turn - MTIME_SLACK;
+    [std::fs::symlink_metadata(path), std::fs::metadata(path)]
+        .into_iter()
+        .flatten()
+        .any(|m| {
+            m.modified().is_ok_and(|t| t >= fine) || change_time(&m).is_some_and(|t| t >= fine)
+        })
+}
+
+fn matches_any(path: &str, globs: &[String]) -> bool {
+    globs.iter().any(|g| wildcard_match(path, g))
+}
+
+/// The changed files matching a `protected` glob, ignore rules or not, and whether the time
+/// budget ran out. Only a directory a glob's literal start can reach is entered, so `tests/*`
+/// costs `tests/`; a glob starting with `*` enters every directory, reading names only.
+fn protected_changes(
+    root: &Path,
+    ignore: &[String],
+    protected: &[String],
+    changed_since: impl Fn(SystemTime) -> bool,
+) -> (Vec<String>, bool) {
+    let starts: Vec<String> = (protected.iter())
+        .map(|g| {
+            let g = g.replace('\\', "/");
+            g[..g.find(['*', '?']).unwrap_or(g.len())].to_owned()
+        })
+        .collect();
+    let (base, ignore) = (root.to_path_buf(), ignore.to_vec());
+    let walk = ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 || !entry.file_type().is_some_and(|t| t.is_dir()) {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy();
+            let dir = format!("{}/", relative(entry.path(), &base));
+            name != ".git"
+                && !skipped(entry.path(), &name, &ignore)
+                && (starts.iter()).any(|s| s.starts_with(&dir) || dir.starts_with(s.as_str()))
+        })
+        .build();
+    let started = Instant::now();
+    let mut found = Vec::new();
+    for entry in walk.flatten() {
+        if started.elapsed() > PROTECTED_MAX_TIME {
+            return (found, true);
+        }
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let path = relative(entry.path(), root);
+        if matches_any(&path, protected)
+            && (entry.metadata()).is_ok_and(|m| m.modified().is_ok_and(&changed_since))
+        {
+            found.push(path);
+        }
+    }
+    (found, false)
 }
 
 /// The inode change time, which no writer can set back.

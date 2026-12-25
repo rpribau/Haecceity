@@ -280,6 +280,30 @@ pub(crate) fn runs_now(name: &str) -> bool {
     builtin(name).is_some_and(|b| b.def.busy == Busy::Now && b.run.is_some())
 }
 
+/// T74-001: a `Busy::Wait` command in a form the router may answer while a turn runs,
+/// because a page asks for it then: it reads, or (`/config set`, the Settings Save button) writes
+/// your config file only, which this chat does not read again.
+pub(crate) fn reads_only(name: &str, args: &str) -> bool {
+    let Some(name) = builtin(name).map(|b| b.def.name) else {
+        return false;
+    };
+    let mut words = args.split_whitespace();
+    match name {
+        "config" => matches!(words.next(), None | Some("set")),
+        "memory" => matches!(words.next(), None | Some("pending")),
+        "mcp" => matches!(words.next(), None | Some("list")),
+        "skills" => true,
+        // T78-001: the Team place's reads.
+        "team" => matches!(
+            (words.next(), words.next()),
+            (None, _) | (Some("triage"), None)
+        ),
+        "kanban" => true,
+        "ontology" => words.next().is_none(),
+        _ => false,
+    }
+}
+
 /// The canonical name of a core built-in that becomes a turn (`/learn`), for `Op::Command`.
 pub(crate) fn turn_command(name: &str) -> Option<&'static str> {
     builtin(name)

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
@@ -166,6 +166,7 @@ pub(crate) async fn run(
     tokio::spawn(route(
         ops,
         work_tx,
+        Arc::downgrade(&engine.turn),
         engine.modes(),
         closing.clone(),
         running.clone(),
@@ -252,9 +253,11 @@ impl Modes {
 /// Reads front-end ops while a turn runs: permission replies, mode changes, interrupts and
 /// `Busy::Now` commands take effect immediately, everything else is queued for the engine. `Interrupt` cancels only the op
 /// that is running; `Shutdown` and a dropped `ops` cancel `closing`, which reaches queued ops.
+#[allow(clippy::too_many_arguments)]
 async fn route(
     mut ops: mpsc::Receiver<Op>,
     work: mpsc::UnboundedSender<Op>,
+    turn: Weak<()>,
     modes: Modes,
     closing: CancellationToken,
     running: Arc<Mutex<CancellationToken>>,
@@ -272,8 +275,12 @@ async fn route(
                 ..
             } if trust.on_arrival(kind, id, decision).await => {}
             // `Busy::Now` commands are answered here, also while a turn runs.
+            // T74-001: while a turn runs, also the reads of `Busy::Wait` commands.
             Op::Command { name, args }
-                if commands.is_some() && crate::commands::runs_now(&name) =>
+                if commands.is_some()
+                    && (crate::commands::runs_now(&name)
+                        || (turn.strong_count() > 1
+                            && crate::commands::reads_only(&name, &args))) =>
             {
                 let reply = commands
                     .as_ref()
@@ -409,6 +416,8 @@ struct CallGate {
     /// TK4 (T15): `<data_dir>/team` and the working directory; a write into it asks
     /// `team_file` the same way.
     team: Option<(PathBuf, PathBuf)>,
+    /// The call's model reads images (T76-001).
+    images: bool,
 }
 
 impl CallGate {
@@ -747,6 +756,39 @@ const GIT_READS: &[&str] = &[
     "whatchanged",
 ];
 
+/// The words [`recursive_over`] looks at. T75-001: a quoted argument is one word, so the `/` of
+/// `sed 's/^/  /'` is not the root folder. It is read as more words when it may be run: it names a
+/// recursive reader or holds a substitution, or the script has `xargs` (which splits its input).
+fn reader_words(script: &str) -> Vec<String> {
+    let cut = |s: &str| -> Vec<String> {
+        s.split(|c: char| c.is_whitespace() || ";&|()<>".contains(c))
+            .map(|w| w.trim_matches(['\'', '"']).to_owned())
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    let splits_input = script.contains("xargs");
+    crate::gate_words::unexpanded(script)
+        .into_iter()
+        .flat_map(|word| {
+            let inner = cut(&word);
+            let run = splits_input
+                || word.contains("$(")
+                || word.contains('`')
+                || inner.iter().any(|w| {
+                    let w = w.trim_start_matches(['!', '`']);
+                    READERS.contains(&w.rsplit('/').next().unwrap_or(w))
+                });
+            if run { inner } else { vec![word] }
+        })
+        .collect()
+}
+
+/// The programs [`recursive_over`] knows.
+const READERS: &[&str] = &[
+    "rg", "ag", "ack", "find", "fd", "tar", "zip", "rsync", "grep", "egrep", "fgrep", "git", "cp",
+    "scp",
+];
+
 /// T56-002: why `script` reads a credential place recursively: a recursive reader (`grep -r`,
 /// `rg`, `find`, `tar`, `zip`, `rsync`, `cp -r`, …) with a folder that holds one of `places`
 /// (from `root` or a folder it `cd`s into; `.` when it names none), or one it cannot resolve (a
@@ -758,11 +800,8 @@ fn recursive_over(
     root: &Path,
     places: &[crate::permission::Credential],
 ) -> Option<String> {
-    let words: Vec<&str> = script
-        .split(|c: char| c.is_whitespace() || ";&|()<>".contains(c))
-        .map(|w| w.trim_matches(['\'', '"']))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words = reader_words(script);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let program = |w: &str| w.rsplit('/').next().unwrap_or(w).to_owned();
     let short_flag = |w: &str, f: char| w.starts_with('-') && !w.starts_with("--") && w.contains(f);
     let recursive = words.iter().enumerate().any(|(at, w)| {
@@ -996,6 +1035,10 @@ impl CallGate {
 }
 
 impl PermissionGate for CallGate {
+    fn reads_images(&self) -> bool {
+        self.images
+    }
+
     fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         let mut env = if self.manager.mode() == PermissionMode::Plan {
             crate::permission::plan_child_env(&self.root)
@@ -1186,6 +1229,8 @@ struct Watch {
 }
 
 struct Engine {
+    /// T74-001: cloned while a turn runs, so the op router can tell (its `Weak` counts).
+    turn: Arc<()>,
     config: Config,
     project_root: PathBuf,
     project_mcp: BTreeSet<String>,
@@ -1211,6 +1256,8 @@ struct Engine {
     /// Turn-scoped overrides from a custom command.
     turn_agent: Option<String>,
     turn_model: Option<String>,
+    /// The session's one trace note about a failed knowledge tier call was written.
+    tier_told: Arc<AtomicBool>,
     /// Messages in the session as last saved or loaded: a save that adds none (opening a chat,
     /// leaving it, a setting) keeps `updated_at`, so an unused chat is not listed as used (T46-002).
     saved_messages: usize,
@@ -1417,6 +1464,7 @@ impl ChildContext {
             },
             turn_agent: None,
             turn_model: None,
+            tier_told: Arc::default(),
             saved_messages: 0,
             unavailable: HashSet::new(),
             rejected: self.rejected.clone(),
@@ -1429,6 +1477,7 @@ impl ChildContext {
             trust_ctx: self.trust_ctx.clone(),
             mcp_status: self.mcp_status.clone(),
             mcp_status_rx: Mutex::new(None),
+            turn: Arc::default(),
             check_refused: AtomicBool::new(false),
             hooks: self.hooks.clone(),
             lsp: self.lsp.clone(),
@@ -1726,16 +1775,15 @@ impl Engine {
             // The tier runs only where a person is (§8.5); plan mode and subagents are checked
             // at each turn's end.
             let tier = (deps.questions && config.knowledge.model.mode == "turn_end").then(|| {
+                // The first turn's end replaces it with the turn's model ([`Engine::retier`]).
                 let provider = match session.provider.as_str() {
                     "" => hae_config::DEFAULT_PROVIDER,
                     p => p,
                 };
                 let reference = (config.knowledge.model.model.clone())
                     .unwrap_or_else(|| config.model_ref(provider, &session.model));
-                Arc::new(crate::knowledge_model::ProviderTier::new(
-                    deps.provider.clone(),
-                    reference,
-                )) as Arc<dyn hae_knowledge::ModelTier>
+                Arc::new(provider_tier(&config, deps.provider.clone(), &reference))
+                    as Arc<dyn hae_knowledge::ModelTier>
             });
             let opts = crate::knowledge::Options {
                 config: config.knowledge.clone(),
@@ -1817,6 +1865,7 @@ impl Engine {
             session,
             turn_agent: None,
             turn_model: None,
+            tier_told: Arc::default(),
             unavailable: HashSet::new(),
             rejected: Arc::default(),
             knowledge,
@@ -1826,6 +1875,7 @@ impl Engine {
             trust_ctx,
             mcp_status,
             mcp_status_rx: Mutex::new(Some(mcp_status_rx)),
+            turn: Arc::default(),
             check_refused: AtomicBool::new(false),
             hooks: Arc::new(hooks),
             instructions,
@@ -1912,6 +1962,7 @@ impl Engine {
         *lock(&self.turn_record) = Default::default();
         self.finished_turns.clear();
         self.trace = session_trace(&self.config, &self.store, &self.session);
+        self.tier_told = Arc::default();
         self.apply_ruleset();
         // A new snapshot per session: what `/memory approve` saved shows from here on.
         let (memory, warnings) = crate::memory::snapshot(self.memory_dir.as_deref(), &self.secrets);
@@ -2084,12 +2135,15 @@ impl Engine {
         &self.agents[name]
     }
 
-    /// Agent rules plus an allow for the spill directory, which truncation hints point at. The
-    /// manager spells path rules per request (`PermissionManager::decide`).
+    /// Agent rules, and apart from them a subagent's caller's (T82-002), each with an allow for
+    /// the spill directory, which truncation hints point at. The manager spells path rules per
+    /// request (`PermissionManager::decide`).
     fn apply_ruleset(&self) {
         let mut rules = self.agent().permission.clone();
-        rules.0.extend(self.restrictions.0.iter().cloned());
         rules.0.push(self.spill_rule());
+        let mut inherited = self.restrictions.clone();
+        inherited.0.push(self.spill_rule());
+        self.permissions.set_inherited(inherited);
         self.permissions.set_ruleset(rules, &self.project_root);
         self.permissions.set_floor(self.floor(&self.agent().name));
     }
@@ -2129,8 +2183,9 @@ impl Engine {
     /// (T25-003, T27-008, T30-006).
     /// `permission.skill` denies `name` for `agent` (its rules, the session's, or the floor).
     fn skill_denied(&self, agent: &AgentProfile, name: &str) -> bool {
-        let rules = [&agent.permission, &self.restrictions];
-        evaluate(keys::SKILL, name, &rules) == PermissionAction::Deny
+        [&agent.permission, &self.restrictions]
+            .iter()
+            .any(|rules| evaluate(keys::SKILL, name, &[rules]) == PermissionAction::Deny)
             || evaluate(keys::SKILL, name, &[&self.floor(&agent.name)]) == PermissionAction::Deny
     }
 
@@ -2272,6 +2327,28 @@ impl Engine {
 
     fn set_session_ref(&mut self, reference: &str) {
         (self.session.provider, self.session.model) = self.config.parse_model_ref(reference);
+    }
+
+    /// T75-002: the knowledge tier uses `knowledge.model.model`, else the model of the turn that
+    /// just ended. A failed call is one trace note per session, on the turn it named.
+    fn retier(&self, kc: &crate::knowledge::KnowledgeCore, turn_model: &str) {
+        let reference =
+            (self.config.knowledge.model.model.clone()).unwrap_or_else(|| turn_model.to_owned());
+        let mut tier = provider_tier(&self.config, self.provider.clone(), &reference);
+        let (provider, _) = self.config.parse_model_ref(&reference);
+        tier = tier.with_route(provider, self.profile(&reference).rejects);
+        if let Some(trace) = self.trace.clone() {
+            let (told, turn) = (self.tier_told.clone(), trace.turn());
+            tier = tier.on_error(move |why| {
+                if !told.swap(true, Ordering::SeqCst) {
+                    trace.append(&TraceRecord::Note {
+                        turn,
+                        text: format!("knowledge: naming step failed: {why}"),
+                    });
+                }
+            });
+        }
+        kc.retier(&reference, Arc::new(tier));
     }
 
     /// What is known about `reference`: models.dev → built-in (measured) → discovered →
@@ -2694,6 +2771,18 @@ impl Engine {
         }
     }
 
+    /// What `/skills` shows as each installed skill's approval.
+    async fn refresh_installed_approved(&self) {
+        let mut approved = BTreeMap::new();
+        for installed in self.installed.iter() {
+            let ok = self.check_installed(installed).await;
+            approved.insert(installed.id.clone(), ok);
+        }
+        if let Some(commands) = &self.commands {
+            lock(commands).live.installed_approved = approved;
+        }
+    }
+
     /// `Op::TrustDecide`: the user's decision at a trust screen, for the hash it showed. The item
     /// is rebuilt from the live definition and files; a mismatch refuses it. An approved server
     /// starts now; a rejected or forgotten one stops.
@@ -2769,18 +2858,18 @@ impl Engine {
             },
             op => op,
         };
+        // Held until this op returns. A turn also fixes the approvals `/skills` shows while it runs.
+        let _turn = if matches!(op, Op::UserInput { .. } | Op::RunCommand { .. }) {
+            self.refresh_installed_approved().await;
+            Some(self.turn.clone())
+        } else {
+            None
+        };
         match op {
             Op::Command { name, args } => {
                 // `/skills` reports each installed skill's approval as the next step would see it.
                 if crate::commands::skills::COMMAND.def.answers_to(&name) {
-                    let mut approved = BTreeMap::new();
-                    for installed in self.installed.iter() {
-                        let ok = self.check_installed(installed).await;
-                        approved.insert(installed.id.clone(), ok);
-                    }
-                    if let Some(commands) = &self.commands {
-                        lock(commands).live.installed_approved = approved;
-                    }
+                    self.refresh_installed_approved().await;
                 }
                 // `/mcp` reports settled statuses, as the first request would see them.
                 if crate::commands::mcp::COMMAND.def.answers_to(&name)
@@ -3145,6 +3234,9 @@ impl Engine {
             };
             // §8.5: a person is there, not plan mode, a completed top-level turn.
             let tier = kc_end.1 && self.questions && *lock(&self.mode) != PermissionMode::Plan;
+            if tier && self.parent_call.is_none() {
+                self.retier(kc, &model);
+            }
             kc.turn_finished(&kc_end.0, &answer, tier);
             kc.turn_ended();
         }
@@ -3210,21 +3302,15 @@ impl Engine {
         Some(evidence)
     }
 
-    /// The verdict of the running turn's records so far (a subagent's own only).
-    fn judge_now(&self) -> Option<Verdict> {
-        let trace = self.trace.as_ref()?;
-        let child = self.trace_child();
-        let records: Vec<TraceRecord> = (trace.turn_records().into_iter())
-            .filter(|r| child.is_none() || record_child(r) == child.as_deref())
-            .collect();
-        // The scripts and test files the check's command names count as protected: a turn that
-        // rewrites its own check is flagged, not plain `verified` (T38-002, T41-002).
-        let mut cfg = self.config.verify.clone();
+    /// `verify.protected`, and the scripts and test files the declared check's command names: a
+    /// turn that rewrites its own check is flagged, not plain `verified` (T38-002, T41-002).
+    fn protected_paths(&self) -> Vec<String> {
+        let mut protected = self.config.verify.protected.clone();
         if let Some((check, _)) = self.hooks.check()
             && let Ok(root) = self.project_root.canonicalize()
         {
             let files: Vec<String> = self.hooks.files(&check).into_keys().collect();
-            cfg.protected.extend(
+            protected.extend(
                 verdict::check_protected(&check.command, &root, &files)
                     .iter()
                     .filter_map(|f| {
@@ -3238,6 +3324,18 @@ impl Engine {
                     }),
             );
         }
+        protected
+    }
+
+    /// The verdict of the running turn's records so far (a subagent's own only).
+    fn judge_now(&self) -> Option<Verdict> {
+        let trace = self.trace.as_ref()?;
+        let child = self.trace_child();
+        let records: Vec<TraceRecord> = (trace.turn_records().into_iter())
+            .filter(|r| child.is_none() || record_child(r) == child.as_deref())
+            .collect();
+        let mut cfg = self.config.verify.clone();
+        cfg.protected = self.protected_paths();
         let mut verdict = verdict::judge(&records, &cfg, Some(&self.project_root));
         verdict.backoff_ms = lock(&self.turn_record).backoff_ms;
         if trace.capped() {
@@ -3823,7 +3921,8 @@ impl Engine {
             // Plan mode denies every edit and `todowrite` before any rule, so the model is not
             // offered them; the plan is the checklist (T39-001).
             !(plan && [keys::EDIT, keys::TODOWRITE].contains(&permission_key(name)))
-                && !denied_everywhere(permission_key(name), &[&agent.permission, &self.restrictions])
+                && !denied_everywhere(permission_key(name), &[&agent.permission])
+                && !denied_everywhere(permission_key(name), &[&self.restrictions])
                 // A tool the user's non-project rules deny stays hidden (T25-003).
                 && !denied_everywhere(permission_key(name), &[&floor])
         };
@@ -4149,7 +4248,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Run `calls` concurrently; returns `(tool message content, rejected without feedback)`
+    /// Run `calls` (looks together, anything else alone and in order); returns `(tool message content, rejected without feedback)`
     /// in call order. The doom-loop guard asks on a third identical call in a row, or on any
     /// call that already failed twice this turn.
     async fn run_tools(
@@ -4184,27 +4283,26 @@ impl Engine {
         // `exit_plan` runs after the step's other calls, so its tree check sees what they
         // changed (T40-006).
         let last = |call: &ToolCall| call.name.eq_ignore_ascii_case(keys::EXIT_PLAN);
-        let run = |pick: bool| {
-            join_all(
-                calls
-                    .iter()
-                    .zip(&doom)
-                    .filter(|(call, _)| last(call) == pick)
-                    .map(|(call, doom)| self.run_tool(call, *doom, registry, mcp_names, cancel)),
-            )
-        };
-        let mut others = run(false).await.into_iter();
-        let mut exits = run(true).await.into_iter();
-        let results: Vec<_> = calls
-            .iter()
-            .filter_map(|call| {
-                if last(call) {
-                    exits.next()
-                } else {
-                    others.next()
-                }
-            })
-            .collect();
+        let (exits, others): (Vec<_>, Vec<_>) = (0..calls.len()).partition(|&i| last(&calls[i]));
+        // T75-005: a call that can change something starts only after every earlier call of the
+        // step has finished, and later calls wait for it; neighbouring looks still overlap.
+        let order: Vec<usize> = others.into_iter().chain(exits).collect();
+        let mut results: Vec<_> = calls.iter().map(|_| None).collect();
+        let mut rejected = false;
+        for batch in order.chunk_by(|&a, &b| only_looks(&calls[a]) && only_looks(&calls[b])) {
+            // A rejection without feedback ends the turn: nothing still waiting runs or asks.
+            let stop = rejected;
+            let done =
+                join_all(batch.iter().map(|&i| {
+                    self.run_tool(&calls[i], doom[i], stop, registry, mcp_names, cancel)
+                }))
+                .await;
+            for (&i, result) in batch.iter().zip(done) {
+                rejected |= result.1;
+                results[i] = Some(result);
+            }
+        }
+        let results = results.into_iter().flatten();
         let mut out = Vec::with_capacity(calls.len());
         for ((call, (mut content, rejected, is_error, failed, display)), signature) in
             calls.iter().zip(results).zip(signatures)
@@ -4393,6 +4491,7 @@ impl Engine {
         &self,
         call: &ToolCall,
         doom: Option<u32>,
+        rejected_before: bool,
         registry: &ToolRegistry,
         mcp_names: &HashSet<String>,
         cancel: &CancellationToken,
@@ -4434,6 +4533,7 @@ impl Engine {
                 .map(|data| (hae_knowledge::knowledge_dir(data), self.cwd.clone())),
             team: (self.store.dir.parent())
                 .map(|data| (hae_team::team_root(data), self.cwd.clone())),
+            images: self.profile(&self.effective_model()).images,
         });
         let tool_cancel = cancel.child_token();
         let limits = OutputLimits {
@@ -4444,6 +4544,9 @@ impl Engine {
         let mut blocked = false;
         let mut input = None;
         let execute = async {
+            if rejected_before {
+                return Err(ToolError::Rejected { feedback: None });
+            }
             if let Some(failures) = doom {
                 lock(&self.turn_record).doom_asks += 1;
                 gate.ask(PermissionAsk {
@@ -4535,13 +4638,24 @@ impl Engine {
             }
             Err(e) => (call.name.clone(), e.to_string(), true, null),
         };
+        // T76-001: the picture goes to the history only, never to events, hooks or the trace.
+        let mut metadata = metadata;
+        let image = call
+            .name
+            .eq_ignore_ascii_case("read")
+            .then(|| metadata.as_object_mut()?.remove("image"))
+            .flatten();
         // Before the LSP block and `post_tool` hooks, which do not change what the call did.
         let scanned = match scan_since {
             Some(since) if ran => {
                 let (root, ignore) = (self.project_root.clone(), self.config.verify.ignore.clone());
-                tokio::task::spawn_blocking(move || trace::scan_tree_dirs(&root, since, &ignore))
-                    .await
-                    .ok()
+                let rules = (!planning).then(|| lock(&self.planning.turn_since).unwrap_or(since));
+                let protected = self.protected_paths();
+                tokio::task::spawn_blocking(move || {
+                    trace::scan_tree_dirs(&root, since, &ignore, rules, &protected)
+                })
+                .await
+                .ok()
             }
             _ => None,
         };
@@ -4634,7 +4748,10 @@ impl Engine {
             is_error,
             "tool call finished"
         );
-        let display = Display::of(&title, is_error, &metadata);
+        let mut display = Display::of(&title, is_error, &metadata);
+        if let Some(image) = image {
+            display.metadata["image"] = image;
+        }
         self.emit(AgentEvent::ToolCallFinished {
             call_id: call.id.clone(),
             title,
@@ -5457,6 +5574,16 @@ fn means_done(name: &str) -> bool {
 /// tool messages is the "on" one (a resumed session; v0.2.1 §B5).
 /// The session's evidence trace: `<data_dir>/traces/<id>.jsonl`, next to the store's `sessions/`
 /// and outside the project (§B1); in memory when only the verdict needs the records.
+/// The knowledge tier for `reference`, routed to its provider as a turn's request is.
+fn provider_tier(
+    config: &Config,
+    provider: Arc<dyn Provider>,
+    reference: &str,
+) -> crate::knowledge_model::ProviderTier {
+    let (route, model) = config.parse_model_ref(reference);
+    crate::knowledge_model::ProviderTier::new(provider, model).with_route(route, Vec::new())
+}
+
 fn session_trace(config: &Config, store: &SessionStore, session: &Session) -> Option<Arc<Trace>> {
     let header = TraceHeader {
         v: TRACE_FORMAT_VERSION,
@@ -5500,6 +5627,26 @@ fn told_plan(session: &Session) -> bool {
         (Some(on), Some(off)) => on > off,
         (on, _) => on.is_some(),
     }
+}
+
+/// Whether a call only looks, so it may run beside its neighbours (T75-005). Every other tool,
+/// MCP tools included, is taken to change something.
+// shortcut: an MCP server's `readOnlyHint` is not read here; when serial MCP reads are measured slow.
+fn only_looks(call: &ToolCall) -> bool {
+    [
+        keys::READ,
+        keys::GLOB,
+        keys::GREP,
+        keys::LIST,
+        keys::ASK_USER,
+        keys::SKILL,
+        keys::WEB_SEARCH,
+        keys::WEBFETCH,
+        crate::session_search::NAME,
+        crate::knowledge::NAME,
+    ]
+    .iter()
+    .any(|name| call.name.eq_ignore_ascii_case(name))
 }
 
 fn permission_key(tool: &str) -> &str {
@@ -6060,6 +6207,7 @@ mod t33 {
             memory: None,
             knowledge: None,
             team: None,
+            images: false,
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -6114,6 +6262,7 @@ mod t33 {
             memory: None,
             knowledge: None,
             team: None,
+            images: false,
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -6200,6 +6349,7 @@ mod t33 {
             memory: None,
             knowledge: None,
             team: None,
+            images: false,
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -6660,6 +6810,58 @@ mod t56_tests {
         ] {
             assert!(
                 credentials(&bash(command), &root, Some(&data)).is_ok(),
+                "{command}"
+            );
+        }
+    }
+
+    /// T75-001: a `/` inside a quoted argument (a `sed` expression, a pattern, a git pathspec) is
+    /// not the folder `/`.
+    #[test]
+    fn t75_001_quoted_slashes_and_pathspecs_are_not_the_root_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let data = home.join(".local/share/hae");
+        let root = home.join("work/app");
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let ask = |command: &str| PermissionAsk {
+            patterns: hae_tools::builtin::bash_command_patterns(command),
+            ..bash(command)
+        };
+        let mut wrong = Vec::new();
+        for command in [
+            r#"git status --short | sed 's/^/  /'; echo; git diff --stat HEAD | tail -1; echo; cat package.json | python3 -c "import json,sys; p=json.load(sys.stdin); print('deps:', ', '.join(p.get('dependencies',{})))""#,
+            r#"git status --short | sed 's/^/  /'; echo; git diff --stat HEAD | tail -1"#,
+            r#"git add -A -- . ':!AGENTS.md' && git status --short | grep -v "^[MADR] " ; echo "== staged:"; git diff --cached --stat | tail -1"#,
+            r#"git add -A -- . ':!AGENTS.md' && git status --short | grep -v "^[MADR] " | sed "s/^/  /""#,
+            r#"git add -A -- . ':(exclude)docs/x' ':!a/b'"#,
+            r#"git diff | sed -e 's|^| /  |'"#,
+            r#"git log -1 --format='%h / %s'"#,
+            r#"git commit -qm 'read / write; and/or'"#,
+            r#"grep -rn ' / ' ."#,
+            r#"rg '(/|x)' . | sed 's/ / /'"#,
+        ] {
+            if let Err(e) = credentials(&ask(command), &root, Some(&data)) {
+                wrong.push(format!("{command}: {e}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for command in [
+            "grep -r planted /",
+            "grep -r planted '/'",
+            r#"git status | sed 's/^/  /'; grep -r planted "/""#,
+            "sh -c 'grep -r planted /'",
+            r#"python3 -c "import os; os.system('grep -r planted /')""#,
+            "echo '/' | xargs grep -r planted",
+            "echo # don't\ngrep -r planted /",
+            r#"ssh host "find / -name keys.json""#,
+            r#"echo "$(grep -r planted /)""#,
+            r#"git add -A -- . ':!AGENTS.md' && tar cf - / | wc -c"#,
+        ] {
+            assert!(
+                credentials(&ask(command), &root, Some(&data)).is_err(),
                 "{command}"
             );
         }

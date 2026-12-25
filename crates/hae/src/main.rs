@@ -729,7 +729,20 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let (format, auto, questions, prompt) = match cli.command {
         Some(Command::Models { provider }) => {
             let id = provider.as_deref().unwrap_or(hae_config::DEFAULT_PROVIDER);
-            for model in providers.get(id)?.list_models().await? {
+            let claude = match id == hae_config::CLAUDE_SUBSCRIPTION {
+                true => hae_host::claude_listing(&loaded, &options.env).await,
+                false => None,
+            };
+            let models = match claude {
+                Some((models, why)) => {
+                    if let Some(why) = why {
+                        eprintln!("hae: {why}");
+                    }
+                    models
+                }
+                None => providers.get(id)?.list_models().await?,
+            };
+            for model in models {
                 let reference = loaded.config.model_ref(id, &model);
                 let note = hae_provider::profile::builtin(id, &model).and_then(|p| p.note);
                 match note {
@@ -864,7 +877,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             state.set_commands(catalogs.commands.iter().map(Into::into).collect());
             state.set_builtins(catalogs.core_builtins.clone());
             // UIB1: starred models first, in the table's order otherwise.
-            let mut models = catalogs.models.clone();
+            let mut models = host.models();
             let favorites = &host.loaded().config.ui.favorite_models;
             models.sort_by_key(|m| !favorites.iter().any(|f| m.answers_to(f)));
             state.set_models(models);

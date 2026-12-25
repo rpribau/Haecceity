@@ -814,6 +814,7 @@ pub(crate) fn apply(
         paths.extend(reader.files.iter().cloned());
     }
     paths.extend(state.withheld.iter().map(|w| w.file.clone()));
+    paths.extend(unconnected_cards(team, store, reader)?);
     // A signature's change is its file's change.
     let paths: BTreeSet<String> = paths
         .into_iter()
@@ -2144,12 +2145,44 @@ fn apply_team_card(
         // CH4: kept as written; `cards::origin` resolves it only to the author's own chat.
         "from_session": card.from_session,
     });
-    store.apply(
-        Batch {
-            nodes: vec![n],
-            ..Batch::default()
-        },
-        now,
-    )?;
+    let at = n.valid_from;
+    let mut b = Batch {
+        nodes: vec![n],
+        ..Batch::default()
+    };
+    // T78-001: the board and the map walk edges from the team, so a card with none is nowhere.
+    b.edges
+        .push(edge(&key, &team.key(), Relation::MemberOf, at));
+    if let Some(repo) = &card.repository {
+        placeholder(
+            store,
+            &mut b,
+            repo,
+            NodeKind::Repository,
+            &repo_label(repo),
+            at,
+        );
+        b.edges.push(edge(&key, repo, Relation::InRepository, at));
+    }
+    store.apply(b, now)?;
     Ok(true)
+}
+
+/// Cards a build before T78-001 applied with no edge: applied again by the next sync.
+fn unconnected_cards(
+    team: &TeamPaths,
+    store: &dyn Store,
+    reader: &Reader,
+) -> crate::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for path in &reader.files {
+        if let Some(Kind::TeamCard { id }) = classify(path)
+            && let Some(n) = store.node(&format!("card:{}/{id}", team.hash))?
+            && n.expired_at.is_none()
+            && store.edges_of(n.id)?.is_empty()
+        {
+            out.push(path.clone());
+        }
+    }
+    Ok(out)
 }

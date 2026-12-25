@@ -5,6 +5,7 @@ it was given, which it sends as a bearer to ANTHROPIC_BASE_URL like the real CLI
 FAKE_LOG             append one JSON line per run (argv, chosen env names, frames, the body sent)
 FAKE_AUTH            `auth status` answer (JSON), default logged in on Max
 FAKE_MODELS          the `initialize` handshake's model rows (JSON)
+FAKE_INIT_DELAY      seconds the `initialize` answer waits (a slow handshake), default 0
 FAKE_USAGE           the `get_usage` answer's `response` (JSON)
 FAKE_USAGE_DELAY     seconds the `get_usage` answer waits (a slow but healthy CLI), default 0
 FAKE_NATIVE_ERROR    `code:text`: answer that error natively, with no request
@@ -60,6 +61,7 @@ for line in sys.stdin:
     if row.get("type") == "control_request":
         sub = row["request"]["subtype"]
         if sub == "initialize":
+            time.sleep(float(os.environ.get("FAKE_INIT_DELAY", "0")))
             models = json.loads(os.environ.get("FAKE_MODELS", "[]"))
             out({"type": "control_response", "response": {"subtype": "success", "request_id": row["request_id"],
                  "response": {"models": models, "account": {"subscriptionType": "max"}}}})

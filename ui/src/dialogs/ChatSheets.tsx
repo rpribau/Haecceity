@@ -208,6 +208,7 @@ function CardSheet({ s }: { s: Extract<Sheet, { kind: "card" }> }) {
   const [title, setTitle] = useState<string | null>(s.note ? null : "");
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
+  const [made, setMade] = useState<string | null>(null);
   const t = (title ?? "").trim();
   const bad = title !== null && FLAG.test(t) ? "A title cannot hold the words --from or --yes." : [...t].length > CARD_TITLE_MAX ? `The title is ${[...t].length} of ${CARD_TITLE_MAX} characters.` : null;
   const args = (yes?: string) => `new${s.note ? ` --from ${s.note}` : ""}${t ? ` ${t}` : ""}${yes ? ` --yes ${yes}` : ""}`;
@@ -223,10 +224,16 @@ function CardSheet({ s }: { s: Extract<Sheet, { kind: "card" }> }) {
     if (!trustedOk(e) || !view || stale || busy) return;
     setBusy(true);
     chatCommand("card", args(view.hash)).then(
-      (r) => (closeSheet(r.text), s.done?.()),
+      (r) => (setMade(r.text.includes(": queued (") ? W.cardQueued : W.cardDone), s.done?.()),
       (x) => (setSent(refusalText(x)), setBusy(false)),
     );
   };
+  if (made)
+    return (
+      <Frame key="made" title={s.note ? W.cardTitle : W.newCardTitle} actions={<Cancel label={W.close} />}>
+        <p role="status">{made}</p>
+      </Frame>
+    );
   return (
     <Frame
       title={s.note ? W.cardTitle : W.newCardTitle}

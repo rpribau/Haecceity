@@ -122,6 +122,8 @@ pub struct Host {
     /// FR2: the set-up's standalone knowledge build was started (once per host).
     reading: std::sync::Once,
     catalogs: Catalogs,
+    /// T73: the account's live Claude picker, when Claude Code is installed ([`Host::models`]).
+    claude: Option<Arc<ClaudePicker>>,
     store: SessionStore,
     data: PathBuf,
     /// `<state_dir>`: the trust store and the ledger.
@@ -184,7 +186,7 @@ impl Host {
         front_end: Vec<CommandDef>,
     ) -> Result<Self> {
         let data = hae_config::data_dir().context("cannot determine the data directory")?;
-        let mut host = Self::setup_in(
+        let host = Self::setup_in(
             loaded,
             providers,
             cwd,
@@ -193,8 +195,7 @@ impl Host {
             hae_config::state_dir(),
         )?;
         let env = hae_config::legacy::process_env();
-        host.catalogs.models.extend(claude_choices(&env));
-        Ok(host)
+        Ok(host.with_claude(&env))
     }
 
     /// [`Host::setup`] on given folders (tests and embedders), keeping the typed provider set.
@@ -279,6 +280,7 @@ impl Host {
                 agents,
                 pinned,
             },
+            claude: None,
             store,
             data,
             state,
@@ -338,6 +340,35 @@ impl Host {
 
     pub fn catalogs(&self) -> &Catalogs {
         &self.catalogs
+    }
+
+    /// Offer the `claude-subscription` rows of Claude Code as found in `env` ([`Host::models`]).
+    pub fn with_claude(mut self, env: &BTreeMap<String, String>) -> Self {
+        self.claude = ClaudePicker::new(&self.loaded, env);
+        self
+    }
+
+    /// The model picker's rows: [`Catalogs::models`] and the `claude-subscription` rows (the
+    /// account's live ones once its handshake answered, else the pinned table with the reason).
+    pub fn models(&self) -> Vec<ModelChoice> {
+        let mut models = self.catalogs.models.clone();
+        if let Some(claude) = &self.claude {
+            models.extend(claude.choices());
+        }
+        models
+    }
+
+    /// The `claude-subscription` routes the first-run model step offers (live, else pinned).
+    pub fn claude_routes(&self) -> Vec<String> {
+        let prefix = format!("{}/", hae_config::CLAUDE_SUBSCRIPTION);
+        let rows = self
+            .claude
+            .as_ref()
+            .map(|c| c.choices())
+            .unwrap_or_default();
+        rows.into_iter()
+            .filter_map(|m| m.id.strip_prefix(&prefix).map(str::to_owned))
+            .collect()
     }
 
     pub fn store(&self) -> &SessionStore {
@@ -500,33 +531,130 @@ fn short_name(id: &str) -> String {
         .to_owned()
 }
 
-/// The pinned Claude routes of `claude-subscription` (CS1), offered when Claude Code is installed
-/// where Haecceity runs (a `PATH` and install-directory lookup; nothing is started). Access-gated
-/// models are never listed from the table. `hae models --provider claude-subscription` asks
-/// the account's own picker.
-pub fn claude_choices(env: &std::collections::BTreeMap<String, String>) -> Vec<ModelChoice> {
+/// T73: the account's live Claude picker, asked once per process in the background (the CLI's
+/// handshake, never waited for); until it answers, and when it fails, the pinned table.
+pub struct ClaudePicker {
+    env: BTreeMap<String, String>,
+    provider: hae_provider::ClaudeCodeProvider,
+    started: std::sync::atomic::AtomicBool,
+    answer:
+        std::sync::Mutex<Option<Result<Vec<hae_provider::claude_code::setup::PickerRow>, String>>>,
+}
+
+impl ClaudePicker {
+    /// `None` when Claude Code is not installed where Haecceity runs or the provider is off.
+    fn new(loaded: &LoadedConfig, env: &BTreeMap<String, String>) -> Option<Arc<Self>> {
+        if !hae_provider::claude_code::setup::installed(env) {
+            return None;
+        }
+        let config = loaded
+            .config
+            .provider_config(hae_config::CLAUDE_SUBSCRIPTION)?;
+        // The same strip list the provider set uses: no other provider's key reaches the child.
+        let mut strip: Vec<String> = loaded.config.provider_key_names().into_iter().collect();
+        strip.push("HAE_CONFIG_CONTENT".to_owned());
+        strip.push("SENTINEL_CONFIG_CONTENT".to_owned());
+        Some(Arc::new(Self {
+            env: env.clone(),
+            provider: hae_provider::ClaudeCodeProvider::new(&config, env, &strip),
+            started: false.into(),
+            answer: Default::default(),
+        }))
+    }
+
+    /// The rows now; the first call starts the handshake in the background.
+    fn choices(self: &Arc<Self>) -> Vec<ModelChoice> {
+        if !self.started.swap(true, std::sync::atomic::Ordering::SeqCst)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let me = self.clone();
+            runtime.spawn(async move {
+                let answer = me.provider.discover_models().await;
+                *me.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+            });
+        }
+        let answer = self
+            .answer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        claude_choices(&self.env, answer.as_ref())
+    }
+}
+
+/// `hae models --provider claude-subscription`: the account's routes, and why they are the
+/// built-in ones when the handshake gave none; `None` when Claude Code is not installed.
+pub async fn claude_listing(
+    loaded: &LoadedConfig,
+    env: &BTreeMap<String, String>,
+) -> Option<(Vec<String>, Option<String>)> {
+    let picker = ClaudePicker::new(loaded, env)?;
+    Some(match picker.provider.discover_models().await {
+        Ok(rows) => (rows.into_iter().map(|r| r.id).collect(), None),
+        Err(why) => (
+            hae_provider::claude_code::catalog::picker_routes()
+                .into_iter()
+                .map(|(route, _)| route)
+                .collect(),
+            Some(format!("built-in list: {why}")),
+        ),
+    })
+}
+
+/// The Claude routes of `claude-subscription` (CS1), offered when Claude Code is installed where
+/// Haecceity runs (a `PATH` and install-directory lookup; nothing is started here). `live` is the
+/// account's own picker once it answered; `Err(reason)` or `None` (not asked yet) gives the
+/// pinned table, the first row saying why when there is a reason. Access-gated models are never
+/// listed from the table.
+pub fn claude_choices(
+    env: &BTreeMap<String, String>,
+    live: Option<&Result<Vec<hae_provider::claude_code::setup::PickerRow>, String>>,
+) -> Vec<ModelChoice> {
     use hae_provider::claude_code::{catalog, setup};
     if !setup::installed(env) {
         return Vec::new();
     }
     let provider = hae_config::CLAUDE_SUBSCRIPTION;
-    catalog::picker_routes()
-        .into_iter()
-        .map(|(route, canonical)| {
+    let pinned = catalog::picker_routes();
+    let rows: Vec<setup::PickerRow> = match live {
+        Some(Ok(rows)) => rows.clone(),
+        other => {
+            let why = match other {
+                Some(Err(reason)) => format!("built-in list: {reason}"),
+                _ => String::new(),
+            };
+            (pinned.iter().enumerate())
+                .map(|(i, (route, canonical))| setup::PickerRow {
+                    id: route.clone(),
+                    label: catalog::label(canonical),
+                    note: if i == 0 { why.clone() } else { String::new() },
+                })
+                .collect()
+        }
+    };
+    rows.into_iter()
+        .map(|row| {
+            let route = row.id;
+            // An unpinned live row is sized and tuned by the profile rule for an unknown id.
             let profile = hae_provider::profile::resolve(provider, &route, None, None);
+            let canonical = pinned.iter().find(|(r, _)| *r == route).map(|(_, c)| *c);
             ModelChoice {
                 id: format!("{provider}/{route}"),
                 provider: provider.to_owned(),
                 context_window: profile.context_window.unwrap_or(0),
                 reasoning: profile.thinks(),
                 verified_budgets: profile.level_budgets(),
-                note: None,
-                name: Some(catalog::label(canonical)),
+                note: Some(row.note).filter(|n| !n.is_empty()),
+                name: Some(row.label),
                 // `sonnet`, `claude-sonnet-5-5`: what a config may name for this row.
-                aliases: (catalog::ALIASES.iter())
-                    .filter(|(_, target)| *target == canonical)
-                    .map(|(alias, _)| *alias)
-                    .chain([canonical])
+                aliases: canonical
+                    .into_iter()
+                    .flat_map(|canonical| {
+                        (catalog::ALIASES.iter())
+                            .filter(move |(_, target)| *target == canonical)
+                            .map(|(alias, _)| *alias)
+                            .chain([canonical])
+                    })
                     .filter(|a| *a != route)
                     .map(|a| format!("{provider}/{a}"))
                     .collect(),
@@ -652,7 +780,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let rows = claude_choices(&env(dir.path()));
+        let rows = claude_choices(&env(dir.path()), None);
         assert_eq!(rows.len(), 9);
         assert_eq!(rows[0].id, "claude-subscription/claude-sonnet-5-5[1m]");
         assert_eq!(rows[0].context_window, 1_000_000);

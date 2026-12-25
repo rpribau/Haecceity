@@ -371,3 +371,236 @@ async fn the_header_names_the_model_picked_before_the_first_turn() {
     let (header, _) = read_trace(&h);
     assert_eq!(header.model, "nvidia/nemotron-3.5-super-vl-120b-a12b");
 }
+
+/// T75-004: a build's ignored output is not a change, with or without a repository.
+#[tokio::test]
+async fn ignored_build_output_is_not_the_last_change() {
+    let mut h = Harness::start(
+        vec![
+            calls(&[("w", "write", r#"{"filePath":"src/a.ts","content":"x"}"#)]),
+            calls(&[("p", "pause", "{}")]),
+            calls(&[(
+                "b",
+                "bash",
+                r#"{"command":"sh -c 'mkdir -p .next/cache && echo 1 > .next/BUILD_ID && echo 2 > .next/cache/i && echo 3 > tsconfig.tsbuildinfo'"}"#,
+            )]),
+            text("done"),
+        ],
+        tools(),
+        json!({"permission": "allow"}),
+    )
+    .await;
+    std::fs::write(
+        h.dir.path().join("project").join(".gitignore"),
+        ".next\n*.tsbuildinfo\nnode_modules\n",
+    )
+    .unwrap();
+    // Older than the turn: an ignore file the turn itself writes turns the rules off.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let events = h.turn("go").await;
+    let verdict = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::TurnVerdict { verdict } => Some(verdict.clone()),
+            _ => None,
+        })
+        .expect("a verdict");
+    assert_eq!(verdict.evidence, Evidence::Checked, "{verdict:?}");
+    assert_eq!(
+        verdict.last_change.unwrap().path.as_deref(),
+        Some("src/a.ts")
+    );
+    assert_eq!(verdict.changed_files, 1);
+}
+
+/// `cargo test --release -p hae-core --test trace -- --ignored --nocapture scan_time`.
+#[test]
+#[ignore = "measurement, not a check"]
+fn scan_time_with_50_000_ignored_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(".gitignore"), ".next\n").unwrap();
+    for d in 0..100 {
+        let sub = root.join(format!(".next/{d}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for f in 0..500 {
+            std::fs::write(sub.join(f.to_string()), "").unwrap();
+        }
+    }
+    for f in 0..200 {
+        std::fs::write(root.join(format!("f{f}.ts")), "").unwrap();
+    }
+    let since = std::time::SystemTime::now();
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let delta = hae_core::scan_tree(root, since, &[]);
+        println!(
+            "{:?} count {} capped {}",
+            started.elapsed(),
+            delta.count,
+            delta.capped
+        );
+    }
+}
+
+/// T75-005: a call that changes something waits for the step's earlier write, held by its ask;
+/// two looks of one step are still asked together.
+#[tokio::test]
+async fn a_command_waits_for_the_write_before_it_and_looks_still_overlap() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("probe.sh");
+    let write = json!({"filePath": file, "content": "echo from-the-script\n"}).to_string();
+    let run = json!({"command": format!("sh {}", file.display())}).to_string();
+    let mut h = Harness::start(
+        vec![
+            calls(&[("w", "write", &write), ("b", "bash", &run)]),
+            calls(&[
+                ("r1", "read", r#"{"filePath":"a.env"}"#),
+                ("r2", "read", r#"{"filePath":"b.env"}"#),
+            ]),
+            text("done"),
+        ],
+        tools(),
+        json!({"permission": {"*": "allow", "external_directory": "ask", "read": {"*.env": "ask"}}}),
+    )
+    .await;
+    std::fs::write(h.dir.path().join("project").join("a.env"), "A=1").unwrap();
+    std::fs::write(h.dir.path().join("project").join("b.env"), "B=1").unwrap();
+    let mut reads = Vec::new();
+    let turn = h.turn_with("go", |event| match event {
+        AgentEvent::PermissionRequested { request } => {
+            let reply = |id: &str| Op::PermissionReply {
+                request_id: id.to_owned(),
+                reply: PermissionReply::Once,
+            };
+            if request.permission == "read" {
+                reads.push(request.id.clone());
+                // Answered only once both are pending: serial reads would hang here.
+                if reads.len() < 2 {
+                    return Vec::new();
+                }
+                return reads.iter().map(|id| reply(id)).collect();
+            }
+            // Give a command that does not wait the time to run before the answer.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            vec![reply(&request.id)]
+        }
+        _ => Vec::new(),
+    });
+    let events = tokio::time::timeout(std::time::Duration::from_secs(30), turn)
+        .await
+        .expect("both reads pending at once");
+    let (output, is_error) = finished(&events, "b");
+    assert!(!is_error && output.contains("from-the-script"), "{output}");
+}
+
+/// T75-005: a rejected write ends the turn; the command waiting behind it neither runs nor asks.
+#[tokio::test]
+async fn a_rejection_stops_the_calls_waiting_behind_it() {
+    let mut h = Harness::start(
+        vec![calls(&[
+            ("w", "write", r#"{"filePath":"a.txt","content":"x"}"#),
+            ("b", "bash", r#"{"command":"touch ran"}"#),
+        ])],
+        tools(),
+        json!({"permission": {"*": "allow", "edit": "ask"}}),
+    )
+    .await;
+    h.turn_with("go", |event| match event {
+        AgentEvent::PermissionRequested { request } => vec![Op::PermissionReply {
+            request_id: request.id.clone(),
+            reply: PermissionReply::Reject { feedback: None },
+        }],
+        _ => Vec::new(),
+    })
+    .await;
+    assert!(!h.dir.path().join("project").join("ran").exists());
+}
+
+fn finished(events: &[AgentEvent], id: &str) -> (String, bool) {
+    events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolCallFinished {
+                call_id,
+                output,
+                is_error,
+                ..
+            } if call_id == id => Some((output.clone(), *is_error)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result for {id}: {events:?}"))
+}
+
+/// A turn under `protected = ["tests/*"]` whose ignore file already excludes `ignored`, with a
+/// large enough gap that only the turn's own writes count as changed.
+async fn protected_verdict(ignored: &str, script: Vec<Reply>) -> hae_protocol::Verdict {
+    let mut h = Harness::start(
+        script,
+        tools(),
+        json!({"permission": "allow", "verify": {"protected": ["tests/*"]}}),
+    )
+    .await;
+    let root = h.dir.path().join("project");
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/x"), "old").unwrap();
+    std::fs::write(root.join(".gitignore"), ignored).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.turn("go")
+        .await
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEvent::TurnVerdict { verdict } => Some(verdict),
+            _ => None,
+        })
+        .expect("a verdict")
+}
+
+fn bash(id: &'static str, command: &str) -> Reply {
+    calls(&[(id, "bash", &json!({ "command": command }).to_string())])
+}
+
+/// T75-004: a turn cannot hide its writes by adding an ignore rule first, in the same command or
+/// an earlier one; here the rule covers a file no `protected` glob names.
+#[tokio::test]
+async fn a_turn_that_writes_an_ignore_file_hides_nothing() {
+    let verdict = protected_verdict(
+        "",
+        vec![
+            bash("a", "echo src/ >> .gitignore && echo tests/ >> .gitignore"),
+            calls(&[("p", "pause", "{}")]),
+            bash("b", "mkdir src && echo new > tests/x && echo new > src/y"),
+            text("done"),
+        ],
+    )
+    .await;
+    assert!(
+        verdict
+            .flags
+            .contains(&hae_protocol::Flag::ProtectedWritten),
+        "{verdict:?}"
+    );
+    // `.gitignore`, `tests/x` and `src/y`.
+    assert_eq!(verdict.changed_files, 3, "{verdict:?}");
+}
+
+/// T75-004: a protected file is seen under a rule that was there before the turn, without the
+/// rest of the ignored tree.
+#[tokio::test]
+async fn an_ignored_protected_file_is_still_seen() {
+    let verdict = protected_verdict(
+        "tests/\nout/\n",
+        vec![
+            bash("b", "mkdir out && echo new > tests/x && echo new > out/y"),
+            text("done"),
+        ],
+    )
+    .await;
+    assert!(
+        verdict
+            .flags
+            .contains(&hae_protocol::Flag::ProtectedWritten),
+        "{verdict:?}"
+    );
+    assert_eq!(verdict.changed_files, 1, "{verdict:?}");
+}

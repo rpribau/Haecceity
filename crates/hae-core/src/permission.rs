@@ -61,8 +61,9 @@ fn glob(input: &[char], pattern: &[char]) -> bool {
 /// Contract (frozen at 0.1; users' permission configs depend on it): rules are layered default
 /// ruleset → built-in agent rules → global `permission` → agent `permission` → a built-in's locked
 /// deny and the non-project agent rules again (T29-003, `run.rs::apply_ruleset`) → the spill-dir
-/// allow → session "always" approvals (see `AgentProfile::permission`), and the last matching
-/// rule wins, so a later, broader rule overrides an earlier, narrower one. On top of
+/// allow (see `AgentProfile::permission`), and the last matching rule wins, so a later, broader
+/// rule overrides an earlier, narrower one. A session "always" approval then answers an `ask`,
+/// never a `deny` (T82-001). On top of
 /// this, `PermissionManager` makes a marked `bash` request ([`BASH_UNPARSED`],
 /// [`BASH_INTERPRETER_INPUT`]) and every `exit_plan` request ask even when every rule allows it;
 /// only `deny` overrides that. The permission mode (v0.2.1 §B2) adds, in `PermissionManager`
@@ -713,7 +714,7 @@ pub fn unattended(permission: &str, patterns: &[String]) -> Unattended {
 const PLAN_READ_ONLY: &[&str] = &[
     "cd", "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "du", "df", "uname",
     "whoami", "echo", "printf", "diff", "cut", "tr", "jq", "rg", "grep", "find", "git", "true",
-    "false",
+    "false", "node",
 ];
 
 /// The `git` subcommands plan mode runs.
@@ -744,13 +745,23 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
             "plan mode",
             "reading other projects' knowledge is the user's decision; not in plan mode".into(),
         ),
-        keys::BASH => (
-            "plan mode",
-            format!(
-                "`{}` is not read-only; describe this step in the plan instead",
-                plan_read_only(patterns).err()?
-            ),
-        ),
+        keys::BASH => {
+            let refused = plan_read_only(patterns).err()?;
+            // T75-003: refused for what it does, so say that.
+            let network = patterns.iter().find(|p| {
+                let mut words = p.split_whitespace();
+                words.next() == Some("npm")
+                    && matches!(words.next(), Some("view" | "info" | "show"))
+            });
+            let why = match network {
+                Some(p) => format!("`{p}` reaches the network, which plan mode does not allow"),
+                None => format!("`{refused}` is not read-only"),
+            };
+            (
+                "plan mode",
+                format!("{why}; describe this step in the plan instead"),
+            )
+        }
         _ => return None,
     };
     Some(ToolError::PermissionDenied {
@@ -759,17 +770,22 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
     })
 }
 
-/// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, any `>`,
+/// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, a `>`
+/// other than a copy of one descriptor to another (`2>&1`),
 /// a program off [`PLAN_READ_ONLY`], or a listed program with a flag that writes or runs
 /// something. Fails closed: whatever [`plan_words`] cannot read is not read-only.
 pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
     let read_only = |pattern: &str| {
-        if pattern == BASH_UNPARSED || pattern == BASH_INTERPRETER_INPUT || pattern.contains('>') {
+        if pattern == BASH_UNPARSED || pattern == BASH_INTERPRETER_INPUT {
             return false;
         }
         let Some((words, globbed)) = plan_words(pattern) else {
             return false;
         };
+        // `plan_words` dropped the descriptor copies: a `>` left, even quoted, refuses.
+        if words.iter().any(|w| w.contains('>')) {
+            return false;
+        }
         let Some((program, args)) = words.split_first() else {
             return false;
         };
@@ -797,6 +813,7 @@ pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
                 }
                 "find" => !globbed && !flag(&["-exec", "-ok", "-delete", "-fprint", "-fls"]),
                 "rg" => !globbed && !flag(&["--pre", "--hostname-bin"]),
+                "node" => matches!(args, [a] if a == "-v" || a == "--version"),
                 // `file -C` compiles a magic file.
                 "file" => {
                     !globbed
@@ -1067,7 +1084,8 @@ pub(crate) fn plan_child_env(root: &Path) -> Vec<(std::ffi::OsString, Option<std
 }
 
 /// The words of one simple command as the shell passes them on, quotes and backslashes removed,
-/// and whether an unquoted word holds a glob, brace or `~` character. `<` is a word of its own.
+/// and whether an unquoted word holds a glob, brace or `~` character. `<` is a word of its own;
+/// a whole unquoted `2>&1` (any one digit on either side, or none before) is left out.
 /// `None` for anything that makes the shell compute a word or run more (`$`, a backtick, `(`,
 /// `;`, `&`, `|`, `!`, `#`) or an unclosed quote.
 fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
@@ -1084,7 +1102,13 @@ fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
             '"' => loop {
                 match chars.next()? {
                     '"' => break,
-                    '$' | '`' | '\\' => return None,
+                    '$' | '`' => return None,
+                    // Inside double quotes a backslash escapes only these; else it is kept.
+                    '\\' => match chars.next()? {
+                        c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                        '\n' => return None,
+                        c => word.extend(['\\', c]),
+                    },
                     c => word.push(c),
                 }
             },
@@ -1097,6 +1121,19 @@ fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
                     words.push(std::mem::take(&mut word));
                     in_word = false;
                 }
+                continue;
+            }
+            // `N>&M` copies a descriptor; `>&name` would write a file, so only a digit.
+            '>' if (!in_word || (word.len() == 1 && word.as_bytes()[0].is_ascii_digit())) && {
+                let mut rest = chars.clone();
+                rest.next() == Some('&')
+                    && rest.next().is_some_and(|d| d.is_ascii_digit())
+                    && rest.next().is_none_or(char::is_whitespace)
+            } =>
+            {
+                chars.nth(1);
+                word.clear();
+                in_word = false;
                 continue;
             }
             '<' => {
@@ -1278,7 +1315,10 @@ pub struct PermissionManager {
     /// The user's non-project rules (T25-003): the stricter of this and `ruleset` applies, so a
     /// project rule can tighten but never loosen them. Empty for the trust manager.
     floor: Mutex<Ruleset>,
-    /// Session "always" approvals; evaluated after `ruleset` and `floor`.
+    /// A subagent's caller's asks and denies, judged apart from `ruleset` like the floor, so
+    /// neither turns the other's `deny` into an `ask` (T82-002). Empty for the session.
+    inherited: Mutex<Ruleset>,
+    /// Session "always" approvals; they answer an `ask` of `ruleset` or `floor`, never a `deny`.
     approved: Mutex<Ruleset>,
     /// Trust asks answered "always": the exact item and content ([`trust_key`]), never a
     /// pattern (T30-002).
@@ -1302,6 +1342,7 @@ impl PermissionManager {
             ruleset: Mutex::new(ruleset),
             root: Mutex::default(),
             floor: Mutex::default(),
+            inherited: Mutex::default(),
             approved: Mutex::default(),
             approved_exact: Mutex::default(),
             pending: Mutex::default(),
@@ -1441,6 +1482,11 @@ impl PermissionManager {
         *lock(&self.floor) = floor;
     }
 
+    /// Set the caller's rules of a subagent (see the field).
+    pub(crate) fn set_inherited(&self, inherited: Ruleset) {
+        *lock(&self.inherited) = inherited;
+    }
+
     /// Deliver the user's answer (from `Op::PermissionReply`). False when no request of this
     /// manager has that id (the engine then tries its other manager).
     pub fn reply(&self, request_id: &str, reply: PermissionReply) -> bool {
@@ -1522,10 +1568,17 @@ impl PermissionManager {
             &base,
         ));
         let floor = Ruleset(with_base(spelled_rules(&lock(&self.floor).0, &root), &base));
+        let inherited = Ruleset(spelled_rules(&lock(&self.inherited).0, &root));
         let approved = Ruleset(spelled_rules(&lock(&self.approved).0, &root));
         let ruled_as = |permission: &str, spelled: &str| {
-            evaluate(permission, spelled, &[&ruleset])
-                .max(matching(permission, spelled, &[&floor]).unwrap_or(PermissionAction::Allow))
+            [&floor, &inherited].into_iter().fold(
+                evaluate(permission, spelled, &[&ruleset]),
+                |action, rules| {
+                    action.max(
+                        matching(permission, spelled, &[rules]).unwrap_or(PermissionAction::Allow),
+                    )
+                },
+            )
         };
         let mut all_allowed = true;
         for pattern in patterns {
@@ -1552,7 +1605,12 @@ impl PermissionManager {
                     })
                     .map(|r| r.action),
             };
-            match approval.unwrap_or(ruled) {
+            // A deny is never lifted: no dialog asked for it, so no "always" covers it (T82-001).
+            let action = match ruled {
+                PermissionAction::Deny => ruled,
+                _ => approval.unwrap_or(ruled),
+            };
+            match action {
                 PermissionAction::Deny => {
                     return Err(ToolError::PermissionDenied {
                         permission: permission.to_owned(),
@@ -1589,7 +1647,8 @@ impl PermissionManager {
     /// Some pattern asks because of an `ask` rule narrower than `*` (a config file, `*.env`).
     fn narrow_ask(&self, permission: &str, patterns: &[String]) -> bool {
         let root = lock(&self.root).clone();
-        let rules = [&self.ruleset, &self.floor].map(|r| spelled_rules(&lock(r).0, &root));
+        let rules =
+            [&self.ruleset, &self.floor, &self.inherited].map(|r| spelled_rules(&lock(r).0, &root));
         patterns.iter().any(|pattern| {
             let spelled = resolved_spelling(pattern).unwrap_or_else(|| pattern.clone());
             rules.iter().any(|rules| {
@@ -2569,6 +2628,52 @@ mod tests {
 
     /// T25-006: a `*` "always" offered for an ask that a narrower rule raised is narrowed to the
     /// asked patterns; an ask from a `*` rule keeps it.
+    /// T82-001: whatever an "always" stored, a deny holds, for a path, a command and a server's
+    /// tool. A child's manager decides by this same function.
+    #[test]
+    fn an_approval_never_lifts_a_deny() {
+        use PermissionAction::{Allow, Deny};
+        let (tx, _rx) = mpsc::channel(1);
+        let manager = PermissionManager::new("s".into(), Ruleset::default(), tx);
+        let denies = [
+            ("edit", "secret/*", "secret/a"),
+            ("bash", "git push --force *", "git push --force x"),
+            ("gh_delete", "*", "*"),
+        ];
+        manager.set_floor(Ruleset(denies.map(|(k, p, _)| rule(k, p, Deny)).to_vec()));
+        lock(&manager.approved).0.push(rule("*", "*", Allow));
+        for (key, _, asked) in denies {
+            let denied = manager.decide(key, &[asked.to_owned()]).1;
+            assert_eq!(denied.as_deref(), Some(asked), "{key}");
+        }
+        assert!(manager.decide("edit", &["src/a".to_owned()]).0);
+    }
+
+    /// T82-002: the stricter of a subagent's rules and its caller's decides.
+    #[test]
+    fn a_callers_ask_and_an_agents_deny_leave_the_deny() {
+        use PermissionAction::{Allow, Ask, Deny};
+        let (tx, _rx) = mpsc::channel(1);
+        let own = Ruleset(vec![
+            rule("*", "*", Allow),
+            rule("read", "notes/*", Deny),
+            rule("bash", "*", Allow),
+        ]);
+        let manager = PermissionManager::new("s".into(), own, tx);
+        manager.set_inherited(Ruleset(vec![
+            rule("*", "*", Ask),
+            rule("bash", "rm *", Deny),
+        ]));
+        let denied = |key: &str, asked: &str| manager.decide(key, &[asked.to_owned()]);
+        assert_eq!(denied("read", "notes/a").1.as_deref(), Some("notes/a"));
+        assert_eq!(denied("bash", "rm x").1.as_deref(), Some("rm x"));
+        assert_eq!(
+            denied("read", "src/a"),
+            (false, None),
+            "the caller still asks"
+        );
+    }
+
     #[tokio::test]
     async fn always_covers_no_more_than_the_asking_rule() {
         let offered = |rules: Ruleset, permission: &'static str, pattern: &'static str| async move {
@@ -3608,6 +3713,46 @@ mod mode_tests {
         // Every pattern must pass: the first one that does not is named.
         let mixed = ["cd sub".to_owned(), "cat a".to_owned(), "tee f".to_owned()];
         assert_eq!(plan_read_only(&mixed), Err("tee f".to_owned()));
+    }
+
+    /// T75-003: the commands of the owner's session, as the bash tool cuts them.
+    #[test]
+    fn plan_read_only_descriptor_copies_and_quoted_backslashes() {
+        let ok = |patterns: &[&str]| {
+            plan_read_only(&patterns.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>()).is_ok()
+        };
+        assert!(ok(&[
+            r#"grep -rln "a\|b" --include=*.ts --include=*.tsx . --exclude-dir=node_modules --exclude-dir=.next"#
+        ]));
+        assert!(ok(&[
+            "ls -a",
+            "cat .gitignore",
+            "head -20",
+            "ls node_modules 2>&1",
+            "head -2",
+            "node -v"
+        ]));
+        assert!(ok(&["ls >&2", "cat a 1>&2", r#"echo "a\"b""#]));
+        for write in [
+            "ls >&f",
+            "ls 2>&1 > f",
+            "ls > f 2>&1",
+            "ls 2>&1x",
+            "ls a2>&1",
+            "ls '2>&1'",
+            r#"echo "\\$HOME""#,
+            "node -v x",
+        ] {
+            assert!(!ok(&[write]), "{write}");
+        }
+        let loop_body = [
+            r#"echo "$p $(npm view $p version 2>&1 | tail -1)""#.to_owned(),
+            "npm view $p version 2>&1".to_owned(),
+            "tail -1".to_owned(),
+        ];
+        let message = plan_denied(keys::BASH, &loop_body).unwrap().to_string();
+        assert!(message.contains("reaches the network"), "{message}");
+        assert!(!message.contains("not read-only"), "{message}");
     }
 
     /// T39-001: in plan mode a writing `bash` is denied before any rule with the text that names

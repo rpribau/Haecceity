@@ -1055,21 +1055,23 @@ pub struct PickerRow {
 }
 
 /// The account's live picker from the CLI's `initialize` handshake (no Messages request), with
-/// every pinned route it did not name appended; `None` when the CLI is missing, signed out, or
-/// the handshake fails (callers fall back to the pinned catalog).
-pub async fn discover_models(env: &Env, settings: &Settings) -> Option<Vec<PickerRow>> {
+/// every pinned route it did not name appended; `Err(reason)`, one plain line, when the CLI is
+/// missing, signed out, or the handshake fails (callers fall back to the pinned catalog).
+pub async fn discover_models(env: &Env, settings: &Settings) -> Result<Vec<PickerRow>, String> {
+    let stopped = || "the handshake with Claude Code did not finish".to_owned();
     let (env2, settings2) = (env.clone(), settings.clone());
     let status = tokio::task::spawn_blocking(move || setup_status(&env2, &settings2))
         .await
-        .ok()?;
+        .map_err(|_| stopped())?;
     if !status.logged_in {
-        return None;
+        return Err("Claude Code is signed out".into());
     }
     let env2 = env.clone();
     let cli = tokio::task::spawn_blocking(move || resolve(&env2))
         .await
-        .ok()??;
-    let upstream = resolve_upstream(settings, env).ok()?;
+        .map_err(|_| stopped())?
+        .ok_or("Claude Code was not found")?;
+    let upstream = resolve_upstream(settings, env).map_err(|_| "the Claude route is not usable")?;
     let mut child = probe_env(env, settings, true);
     // Native serves the account's own picker only first-party: no relay unless an override or
     // an opted-in gateway keeps it behind one.
@@ -1090,7 +1092,7 @@ pub async fn discover_models(env: &Env, settings: &Settings) -> Option<Vec<Picke
                 },
             )
             .await
-            .ok()?,
+            .map_err(|_| stopped())?,
         )
     };
     drop_api_credentials(&mut child);
@@ -1104,16 +1106,18 @@ pub async fn discover_models(env: &Env, settings: &Settings) -> Option<Vec<Picke
                        "request": {"subtype": "initialize"}})
     .to_string()
         + "\n";
-    let out = probe(&cli, &args, &input, &child, Duration::from_secs(40)).await?;
+    let out = probe(&cli, &args, &input, &child, Duration::from_secs(40))
+        .await
+        .ok_or("Claude Code did not answer in time")?;
     if gate.as_ref().is_some_and(|g| g.state().used) {
-        return None;
+        return Err("the account's list is not available through a relay".into());
     }
     let response = rows(&out)
         .into_iter()
-        .find(|r| r.get("type").and_then(Value::as_str) == Some("control_response"))?
-        .get("response")?
-        .clone();
-    picker_rows(&response)
+        .find(|r| r.get("type").and_then(Value::as_str) == Some("control_response"))
+        .and_then(|r| r.get("response").cloned())
+        .ok_or("Claude Code did not answer the handshake")?;
+    picker_rows(&response).ok_or_else(|| "Claude Code named no models".to_owned())
 }
 
 /// The handshake's answer as picker rows (`discover_models` after the probe).

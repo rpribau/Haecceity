@@ -59,9 +59,12 @@ rejected gets none: the end reason already says what happened.
    are judged on what it wrote, as before. In the live runs the old rule made 19 of 50 passing turns `unchecked`;
    replayed with this rule, 0 of 50 ([`eval/verdict.md`](eval/verdict.md), "After the fix").
 
-Build outputs under `target/`, `node_modules/`, `__pycache__/`, `dist/`, `.venv/`, `venv/`, `.cache/`, `.git/` and
-`build/CMakeFiles/` are not seen at all; add your own build directories to `verify.ignore` (directory names, not
-files). A failing build-and-test that writes into the project stays `unchecked`, not `failing`: the exit of a
+Build outputs under `target/`, `node_modules/`, `__pycache__/`, `dist/`, `.venv/`, `venv/`, `.cache/`,
+`.pytest_cache/`, `.ruff_cache/`, `.mypy_cache/`, `.git/` and `build/CMakeFiles/` are not seen at all; add your own build directories to `verify.ignore` (directory names, not
+files). Neither is anything the project's own `.gitignore` or `.ignore` files exclude (below the project root, with
+or without a git repository; not your global gitignore or `.git/info/exclude`), so a build writing only there is a
+run, not a change. Two things are seen anyway (§6): a file matching `verify.protected` or named by the declared
+check, and, once a turn has written an ignore file, everything that file would have hidden. A failing build-and-test that writes into the project stays `unchecked`, not `failing`: the exit of a
 `a && b` chain does not say which command failed.
 
 ## 2. Flags and gaps
@@ -193,14 +196,26 @@ turn on model-facing text, change your exit codes or hide directories from the s
 Files written by a shell or an interpreter (`python3 << EOF … open(…).write(…)`) are invisible in tool arguments. So
 after each `bash` call hae walks the project root and records the regular files whose modification time is not older
 than the call's start (with a one-second margin on file systems that keep whole seconds). It skips the directories of
-§1 and `verify.ignore`, does not follow symlinks and records nothing outside the root. Budget: 20 000 directory
+§1, `verify.ignore` and what the ignore files of §1 exclude, does not follow symlinks and records nothing outside the root. Budget: 20 000 directory
 entries or 250 ms per call; past either the delta is marked capped and the verdict gets `tree_scan_capped`. A
 monorepo degrades to a gap, never to a wrong class. [`eval/verdict.md`](eval/verdict.md) gives the measured share of
 capped scans on the eval tasks.
 
 It does not see: writes outside the project root, writes by a background job after the call returned (the next
 call's scan gets them), content changes that keep the modification time, writes by MCP tools until the next `bash`
-call. A `write` running in the same step as a `bash` call can land in that call's delta.
+call. 
+An ignore rule cannot hide work from the verdict:
+
+- If a `.gitignore` or `.ignore` of a scanned directory changed since the turn started, the rest of the turn is
+  scanned without the ignore rules (so is plan mode). A turn that creates a project with its `.gitignore` therefore
+  counts build output again until it ends.
+- Files matching `verify.protected`, and the scripts and test files the declared check names, are searched for
+  apart from the walk. Only directories a glob can reach are entered: `tests/*` costs `tests/`, but a glob starting
+  with `*` (`*.env`) enters every directory, ignored ones too, reading names only (about 0.4 s with 50 000 ignored
+  files), within 2 s; past that the delta is marked capped.
+
+Not seen: a file that matches no such glob and was excluded by an ignore rule written before the turn, also when
+git tracks it (force-added). A `write` or `edit` of an ignored file is always recorded.
 
 ## 7. The trace and `hae trace`
 

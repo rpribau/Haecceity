@@ -138,14 +138,11 @@ async fn t25_fixes_hold_in_hae_run() {
     }
 }
 
-/// A TUI in a pty; each `(delay, keys)` is typed after its delay, and the output is returned
-/// after `total`.
-fn tui(
-    p: &Project,
-    config: &serde_json::Value,
-    keys: &[(Duration, &str)],
-    total: Duration,
-) -> String {
+/// A TUI in a pty; each `(texts, keys)` is typed once the screen holds all of `texts`, and the
+/// output is returned after the screen holds `last`. Waiting for the screen, not the clock: a new
+/// binary's first launch takes seconds on macOS, and Enter typed before raw mode arrives as a
+/// newline (T79-001).
+fn tui(p: &Project, config: &serde_json::Value, keys: &[(&[&str], &str)], last: &[&str]) -> String {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
     let pair = native_pty_system()
@@ -184,12 +181,27 @@ fn tui(
             sink.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
-    let start = Instant::now();
-    for (delay, text) in keys {
-        std::thread::sleep(*delay);
+    let wait_for = |texts: &[&str]| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let screen = screen_text(&raw.lock().unwrap(), (40, 120));
+            if texts.iter().all(|t| screen.contains(t)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{texts:?} never on screen:\n{screen}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // an approval key counts only 750 ms after the ask appears (`APPROVE_WAIT`)
+        std::thread::sleep(Duration::from_millis(1500));
+    };
+    for (texts, text) in keys {
+        wait_for(texts);
         send_keys(&mut writer, &raw, (40, 120), text);
     }
-    std::thread::sleep(total.saturating_sub(start.elapsed()));
+    wait_for(last);
     let _ = child.kill();
     let _ = child.wait();
     String::from_utf8_lossy(&raw.lock().unwrap()).into_owned()
@@ -213,11 +225,9 @@ async fn tui_always_on_one_config_file_does_not_cover_another() {
         tui(
             &p,
             &cfg,
-            &[
-                (Duration::from_millis(3500), "go\r"),
-                (Duration::from_millis(2000), "a"),
-            ],
-            Duration::from_secs(8),
+            &[(&["nemotron-3-ultra"], "go\r"), (&["say why"], "a")],
+            // the second write's own ask
+            &[".hae/agents/x.md", "say why"],
         )
     });
     assert!(output.contains("say why"), "{output}");

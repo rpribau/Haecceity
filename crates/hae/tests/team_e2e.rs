@@ -1585,3 +1585,133 @@ async fn forgetting_a_shared_chat_withdraws_its_piece_from_a_teammate() {
         assert!(!history.contains(word), "{word} never left alice's machine");
     }
 }
+
+// ------------------------------------------------------------------------ T78-001
+
+/// T78-001, the owner's path: the scope is a user account, the team is made with `hae team init`
+/// from the shell, the session runs in one of that account's repositories in `hae serve` under
+/// the isolation as shipped. A card made with `/card new` is on the board at once, and the
+/// account's repositories are the team's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_card_of_a_user_accounts_team_is_on_the_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = "https://github.com/alice/team-knowledge.git";
+    let forge = FakeForge::start().await;
+    forge.with(|s| {
+        for (id, name) in [(901, "team-knowledge"), (902, "billing"), (903, "site")] {
+            s.repos.insert(
+                format!("alice/{name}"),
+                json!({"id": id, "name": name, "full_name": format!("alice/{name}"),
+                       "owner": {"login": "alice", "type": "User"},
+                       "default_branch": "main", "has_issues": true, "size": 1}),
+            );
+            s.issues.insert(format!("alice/{name}"), Vec::new());
+        }
+        s.roles.insert(
+            ("alice/team-knowledge".into(), "alice".into()),
+            "admin".into(),
+        );
+    });
+    let alice = Person::new("alice", ALICE_TOKEN, "work");
+    git(
+        &alice.p.dir,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/alice/billing.git",
+        ],
+    );
+    std::fs::write(
+        alice.p.home.path().join(".gitconfig"),
+        // Closed proxy: a missed `insteadOf` must never reach github.com (T59-008).
+        format!(
+            "[http]\n\tproxy = http://127.0.0.1:9\n[url \"file://{}\"]\n\tinsteadOf = {url}\n",
+            bare.display()
+        ),
+    )
+    .unwrap();
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}},
+                      "knowledge": {"model": {"mode": "off"}}});
+    let run = alice
+        .cli(
+            &forge,
+            &none,
+            &["team", "init", url, "--as", "github.com/alice"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    let public = alice.public(url);
+    forge.with(|s| {
+        s.signing_keys.insert(
+            "alice".into(),
+            vec![
+                json!({"id": 1, "title": "hae", "created_at": "2026-12-18T00:00:00Z",
+                        "key": public}),
+            ],
+        );
+    });
+    // the config line, in the user's own config file
+    let mut config = none.clone();
+    config["team"] = json!({"repository": url});
+    user_config(&alice.p, &config);
+    let forge_url = forge.url();
+    let mut env = vec![
+        ("HAE_FORGE_TEST_URL", forge_url.as_str()),
+        ("E2E_FORGE_PAT", ALICE_TOKEN),
+    ];
+    let isolation = std::env::var("HAE_ISOLATION").unwrap_or_default();
+    if !isolation.is_empty() {
+        env.push(("HAE_ISOLATION", &isolation));
+    }
+    let mut s = Served::start(&alice.p, &json!({}), &env).await;
+    let (text, error, _) = s.command("team", "sync").await;
+    assert!(!error, "{text}");
+    for _ in 0..600 {
+        let (text, error, status) = s.command("team", "").await;
+        assert!(!error, "{text}");
+        if !status["last_sync"].is_null() && status["syncing"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let (text, error, shown) = s.command("card", "new Ship the landing page").await;
+    assert!(!error, "{text}");
+    let hash = shown["hash"].as_str().unwrap().to_owned();
+    let (text, error, made) = s
+        .command("card", &format!("new Ship the landing page --yes {hash}"))
+        .await;
+    assert!(!error, "{text}");
+    let card = made["card"].as_str().unwrap().to_owned();
+    let (text, error, board) = s.command("kanban", "").await;
+    assert!(!error, "{text}");
+    assert!(
+        lane_of(&board, &card).is_some(),
+        "the new card is not on the board: {board}"
+    );
+    let (_, _, status) = s.command("team", "").await;
+    assert_eq!(
+        status["repositories"],
+        json!([
+            "repo:github.com/alice/billing",
+            "repo:github.com/alice/site",
+            "repo:github.com/alice/team-knowledge"
+        ]),
+        "{status}"
+    );
+    let _ = s.child.kill().await;
+}
+
+fn lane_of(board: &Value, card: &str) -> Option<String> {
+    (board["lanes"].as_array()?.iter())
+        .find(|l| {
+            l["cards"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["key"] == card))
+        })
+        .map(|l| l["lane"].as_str().unwrap_or_default().to_owned())
+}

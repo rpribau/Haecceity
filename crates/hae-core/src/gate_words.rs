@@ -140,6 +140,11 @@ pub(crate) fn plain(script: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words of `script` with quotes and backslashes dropped, nothing expanded.
+pub(crate) fn unexpanded(script: &str) -> Vec<String> {
+    split(script).into_iter().map(|(w, _)| w).collect()
+}
+
 /// Words split on unquoted blanks and `;&|<>()`, quotes and backslashes dropped; the flag is an
 /// extglob group (`@(a|b)`, `*(x)`, …) or a `$(…)` kept whole in its word.
 fn split(script: &str) -> Vec<(String, bool)> {

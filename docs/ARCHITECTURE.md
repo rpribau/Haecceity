@@ -227,7 +227,7 @@ run_tools, run_tool, compact}`).
    │ 5. no finish_reason (None/Unknown) → TurnFinished{Failed "stream ended…"}         │
    │ 6. push Message::Assistant{content, reasoning, tool_calls}                         │
    │ 7. last step: every tool call gets "Tools are disabled…" → TurnFinished{MaxSteps}  │
-   │ 8. tool calls → run_tools (concurrently, results in call order):                   │
+   │ 8. tool calls → run_tools (looks together, the rest one by one; results in order):│
    │      doom-loop guard → parse_arguments (coerce + validate) → pre_tool hooks       │
    │      (exit 2: not run, "Blocked by hook …") → tool.execute                       │
    │      → PermissionGate::ask → PermissionManager (allow / deny / ask ⇄ UI)          │
@@ -361,7 +361,7 @@ nothing attached (no good match | no map this session | time limit | lookup fail
 person's text is wanted (observations, the TUI and web transcript, ACP). The block makes no `call` record: it is never
 evidence for the verdict.
 `find` ranks the nodes holding every term and falls back to any term; a name resolves as a key, a project path (the
-`pkg:`/`mod:`/`file:`/`doc:`/`docarea:` key), the one lowest-level node with that label, then by terms (KC6). The model tier (`ProviderTier` over the engine's provider, `knowledge.model.model` or the session's
+`pkg:`/`mod:`/`file:`/`doc:`/`docarea:` key), the one lowest-level node with that label, then by terms (KC6). The model tier (`ProviderTier` over the engine's provider, `knowledge.model.model` or the finished turn's
 model) exists only when a person is there (`EngineDeps.questions`) and `knowledge.model.mode` is `turn_end`; it runs
 after a completed top-level turn outside plan mode, on a spawned task the next `UserInput`/`RunCommand` aborts (nothing
 applied), stops for the session after 3 failures in a row, and not over `max_tokens_per_session` (`/knowledge status`
@@ -446,6 +446,8 @@ The engine is a tokio task (`hae_core::spawn`). Front ends hold an `EngineHandle
   title, messages}` (a front end replaces its transcript), `SessionStarted`, and runs the `session_start` hooks. MCP
   and LSP servers, the permission mode and the ledger stay. `Interrupt`, `PermissionReply`, `SetMode`
   and a `Command` whose registry entry is `Busy::Now` act immediately (`route`);
+  so do, while a turn runs, the forms of `Busy::Wait` commands the web page asks for (`commands::reads_only`:
+  `/config`, `/config set`, `/mcp`, `/skills`, `/memory`, `/memory pending`; T74-001);
   the rest are queued and run one at a time. `Command{name, args}` (protocol 5) is answered by exactly one
   `CommandReply{name, format, text, is_error, data}`; a built-in that is a turn (`/learn`) runs as
   `RunCommand`. A handler's reply may carry follow-up ops (`Reply::then`, CM1+CM2) that the engine runs right after the
@@ -943,7 +945,7 @@ rule and the floor below decide who may add items and rules.
   (`PermissionManager::set_floor`, set in `apply_ruleset`; `run.rs::floor`). Only a non-project rule (or the user's
   answer) lifts a default ask. For each pattern the
   decision is the stricter (`deny > ask > allow`) of the session rules and the floor's last matching rule (no match →
-  no constraint); a session "always" approval still overrides both. So a project `allow` at the same key, or through
+  no constraint); a session "always" approval then answers an `ask`, never a `deny` (T82-001). So a project `allow` at the same key, or through
   a broader pattern, cannot undo the user's `deny`/`ask`, and a project `deny` stricter than the user's `allow` holds.
   `load` warns once per overridden project rule: `<file>: project rule [agent.<a>.]permission <key> <pattern> <Action>
   is overridden by your <Action> rule (a project config cannot loosen your permissions)`, or, for a default no
@@ -1021,7 +1023,7 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `team.stalled_days` / `detail_days` | 7 / 90 | the kanban's `stalled` flag and rule 5's window; the retention pass after each sync |
 | `team.chats.share` | `"off"` | what of a chat the person may share with the team, one gesture per piece (`"notes"`, `"excerpts"`; CHATS-IN-ONTOLOGY.md §8.1). CH8: `/team share note <id>` and `share turn <n>` (a person's gesture, `ACTS_FOR_PERSON`; the view, then `--yes <hash>` of its bytes), built by `hae_team::chat::build_piece`, written by `Verb::ChatPiece`, read as `mem:team/<id>`; `"excerpts"` answers "not in this build" while `hae_team::chat::EXCERPTS_IN_THIS_BUILD` is false. Counts only from the person's own config file: `load.rs` drops it from `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the CLI and a plugin with `team.chats.share counts only in your own config file`, from every layer under a session (`HAE_UNDER_SESSION`), and a project layer loses all of `team` (audit finding 11) |
 | `knowledge.model.mode` / `model` / `max_tokens_per_turn` / `max_tokens_per_session` | `"turn_end"` / null / 4 000 / 60 000 | KC4 schedules KC3's tier: with a person present only, after a completed top-level turn outside plan mode; output ≤ 1 000 tokens of the per-turn budget; none over the session budget; another provider in `model` receives the turn text |
-| `verify.ignore` | `[]` | `run.rs::run_tool` → `trace.rs::scan_tree` (directory names the scan after each `bash` call skips, besides `.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.cache`, `dist`, `build/CMakeFiles`); a project layer cannot set it: dropped with a warning in `load.rs`, since it would hide directories from the scan (T38-004) |
+| `verify.ignore` | `[]` | `run.rs::run_tool` → `trace.rs::scan_tree` (directory names the scan after each `bash` call skips, besides `.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.cache`, `dist`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `build/CMakeFiles`); a project layer cannot set it: dropped with a warning in `load.rs`, since it would hide directories from the scan (T38-004) |
 | `lsp.enabled` (false), `wait_ms` (5 000), `servers.<id>.{enabled, command, extensions, env, initialization}` | built-in table in `hae-lsp/src/servers.rs` | `hae-core/src/lsp.rs::Lsp::new`, `hae-lsp` |
 | `hooks.<id>` (`event`: `session_start`/`pre_tool`/`post_tool`/`turn_end`, `command`, `tools` (wildcards, tool events only; else a warning), `timeout_ms`, `enabled`) | `tools` every tool, 60 s, `enabled: true` | `hae-core/src/hooks.rs::Hooks`, `run.rs` (hook `impl Engine` block); project ids in `LoadedConfig::project_hooks` |
 | `extensions.project` | true | `hae-config/src/load.rs::load` (false: no project markdown agents/commands, skill roots or plugins; project `hooks`, `skills.paths`, `plugins.paths` and project LSP `command`/`env` dropped; ignored in project layers) |
@@ -1220,8 +1222,8 @@ go through `external_directory` as usual.
 - **LSP diagnostics** (F9/F10): errors after `edit`/`write` from built-in or configured servers, off by default.
 - **Failure ledger** (F11): one line of counts per finished turn, `hae learn`.
 - **Evidence trace** (0.2, V1): `<data_dir>/traces/<session>.jsonl`, one typed record per turn, tool call (class,
-  paths, programs, redacted command, exit status, working-tree delta of `bash` calls: files whose mtime moved, bounded
-  at 20 000 entries / 250 ms), hook, reminder, compaction and subagent; `verify.trace`, `verify.ignore`. `hae trace show`
+  paths, programs, redacted command, exit status, working-tree delta of `bash` calls: files whose mtime moved, less what
+  the project's ignore files exclude (`docs/VERIFY.md` §6: never a `protected` file, nor after the turn wrote an ignore file), bounded at 20 000 entries / 250 ms), hook, reminder, compaction and subagent; `verify.trace`, `verify.ignore`. `hae trace show`
   and `hae trace replay` (V4) read it, and replay event streams of protocol ≥ 1 (M1: `docs/eval/verdict-replay.md`).
 - **Verdict** (0.2, V3): at the end of a `Completed`/`MaxSteps` turn (and a subagent's), `judge` labels it
   `verified`/`checked`/`unchecked`/`failing`/`no_change` from the trace, with flags and gaps; emitted as
@@ -1381,7 +1383,7 @@ go through `external_directory` as usual.
 - `ask_user` in `hae run` outside plan mode (by design: nobody answers), `apply_patch`. (Web search is `web_search`,
   WE9.) Permission modes and plan mode are implemented in the engine
   (v0.2.1 W2) and the TUI (W4); the CLI flags (W3) are a separate package.
-- Image/PDF attachments and vision prompts.
+- Image/PDF attachments and vision prompts (the one image path is `read`, Anthropic dialect only, T76-001).
 - TOML config, JSON Schema export, theme files, `tui.json`, managed/org config.
 - `small_model` (removed from the schema at v0.1; a config that sets it gets the unknown-key warning).
 - SQLite storage, exact local tokenizer (`estimate_tokens` is bytes/4).

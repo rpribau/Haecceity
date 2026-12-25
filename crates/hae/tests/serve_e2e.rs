@@ -1295,3 +1295,102 @@ async fn stdio_reads_a_past_chat_in_the_framed_form() {
         }
     }
 }
+
+/// T74-001: the page's Settings reads `/config`, `/permissions`, `/mcp`, `/skills`, `/memory` and
+/// `/knowledge status` as commands of the open chat. While a turn runs (here the mock holds it
+/// open for 120 s) every one of them answers at once, not when the turn ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_commands_answer_while_a_turn_runs() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![Reply::Stall(vec![text("working on it")])]).await;
+    let cfg = config(
+        &server,
+        json!({"provider": {"stream_idle_timeout_ms": 300_000}}),
+    );
+    let mut child = serve(&p, &cfg, &["--port", "0"], &[]);
+    let (port, secret, _) = pairing_link(&mut child).await;
+    let token = pair(port, &secret).await;
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let send = |id: u64, method: &str, params: Value| {
+        Message::text(
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        )
+    };
+    let next = async |ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+                      within: Duration| loop {
+        let m = tokio::time::timeout(within, ws.next())
+            .await
+            .expect("a frame in time")
+            .unwrap()
+            .unwrap();
+        if let Message::Text(t) = m {
+            return serde_json::from_str::<Value>(t.as_str()).unwrap();
+        }
+    };
+    ws.send(send(
+        1,
+        "initialize",
+        json!({"wire": 1, "token": token, "client": {"name": "e2e", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}),
+    ))
+    .await
+    .unwrap();
+    next(&mut ws, Duration::from_secs(30)).await;
+    ws.send(send(2, "session/open", json!({}))).await.unwrap();
+    let slot = loop {
+        let v = next(&mut ws, Duration::from_secs(30)).await;
+        if v["id"] == 2 {
+            break v["result"]["slot"].as_str().unwrap().to_owned();
+        }
+    };
+    ws.send(send(
+        3,
+        "session/op",
+        json!({"slot": slot, "op": {"type": "user_input", "text": "work for a long time"}}),
+    ))
+    .await
+    .unwrap();
+    while event_type(&next(&mut ws, Duration::from_secs(30)).await) != "text_delta" {}
+    // The turn is now held open by the mock; the page opens Settings.
+    for (n, (name, args)) in [
+        ("config", ""),
+        ("permissions", ""),
+        ("mcp", ""),
+        ("skills", ""),
+        ("memory", ""),
+        ("memory", "pending"),
+        ("knowledge", "status"),
+        ("config", "set lsp.enabled false"),
+        // T78-001: the Team place (no team here: the answer is the start data or a refusal).
+        ("team", ""),
+        ("team", "triage"),
+        ("kanban", ""),
+        ("ontology", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ws.send(send(
+            10 + n as u64,
+            "session/op",
+            json!({"slot": slot, "op": {"type": "command", "name": name, "args": args}}),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let v = next(&mut ws, Duration::from_secs(20)).await;
+            if event_type(&v) == "command_reply" && v["params"]["event"]["name"] == name {
+                break;
+            }
+        }
+    }
+    child.kill().await.unwrap();
+}

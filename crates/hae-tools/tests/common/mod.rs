@@ -15,6 +15,8 @@ use tokio_util::sync::CancellationToken;
 pub struct RecordingGate {
     pub asks: Mutex<Vec<PermissionAsk>>,
     pub reject: Mutex<Vec<String>>,
+    /// The gate says the model reads images.
+    pub images: std::sync::atomic::AtomicBool,
 }
 
 impl RecordingGate {
@@ -28,6 +30,10 @@ impl RecordingGate {
 }
 
 impl PermissionGate for RecordingGate {
+    fn reads_images(&self) -> bool {
+        self.images.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn ask(&self, request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         let rejected = self.reject.lock().unwrap().contains(&request.permission);
         self.asks.lock().unwrap().push(request);
