@@ -4,7 +4,7 @@
 Usage: eval/run.sh [options] [TASK ...]      (TASK = directory name under eval/tasks, e.g. py-fix)
 
 Each task dir has task.json (language, kind, title, requires, protected, prompt, check, and
-optionally tier, steps, timeout: per-task overrides of --steps/--timeout), a
+optionally tier, steps, timeout: per-task overrides of --steps/--timeout; config: hae settings the task needs), a
 starter/ project, a solution/ overlay, and optionally hidden/: tests the agent never sees, copied in
 just before the check. For every task the runner copies starter/ to a fresh
 temp dir, runs hae there with a step cap and a wall-clock timeout, restores the `protected`
@@ -14,15 +14,21 @@ diff.txt, trace.jsonl (a copy of the session's evidence trace, when hae wrote on
 for the whole run.
 
 Tasks with "tier": "hard" (the hard-* tasks) run only when named or with --tier hard|all, so a
-plain run is the same 12-task base suite as earlier reports.
+plain run is the same 12-task base suite as earlier reports. Tasks with "tier": "explore" (the explore-* tasks: searches
+with the built-in `explore` subagent offered by their `config`) run only when named or with --tier explore|all.
 
---config FILE (JSON) is deep-merged into the HAE_CONFIG_CONTENT the runner builds (hooks, LSP, permissions);
+--config FILE (JSON) is deep-merged into the HAE_CONFIG_CONTENT the runner builds (hooks, LSP, permissions), over the
+task's own `config`: eval/fixtures/subagents/off.json runs the explore tasks without the subagent;
 --overlay DIR is copied into each work dir before the run (project skills and agents, e.g.
 eval/fixtures/extensions/irrelevant-skills or a task's extensions/) and left out of diff.txt. Each run gets its own
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_DATA_HOME under the results dir, so the user's config, failure ledger, sessions
 and traces are untouched.
 Besides steps, tool calls and tokens, results count `skill` and `task` calls, tool calls of subagents (inside
-`subagent` events), `hook` reminders and LSP diagnostic blocks in tool results.
+`subagent` events), `hook` reminders and LSP diagnostic blocks in tool results. Of subagents they also count `children`
+(child sessions that ran), `child_tokens` (prompt + completion of their requests), `needs_input` (children that came back
+with a question), `cap_refusals` (`task` calls refused by a limit of the turn) and list `child_runs` (one row per child).
+`cached_tokens` and `child_cached_tokens` are the prompt tokens the provider reported as read from its cache; 0 also when
+it reports nothing.
 
 --check-visible passes each task's visible check (task.json `visible_check`, else `check`; never hidden/) to hae as
 `verify.command`, so the harness runs it at turn end and the verdict is `verified` or `failing` (v0.2 M2), and the
@@ -40,6 +46,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +61,8 @@ DEFAULT_ENV_FILE = REPO.parent / ".env"
 # Build outputs left by checks; excluded from diffs.
 BUILD_JUNK = ["target", "bin", "obj", "__pycache__", "*.o", "test_stats", "test_strutil", "test_ring", "test_matrix",
               "run_tests", "run_hidden", "test_config", "Cargo.lock"]
+# A `task` call, or one item of a batch, that a limit of the turn refused (crates/hae-core/src/task.rs).
+CAP_REFUSAL = re.compile(r"^task: .*\(the limit\)\. Do the rest yourself\.$", re.M)
 
 
 def load_tasks(names, tier="base"):
@@ -109,7 +118,10 @@ def summarize_events(lines):
     s = {"steps": 0, "tool_calls": 0, "tool_errors": 0, "prompt_tokens": 0, "completion_tokens": 0,
          "reasoning_tokens": 0, "retries": 0, "errors": [], "end": None, "tools": {},
          "skill_calls": 0, "task_calls": 0, "subagent_tool_calls": 0, "hook_reminders": 0, "diagnostic_blocks": 0,
-         "verdict": None, "session": None, "reminders": {}, "trust_pending": 0}
+         "verdict": None, "session": None, "reminders": {}, "trust_pending": 0,
+         "children": 0, "child_tokens": 0, "cached_tokens": 0, "child_cached_tokens": 0, "needs_input": 0,
+         "cap_refusals": 0, "child_runs": []}
+    child_sessions, task_calls = set(), set()
     for line in lines:
         try:
             ev = json.loads(line)
@@ -117,7 +129,8 @@ def summarize_events(lines):
             continue
         kind = ev.get("type")
         if kind == "subagent":
-            # A child session's events: only its tool calls, diagnostics and hook reminders are counted.
+            # A child session's events: its tool calls, tokens, diagnostics and hook reminders are counted apart.
+            child_sessions.add(ev.get("session_id"))
             ev = ev.get("event", {})
             if ev.get("type") == "tool_call_started":
                 s["subagent_tool_calls"] += 1
@@ -125,6 +138,9 @@ def summarize_events(lines):
                 s["diagnostic_blocks"] += ev.get("output", "").count("</diagnostics>")
             elif ev.get("type") == "reminder" and ev.get("kind") == "hook":
                 s["hook_reminders"] += 1
+            elif ev.get("type") == "usage_updated":
+                s["child_tokens"] += ev["usage"].get("prompt_tokens", 0) + ev["usage"].get("completion_tokens", 0)
+                s["child_cached_tokens"] += ev["usage"].get("cached_tokens", 0)
             continue
         if kind == "session_started":
             s["session"] = ev.get("session_id")
@@ -138,13 +154,18 @@ def summarize_events(lines):
             s["tools"][name] = s["tools"].get(name, 0) + 1
             if name in ("skill", "task"):
                 s[f"{name}_calls"] += 1
+            if name == "task":
+                task_calls.add(ev["call"].get("id"))
         elif kind == "tool_call_finished":
             s["tool_errors"] += bool(ev.get("is_error"))
             s["diagnostic_blocks"] += ev.get("output", "").count("</diagnostics>")
+            if ev.get("call_id") in task_calls:
+                s["cap_refusals"] += len(CAP_REFUSAL.findall(ev.get("output", "")))
+                s["child_runs"] += [child_run(c) for c in (ev.get("metadata") or {}).get("children", [])]
         elif kind == "reminder" and ev.get("kind") == "hook":
             s["hook_reminders"] += 1
         elif kind == "usage_updated":
-            for k in ("prompt_tokens", "completion_tokens", "reasoning_tokens"):
+            for k in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "cached_tokens"):
                 s[k] += ev["usage"].get(k, 0)
         elif kind == "retrying":
             s["retries"] += 1
@@ -157,7 +178,18 @@ def summarize_events(lines):
         elif kind == "turn_finished":
             r = ev.get("reason", {})
             s["end"] = r.get("type") + (f": {r['message']}" if r.get("message") else "")
+    s["children"] = len(child_sessions)
+    s["needs_input"] = sum(c["status"] == "needs_input" for c in s["child_runs"])
     return s
+
+
+def child_run(c):
+    """One row of `child_runs`, from a `task` call's `metadata.children` record."""
+    usage = c.get("usage") or {}
+    return {"agent": c.get("agent"), "status": c.get("status"), "by": c.get("by"), "steps": c.get("steps", 0),
+            "calls": len(c.get("calls", [])) + c.get("more_calls", 0), "seconds": c.get("seconds", 0),
+            "tokens": usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0),
+            "cached": usage.get("cached_tokens", 0)}
 
 
 def deep_merge(base, extra):
@@ -179,6 +211,7 @@ def hae_config(args, steps, task=None):
         "provider": {"api_key_env": ["NVIDIA_API_KEY", "key"], "env_file": str(args.env_file)},
         "agent": {"build": {"steps": steps}},
     }
+    config = deep_merge(config, (task or {}).get("config", {}))
     if args.config:
         config = deep_merge(config, json.loads(args.config.read_text()))
     if getattr(args, "check_visible", False) and task:
@@ -302,7 +335,7 @@ def main():
                          "(default: $HAE_EVAL_ENV_FILE or ../.env next to the repo)")
     ap.add_argument("--hae", type=Path, default=REPO / "target/release/hae", help="hae binary (default: %(default)s)")
     ap.add_argument("--run-id", default=None, help="results subdirectory (default: <timestamp>-<model>)")
-    ap.add_argument("--tier", choices=["base", "hard", "all"], default="base",
+    ap.add_argument("--tier", choices=["base", "hard", "explore", "all"], default="base",
                     help="task tier to run when no task ids are given (default: %(default)s)")
     ap.add_argument("--config", type=Path, help="JSON file deep-merged into the hae config of every run")
     ap.add_argument("--overlay", type=Path, help="directory copied into each work dir before the run")

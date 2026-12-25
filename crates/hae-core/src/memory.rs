@@ -401,7 +401,11 @@ const MAX_GLOB: usize = 256;
 /// name counts too. Fails toward asking.
 // shortcut: no shell evaluation: a path built at run time (`$(…)`, base64, a variable set in an
 // earlier call) is not seen; the `bash` ask itself and `/memory`'s review remain.
-pub(crate) fn touches(dir: &Path, words: &[String], cwd: &Path) -> Vec<String> {
+///
+/// T89-008: the literal spelling (`hae/memory`, `hae/team`, `hae/knowledge`) is read only when
+/// `spelled` (`bash` words, which may name a path no lookup resolves), and only as whole path
+/// parts: `docs/hae/team.md` is not the team folder. `edit` paths are judged as resolved.
+pub(crate) fn touches(dir: &Path, words: &[String], cwd: &Path, spelled: bool) -> Vec<String> {
     let memory = lower(&real(dir));
     let data = Path::new(&memory)
         .parent()
@@ -424,7 +428,7 @@ pub(crate) fn touches(dir: &Path, words: &[String], cwd: &Path) -> Vec<String> {
     let mut hits = Vec::new();
     for (token, paths) in named(words, cwd) {
         let low = token.to_lowercase();
-        let found = literal.as_ref().is_some_and(|l| low.contains(l.as_str()))
+        let found = (literal.as_ref()).is_some_and(|l| spelled && holds_part(&low, l))
             || (memory_names && low.contains('$') && FILE_NAMES.iter().any(|n| low.ends_with(n)))
             || paths.iter().any(|path| protected(&lower(&real(path))));
         if found && !hits.contains(&token) {
@@ -432,6 +436,14 @@ pub(crate) fn touches(dir: &Path, words: &[String], cwd: &Path) -> Vec<String> {
         }
     }
     hits
+}
+
+/// `text` holds `part` as whole path parts: after its start or a `/`, before its end or a `/`.
+fn holds_part(text: &str, part: &str) -> bool {
+    text.match_indices(part).any(|(at, _)| {
+        (at == 0 || text[..at].ends_with('/'))
+            && matches!(text[at + part.len()..].chars().next(), None | Some('/'))
+    })
 }
 
 /// Every word of `words` with the paths it may name, as [`touches`] reads them (split at shell
@@ -835,7 +847,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&mem, project.join("link")).unwrap();
         let m = mem.display();
-        let hit = |cmd: &str| !touches(&mem, &[cmd.to_owned()], &project).is_empty();
+        let hit = |cmd: &str| !touches(&mem, &[cmd.to_owned()], &project, true).is_empty();
         for cmd in [
             format!("echo hi >> {m}/MEMORY.md"),
             format!("echo hi>{m}/USER.md"),

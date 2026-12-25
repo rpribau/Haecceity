@@ -1,0 +1,19 @@
+{
+  "language": "Python",
+  "kind": "explore",
+  "tier": "explore",
+  "title": "Three independent questions about relay in prod (each through three or four files; decoys: defaults, the staging profile, a 409)",
+  "requires": [
+    "python3"
+  ],
+  "protected": [],
+  "steps": 40,
+  "timeout": 600,
+  "config": {
+    "subagents": {
+      "explore": "on"
+    }
+  },
+  "prompt": "Three questions about this service when it runs with the `prod` profile, each independent of the others: 1. What is the longest it waits between two tries of one message, in seconds? 2. Which HTTP status does a sender get when it sends a message with an id that was already taken? 3. What is the name of the queue a message for a customer in region `eu` ends in when every try failed? Write the answers to `answers.json` in the project's root as `{\"longest_wait_seconds\": <number>, \"replay_status\": <number>, \"dead_letter_queue\": \"<name>\"}`. Don't change any other file.",
+  "check": "python3 -m unittest tests.test_hidden_answers -v"
+}

@@ -74,29 +74,24 @@ impl Tool for ReadTool {
             let args: ReadArgs = super::parse(args)?;
             let path = super::resolve(&ctx, &args.file_path);
             let rel = super::relative(&ctx, &path);
-            let metadata = tokio::fs::metadata(&path).await;
-            // T87-001: a regular file is judged on what it is once opened (`/dev/fd/<n>` is the
-            // file it duplicates) and read through that descriptor.
-            let opened = if metadata.as_ref().is_ok_and(|m| m.is_file()) {
-                let owned = path.clone();
-                tokio::task::spawn_blocking(move || super::opened::Opened::file(&owned))
-                    .await
-                    .map_err(super::join_error)?
-                    .ok()
-            } else {
-                None
-            };
+            // T87-001, T89-001: the path is opened once, before the ask; what was opened is judged
+            // (`/dev/fd/<n>` is the file it duplicates, a link is what it named then) and is the
+            // only thing read or listed. Nothing is looked up by name after the ask.
+            let opened = super::opened::Opened::open_object(&path).await?;
             let real = opened.as_ref().map_or(path.as_path(), |o| o.real.as_path());
-            let is_dir = metadata.as_ref().is_ok_and(|m| m.is_dir()) && opened.is_none();
+            let is_dir = opened.as_ref().is_ok_and(super::opened::Opened::is_dir);
             let reads_images = ctx.permissions.reads_images();
-            // T76-001: a read that cannot succeed fails before anyone is asked. Regular files
-            // only (a pipe or device would block), and nothing of the content is returned.
-            if let Some(opened) = &opened
+            // T76-001: a read that cannot succeed fails before anyone is asked. Nothing of the
+            // content is returned.
+            if let Ok(opened) = &opened
+                && !is_dir
                 && let Ok(bytes) = opened.read(MAX_IMAGE_BYTES as u64 + 1)
             {
                 image_or_text(&path, &bytes, reads_images)?;
             }
             super::check_external(&ctx, real, is_dir).await?;
+            // Asked also for what cannot be opened: whether a path is a fifo or a file nobody may
+            // open is not told before the person or the rules allow the read.
             super::ask(
                 &ctx,
                 keys::READ,
@@ -106,11 +101,15 @@ impl Tool for ReadTool {
             )
             .await?;
 
-            if metadata.is_err() {
-                let mut message = not_found(&path).await;
-                message.push_str(&super::did_you_mean(&ctx, &args.file_path, &path).await);
-                return Err(ToolError::Failed(message));
-            }
+            let opened = match opened {
+                Ok(opened) => opened,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut message = not_found(&path).await;
+                    message.push_str(&super::did_you_mean(&ctx, &args.file_path, &path).await);
+                    return Err(ToolError::Failed(message));
+                }
+                Err(e) => return Err(not_opened(&path, &e)),
+            };
             let offset = usize::try_from(args.offset.unwrap_or(1))
                 .unwrap_or(usize::MAX)
                 .max(1);
@@ -119,13 +118,15 @@ impl Tool for ReadTool {
                 .map_or(DEFAULT_LIMIT, |l| usize::try_from(l).unwrap_or(usize::MAX));
             let mut metadata = json!({ "filepath": path });
             let output = if is_dir {
-                read_dir(&path, offset, limit).await?
+                let entries = tokio::task::spawn_blocking(move || opened.entries())
+                    .await
+                    .map_err(super::join_error)?
+                    .map_err(|e| super::io_error(&path, e))?;
+                read_dir(&path, entries, offset, limit)
             } else {
-                let bytes = match &opened {
-                    Some(opened) => opened.read(u64::MAX),
-                    None => tokio::fs::read(&path).await,
-                }
-                .map_err(|e| super::io_error(&path, e))?;
+                let bytes = opened
+                    .read(u64::MAX)
+                    .map_err(|e| super::io_error(&path, e))?;
                 match image_or_text(&path, &bytes, reads_images)? {
                     Some(image) => {
                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -208,22 +209,34 @@ fn read_file(path: &Path, text: &str, offset: usize, limit: usize) -> Result<Str
     ))
 }
 
-async fn read_dir(path: &Path, offset: usize, limit: usize) -> Result<String, ToolError> {
-    let mut entries = Vec::new();
-    let mut dir = tokio::fs::read_dir(path)
-        .await
-        .map_err(|e| super::io_error(path, e))?;
-    while let Some(entry) = dir
-        .next_entry()
-        .await
-        .map_err(|e| super::io_error(path, e))?
-    {
-        let mut name = entry.file_name().to_string_lossy().into_owned();
-        if entry.file_type().await.is_ok_and(|t| t.is_dir()) {
-            name.push('/');
-        }
-        entries.push(name);
-    }
+/// What `read` says of a path it could not open as a file or a folder (T89-001).
+fn not_opened(path: &Path, e: &std::io::Error) -> ToolError {
+    let why = if e.raw_os_error() == Some(nix::errno::Errno::EACCES as i32) {
+        "it may not be opened (its permissions)".to_owned()
+    } else if e.to_string() == super::opened::NOT_REGULAR {
+        "it is not a regular file or a folder (a pipe, socket or device is not read)".to_owned()
+    } else {
+        e.to_string()
+    };
+    ToolError::Failed(format!("Cannot read {}: {why}", path.display()))
+}
+
+fn read_dir(
+    path: &Path,
+    entries: Vec<(std::ffi::OsString, bool)>,
+    offset: usize,
+    limit: usize,
+) -> String {
+    let mut entries: Vec<String> = entries
+        .into_iter()
+        .map(|(name, is_dir)| {
+            let mut name = name.to_string_lossy().into_owned();
+            if is_dir {
+                name.push('/');
+            }
+            name
+        })
+        .collect();
     entries.sort();
     let total = entries.len();
     let shown: Vec<&str> = entries
@@ -242,10 +255,10 @@ async fn read_dir(path: &Path, offset: usize, limit: usize) -> Result<String, To
         format!("({total} entries)")
     };
     let body: String = shown.iter().map(|e| format!("{e}\n")).collect();
-    Ok(format!(
+    format!(
         "<path>{}</path>\n<type>directory</type>\n<entries>\n{body}</entries>\n{trailer}",
         path.display()
-    ))
+    )
 }
 
 struct Image {

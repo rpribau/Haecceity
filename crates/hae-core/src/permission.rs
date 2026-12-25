@@ -675,21 +675,6 @@ fn protected_edit(permission: &str, patterns: &[String], metadata: &serde_json::
     }
 }
 
-/// T87-006: a [`protected_edit`] may be allowed "always" by exactly its patterns when each is a
-/// person's own file in the config folder (a command, an agent, a plugin's file): not a config file
-/// or the trust store ([`guarded_config`]), nothing in the data or state folder, the running binary
-/// or the launch agents, and no wildcard (an approval of a file named `*` would cover its folder).
-fn exact_always(patterns: &[String]) -> bool {
-    let Some(config) = hae_config::config_dir().map(|c| crate::isolation::resolve(&c)) else {
-        return false;
-    };
-    let rows = [config];
-    !patterns.is_empty()
-        && patterns
-            .iter()
-            .all(|p| !p.contains(['*', '?']) && !guarded_config(p) && no_write_place(p, &rows))
-}
-
 /// What the dialog of a [`protected_edit`] says.
 const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running program, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
 
@@ -1780,20 +1765,7 @@ impl PermissionManager {
         // A bash command the check cannot parse, or code fed to an interpreter, may run anything:
         // no allow rule (`* allow` included) vouches for it, so it asks. `exit_plan` always asks.
         // A deny above still denies.
-        // T87-006: a protected file the person allowed "always" in this chat, by exactly its patterns.
-        let exactly_approved = mode != PermissionMode::Plan
-            && exact_always(patterns)
-            && patterns.iter().all(|pattern| {
-                let spelled = resolved_spelling(pattern).unwrap_or_else(|| pattern.clone());
-                (approved.0.iter()).any(|r| {
-                    r.permission == permission
-                        && r.pattern == spelled
-                        && r.action == PermissionAction::Allow
-                })
-            });
-        if is_marked(permission, patterns)
-            || (protected_edit(permission, patterns, metadata) && !exactly_approved)
-        {
+        if is_marked(permission, patterns) || protected_edit(permission, patterns, metadata) {
             all_allowed = false;
         }
         if mode == PermissionMode::Yolo && !yolo_keeps(permission, patterns) {
@@ -1936,16 +1908,14 @@ impl PermissionManager {
         if protected {
             request.metadata["because"] = PROTECTED_BECAUSE.into();
         }
-        let always = if is_marked(&ask.permission, &patterns) || self.mode() == PermissionMode::Plan
+        // T89-003: nor for a protected place, in any mode: any file of the config folder may be
+        // code that runs outside the isolation (a hook's script, a plugin, a command's `!`cmd``),
+        // so each write of it is asked with what will be written.
+        let always = if is_marked(&ask.permission, &patterns)
+            || self.mode() == PermissionMode::Plan
+            || protected
         {
             Vec::new()
-        } else if protected {
-            // T87-006: "always" for exactly this file, this chat; never for the trust store.
-            if exact_always(&patterns) {
-                patterns.clone()
-            } else {
-                Vec::new()
-            }
         } else if ask.always.iter().any(|a| a == "*") && self.narrow_ask(&ask.permission, &patterns)
         {
             // "Always" covers no more than what asked: `edit *` would cancel every config-file
@@ -3636,8 +3606,7 @@ mod mode_tests {
 
     /// `[SA7]` (T84-002): every `no_write` row asks in every mode, under the person's own allow
     /// rule, after an `edit *` "always", named absolute or relative to a root that holds it; the
-    /// ask offers "always" for exactly that file (T87-006) and `--auto` refuses it, with a reason
-    /// (T87-007).
+    /// ask offers no "always" (T89-003) and `--auto` refuses it, with a reason (T87-007).
     #[tokio::test]
     async fn permission_matrix_protected_edit_asks_in_every_mode() {
         let rows = crate::isolation::no_write_rows();
@@ -3685,11 +3654,12 @@ mod mode_tests {
         assert!(request.always.is_empty(), "{request:?}");
         assert_eq!(request.metadata["because"], PROTECTED_BECAUSE);
         assert_eq!(action(&m, "edit", &[&file]), Ask, "asked again");
-        // T87-006: a person's own file in the config folder: "always" for exactly it, this chat.
+        // T89-003 (withdraws T87-006 for the config folder): a person's own file there offers no
+        // "always" either, and is asked at every write.
         let own = format!("{}/commands/t87.md", rows[0].display());
         let (request, _) = asked(&m, &mut rx, ask("edit", &[&own]), PermissionReply::Always).await;
-        assert_eq!(request.always, vec![own.clone()], "{request:?}");
-        assert_eq!(action(&m, "edit", &[&own]), Allow, "this file, this chat");
+        assert!(request.always.is_empty(), "{request:?}");
+        assert_eq!(action(&m, "edit", &[&own]), Ask, "asked again");
         let other = format!("{}/commands/other.md", rows[0].display());
         assert_eq!(action(&m, "edit", &[&other]), Ask, "another file");
         // Never a wildcard name, nor a config file.

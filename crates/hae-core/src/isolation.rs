@@ -273,11 +273,15 @@ pub fn outside_warnings(
         return Vec::new();
     }
     let mcp = config.mcp.iter().filter_map(|(name, server)| match server {
-        McpServerConfig::Local { command, .. } => Some(("mcp", name, command.as_slice())),
+        McpServerConfig::Local {
+            command,
+            environment,
+            ..
+        } => Some(("mcp", name, command.as_slice(), environment.get("PATH"))),
         McpServerConfig::Remote { .. } => None,
     });
     let lsp = (config.lsp.servers.iter())
-        .filter_map(|(id, server)| Some(("lsp", id, server.command.as_deref()?)));
+        .filter_map(|(id, server)| Some(("lsp", id, server.command.as_deref()?, None)));
     let mut said = Vec::new();
     // T84-003: a listed hook starts with `PATH` set to the system folders.
     for (id, hook) in &config.hooks {
@@ -295,7 +299,7 @@ pub fn outside_warnings(
             ));
         }
     }
-    for (kind, name, command) in mcp.chain(lsp) {
+    for (kind, name, command, own) in mcp.chain(lsp) {
         let Some(program) = command.first() else {
             continue;
         };
@@ -316,7 +320,7 @@ pub fn outside_warnings(
                 "isolation.outside: {kind}:{name} starts inside the isolation: {why}. Name its \
                  program by an absolute path in a folder your own commands cannot write"
             ));
-        } else if let Some(word) = launched_unfound(command) {
+        } else if let Some(word) = launched_unfound_in(command, own.map(String::as_str)) {
             // T87-004: `env <name>` or `sh -c "<name> …"` starts a program by name.
             said.push(format!(
                 "isolation.outside: {kind}:{name} runs `{word}` with PATH={} and it is not there. \
@@ -331,17 +335,28 @@ pub fn outside_warnings(
 /// T87-004: the program a server started through `env` or a shell starts by name, when the
 /// outside `PATH` does not have it: `env`'s first word that is not an option or a variable, or the
 /// line of a shell's `-c`, read as a hook's.
+#[cfg(test)]
 fn launched_unfound(command: &[String]) -> Option<&str> {
+    launched_unfound_in(command, None)
+}
+
+/// [`launched_unfound`] looked up in `own` when the server sets its own `PATH` (its
+/// `environment`, T84-003), and in the `PATH=` that `env` sets (T89-007).
+fn launched_unfound_in<'a>(command: &'a [String], own: Option<&'a str>) -> Option<&'a str> {
     let program = Path::new(command.first()?).file_name()?.to_str()?;
     let args = &command[1..];
     match program {
-        "env" => unfound_word(
-            args.iter()
-                .find(|a| !a.starts_with('-') && !a.contains('='))?,
-        ),
+        "env" => {
+            let set = (args.iter()).find_map(|a| a.strip_prefix("PATH="));
+            unfound_word(
+                args.iter()
+                    .find(|a| !a.starts_with('-') && !a.contains('='))?,
+                set.or(own),
+            )
+        }
         "sh" | "bash" | "zsh" | "dash" | "ksh" => {
             let at = (args.iter()).position(|a| a.starts_with('-') && a.contains('c'))?;
-            unfound_program(args.get(at + 1)?)
+            unfound_program_in(args.get(at + 1)?, own)
         }
         _ => None,
     }
@@ -349,17 +364,39 @@ fn launched_unfound(command: &[String]) -> Option<&str> {
 
 /// The first bare program name of a hook's shell line that the outside `PATH` does not have: the
 /// first word of each command of the line (T87-004: after `&&`, `||`, `;`, `|`, a newline or a
-/// parenthesis, past `VAR=value` words).
+/// parenthesis, past `VAR=value` words; T89-007: past `exec`, `command`, `nohup`, `nice`, `time`
+/// and `env` with their options, to the program they start).
 // shortcut: words, not a shell parse: a program behind `$(…)`, quotes or a keyword's body is read
 // as a first word or not at all, and fails as "not found" when it runs.
 fn unfound_program(command: &str) -> Option<&str> {
-    (command.split(['&', '|', ';', '\n', '(', ')']))
-        .filter_map(|part| part.split_whitespace().find(|w| !w.contains('=')))
-        .find_map(unfound_word)
+    unfound_program_in(command, None)
 }
 
-/// `word`, when it is a bare program name the outside `PATH` does not have.
-fn unfound_word(word: &str) -> Option<&str> {
+fn unfound_program_in<'a>(command: &'a str, own: Option<&'a str>) -> Option<&'a str> {
+    const PREFIX: &[&str] = &["exec", "command", "nohup", "nice", "time", "env"];
+    (command.split(['&', '|', ';', '\n', '(', ')'])).find_map(|part| {
+        let (mut prefixed, mut path) = (false, own);
+        let word = part.split_whitespace().find(|w| {
+            if let Some(set) = w.strip_prefix("PATH=") {
+                path = Some(set);
+            }
+            if w.contains('=') {
+                return false;
+            }
+            if PREFIX.contains(w) {
+                prefixed = true;
+                return false;
+            }
+            // An option of a prefix word, or its number (`nice -n 10`).
+            !(prefixed && (w.starts_with('-') || w.chars().all(|c| c.is_ascii_digit())))
+        })?;
+        unfound_word(word, path)
+    })
+}
+
+/// `word`, when it is a bare program name the outside `PATH` (or `path`, the one the item sets
+/// itself) does not have.
+fn unfound_word<'a>(word: &'a str, path: Option<&str>) -> Option<&'a str> {
     const SHELL: &[&str] = &[
         "cd", "if", "for", "while", "case", "set", "exec", "export", "eval", "command", "read",
         "test", "echo", "printf", "true", "false", "exit", "trap", "unset", "umask", "wait",
@@ -368,9 +405,13 @@ fn unfound_word(word: &str) -> Option<&str> {
     let bare = word
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
+    let missing = |w: &str| match path {
+        Some(path) => !path.split(':').any(|d| Path::new(d).join(w).is_file()),
+        None => hae_config::child::outside_program(OsStr::new(w)).is_err(),
+    };
     (bare && word != "." && !SHELL.contains(&word))
         .then_some(word)
-        .filter(|w| hae_config::child::outside_program(OsStr::new(w)).is_err())
+        .filter(|w| missing(w))
 }
 
 /// The mode of this process: the person's config (`isolation.children`), then `HAE_ISOLATION`
@@ -712,6 +753,32 @@ mod tests {
         ] {
             assert_eq!(launched_unfound(&words(ok)), None, "{ok:?}");
         }
+    }
+
+    /// T89-007: past the words that start another program, and in the `PATH` the item sets.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_behind_exec_nohup_or_its_own_path_is_judged_as_itself() {
+        for line in [
+            "exec t89-fmt --check",
+            "nohup t89-fmt",
+            "nice -n 10 t89-fmt",
+        ] {
+            assert_eq!(unfound_program(line), Some("t89-fmt"), "{line}");
+        }
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let sh = words(&["/bin/sh", "-c", "exec t89-srv"]);
+        assert_eq!(launched_unfound(&sh), Some("t89-srv"));
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("t89-srv"), "").unwrap();
+        let own = format!("{}:/usr/bin", tmp.path().display());
+        let env = words(&["/usr/bin/env", &format!("PATH={own}"), "t89-srv"]);
+        assert_eq!(launched_unfound(&env), None);
+        assert_eq!(
+            launched_unfound_in(&words(&["/usr/bin/env", "t89-srv"]), Some(&own)),
+            None
+        );
+        assert_eq!(launched_unfound_in(&sh, Some(&own)), None);
     }
 
     #[test]

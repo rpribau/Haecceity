@@ -20,6 +20,8 @@ use crate::theme::{self, Depth, Look, Motion, Theme};
 mod round_b;
 /// The retest of T82 (T87).
 mod t87;
+/// The retest of T87 (T89).
+mod t89;
 
 const SIZES: [(u16, u16); 6] = [
     (120, 40),

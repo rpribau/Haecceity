@@ -88,6 +88,42 @@ async fn sse_usage_chunk() {
     );
 }
 
+/// SUBAGENTS SA9 (§10): the prompt tokens a server says it read from its cache. The shapes are
+/// OpenAI's and OpenRouter's (`cached_tokens` beside other keys), vLLM's default (`null`), and ones
+/// no server should send, which must not fail the stream.
+#[tokio::test]
+async fn cached_prompt_tokens_are_read() {
+    for (details, cached) in [
+        (r#"{"cached_tokens":1024,"audio_tokens":0}"#, 1024),
+        (r#"{"cached_tokens":1200,"cache_write_tokens":0}"#, 1200),
+        ("null", 0),
+        ("{}", 0),
+        (r#"{"cached_tokens":null}"#, 0),
+        (r#"{"cached_tokens":"many"}"#, 0),
+        ("7", 0),
+        // Never more than the prompt it is a part of.
+        (r#"{"cached_tokens":999999}"#, 1300),
+    ] {
+        let body = format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"ok\"}},\"finish_reason\":\"stop\"}}]}}\n\n\
+             data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":1300,\"completion_tokens\":5,\
+             \"total_tokens\":1305,\"prompt_tokens_details\":{details}}}}}\n\ndata: [DONE]\n\n"
+        );
+        let got = events(collect_body(body).await);
+        assert_eq!(
+            got[1],
+            Usage(Usage {
+                prompt_tokens: 1300,
+                completion_tokens: 5,
+                reasoning_tokens: 0,
+                total_tokens: 1305,
+                cached_tokens: cached,
+            }),
+            "{details}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn sse_truncated_stream() {
     let got = events(collect("truncated.sse").await);

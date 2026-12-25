@@ -509,12 +509,13 @@ to `AppState::restore` before the event loop, so the transcript shows before the
 render tick; `AppState::apply` folds events into state. Several permission requests can be pending; the dialog shows
 them FIFO and closes each on its `PermissionResolved`. Prompts typed during a turn are queued. `Retrying` shows a
 banner but the deltas of the failed attempt stay on screen; `Reminder` and `HookFinished` are ignored (`app.rs`). A
-`Subagent` event updates one dim status line under its `task` row (`<agent> · step <n> · <tool> "<arg>"`); the line
-clears on the child's wrapped `TurnFinished` or on the `task` row's own `ToolCallFinished` (an interrupted child sends
-no `TurnFinished`). Child tool calls get no rows of their own (F7b). `hae run --format text` prints a child's `Error`
-as `[<agent>] error: …` on stderr and no other child event; `--format json` prints them wrapped.
+`Subagent` event updates the child's line under its `task` row (step, current call, tokens, seconds, or why it waits);
+when the call finishes, and after a resume, the row is a summary built from `metadata.children` (0.3.2, SUBAGENTS SA7b).
+A child's calls get no rows of their own in the terminal; the page opens to them. `hae run --format text` prints a
+child's start, end (`[<agent>] finished: completed, 7 steps, 41 s`) and `Error`s on stderr; `--format json` prints
+every child event wrapped.
 `eval/run.py`, `bench/summarize.py` and `bench/contamination.py` unwrap one level: child tool calls are counted as
-`subagent_tool_calls`, and the contamination scan checks them like the caller's (call ids scoped by `session_id`).
+`subagent_tool_calls` (`run.py` also counts children, their tokens and cached tokens, `needs_input` and refusals by a limit), and the contamination scan checks them like the caller's (call ids scoped by `session_id`).
 
 **Host, slots and the web UI** (UI1-UI4b, UI7a-d, UI10, UI11, user
 guide `docs/WEB-UI.md`). `hae-host` (`Host`) does what every front end needs: the config with the CLI overrides,
@@ -1011,7 +1012,8 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `provider.api_key`, `api_key_env`, `env_file` | | `client.rs::ApiKey::resolve` |
 | `provider.max_retries` | 5 | `run.rs::call_model` (5xx, timeouts, transport errors; 429 is waited out separately, T17-001) |
 | `models.<key>.*` (`context_window`, `max_output_tokens`, `temperature`, `top_p`, `top_k`, `enable_thinking`, `reasoning_budget`, `parallel_tool_calls`, `preserve_reasoning_in_history`, `options`, `prompt_addendum`, `reasoning` (`none`\|`nemotron`\|`toggle`\|`effort`\|`openrouter`\|`anthropic`, PV3), `think_tags` (PV3)); `<key>` is the model reference or the bare model id | from the model profile (models.dev snapshot → built-in measured → discovery, PV2); `prompt_addendum` none (text added to the system prompt after the base or agent prompt, for that model only; PV4) | `hae-provider/src/profile.rs::{resolve, from_override}`, `run.rs::{profile, limits, reasoning, build_request, Engine::start}`, `prompt.rs::build_system_prompt`; a project layer's `options` is dropped (T27-009). Guide: `docs/PROVIDERS.md` |
-| `agent.<name>.*` (`description`, `mode`, `model`, `prompt`, `temperature`, `top_p`, `steps`, `enable_thinking`, `parallel_tool_calls`, `permission`, `hidden`, `disable`) | built-ins `build`, `learn`, `hae-init`, `hae-review` (the last three hidden, run by `/learn`, `/init`, `/review`); `plan` reserved and ignored | `hae-core/src/agent.rs::resolve_agents` |
+| `agent.<name>.*` (`description`, `mode`, `model`, `prompt`, `temperature`, `top_p`, `steps`, `enable_thinking`, `parallel_tool_calls`, `permission`, `hidden`, `disable`, `instructions`) | built-ins `build`, the subagent `explore` (0.3.2; fixed read-only tools, `instructions: false`), and `learn`, `hae-init`, `hae-review` (hidden, run by `/learn`, `/init`, `/review`); `plan` reserved and ignored | `hae-core/src/agent.rs::resolve_agents` |
+| `subagents.*` (0.3.2: `explore`, `parallel`, `parallel_by_provider`, `batch`, `per_turn`, `tokens_per_turn`, `seconds`, `result_bytes`) | `"auto"`, 3, 1 on `nvidia`/`ollama`/`lmstudio`/`llamacpp`/`vllm`, `false`, 8, 200 000, 600, 8 192; out of range is clamped with a warning; ignored in project layers | `hae-config/src/schema.rs::SubagentsConfig`, `load.rs::clamp_subagents`, `hae-core/src/task.rs`. Guide: `EXTENSIONS.md` §6 |
 | `command.<name>` (`template`, `description`, `agent`, `model`) | | `run.rs::handle` (`RunCommand`), `command.rs::expand_command`, `main.rs::first_op`; a project command named like a registry built-in (or alias) is dropped at engine start (`commands::drop_reserved`, CMD-P0) |
 | `mcp.<name>` (`local`: `command`, `cwd`, `environment`; `remote`: `url`, `headers`; both: `enabled`, `startup_timeout_ms`, `tool_timeout_ms`, `max_output_chars`, `required`, `include`, `exclude`, deprecated `timeout_ms`) | `enabled: true`; startup 15 s (connect + first `tools/list`), tool 120 s (each call, later lists), both from `timeout_ms` when set and the new key is not; `max_output_chars` only lowers `tool_output.max_bytes`; `required: false` (true: a failed start ends the turn with the reason; ignored for a project-defined server); `include`/`exclude` are `*`/`?` globs on the server's own tool names (MC1+MC2) | `run.rs::{start_mcp, required_mcp_failure}`, `hae-mcp/src/lib.rs` |
 | `permission` | none | `agent.rs::resolve_agents` |
@@ -1136,8 +1138,12 @@ refused in plan mode; `Op::SetAgent{plan}` sets plan mode and agent `build`.
 
 **Subagents** (`hae-core/src/task.rs`, `run.rs::ChildContext`, design §B3). The `task` tool (key `task`, pattern =
 agent name) is registered per step only when an agent other than the caller has mode `subagent` or `all`, is not
-hidden and is not denied by the caller's `task <name>` rule; none ships built in, and an agent defined without `mode`
-is `all`. A child runs in memory only (no session file) with: the agent's prompt and `model` (else the caller's
+hidden and is not denied by the caller's `task <name>` rule; an agent defined without `mode` is `all`. The built-in
+`explore` (SA1) has a fixed tool list (`AgentProfile::only`: `read`, `grep`, `glob`, `list`, `knowledge` with a map)
+that no rule widens, and gets no instruction files; the model is offered it per `subagents.explore` (`auto`: not on
+the profiles marked `delegates: false`, the five built-in Nemotron ones). The person's `/task` and `@agent`
+(`commands/task.rs`, `Engine::person_task`, SA6) make the same call as the first step of a turn, with no model request
+before it and thinking off for the turn. A child runs in memory only (no session file) with: the agent's prompt and `model` (else the caller's
 effective model), its `enable_thinking` (else the caller's), `steps` (else 50), the same tools, `AGENTS.md` and MCP,
 and one user message (`prompt`). It shares the caller's permission mode cell (so plan mode's edit deny and base
 asks and denies hold in it as the mode changes; it never gets `exit_plan` or `ask_user` in any mode, and `todowrite` is hidden in plan mode). Its ruleset is the child agent's rules + every
@@ -1145,17 +1151,26 @@ caller rule that is not `allow` + `task * deny` + `todowrite * deny` + the spill
 caller's "always" approvals are not inherited. Its asks go through its own `PermissionManager`, registered for reply
 routing while it runs; each ask carries `child` (agent, call, label), set by the harness. **Which children run at
 the same time** (0.3.2, `gate.rs`): read-only ones share a gate, at most `subagents.parallel` (3) at once, or
-`parallel_by_provider` of the child's own provider (`nvidia`, `ollama`, `lmstudio`: 1); any other child runs alone.
+`parallel_by_provider` of the child's own provider (`nvidia`, `ollama`, `lmstudio`, `llamacpp`, `vllm`: 1); any other child runs alone.
 Read-only (`ChildContext::read_only`) is a built-in's fixed tool list, or rules that deny `edit` and `bash` everywhere
 and leave the agent no MCP tool; a server's `readOnlyHint` counts for nothing, and a child that shares the gate has no
 MCP tool in any request, whatever connects during its run. A child's rate-limit answer lowers the gate to one for the
 rest of the session and says so once. `Interrupt` cancels every child with the caller's tool calls. A child's
 usage is added to the caller's `total_usage`, and it writes its own ledger line with `parent` set. Its tool calls run
 the `pre_tool`/`post_tool` hooks (stdin `session_id` = the child's, plus `parent_session_id`) and get LSP diagnostics
-(the caller's `Lsp`); `session_start` and `turn_end` hooks run for top-level sessions only. The result is
-`<task agent="…" status="completed|max_steps" evidence="…">answer</task>`; `evidence` is the child's verdict class
-(V7), absent with `verify.report: false`. The caller's verdict carries the `subagent_unknown` gap when a child's
-evidence was `no_change`, `unchecked` or `failing` or its end was not `completed`.
+(the caller's `Lsp`); `session_start` and `turn_end` hooks run for top-level sessions only. **Caps** (SA3, `task.rs`):
+`TurnChildren` counts the turn's children and their tokens and is reset only where a turn starts; `Claim` takes the
+place and the brief before the first `await`; `ChildStop` ends a child softly (one last step without tools) at
+`subagents.seconds` or `tokens_per_turn`, then cancels it 60 s later or past 125 % of the tokens, and drops it after a
+further 5 s. The clock stops while the child's own ask is open. **The result** (SA2):
+`<task agent="…" status="…" evidence="…" steps="…" calls="…" seconds="…" tokens="…">`, a `<files read="…"
+changed="…"/>` line from the child's own calls, the escaped report cut at `subagents.result_bytes`, `</task>` and a
+closing sentence. `status` is `completed`, `needs_input` (the report starts with `NEED:`), `max_steps`, `timeout` or
+`budget`, and in a batch (`subagents.batch`, off, SA5) also `refused` or `failed`; `evidence` is the child's verdict
+class (V7), absent with `verify.report: false`. The call's `metadata.children` keeps one record per child (at most 40
+calls and 16 paths a list, 8 KiB; no outputs), from which both front ends redraw it. The caller's verdict carries the
+`subagent_unknown` gap when a child's evidence was `no_change`, `unchecked` or `failing` or its end was not
+`completed`, except for a read-only child that completed with `no_change`.
 
 **Skills** (`hae-core/src/skill.rs`, design §B2). The `skill` tool (key `skill`, pattern = skill name) is registered
 per step in `build_request`, in a subagent too, only when a skill of `LoadedConfig::skills` is not denied for its name
@@ -1244,8 +1259,9 @@ go through `external_directory` as usual.
   load warnings as startup `Error` events, `hae extensions` (every kind with source and status).
 - **Skills** (F5): discovery, `skills.paths`, the `skill` tool (offered only when a skill survives the rules), `skill`
   permission key, `prune` exemption.
-- **Subagents** (F7a/F7b): the `task` tool, child engines with inherited asks and denies, read-only ones in parallel (0.3.2), wrapped
-  `Subagent` events, the TUI status line, eval/bench unwrapping.
+- **Subagents** (F7a/F7b; 0.3.2 `docs/design/SUBAGENTS.md`): the `task` tool, child engines with inherited asks and denies, wrapped
+  `Subagent` events; the built-in read-only `explore`, `/task` and `@agent`, read-only children in parallel, caps per turn, the
+  report's harness-written header, the record that redraws a child after a resume, the batch form (off), eval/bench unwrapping.
 - **Plugins** (F8): native `plugin.jsonc` and Claude Code plugin directories, `config` whitelist, `plugins.paths`,
   `plugins.disabled`, project plugin containment.
 - **LSP diagnostics** (F9/F10): errors after `edit`/`write` from built-in or configured servers, off by default.
@@ -1408,8 +1424,8 @@ go through `external_directory` as usual.
   terminal, `session/list`/`resume`/`close`, `usage_update`, `session_info_update`, subagent updates, an agent picker.
 - Packaging: Homebrew, self-update, signed and notarised macOS binaries, a Windows build (the release workflow and the
   install script exist).
-- Resuming, nesting, background or persisted subagents; a TUI view of a child's transcript (built-in subagents
-  `hae-init`, `hae-review` and `learn` exist).
+- Resuming, nesting, background or persisted subagents; children that write at the same time; a view of a child's transcript
+  (a record of its calls without their outputs exists); `cache_control` on `anthropic_messages`.
 - Snapshots and `/undo`/`/redo`.
 - MCP OAuth/PKCE: implemented in 0.3.0 (MC6). Legacy SSE transport, MCP resources/prompts, non-text tool-result
   content (dropped). A dead server is restarted by `Op::McpRestart` and by the lazy restart in `hae-mcp`.

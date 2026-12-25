@@ -1083,14 +1083,17 @@ impl PermissionGate for CallGate {
                 .filter_map(|(f, ask)| f.as_ref().map(|(d, c)| (d, c, ask)))
             {
                 let named = match request.permission.as_str() {
-                    keys::EDIT => {
-                        crate::memory::touches(dir, &real_paths(&request.patterns, &self.root), cwd)
-                    }
+                    keys::EDIT => crate::memory::touches(
+                        dir,
+                        &real_paths(&request.patterns, &self.root),
+                        cwd,
+                        false,
+                    ),
                     keys::BASH if crate::permission::plan_read_only(&request.patterns).is_err() => {
                         // The whole command too: heredoc and interpreter input are not patterns.
                         let mut words = request.patterns.clone();
                         words.extend(request.metadata["command"].as_str().map(str::to_owned));
-                        crate::memory::touches(dir, &words, cwd)
+                        crate::memory::touches(dir, &words, cwd, true)
                     }
                     _ => Vec::new(),
                 };

@@ -32,14 +32,64 @@ const FLAGS: OFlag = OFlag::O_CLOEXEC
     .union(OFlag::O_NONBLOCK);
 
 impl Opened {
-    /// `path` for reading: an existing regular file, opened.
-    pub(super) fn file(path: &Path) -> io::Result<Self> {
-        let file = regular(File::from(open(
-            path,
-            FLAGS | OFlag::O_RDONLY,
-            Mode::empty(),
-        )?))?;
-        Ok(Self::of(file, path))
+    /// `path` for reading (T89-001): what it names, opened once and never looked up by name again:
+    /// a regular file, or a folder. Anything else (a fifo, a socket, a device) is refused.
+    pub(super) fn object(path: &Path) -> io::Result<Self> {
+        let file = File::from(open(path, FLAGS | OFlag::O_RDONLY, Mode::empty())?);
+        let meta = file.metadata()?;
+        if meta.is_file() {
+            return Ok(Self::of(file, path));
+        }
+        if !meta.is_dir() {
+            return Err(io::Error::other(NOT_REGULAR));
+        }
+        let mut opened = Self::of(file, path);
+        opened.dir = opened.file.take().map(OwnedFd::from);
+        Ok(opened)
+    }
+
+    /// [`Opened::object`] off the async threads.
+    pub(super) async fn open_object(path: &Path) -> Result<io::Result<Self>, crate::ToolError> {
+        let owned = path.to_owned();
+        tokio::task::spawn_blocking(move || Self::object(&owned))
+            .await
+            .map_err(super::join_error)
+    }
+
+    /// An opened folder ([`Opened::object`]), not the folder of a missing file.
+    pub(super) fn is_dir(&self) -> bool {
+        self.file.is_none() && self.dir.is_some() && self.missing.is_empty()
+    }
+
+    /// The entries of an opened folder, read through its descriptor: each name, and whether it is
+    /// a folder itself (a link is not followed).
+    pub(super) fn entries(&self) -> io::Result<Vec<(OsString, bool)>> {
+        use nix::dir::{Dir, Type};
+        use std::os::unix::ffi::OsStrExt;
+        let Some(dir) = self.dir.as_ref().filter(|_| self.is_dir()) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        let mut listed = Dir::from_fd(dir.try_clone()?)?;
+        for entry in listed.iter() {
+            let entry = entry?;
+            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
+            let is_dir = match entry.file_type() {
+                Some(kind) => kind == Type::Directory,
+                None => {
+                    nix::sys::stat::fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
+                        .is_ok_and(|s| {
+                            use nix::sys::stat::SFlag;
+                            SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
+                        })
+                }
+            };
+            out.push((name.to_owned(), is_dir));
+        }
+        Ok(out)
     }
 
     /// `path` for a write: the file opened (read and write, else write only), or its nearest
@@ -132,6 +182,11 @@ impl Opened {
         }
     }
 
+    /// The opened regular file.
+    pub(super) fn handle(&self) -> Option<&File> {
+        self.file.as_ref()
+    }
+
     /// The file exists.
     pub(super) fn exists(&self) -> bool {
         self.file.is_some()
@@ -162,6 +217,15 @@ impl Opened {
     pub(super) fn write(self, bytes: &[u8]) -> io::Result<()> {
         let file = match self.file {
             Some(file) => {
+                // T89-006: a file renamed over this one while the ask was open (a "safe save")
+                // left it with no name: the approved write would land where nothing reaches, so
+                // nothing is written and the call says why. A file only renamed is still written.
+                use std::os::unix::fs::MetadataExt;
+                if file.metadata()?.nlink() == 0 {
+                    return Err(io::Error::other(
+                        "the file was replaced while the ask was open; nothing was written",
+                    ));
+                }
                 file.set_len(0)?;
                 file
             }
@@ -182,7 +246,21 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
             Err(e) => return Err(e.into()),
         }
         let flags = FLAGS | OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW;
-        dir = openat(&dir, folder.as_os_str(), flags, Mode::empty())?;
+        dir = match openat(&dir, folder.as_os_str(), flags, Mode::empty()) {
+            Ok(next) => next,
+            // T89-005: a link to a folder not made yet (`build -> ../out/build`) is not followed.
+            Err(e) => match nix::fcntl::readlinkat(&dir, folder.as_os_str()) {
+                Ok(to) => {
+                    return Err(io::Error::other(format!(
+                        "`{}` is a link to `{}`, which does not exist; nothing was written \
+                         (make that folder first)",
+                        folder.to_string_lossy(),
+                        to.to_string_lossy()
+                    )));
+                }
+                Err(_) => return Err(e.into()),
+            },
+        };
     }
     let flags = OFlag::O_CLOEXEC
         | OFlag::O_NOCTTY
@@ -205,12 +283,25 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
     }
 }
 
+/// fix-T89: a regular file read once, through what was opened, with where the kernel says it is:
+/// a reader outside this crate (a project skill) judges that path, never the name again.
+pub fn read_opened(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
+    let opened = Opened::object(path)?;
+    if opened.handle().is_none() {
+        return Err(io::Error::other(NOT_REGULAR));
+    }
+    let bytes = opened.read(u64::MAX)?;
+    Ok((opened.real, bytes))
+}
+
+pub(super) const NOT_REGULAR: &str = "not a regular file";
+
 /// `file` when it is a regular file: a device, pipe or socket is not written or read by name.
 fn regular(file: File) -> io::Result<File> {
     if file.metadata()?.is_file() {
         Ok(file)
     } else {
-        Err(io::Error::other("not a regular file"))
+        Err(io::Error::other(NOT_REGULAR))
     }
 }
 
@@ -306,6 +397,6 @@ mod tests {
         let name = format!("/dev/fd/{}", held.as_raw_fd());
         let opened = Opened::for_write(std::path::Path::new(&name)).unwrap();
         assert_eq!(opened.real, file);
-        assert_eq!(Opened::file(&file).unwrap().real, file);
+        assert_eq!(Opened::object(&file).unwrap().real, file);
     }
 }

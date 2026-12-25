@@ -53,6 +53,8 @@ struct WireUsage {
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
     total_tokens: Option<u64>,
+    /// A `Value`: a server's odd shape here must not fail the chunk.
+    prompt_tokens_details: Option<serde_json::Value>,
     completion_tokens_details: Option<CompletionDetails>,
 }
 
@@ -266,15 +268,21 @@ impl Accumulator {
             }
         }
         if let Some(u) = chunk.usage {
+            let prompt_tokens = u.prompt_tokens.unwrap_or(0);
             self.usage = Some(Usage {
-                prompt_tokens: u.prompt_tokens.unwrap_or(0),
+                prompt_tokens,
                 completion_tokens: u.completion_tokens.unwrap_or(0),
                 reasoning_tokens: u
                     .completion_tokens_details
                     .and_then(|d| d.reasoning_tokens)
                     .unwrap_or(0),
                 total_tokens: u.total_tokens.unwrap_or(0),
-                cached_tokens: 0,
+                // A part of `prompt_tokens`, so never more than it.
+                cached_tokens: u
+                    .prompt_tokens_details
+                    .and_then(|d| d.get("cached_tokens")?.as_u64())
+                    .unwrap_or(0)
+                    .min(prompt_tokens),
             });
         }
         Ok(())

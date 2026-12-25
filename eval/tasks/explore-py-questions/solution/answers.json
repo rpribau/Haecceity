@@ -1,0 +1,5 @@
+{
+  "longest_wait_seconds": 90,
+  "replay_status": 208,
+  "dead_letter_queue": "relay-dead.eu-central"
+}

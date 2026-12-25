@@ -217,7 +217,7 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
     assert_eq!(events[1], ProviderEvent::TextDelta("He".into()));
     assert_eq!(events[2], ProviderEvent::TextDelta("llo".into()));
     assert!(
-        matches!(events[3], ProviderEvent::Usage(u) if u.prompt_tokens == 115 && u.completion_tokens == 7)
+        matches!(events[3], ProviderEvent::Usage(u) if u.prompt_tokens == 115 && u.cached_tokens == 100 && u.completion_tokens == 7)
     );
     assert_eq!(events[4], ProviderEvent::Finish(FinishReason::Stop));
 

@@ -719,3 +719,41 @@ async fn explore_keeps_the_callers_asks() {
     h.turn("go").await;
     assert_eq!(names(&h.provider.requests()[1]), FOUR);
 }
+
+/// SUBAGENTS SA9 (§10): a provider that caches by prefix can reuse one child's tools and system
+/// prompt for the next child of the same agent. Nothing of the brief is in them; the parent's differ.
+#[tokio::test]
+async fn two_children_of_one_agent_send_the_same_prefix() {
+    let mut h = engine(
+        tempfile::tempdir().unwrap(),
+        vec![
+            calls(&[
+                (
+                    "a",
+                    "task",
+                    r#"{"prompt": "Find where the parser starts, in src"}"#,
+                ),
+                (
+                    "b",
+                    "task",
+                    r#"{"prompt": "List every caller of the lexer"}"#,
+                ),
+            ]),
+            text("src/a.rs:1"),
+            text("src/b.rs:2"),
+            text("Done."),
+        ],
+        on(json!({})),
+    )
+    .await;
+    h.turn("look twice").await;
+    let requests = h.provider.requests();
+    let (parent, first, second) = (&requests[0], &requests[1], &requests[2]);
+    let tools = |r: &ChatRequest| serde_json::to_string(&r.tools).unwrap();
+    assert_eq!(names(first), FOUR);
+    assert_eq!(tools(first), tools(second));
+    assert_eq!(system(first), system(second));
+    assert_ne!(first.messages[1], second.messages[1], "the briefs differ");
+    assert_ne!(tools(parent), tools(first));
+    assert_ne!(system(parent), system(first));
+}

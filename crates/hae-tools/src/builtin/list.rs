@@ -78,12 +78,14 @@ impl Tool for ListTool {
                     root.display()
                 )));
             }
-            super::check_external(&ctx, &root, true).await?;
+            // T89-002: judged and walked where the root was when it was opened.
+            let real = search::real_root(&root).await?;
+            super::check_external(&ctx, &real, true).await?;
             let rel = super::relative(&ctx, &root);
             super::ask(
                 &ctx,
                 keys::LIST,
-                super::file_patterns(&ctx, &root),
+                super::opened_patterns(&ctx, &root, &real),
                 vec!["*".into()],
                 json!({ "path": root }),
             )
@@ -95,14 +97,14 @@ impl Tool for ListTool {
                 .chain(args.ignore)
                 .map(|g| format!("!{g}"))
                 .collect();
-            let walk_root = root.clone();
+            let walk_root = real.clone();
             let files = tokio::task::spawn_blocking(move || search::files(&walk_root, &globs))
                 .await
                 .map_err(super::join_error)??;
             let truncated = files.len() > LIMIT;
             let relative: Vec<PathBuf> = files
                 .iter()
-                .filter_map(|f| f.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .filter_map(|f| f.strip_prefix(&real).ok().map(Path::to_path_buf))
                 .collect();
             let (kept, cut) = nearest_first(relative, LIMIT);
 

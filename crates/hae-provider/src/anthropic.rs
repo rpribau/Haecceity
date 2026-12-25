@@ -335,6 +335,8 @@ struct Block {
 struct Accumulator {
     blocks: BTreeMap<usize, Block>,
     input_tokens: u64,
+    /// The part of `input_tokens` read from the prompt cache.
+    cached_tokens: u64,
     output_tokens: u64,
     thinking_tokens: u64,
     saw_usage: bool,
@@ -363,6 +365,7 @@ impl Accumulator {
         .reduce(|a, b| a + b);
         if let Some(n) = input {
             self.input_tokens = n;
+            self.cached_tokens = u64_at(u, "/cache_read_input_tokens").unwrap_or(0);
         }
         if let Some(n) = u64_at(u, "/output_tokens") {
             self.output_tokens = n;
@@ -512,7 +515,7 @@ impl Accumulator {
                 completion_tokens: self.output_tokens,
                 reasoning_tokens: self.thinking_tokens,
                 total_tokens: self.input_tokens + self.output_tokens,
-                cached_tokens: 0,
+                cached_tokens: self.cached_tokens,
             }));
         }
         out.push_back(ProviderEvent::Finish(
@@ -817,7 +820,7 @@ mod tests {
                     completion_tokens: 40,
                     reasoning_tokens: 30,
                     total_tokens: 155,
-                    cached_tokens: 0,
+                    cached_tokens: 100,
                 }),
                 ProviderEvent::Finish(FinishReason::Stop),
             ]

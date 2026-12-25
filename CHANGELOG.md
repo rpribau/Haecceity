@@ -5,6 +5,19 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed (fix-T89, the findings of the retest T89)
+
+- `read` opens a path once before its ask and reads or lists only what it opened: a link swapped while the ask is open,
+  or raced with no ask, no longer returns a file nobody may read; a pipe, socket, device or a file it may not open is
+  refused with a reason (T89-001). `grep`, `glob` and `list` walk the folder that was judged, and `grep` judges and
+  searches each file through what it opened (T89-002); a project skill is read the same way.
+- No "always" is offered for any file of Haecceity's config folder: each write of your own command, agent, plugin or
+  hook script is asked, with what will be written shown (T89-003, which withdraws T87-006 there; T89-004).
+- A write through a link to a folder that does not exist says so (T89-005); a write to a file replaced while it was
+  asked fails instead of saying it succeeded (T89-006); the start-up lines read past `exec`, `nohup` and the like and use
+  the `PATH` an item sets (T89-007); a project file named like a store folder (`docs/hae/team.md`) is no longer asked as
+  that store (T89-008); two more look-alikes of `"` are kept out of a subagent's label (T89-009).
+
 ### Fixed (fix-T85, settings security round 3)
 
 - A setting of a layer above your own files (`HAE_CONFIG`, `HAE_CONFIG_CONTENT`, a project's file, the command line) no
@@ -47,6 +60,25 @@ All notable changes to Haecceity are recorded here. The format follows
   quotation mark, prime and ditto mark, in the terminal and the page (T87-010).
 - The start-up lines name an outside server started through `env` or a shell, and a hook's later program, that the
   system folders' `PATH` does not have (T87-004).
+
+### Security round T89 (test-RET3: the retest of T87 and T85; open findings)
+
+- The fixes of rounds T87 and T85 had an independent retest (`docs/bugs/T89-round.md`). T87-002 (writes) and T87-003
+  hold at the root, by every change between the decision and the write tried and every fold of the volume; T87-001
+  does not: `read` still reads by name after the ask for anything that is not a regular file it could open, and `grep`
+  reads by name before its check. T85-001 holds for every layer; an approval of T85-003 serves no other project and
+  cannot be forged from a project file. Tests: `crates/hae/tests/t89.rs`, `crates/hae-host/tests/settings_t89.rs`,
+  `crates/hae-tui/src/subagent_tests/t89.rs`, `ui/tests/t89.test.tsx`, `ui/tests/settings-t89.test.tsx`,
+  `ui/e2e/settings-t89.spec.ts`; findings ignored, `it.fails` or `test.fail` with their numbers.
+- Found: a link swapped while a `read` is asked, or raced with no ask, gives the model the stored model key (T89-001,
+  high); `grep` raced the same way (T89-002, high); one "always" on a file of the config folder that an outside hook
+  runs lets the model's later rewrites run with no policy, unseen, in the same chat (T89-003, medium); a server that
+  reads the open project by `-mserver`, `-rx`, `sh -c "npm start"`, a relative folder or `PYTHONPATH` is approved for
+  every project (T89-011, medium); and ten low ones: "always" for a config file by a folded name (T89-004), unclear or
+  false results of a write (T89-005, T89-006), start-up lines that miss or misname outside programs (T89-007), store
+  asks for any path holding `hae/<folder>` (T89-008), two quote confusables (T89-009), a second address parser in
+  `hae mcp list` and `/config` (T89-010), a key in an address given as a server's word (T89-012), a second change of a
+  row dropped with no words (T89-013), and a script's editing command saving a field (T89-014).
 
 ### Changed (sync-PRE4: 0.3.1-prerelease-4 merged into the 0.3.2 line)
 
@@ -228,6 +260,70 @@ All notable changes to Haecceity are recorded here. The format follows
 - The web page words a refused `mcp_catalog.url` as written and no longer offers Try again (T54-012).
 - Bug files T58-004 (`<host>` line, fixed by T58-013), T59-005, T59-006 and T59-007 now record their verification:
   the fixes were already in the code.
+
+### Added (SA9, subagents: the docs, the cached tokens, the eval hooks)
+
+- Prompt tokens a provider reports as read from its cache are counted (`usage.cached_tokens` in the events and in a
+  subagent's record, left out when 0), on all three dialects. Two subagents of one agent send the same tools and system
+  text (tested). No model was called: what each provider caches is quoted from its public pages in `docs/PROVIDERS.md` §10.
+- `docs/EXTENSIONS.md` §6 describes subagents as built: `explore`, `/task` and `@agent`, what comes back, the limits, when
+  they run one at a time, the batch form (off).
+- `eval/`: two search tasks with `explore` offered (`--tier explore`, not in a plain run) and counters for subagents
+  (children, tokens, cached tokens, questions, refusals by a limit). Not run with a model yet.
+- `subagents.parallel_by_provider` is 1 on `llamacpp` and `vllm` too, not only on the three named under SA4 below.
+
+### Known limits (subagents)
+
+What they are for:
+
+- Nothing was measured with a real model since the `task` tool's text changed. In 18 runs with the earlier text neither
+  Lightning nor Ultra delegated by itself. `/task` does not depend on the model's choice.
+- On NVIDIA and on local servers one subagent runs at a time by default, so there they save context, not time.
+- A model Haecceity does not know is offered `explore`, however small it is; `subagents.explore: "off"` turns that off.
+
+What is not kept:
+
+- Subagents live in memory: no session file, no resume, no transcript. A record keeps up to 40 calls and 16 files a list,
+  never the calls' outputs.
+- After a resume, a subagent that failed or was stopped shows its row without facts.
+- A subagent that does not end within 5 s of being cancelled is dropped: its tokens are counted, its trace record and
+  ledger line are not written. The tokens of a request cut off by a cancel are not counted.
+- What a subagent's `bash` changed is listed only with `verify.trace` on.
+
+Running at the same time, and the limits:
+
+- A subagent that can write or run commands runs alone. Esc or Stop ends all of them, not one.
+- The limits and the number at once count one open chat: several chats multiply them, and a `hae run` started by the
+  model's own `bash` has its own.
+- Outside NVIDIA Haecceity does not space its requests; the number at once is the only guard. The first rate limit is met
+  by every subagent already running.
+- The token limit is checked between requests and every second: a turn can pass it by about a quarter, more with one very
+  large answer.
+- A subagent's wait on the trust screen, or for its turn at a provider it fell back to, counts against its time.
+- A read-only subagent that starts before an MCP server is connected runs without that server's tools.
+- Refusing one task's ask with a plain no also refuses the other tasks' asks open at that moment.
+- A `task` call refused by a limit still makes the turn's verdict say `called task: effect outside Haecceity`.
+
+Asks and trust:
+
+- An ask to start a subagent shows the first 200 characters of its task. "Always" for `task <agent>` shows no later one.
+- A project file can replace the prompt and the steps of `explore`, not its tools; a warning names it. `/task`'s list still
+  says `(built in)` when only its model, rules or steps changed.
+- Which project-named models are ignored depends on the provider in use when a turn or a subagent starts, so `/model` to
+  another provider changes it. `/config` shows an ignored model as written.
+
+What you see:
+
+- `/task` and `@agent` turns have thinking off.
+- `/usage` shows no money and no cached tokens. No prompt cache is requested on Anthropic's API.
+- An editor over ACP sees a subagent's asks with its name, not its work. `hae run` prints the "one at a time" notice as
+  `[error]`, and its permission lines do not show the subagent's task.
+- A subagent that falls back to another model shows the first one while it runs.
+- In a batch, a task that was refused says `waits its turn` until the whole call ends.
+- The page forgets the "one at a time" line on a reload after the turn; the limit still holds. Its `@` list is read when it
+  connects, the terminal's when it starts.
+- `/task` was checked against mock servers only. On a Claude subscription its first call is replayed under a tool name the
+  request may not define; whether the service takes it is not known.
 
 ### Added
 

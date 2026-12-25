@@ -216,12 +216,12 @@ const ONCE: Record<string, [string, string]> = {
 const waitingNote = (index: number, total: number) => `${index + 1} of ${total} waiting`;
 
 const QUOTE_LIKE =
-  /[\p{Pi}\p{Pf}"\u00a8\u02ba\u02dd\u02ee\u02f5\u02f6\u030b\u030e\u05f3\u05f4\u201a\u201e\u2032-\u2037\u2057\u275b-\u2760\u2e42\u3003\u301d-\u301f\uff02\uff07\u{1f676}-\u{1f678}]/gu;
+  /[\p{Pi}\p{Pf}"\u00a8\u02ba\u02dd\u02ee\u02f5\u02f6\u030b\u030e\u05f2-\u05f4\u1cd3\u201a\u201e\u2032-\u2037\u2057\u275b-\u2760\u2e42\u3003\u301d-\u301f\uff02\uff07\u{1f676}-\u{1f678}]/gu;
 
 /** A subagent's label as the ask shows it: model text, quoted, one line, cut at 60 (SUBAGENTS.md §7.2). */
 export function childLabel(label: string): string {
   // T82-007, T87-010: a label cannot close its own quotes, with `"` or anything drawn as one (the TUI's
-  // `quote_like`: quotation marks, primes, ditto marks, gershayim, the double acute, ornament and CJK quotes).
+  // `quote_like`: quotation marks, primes, ditto marks, gershayim, the double yod (T89-009), the Vedic nihshvasa, the double acute, ornament and CJK quotes).
   const v = visible(label).replace(QUOTE_LIKE, "'");
   return `“${v.length > 60 ? `${v.slice(0, 59)}…` : v}”`;
 }

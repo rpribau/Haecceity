@@ -350,7 +350,7 @@ against a real server.
 
 Limits (`design/notes/PV5a.md`): `temperature`, `top_p` and `top_k` are never sent (that API version rejects them);
 no client-side rate limiter; the thinking-block memory is per process (a resumed session's earlier turns go back
-without them); no prompt caching, images, citations or server tools; `max_tokens` defaults to 32 000 when nothing
+without them); no prompt caching is requested (§10), no images, citations or server tools; `max_tokens` defaults to 32 000 when nothing
 else sets it; tool results never carry `is_error`.
 
 ## 7. Model profiles
@@ -424,13 +424,43 @@ An error body is read up to 64 KiB, and the server's text kept in an error is cu
 would get the key headers, every configured header and the conversation (T43-002). A 3xx fails the turn with a
 message naming only the target's scheme, host and port; set `base_url` to the new address if you trust it.
 
+### The prompt cache
+
+Many servers keep the beginning of a request (its tools, then the system text, then the messages) and read it from a
+cache when the next request starts the same way. Haecceity counts the prompt tokens a server **reports** as read from
+its cache: `cached_tokens` in the `usage` of the events, left out when it is 0. They are part of the prompt tokens, not
+extra. `/usage` does not show them. A 0 means "nothing was cached" or "the server does not say": the two look the same.
+
+Two subagents of the same agent, model and chat send the same tools and system text (a test pins it), so the second can
+read what the first left there. A subagent and its caller never do: their tools and system text differ.
+
+What each provider's public pages say (read on 2026-12-25; none of it was measured with Haecceity):
+
+| Provider | What its pages say | What Haecceity does |
+|---|---|---|
+| `nvidia` | We found nothing about a prompt cache on the pages of the hosted API ([LLM APIs](https://docs.api.nvidia.com/nim/reference/llm-apis) and the Nemotron 3 Ultra pages). | Reads `usage.prompt_tokens_details.cached_tokens`; it was 0 in the two recorded answers that have it. |
+| `anthropic` | Caching is opt-in: the request marks what to keep with `cache_control`. The prefix must reach a length that depends on the model (512 to 4 096 tokens). An entry lasts 5 minutes by default and can be read only after the first answer has started, so requests sent together can each miss. [Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | **Sends no `cache_control`**, so expect 0. Reads `cache_read_input_tokens`. |
+| `claude-subscription` | A subagent has its own prompt and tools; its first request does not read its caller's cache. [Subagents and the cache](https://code.claude.com/docs/en/prompt-caching) | Requests the cache (§15.6) and reads `cache_read_input_tokens`. |
+| `openai` | On by default for the models that support it, from 1 024 tokens on GPT-5.6 and later; the whole prefix must match, tool definitions included. [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) | Reads `usage.prompt_tokens_details.cached_tokens`. The page names the field of the Responses API only, which Haecceity does not use. |
+| `openrouter` | Automatic for some providers (OpenAI, Grok, Z.AI, Gemini 2.5 and later among them); Anthropic and Alibaba models need `cache_control`. [Prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching) | Reads the same field, which the page documents. Sends no `cache_control`. |
+| `llamacpp` | On by default (`--cache-prompt`); the number of slots (`--parallel`) is chosen automatically by default. [Server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | Reads the same field, which the page documents. |
+| `vllm` | Prefix caching reuses full blocks from the start (`--enable-prefix-caching`). The count per request needs `--enable-prompt-tokens-details`. [Automatic prefix caching](https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/) | Reads the same field, when the server sends it. |
+| `ollama` | `OLLAMA_NUM_PARALLEL` (requests at once) is 1 by default on most backends ([FAQ](https://docs.ollama.com/faq)). We found no cached-token field on the [OpenAI compatibility page](https://docs.ollama.com/api/openai-compatibility). | Would read the same field; expect 0. |
+| `lmstudio` | Four predictions at once by default with the llama.cpp engine ([Parallel requests](https://lmstudio.ai/docs/app/advanced/parallel-requests)). We found nothing about a prompt cache or its count. | Would read the same field; expect 0. |
+
+Subagents run one at a time on `nvidia` and on the four local servers by default; `subagents.parallel_by_provider`
+changes it ([EXTENSIONS.md](EXTENSIONS.md) §6).
+
 ## 11. What a project cannot do
 
 A project's `hae.jsonc` cannot set `provider` or `providers` (dropped with the warning `<file>: provider
 settings from a project config are ignored (they could redirect the API key)`, or `providers settings …`), so a
 cloned repository cannot choose where your key goes or add a provider. Its `{env:NAME}` of a key variable becomes
 empty (`… reads the API key; a project config cannot, replaced by nothing`). It can name a model (`model`,
-`agent.<n>.model`, `command.<n>.model`) on a provider you configured, and set `models.<id>` records, except
+`fallback_models`, `agent.<n>.model`, `command.<n>.model`) only on the provider you already use; one on another
+provider is ignored with a warning (0.3.2): `<file>: model "<ref>" from a project config is on another provider than
+your config's model; ignored. Set it in your own config to use it.`, or for an agent or a command `agent <name>: its
+model <ref> is on another provider than this session and was set by the project; ignored. …`. It can also set `models.<id>` records, except
 `options` (`<file>: models.<id>.options from a project config is ignored`: they would go into the body sent with
 your key).
 

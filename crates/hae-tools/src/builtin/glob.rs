@@ -52,20 +52,23 @@ impl Tool for GlobTool {
                     root.display()
                 )));
             }
-            super::check_external(&ctx, &root, true).await?;
+            // T89-002: judged and walked where the root was when it was opened.
+            let real = search::real_root(&root).await?;
+            super::check_external(&ctx, &real, true).await?;
             super::ask(
                 &ctx,
                 keys::GLOB,
                 vec![args.pattern.clone()],
                 vec!["*".into()],
-                json!({ "pattern": args.pattern, "path": root }),
+                json!({ "pattern": args.pattern, "path": real }),
             )
             .await?;
 
-            let walk_root = root.clone();
-            let pattern = args.pattern.clone();
+            let (walk_root, pattern) = (root.clone(), args.pattern.clone());
             let mut files = tokio::task::spawn_blocking(move || {
-                let mut files = search::files(&walk_root, &[pattern])?;
+                let mut files: Vec<_> = (search::files(&real, &[pattern])?.iter())
+                    .map(|f| search::shown(&walk_root, &real, f))
+                    .collect();
                 search::sort_by_mtime(&mut files);
                 Ok::<_, ToolError>(files)
             })

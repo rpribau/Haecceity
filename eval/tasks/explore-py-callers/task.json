@@ -1,0 +1,19 @@
+{
+  "language": "Python",
+  "kind": "explore",
+  "tier": "explore",
+  "title": "Every function that calls legacy_rate (six, five of them under another name; decoys: a namesake, a second base_rate, comments)",
+  "requires": [
+    "python3"
+  ],
+  "protected": [],
+  "steps": 40,
+  "timeout": 600,
+  "config": {
+    "subagents": {
+      "explore": "on"
+    }
+  },
+  "prompt": "We want to delete `legacy_rate` from `fleet/billing/rates.py`. Before that I need the list of every function that calls it itself, under whatever name it reaches it: an import under another name, a table, a partial. Leave out functions that only call one of those functions, functions that only pick it without calling it, tests, comments, and other functions that happen to have the same name. Write the list to `callers.txt` in the project's root, one `path:function` per line, for example `fleet/billing/invoice.py:tax`; write a method as `path:Class.method`. Don't change any other file.",
+  "check": "python3 -m unittest tests.test_hidden_callers -v"
+}

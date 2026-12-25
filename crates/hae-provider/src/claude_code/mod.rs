@@ -1654,9 +1654,8 @@ async fn finish(
     } else {
         FinishReason::Stop
     };
-    let prompt = input
-        + n("cache_read_input_tokens").unwrap_or(0)
-        + n("cache_creation_input_tokens").unwrap_or(0);
+    let cached = n("cache_read_input_tokens").unwrap_or(0);
+    let prompt = input + cached + n("cache_creation_input_tokens").unwrap_or(0);
     let mut out: Vec<ProviderEvent> = kept_calls
         .into_iter()
         .map(ProviderEvent::ToolCall)
@@ -1669,7 +1668,7 @@ async fn finish(
             .and_then(Value::as_u64)
             .unwrap_or(0),
         total_tokens: prompt + output,
-        cached_tokens: 0,
+        cached_tokens: cached,
     }));
     out.push(ProviderEvent::Finish(finish));
     for event in out {
