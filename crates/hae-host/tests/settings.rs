@@ -44,6 +44,19 @@ impl World {
             .collect()
     }
 
+    /// The server list (`mcp.json`).
+    fn list(&self) -> Value {
+        let text = std::fs::read_to_string(self.global().join("mcp.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn write_list(&self, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.global().join("mcp.json");
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     fn write_user(&self, text: &str) {
         std::fs::write(self.global().join("hae.jsonc"), text).unwrap();
     }
@@ -615,19 +628,53 @@ async fn a_value_that_names_a_file_or_a_variable_is_refused() {
     assert_eq!(w.file(), before);
 }
 
+// ST6m: a server of the server list (`mcp.json`) is changed in that file (SETTINGS-UI §7.1), never
+// through a partial entry in the settings file; its address stays; one defined in both files is
+// neither's here.
 #[tokio::test]
-async fn a_server_of_the_server_list_is_that_files() {
+async fn a_server_of_the_server_list_is_changed_in_that_file() {
     let w = world(json!({}));
-    std::fs::write(
-        w.global().join("mcp.json"),
-        r#"{"mcp": {"reg": {"type": "remote", "url": "https://mcp.example/sse"}}}"#,
-    )
-    .unwrap();
+    w.write_list(r#"{"mcp": {"reg": {"type": "remote", "url": "https://mcp.example/sse"}}}"#);
+    let settings = w.file();
     let c = connect(&w.slots, browser());
-    let e = set(
+    let got = set(
         &w,
         &c.id,
         &[(&["mcp", "reg", "required"], Some(json!(true)))],
+    )
+    .await
+    .unwrap();
+    assert!(got["saved"].is_object(), "{got}");
+    assert_eq!(w.list()["mcp"]["reg"]["required"], json!(true));
+    assert_eq!(w.file(), settings, "the settings file is not touched");
+    // It reads back as the person's own value, from the list.
+    let got = get(&w, &c.id).await;
+    let r = row(&got, &["mcp", "reg", "required"]);
+    assert_eq!(r["mine"], json!(true), "{r}");
+    assert_eq!(r["origin"], json!("mcp_list"), "{r}");
+    // Its address is not changed in place.
+    let e = set(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "reg", "url"],
+            Some(json!("https://other.example/sse")),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "never", "{e:?}");
+    // Back to the default is a removal in the list.
+    set(&w, &c.id, &[(&["mcp", "reg", "required"], None)])
+        .await
+        .unwrap();
+    assert!(w.list()["mcp"]["reg"].get("required").is_none());
+    // Defined in both files: neither is changed here.
+    w.write_user(r#"{"learn": {"ledger": false}, "mcp": {"reg": {"required": true}}}"#);
+    let e = set(
+        &w,
+        &c.id,
+        &[(&["mcp", "reg", "required"], Some(json!(false)))],
     )
     .await
     .unwrap_err();
@@ -649,7 +696,8 @@ async fn a_server_added_by_hand_is_confirmed_and_must_load() {
     .unwrap_err();
     assert_eq!(reason(&e), "bad_value", "{e:?}");
     assert_eq!(w.file(), before);
-    let saved = set_confirmed(
+    assert!(!w.global().join("mcp.json").exists());
+    let c1 = set(
         &w,
         &c.id,
         &[(
@@ -657,11 +705,27 @@ async fn a_server_added_by_hand_is_confirmed_and_must_load() {
             Some(json!({"type": "local", "command": ["docs-server", "--stdio"]})),
         )],
     )
-    .await;
-    assert!(saved["saved"].is_object(), "{saved}");
+    .await
+    .unwrap();
     assert_eq!(
-        w.user()["mcp"]["docs"]["command"],
+        c1["confirm"]["title"],
+        json!("Add a program as the server docs?")
+    );
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    let saved = confirm(&w, &c.id, &c1).await.unwrap();
+    assert!(saved["saved"].is_object(), "{saved}");
+    // ST6m: in the server list (§7.1), not the settings file.
+    assert_eq!(
+        w.list()["mcp"]["docs"]["command"],
         json!(["docs-server", "--stdio"])
+    );
+    assert_eq!(w.file(), before);
+    assert!(
+        w.said
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("docs-server"))
     );
     // Its program is not changed in place.
     let e = set(
@@ -681,9 +745,215 @@ async fn a_server_added_by_hand_is_confirmed_and_must_load() {
     .await
     .unwrap();
     assert!(got["saved"].is_object(), "{got}");
+    assert_eq!(w.list()["mcp"]["docs"]["required"], json!(true));
     let got = set(&w, &c.id, &[(&["mcp", "docs"], None)]).await.unwrap();
     assert!(got["saved"].is_object(), "{got}");
-    assert!(w.user()["mcp"].get("docs").is_none());
+    assert!(w.list()["mcp"].get("docs").is_none());
+    // A server written in the settings file by hand is still changed there.
+    w.write_user(r#"{"learn": {"ledger": false}, "mcp": {"mine": {"type": "remote", "url": "https://mine.example/mcp"}}}"#);
+    set(
+        &w,
+        &c.id,
+        &[(&["mcp", "mine", "tool_timeout_ms"], Some(json!(30000)))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.user()["mcp"]["mine"]["tool_timeout_ms"], json!(30000));
+    assert!(w.list()["mcp"].get("mine").is_none());
+}
+
+/// The person's approval of `name` as the list defines it now (T54B).
+fn approved(w: &World, name: &str) -> bool {
+    let loaded = hae_config::load(&hae_config::LoadOptions {
+        cwd: w.dir.path().join("project"),
+        global_dir: Some(w.global()),
+        env: BTreeMap::from([(
+            "HOME".to_owned(),
+            w.dir.path().join("home").display().to_string(),
+        )]),
+        cli_overrides: None,
+    })
+    .unwrap();
+    let server = &loaded.config.mcp[name];
+    let item =
+        hae_core::TrustContext::new(&loaded).user_mcp(name, server, &w.global().join("mcp.json"));
+    hae_core::TrustStore::user(Some(&w.dir.path().join("state"))).approves(&item)
+}
+
+#[tokio::test]
+async fn a_server_added_here_is_approved_by_its_confirm_and_keeps_it_when_changed() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    set_confirmed(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "wiki"],
+            Some(json!({"type": "remote", "url": "https://mcp.wiki.example/mcp"})),
+        )],
+    )
+    .await;
+    assert!(approved(&w, "wiki"));
+    set(
+        &w,
+        &c.id,
+        &[(&["mcp", "wiki", "startup_timeout_ms"], Some(json!(30000)))],
+    )
+    .await
+    .unwrap();
+    assert!(approved(&w, "wiki"), "a limit changed keeps the approval");
+    // A server nobody approved is not approved by a change of its limits.
+    w.write_list(
+        r#"{"mcp": {"wiki": {"type": "remote", "url": "https://mcp.wiki.example/mcp", "startup_timeout_ms": 30000},
+                    "cmd": {"type": "remote", "url": "https://cmd.example/mcp"}}}"#,
+    );
+    assert!(!approved(&w, "cmd"));
+    set(
+        &w,
+        &c.id,
+        &[(&["mcp", "cmd", "required"], Some(json!(true)))],
+    )
+    .await
+    .unwrap();
+    assert!(!approved(&w, "cmd"));
+}
+
+#[tokio::test]
+async fn a_server_change_set_writes_one_server_and_nothing_else() {
+    let w = world_with(
+        json!({}),
+        &[],
+        Some(json!({"mcp": {"shared": {"type": "remote", "url": "https://p.example/mcp"}}})),
+    );
+    w.write_list(r#"{"mcp": {"a": {"type": "remote", "url": "https://a.example/mcp"}, "b": {"type": "remote", "url": "https://b.example/mcp"}}}"#);
+    let list = std::fs::read(w.global().join("mcp.json")).unwrap();
+    let c = connect(&w.slots, browser());
+    for changes in [
+        vec![
+            (&["mcp", "a", "required"][..], Some(json!(true))),
+            (&["compaction", "auto"][..], Some(json!(false))),
+        ],
+        vec![
+            (&["mcp", "a", "required"][..], Some(json!(true))),
+            (&["mcp", "b", "required"][..], Some(json!(true))),
+        ],
+    ] {
+        let e = set(&w, &c.id, &changes).await.unwrap_err();
+        assert_eq!(reason(&e), "bad_value", "{e:?}");
+    }
+    // A name another layer uses (here the project's) is not taken.
+    let e = set(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "shared"],
+            Some(json!({"type": "remote", "url": "https://x.example/mcp"})),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "bad_value", "{e:?}");
+    // A secret in clear is never written to the list.
+    let e = set(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "tok"],
+            Some(json!({"type": "local", "command": ["srv", "--token", "abc123"]})),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "bad_value", "{e:?}");
+    assert!(!e.message.contains("abc123"));
+    assert_eq!(std::fs::read(w.global().join("mcp.json")).unwrap(), list);
+}
+
+#[tokio::test]
+async fn a_hand_edit_of_the_server_list_ends_a_confirmation_and_refuses_a_stale_change() {
+    let w = world(json!({}));
+    w.write_list(r#"{"mcp": {"a": {"type": "remote", "url": "https://a.example/mcp"}}}"#);
+    let c = connect(&w.slots, browser());
+    let c1 = set(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "new"],
+            Some(json!({"type": "remote", "url": "https://n.example/mcp"})),
+        )],
+    )
+    .await
+    .unwrap();
+    w.write_list(
+        r#"{"mcp": {"a": {"type": "remote", "url": "https://a.example/mcp", "required": true}}}"#,
+    );
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    let e = confirm(&w, &c.id, &c1).await.unwrap_err();
+    assert_eq!(reason(&e), "changed", "{e:?}");
+    assert!(w.list()["mcp"].get("new").is_none());
+    // A field served before the hand edit is stale.
+    let got = get(&w, &c.id).await;
+    let h = row(&got, &["mcp", "a", "required"])["h"].clone();
+    w.write_list(
+        r#"{"mcp": {"a": {"type": "remote", "url": "https://a.example/mcp", "required": false}}}"#,
+    );
+    let e = hae_host::settings::set(
+        &w.slots,
+        &c.id,
+        json!({"changes": [{"path": ["mcp", "a", "required"], "h": h, "value": true}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "stale", "{e:?}");
+    assert_eq!(w.list()["mcp"]["a"]["required"], json!(false));
+}
+
+#[tokio::test]
+async fn an_added_server_is_undone_from_the_list_and_a_removal_asks_again() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let saved = set_confirmed(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "wiki"],
+            Some(json!({"type": "remote", "url": "https://mcp.wiki.example"})),
+        )],
+    )
+    .await;
+    let entry = saved["saved"]["entry"].as_u64().unwrap();
+    let undone = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": entry}))
+        .await
+        .unwrap();
+    assert!(undone["saved"].is_object(), "removing tightens: {undone}");
+    assert!(w.list()["mcp"].get("wiki").is_none());
+    // Undoing that removal adds it again: confirmed.
+    let entry = undone["saved"]["entry"].as_u64().unwrap();
+    let again = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": entry}))
+        .await
+        .unwrap();
+    assert!(again["confirm"].is_object(), "{again}");
+    assert!(w.list()["mcp"].get("wiki").is_none());
+    // T68-002: an address with a path is logged as its origin, so its add has no undo and the
+    // server stays; Remove takes it away.
+    let saved = set_confirmed(
+        &w,
+        &c.id,
+        &[(
+            &["mcp", "docs"],
+            Some(json!({"type": "remote", "url": "https://mcp.docs.example/mcp"})),
+        )],
+    )
+    .await;
+    let entry = saved["saved"]["entry"].as_u64().unwrap();
+    let e = hae_host::settings::undo(&w.slots, &c.id, json!({"entry": entry}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "nothing_to_undo", "{e:?}");
+    assert_eq!(
+        w.list()["mcp"]["docs"]["url"],
+        "https://mcp.docs.example/mcp"
+    );
 }
 
 #[tokio::test]
@@ -718,14 +988,22 @@ async fn a_forge_with_a_sign_in_or_of_github_keeps_its_network_and_certificate()
         )
         .await
         .unwrap_err();
+        // A host in another case is folded first (T68-003, `fold_host`), so GitHub's guard refuses it too.
         assert_eq!(reason(&e), "never", "{host}");
     }
+    // A certificate copy the page could have made (ST6d), so the kind is what refuses.
+    let root = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hae-tools/tests/fixtures/tls-root.pem"
+    ))
+    .unwrap();
+    let (ca, _) = hae_config::forge_ca::store(&w.global(), "ghe.corp", &root).unwrap();
     let e = set(
         &w,
         &c.id,
         &[(
             &["forge", "ghe.corp"],
-            Some(json!({"kind": "github", "ca_file": "/tmp/ca.pem"})),
+            Some(json!({"kind": "github", "ca_file": ca.display().to_string()})),
         )],
     )
     .await
@@ -1110,4 +1388,42 @@ async fn a_provider_change_does_not_move_running_turns() {
         slots.host().current().config.provider.requests_per_minute,
         Some(5)
     );
+}
+
+/// ST6a: thinking for new chats on a model the file has no entry for yet. The new entry's other
+/// fields load as empty values (`options: {}`); they are not what the person asked, so the change
+/// stays direct.
+#[tokio::test]
+async fn a_new_model_entry_is_classed_by_what_it_holds() {
+    let w = world(json!({}));
+    let c = connect(&w.slots, browser());
+    let model = "nvidia/nemotron-3-ultra-550b-a55b";
+    let saved = set(
+        &w,
+        &c.id,
+        &[
+            (&["models", model, "enable_thinking"], Some(json!(true))),
+            (&["models", model, "reasoning_budget"], Some(json!(1024))),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(saved["saved"].is_object(), "{saved}");
+    assert_eq!(
+        w.user()["models"][model],
+        json!({"enable_thinking": true, "reasoning_budget": 1024})
+    );
+    assert_eq!(w.log()[0]["class"], "direct");
+    // A field the page does not offer is still refused on a new entry.
+    let e = set(
+        &w,
+        &c.id,
+        &[(
+            &["models", "acme/other-1", "options"],
+            Some(json!({"seed": 7})),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e), "never");
 }

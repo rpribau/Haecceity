@@ -174,7 +174,12 @@ pub(crate) async fn call(
                     description: config.agent.get(name).and_then(|a| a.description.clone()),
                 })
                 .collect();
-            to_value(AgentsListResult { agents })
+            // The engine's own rule for a typed `@name` (`Engine::user_input`): a path of that name wins.
+            let mut subagents = catalogs.subagents.clone();
+            for a in &mut subagents {
+                a.file = host.cwd().join(&a.name).exists();
+            }
+            to_value(AgentsListResult { agents, subagents })
         }
         "trust/list" => (|| {
             let p: SlotParams = parse(params)?;

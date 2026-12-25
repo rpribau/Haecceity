@@ -2,6 +2,7 @@
 import type { Limits } from "./Limits";
 import type { PeerInfo } from "./PeerInfo";
 import type { ProjectInfo } from "./ProjectInfo";
+import type { SettingsLogEntry } from "./SettingsLogEntry";
 import type { Transport } from "./Transport";
 
 export type InitializeResult = { wire: number, 
@@ -28,4 +29,9 @@ isolation_warning?: string | null,
  * 0.3.2 (SETTINGS-UI.md §8.1): the host answers `settings/*`. Absent or false: the page
  * keeps the `/config set` path (an older host, or one whose verbs are still stubs).
  */
-settings?: boolean, };
+settings?: boolean, 
+/**
+ * 0.3.2 ST3a (SETTINGS-UI.md §6.5, Q6): the weakenings logged since this page last kept
+ * them (`settings/seen`), oldest first, said once at the start. Absent: none, or stdio.
+ */
+weakenings?: Array<SettingsLogEntry>, };

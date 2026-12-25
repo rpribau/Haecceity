@@ -30,10 +30,10 @@ describe("the words (refusalText of §4.6)", () => {
       // bad_variable is the host's own sentence (it names the variable and why).
       if (REASONS[i] !== "bad_variable") expect(w.length).toBeGreaterThan(20);
     }
-    expect(refusalWords(refusal("disabled"))).toContain('"mcp_catalog": { "enabled": false }');
+    expect(refusalWords(refusal("disabled"))).toContain('The registry is off: turn on "Look for servers in the registry"');
     expect(refusalWords(refusal("stale_recipe"))).toContain("read it again before adding");
-    expect(refusalWords(refusal("file_refused", "mcp.json is a symbolic link"))).toBe("Nothing was written: mcp.json is a symbolic link. Fix the file, or add the server with hae mcp add in a terminal.");
-    expect(refusalWords(refusal("bad_name", "x was not added from the catalog; remove it in a terminal: hae mcp remove x"))).toContain("hae mcp remove x");
+    expect(refusalWords(refusal("file_refused", "mcp.json is a symbolic link"))).toBe("Nothing was written: mcp.json is a symbolic link.");
+    expect(refusalWords(refusal("bad_name", "x was not added from the catalog; remove it in a terminal: hae mcp remove x"))).toBe("This server is no longer as the registry added it. Open it by its name in Connections and use Remove there.");
     expect(refusalWords(new RpcError(-32602, "that looks like a key or a token"))).toBe("that looks like a key or a token");
   });
 
@@ -146,6 +146,9 @@ async function openSearch(options: MockWireOptions["catalog"] = {}) {
   await mount(<Place />);
   await until(() => !!button("Add a server"), "the Add a server row");
   await act(async () => button("Add a server")!.click());
+  // ST6m: Add a server opens its three ways first.
+  await until(() => !!button(/^From the registry/), "the three ways");
+  await act(async () => button(/^From the registry/)!.click());
   await until(() => !!document.querySelector("#cat-q"), "the search box");
   return mock;
 }
@@ -181,7 +184,7 @@ describe("the page against the mock wire", () => {
     const names = [...document.querySelectorAll<HTMLElement>(".cat-row")].map((r) => r.dataset.name);
     const firstNo = [...document.querySelectorAll(".cat-row")].findIndex((r) => r.classList.contains("cat-row-no"));
     expect(names.slice(firstNo).every((n) => RECORDS.find((f) => f.name === n)!.remotes.every((x) => !x.addable))).toBe(true);
-    expect(document.body.textContent).toContain("14 more need a program on this machine");
+    expect(document.body.textContent).toContain("14 more need a program on this computer");
   });
 
   it("every hostile string is escaped plain text: no control, bidi or line break reaches the document", async () => {
@@ -261,7 +264,7 @@ describe("the page against the mock wire", () => {
     await openSearch({ registry: "off" });
     await submit("issues");
     await until(() => !!document.querySelector(".page-error"), "the error");
-    expect(document.querySelector(".page-error")!.textContent).toContain('"mcp_catalog": { "enabled": false }');
+    expect(document.querySelector(".page-error")!.textContent).toContain('The registry is off: turn on "Look for servers in the registry"');
     expect(button("Try again")).toBeUndefined();
   });
 

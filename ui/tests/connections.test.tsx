@@ -1,0 +1,204 @@
+// Settings › Connections (SETTINGS-UI.md §9.4, package ST6m) against the mock wire's pretend host: the rows have labels;
+// no text of the section or its sheets sends a person to a file, a variable or a terminal (W14, W15); Add a server's
+// three ways and forms check what they can and send nothing on a script's submit; the host's confirmation of an added
+// server writes once, after its confirm; a server's sheet draws the host's rows (its program as a fact, the tools it
+// offers, required, the waits), Remove for the person's own server only, and changes nothing of a project's.
+import { act } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
+import { settingsOptions } from "../e2e/settings-fixtures";
+import { settingsData } from "../src/pages/settings/data";
+import { change, confirmPending, notes, pending } from "../src/pages/settings/save";
+import { Settings } from "../src/pages/settings/Settings";
+import { wordsFor } from "../src/pages/settings/Row";
+import { connections } from "../src/pages/settings/rows/connections";
+import { EMPTY_DRAFT, entryRow, openServers, serverView } from "../src/pages/settings/tools/servers";
+import { start, controller } from "../src/start";
+import { openPage, pages } from "../src/state/dialogs";
+import { emptySlot } from "../src/state/slot";
+import { connection, slot, useStore } from "../src/state/store";
+import { mockFactory } from "./fake-socket";
+import { mount } from "./render-helpers";
+
+const frame = () => new Promise((r) => setTimeout(r, 30)); // a store tells its listeners at most once a frame
+async function settle(n = 8) {
+  for (let i = 0; i < n; i++) await act(async () => void (await frame()));
+}
+
+async function connect(options: MockWireOptions) {
+  const mock = createMockWire(options);
+  slot.setState(emptySlot);
+  settingsData.setState((s) => ({ ...s, host: null, loaded: false }));
+  notes.setState({});
+  pending.setState({ current: null });
+  serverView.setState({ screen: null, name: null, removed: [], draft: EMPTY_DRAFT });
+  await act(async () => {
+    await start({
+      location: { hash: `#pair=${MOCK_DEFAULTS.secret}`, pathname: "/", search: "", host: "127.0.0.1:53817" },
+      history: { replaceState: () => {} },
+      fetch: (async (_url: string, init: RequestInit) => {
+        const { status, body } = mock.pair(String(init.body));
+        return new Response(body, { status });
+      }) as unknown as typeof fetch,
+      socket: mockFactory(mock),
+    });
+    for (let i = 0; i < 50 && connection.getState().status !== "ready"; i++) await frame();
+    await frame();
+  });
+  return mock;
+}
+
+function Place() {
+  const tab = useStore(pages, (s) => s.tab);
+  return tab ? <Settings tab={tab} /> : null;
+}
+
+async function open() {
+  const mock = await connect(settingsOptions);
+  act(() => openPage("settings", "connections"));
+  const root = await mount(<Place />);
+  await settle();
+  return { mock, root };
+}
+
+const button = (root: Element, text: RegExp | string) => [...root.querySelectorAll("button")].find((b) => (typeof text === "string" ? b.textContent?.trim() === text : text.test(b.textContent ?? "")));
+const typeIn = (input: HTMLInputElement, value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const trusted = { isTrusted: true };
+const ctx = () => ({ from: "connections" as const, ...wordsFor({ models: [], agents: [] }) });
+const BAD = ["hae mcp", "in a terminal", "hae serve", "where hae serve runs", "export ", "Change in a file", "~/.config", "hae.jsonc", "mcp.json", '{"', "{env:"];
+const bodyText = (root: Element) => root.querySelector(".sbody")!.textContent ?? "";
+
+describe("Connections (ST6m)", () => {
+  afterEach(() => {
+    controller?.stop();
+    act(() => openPage(null));
+    document.body.innerHTML = "";
+  });
+
+  it("its rows: the list, Add a server, the registry's switch; the registry's address is covered, not drawn", () => {
+    expect(connections.rows.map((r) => r.label)).toEqual(["Servers", "Add a server", "Look for servers in the registry"]);
+    expect(connections.rows.find((r) => r.key === "mcp_catalog.enabled")?.covers).toEqual(["mcp_catalog.url"]);
+  });
+
+  it("no text of the section, a server's sheet or Add a server names a command, a file or a variable", async () => {
+    const { root } = await open();
+    const check = (where: string) => {
+      const text = bodyText(root);
+      for (const bad of BAD) expect(text, `${where}: ${bad}`).not.toContain(bad);
+    };
+    check("the list");
+    expect(bodyText(root)).toContain("It asks you to sign in. Signing in from this page comes in a later version of Haecceity.");
+    expect(root.querySelector('[data-row="mcp_catalog.enabled"] [role="switch"]')?.getAttribute("aria-checked")).toBe("true");
+    for (const name of ["github", "linear", "docs"]) {
+      act(() => openServers("server", name));
+      await settle(2);
+      check(`the sheet of ${name}`);
+    }
+    act(() => openServers("add"));
+    await settle(2);
+    check("the three ways");
+    for (const how of ["address", "program"] as const) {
+      act(() => openServers(how));
+      await settle(2);
+      check(how);
+    }
+  });
+
+  it("a server's name opens its sheet: its address as a fact, the tools it offers, required, the waits under More, Remove", async () => {
+    const { root } = await open();
+    const link = [...root.querySelectorAll<HTMLButtonElement>(".st-link")].find((b) => b.textContent === "github")!;
+    act(() => link.click()); // opening a sheet is not a change: any click
+    await settle(2);
+    expect(root.querySelector("h2")?.textContent).toBe("github");
+    expect(document.activeElement?.textContent).toBe("github");
+    expect(root.querySelector('[data-row="srv-what"] code')?.textContent).toBe("https://api.githubcopilot.com/…");
+    expect([...root.querySelectorAll('[data-row="srv-tools"] [role="radio"]')].map((b) => b.textContent)).toEqual(["All", "Only these", "All but these"]);
+    expect(root.querySelector('[data-row="srv-required"] [role="switch"]')?.getAttribute("aria-label")).toBe("Stop the chat when it cannot start");
+    const more = root.querySelector(".st-more")!;
+    expect(more.querySelector('[data-row="srv-wait-start"] input')).not.toBeNull();
+    expect(more.querySelector('[data-row="srv-wait-start"]')?.textContent).toContain("Yours");
+    expect(more.querySelector('[data-row="srv-oauth"] .soon-tag')?.textContent).toBe("Not in this page yet");
+    expect(button(root, "Remove github")).toBeDefined();
+    // The tools: a choice, ticks from the tools it reported, Save; a script's click saves nothing.
+    act(() => button(root, "Only these")!.click());
+    await settle(1);
+    const ticks = [...root.querySelectorAll<HTMLInputElement>('[data-row="srv-tools"] input[type="checkbox"]')];
+    expect(ticks.length).toBe(2);
+    act(() => button(root, "Save")!.click());
+    await settle(1);
+    expect(root.querySelector('[data-row="srv-tools"] [role="alert"]')?.textContent).toBe("Choose at least one tool.");
+    act(() => ticks[0]!.click());
+    act(() => button(root, "Save")!.click());
+    await settle(3);
+    expect(notes.getState()["mcp.github.include"]?.text).toContain("only a click or a key of yours");
+    act(() => button(root, "‹ Connections")!.click());
+    await settle(1);
+    expect(serverView.getState().screen).toBeNull();
+  });
+
+  it("a project's server is shown, not changed: no control, no Remove", async () => {
+    const { root } = await open();
+    act(() => openServers("server", "docs"));
+    await settle(2);
+    expect(root.querySelector(".lede")?.textContent).toContain("set by this project");
+    expect(root.querySelector('[data-row="srv-what"] code')?.textContent).toBe("docs-server --stdio");
+    expect(root.querySelector('[data-row="srv-required"] [role="switch"]')).toBeNull();
+    expect(button(root, /^Remove/)).toBeUndefined();
+  });
+
+  it("Add a server: the three ways, the form's checks, a script's submit sends nothing", async () => {
+    const { mock, root } = await open();
+    act(() => button(root, "Add a server")!.click());
+    await settle(2);
+    expect([...root.querySelectorAll(".st-way b")].map((b) => b.textContent)).toEqual(["From the registry", "At an address", "A program on this computer"]);
+    act(() => button(root, /^At an address/)!.click());
+    await settle(2);
+    expect(document.activeElement?.textContent).toBe("A server at an address");
+    const submit = () => act(() => button(root, "Next")!.click()); // a script's click: checked, then refused
+    submit();
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("Give it a name.");
+    act(() => typeIn(root.querySelector<HTMLInputElement>("#srv-name")!, "github"));
+    submit();
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("Another server is called github. Choose another name.");
+    act(() => typeIn(root.querySelector<HTMLInputElement>("#srv-name")!, "wiki"));
+    act(() => typeIn(root.querySelector<HTMLInputElement>("#srv-url")!, "ftp://x"));
+    submit();
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("An address starts with https://.");
+    act(() => typeIn(root.querySelector<HTMLInputElement>("#srv-url")!, "https://mcp.wiki.example.com/mcp"));
+    submit();
+    await settle(3);
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("only a click or a key of yours");
+    expect(mock.settingsHost!.writes).toEqual([]);
+    expect(pending.getState().current).toBeNull();
+    // The program: its arguments one per field.
+    act(() => openServers("program"));
+    await settle(2);
+    expect(root.querySelector("label[for=srv-program]")?.textContent).toBe("The program");
+    act(() => button(root, "Add an argument")!.click());
+    await settle(1);
+    expect(root.querySelector('input[aria-label="Argument 1"]')).not.toBeNull();
+    act(() => root.querySelector<HTMLButtonElement>('[aria-label="Remove argument 1"]')!.click());
+    await settle(1);
+    expect(root.querySelector('input[aria-label="Argument 1"]')).toBeNull();
+  });
+
+  it("an added server is the host's confirmation, written once on its confirm; a removal is direct", async () => {
+    const { mock } = await open();
+    const data = settingsData.getState();
+    await act(async () => void (await change([{ row: entryRow(data, "wiki"), value: { type: "remote", url: "https://mcp.wiki.example.com/mcp" } }], trusted, ctx())));
+    await settle(2);
+    expect(mock.settingsHost!.writes).toEqual([]);
+    expect(pending.getState().current?.view.title).toBe("Add the server wiki?");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 320))));
+    await act(async () => confirmPending(ctx()));
+    await settle(3);
+    expect(mock.settingsHost!.writes).toEqual([{ key: "mcp.wiki", value: { type: "remote", url: "https://mcp.wiki.example.com/mcp" }, confirmed: true }]);
+    await act(async () => void (await change([{ row: entryRow(settingsData.getState(), "github") }], trusted, ctx())));
+    await settle(2);
+    expect(mock.settingsHost!.writes.at(-1)).toEqual({ key: "mcp.github", value: undefined, confirmed: false });
+    expect(pending.getState().current).toBeNull();
+  });
+});

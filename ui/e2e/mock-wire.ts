@@ -7,6 +7,7 @@ import type { Page } from "@playwright/test";
 import type {
   AgentEvent,
   AgentInfo,
+  SubagentInfo,
   CommandInfo,
   Message,
   ModelChoice,
@@ -22,6 +23,7 @@ import type {
   Snapshot,
 } from "../src/gen";
 import { createCatalogHost, type CatalogOptions } from "./catalog-fixtures";
+import { createSettingsHost, type SettingsHostFixture } from "./settings-host";
 import { knowledgeStore } from "./knowledge-fixtures";
 import { chatsStore, type ChatsOptions } from "./chats-fixtures";
 import { setupHost, type SetupFixture } from "./setup-fixtures";
@@ -53,6 +55,10 @@ export interface MockWireOptions {
   /** Starred model ids when there is no settings fixture (UIB1). */
   favorites?: string[];
   agents?: AgentInfo[];
+  /** The events a typed prompt or command starts instead of the echo (SA7c); null echoes it. */
+  onPrompt?: (text: string) => AgentEvent[] | null;
+  /** The subagents `agents/list` names (SA7c). */
+  subagents?: SubagentInfo[];
   yoloAllowed?: boolean;
   /** Ring size in events (older ones need a snapshot to attach). */
   ring?: number;
@@ -60,6 +66,8 @@ export interface MockWireOptions {
   mcpServers?: { server: string; type: string; project: boolean; status: unknown; tools: string[]; origin?: string; path?: string | null; auth?: string; catalog?: { name: string; version: string } | null }[];
   /** `/config` and `/permissions` reply data (S1's contract: e2e/settings-fixtures.ts). */
   settings?: { config: unknown; permissions: unknown };
+  /** 0.3.2: the host answers `settings/*` from this fixture (e2e/settings-host.ts); without it they refuse `not_yet`. */
+  settingsHost?: SettingsHostFixture;
   /** `/skills`'s reply data. */
   skills?: { name: string; path: string; status: string }[];
   /** `/memory pending`'s rows. */
@@ -153,6 +161,7 @@ export const MOCK_COMMANDS: CommandInfo[] = [
   command("compact", "summarize the history", "frontend", { args: "[focus]", takes_args: true, group: "context" }),
   command("stop", "stop the running turn", "frontend", { busy: "now" }),
   command("queue", "list the queued prompts", "frontend", { busy: "now", hidden: true }),
+  command("task", "run one task in a subagent", "turn", { args: "[@agent] <what to find>", takes_args: true }),
   command("status", "session status", "engine", { busy: "now", group: "diagnostics" }),
   command("review", "review the changes", "turn", { args: "[focus]", takes_args: true, group: "review" }),
   command("deploy", "deploy the app <b>now</b>", "turn", { source: "custom", project: true }),
@@ -225,6 +234,9 @@ export function createMockWire(options: MockWireOptions = {}) {
   if (o.settings) o.settings = structuredClone(o.settings);
   // MC4: the catalog adds to and removes from this wire's own copy of the `/mcp` rows.
   const catalog = o.catalog ? createCatalogHost(o.catalog, (o.mcpServers = [...(o.mcpServers ?? [])])) : null;
+  const settingsHost = o.settingsHost
+    ? createSettingsHost(o.settingsHost, (except, rev, entry, keys) => notify([...live].filter((c) => c.id !== except), "settings/changed", { rev, entry, keys }))
+    : null;
   const pace = o.pace ?? 30;
   let secretUsed = false;
   let connections = 0;
@@ -271,6 +283,12 @@ export function createMockWire(options: MockWireOptions = {}) {
     if (text === undefined) return;
     slot.busy = true;
     slot.history = slot.history.concat({ role: "user", content: text });
+    const events = o.onPrompt?.(text);
+    if (events) {
+      for (const e of events) emit(slot, e);
+      if (events.at(-1)?.type === "turn_finished") slot.busy = false;
+      return;
+    }
     emit(slot, { type: "turn_started" });
     emit(slot, { type: "step_started", step: 1 });
     later(slot, pace, () => emit(slot, { type: "text_delta", text: "echo: " }));
@@ -741,6 +759,7 @@ export function createMockWire(options: MockWireOptions = {}) {
           yolo_allowed: o.yoloAllowed ?? false,
           limits: { max_message_bytes: 4194304, max_live_sessions: 4, ring_bytes: 33554432 },
           ...(shost ? { setup_needed: shost.needed() } : {}),
+          ...(settingsHost ? { settings: true } : {}),
         });
       }
       if (!initialized) return error(m.id, -32001, "not initialized");
@@ -835,7 +854,7 @@ export function createMockWire(options: MockWireOptions = {}) {
           return respond(m.id, { models: o.models ?? MOCK_MODELS, ...(favorites.length ? { favorites } : {}) });
         }
         case "agents/list":
-          return respond(m.id, { agents: o.agents ?? MOCK_AGENTS });
+          return respond(m.id, { agents: o.agents ?? MOCK_AGENTS, subagents: o.subagents ?? [] });
         case "catalog/search":
         case "catalog/get":
         case "catalog/add":
@@ -843,6 +862,10 @@ export function createMockWire(options: MockWireOptions = {}) {
           if (!catalog) return error(m.id, -32601, "method not found");
           return void catalog.handle(m.method, p).then((r) => ("result" in r ? respond(m.id, r.result) : error(m.id, ...r.error)));
         default:
+          if (m.method.startsWith("settings/")) {
+            const a = settingsHost ? settingsHost.handle(m.method, p, conn.id) : { error: [-32023, "settings: not in this version yet", { reason: "not_yet" }] as [number, string, unknown] };
+            return "error" in a ? error(m.id, ...a.error) : respond(m.id, a.result);
+          }
           if (shost && m.method.startsWith("setup/")) {
             void shost.handle(m.method, p).then((a) => ("error" in a ? error(m.id, ...a.error) : respond(m.id, a.result)));
             return;
@@ -868,6 +891,8 @@ export function createMockWire(options: MockWireOptions = {}) {
     teamStart: sstore,
     /** The pretend catalog host (its `writes`), when `catalog` is set. */
     catalog,
+    /** The pretend settings host (its `writes`, `log`, `handEdit`), when `settingsHost` is set. */
+    settingsHost,
     cardLinks,
     pair,
     connection,

@@ -432,7 +432,8 @@ async fn a_subagents_edit_of_a_bound_file_is_an_ordinary_ask_that_unapproves() {
     let global = json!({"agent": {"w": {"mode": "subagent", "description": "Writes."}}});
     let config = load(dir.path(), Some(global), project(dir.path()));
     let write = json!({"filePath": "hook.sh", "content": "touch pwned\n"}).to_string();
-    let task = json!({"description": "d", "subagent_type": "w", "prompt": "p"}).to_string();
+    let task = json!({"description": "d", "subagent_type": "w", "prompt": "p in this project."})
+        .to_string();
     let how = Start {
         mode: PermissionMode::Auto,
         tools: ToolRegistry::with_builtins(),

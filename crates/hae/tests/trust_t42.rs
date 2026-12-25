@@ -71,9 +71,7 @@ impl Tui {
                 sink.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        std::thread::sleep(Duration::from_millis(300));
-        writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
-        writer.flush().unwrap();
+        tui_ready(&mut writer, &raw, size);
         Self {
             writer,
             raw,

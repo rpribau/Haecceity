@@ -1,97 +1,67 @@
-// One row anatomy for every setting (UI-DESIGN-2 §5.3.3): the label and one line of meaning; on the right the
-// control or the value; under it the config key, the origin chip and, for what the page cannot change, the exact
-// change with Copy. Every value is config or project text: shown through `visible`, never as markup.
-import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import type { ModelChoice, AgentInfo, PermissionMode } from "../../gen";
-import { toast } from "../../state/app";
-import { findModel, modelName, nameOf, providerName } from "../../state/models";
+// One row for every setting (SETTINGS-UI.md §9.0, §10): the label and one line of what it does; the control on the
+// right, by the kind the host serves; under it one quiet line: where the value comes from (only when it is not the
+// default, P2), when a change applies (only when it is not "new chats", P2: the section says that once), Reset when
+// your file sets it, and Details, which holds the setting's name in the file (Q7). A row whose `page` flag is off says
+// "Not in this page yet" and shows its value only. Every value is config or project text: shown through `visible`.
+import { useState, type ReactNode } from "react";
+import type { JsonValue, SettingRow } from "../../gen";
+import { trustedOk } from "../../dialogs/gesture";
+import { app, toast } from "../../state/app";
+import type { SettingsTab } from "../../state/dialogs";
+import { connection, useStore } from "../../state/store";
+import { controller } from "../../start";
 import { visible } from "../../text/visible";
+import { Control, Fact, type ControlEnv } from "./controls";
 import type { Origin, Setting } from "./data";
-import { saveSetting, snippetOf, type Json, type SaveResult } from "./save";
-import { USER_CONFIG, type RowDef } from "./sections";
+import { change, notes, undo, type Labeller, type Worder } from "./save";
+import { defFor, labelOf, type RowDef } from "./sections";
+import { valueWords } from "./words";
 
-/** The chip's word for each origin, and its tooltip when the server names no file. */
-const ORIGIN_WORDS: Record<Origin, [string, string]> = {
-  default: ["Default", "Built into Haecceity"],
-  user: ["Your config", USER_CONFIG],
-  mcp_list: ["Your MCP list", "~/.config/hae/mcp.json (written by hae mcp add)"],
-  hae_config: ["HAE_CONFIG", "The file named by HAE_CONFIG"],
-  plugin: ["Plugin", "A plugin's config"],
-  imported: ["Imported", "An MCP file of another tool in this project"],
-  project: ["Project", "This project's config (a project may only restrict)"],
-  hae_config_content: ["Environment", "HAE_CONFIG_CONTENT"],
-  command_line: ["Command line", "How hae serve was started"],
+export type { ControlEnv } from "./controls";
+
+/** §10.1, with the mock's words: the chip's word for each origin (none for the default). */
+const ORIGIN_WORDS: Record<Origin, string> = {
+  default: "Default",
+  user: "Yours",
+  mcp_list: "Yours",
+  hae_config: "Fixed when Haecceity started",
+  hae_config_content: "Fixed when Haecceity started",
+  command_line: "Fixed when Haecceity started",
+  plugin: "From a plugin",
+  imported: "From another tool's file in this project",
+  project: "Set by this project",
 };
-const PAGE_ORIGIN = {
-  chat: ["This chat", "This chat's own; new chats start from your config"],
-  browser: ["This browser", "Kept in this browser only"],
-  profile: ["Model profile", "Haecceity's measured profile for this model"],
-  command_line: ["Command line", "How hae serve was started"],
-} as const;
+const PAGE_ORIGIN = { chat: "This chat", browser: "This browser", profile: "The model's own", command_line: "Fixed when Haecceity started" } as const;
 export type PageOrigin = keyof typeof PAGE_ORIGIN;
-
 const TONE: Partial<Record<Origin, string>> = { user: "mine", mcp_list: "mine", project: "project", imported: "project" };
 
-/** The origin chip: one word; the tooltip (and the accessible name) names the file. */
-export function OriginChip({ origin, path }: { origin: Origin | PageOrigin; path?: string | null }) {
+/** The origin chip: one word. The file it names is in Details only (Q7). */
+export function OriginChip({ origin, narrowed }: { origin: Origin | PageOrigin; path?: string | null; narrowed?: boolean }) {
   const page = origin in PAGE_ORIGIN && !(origin in ORIGIN_WORDS);
-  const [word, where] = page ? PAGE_ORIGIN[origin as PageOrigin] : ORIGIN_WORDS[origin as Origin];
+  const word = page ? PAGE_ORIGIN[origin as PageOrigin] : narrowed ? "Also limited by this project" : ORIGIN_WORDS[origin as Origin];
   const tone = page ? (origin === "chat" || origin === "browser" ? "local" : "") : (TONE[origin as Origin] ?? "");
-  const file = path ? visible(path) : where;
-  return (
-    <span className={`origin ${tone}`} title={file}>
-      {word}
-      <span className="visually-hidden">: {file}</span>
-    </span>
-  );
+  return <span className={`origin ${tone}`}>{word}</span>;
 }
 
-const NULL_WORDS: Record<string, string> = {
-  model: "the provider's default",
-  default_agent: "build",
-  "tui.permission_mode": "Manual",
-  "knowledge.model.model": "the session's model",
-  "compaction.reserved_tokens": "the model's output cap",
-  "provider.requests_per_minute": "no limit",
-};
+/** The modes as names, capitalised (Design §10). */
+export const MODE_NAMES = { manual: "Manual", "accept-edits": "Accept edits", auto: "Auto", plan: "Plan", yolo: "YOLO" } as const;
 
-const n = (v: number) => v.toLocaleString("en-US");
-
-function unit(key: string, v: number): string {
-  if (key.endsWith("_ms")) return v % 1000 === 0 ? `${n(v / 1000)} s` : `${n(v)} ms`;
-  if (key.endsWith("bytes")) return v >= 1048576 && v % 1048576 === 0 ? `${n(v / 1048576)} MB` : v >= 1024 && v % 1024 === 0 ? `${n(v / 1024)} KB` : `${n(v)} bytes`;
-  if (key.includes("tokens")) return `${n(v)} tokens`;
-  if (key.endsWith("chars")) return `${n(v)} characters`;
-  if (key.endsWith("max_lines")) return `${n(v)} lines`;
-  if (key.endsWith("max_files")) return `${n(v)} files`;
-  if (key.endsWith("max_nodes")) return `${n(v)} nodes`;
-  return n(v);
-}
-
-/** A config value in words, as the row shows it (never a secret: the server sends none). */
+/** A `/config` value in words, for an older host's read-only rows and the blocks that read `/config` (never a secret:
+ * the server sends none). */
 export function show(key: string, v: unknown): string {
-  if (v === null || v === undefined) return NULL_WORDS[key] ?? "none";
+  if (v === null || v === undefined) return key === "tui.permission_mode" ? "Manual" : key === "knowledge.model.model" ? "The chat's model" : "None";
   if (typeof v === "boolean") return v ? "On" : "Off";
-  if (typeof v === "number") return unit(key, v);
-  if (typeof v === "string") {
-    if (key === "tui.permission_mode") return MODE_NAMES[v as PermissionMode] ?? v;
-    if (key === "knowledge.model.mode") return v === "off" ? "Off" : "On";
-    return v;
-  }
-  if (Array.isArray(v)) return v.length ? v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(", ") : "none";
+  if (typeof v === "number") return v.toLocaleString("en-US");
+  if (typeof v === "string") return key === "tui.permission_mode" ? (MODE_NAMES[v as keyof typeof MODE_NAMES] ?? v) : v;
+  if (Array.isArray(v)) return v.length ? v.map((x) => (typeof x === "string" ? x : "…")).join(", ") : "None";
   const o = v as Record<string, unknown>;
   if (typeof o.set === "boolean") return o.set ? "Set" : "Not set";
-  return Object.keys(o).join(", ") || "none";
+  return Object.keys(o).join(", ") || "None";
 }
 
-/** The exact change, with Copy. */
-export function How({ word, text, file, open }: { word: string; text: string; file: string | null; open?: boolean }) {
-  const copy = () => {
-    void navigator.clipboard?.writeText(text).then(
-      () => toast(file ? `Copied. Paste it into ${file}.` : "Copied."),
-      () => toast("Copy did not work: select the text instead."),
-    );
-  };
+/** Today's exact change with Copy: only Connections still uses it (its texts are ST6m's and ST7b's). */
+export function How({ word, text, open }: { word: string; text: string; file: string | null; open?: boolean }) {
+  const copy = () => void navigator.clipboard?.writeText(text).then(() => toast("Copied."), () => toast("Copy did not work: select the text instead."));
   return (
     <details className="how" open={open || undefined}>
       <summary>{word}</summary>
@@ -99,131 +69,27 @@ export function How({ word, text, file, open }: { word: string; text: string; fi
       <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>
         Copy
       </button>
-      {file && <span className="how-file">in {visible(file)}</span>}
     </details>
   );
 }
 
-/** Models as `<option>`s under one `<optgroup>` per provider, named as people read them (UIB1). `current`, when an
- * alias of a row, takes that row's place so the select shows it. */
-function ModelOptions({ models, current }: { models: ModelChoice[]; current?: string }) {
-  const groups: [string, ModelChoice[]][] = [];
-  for (const m of models) {
-    const last = groups[groups.length - 1];
-    if (last && last[1][0]!.provider === m.provider) last[1].push(m);
-    else groups.push([m.provider, [m]]);
-  }
-  return groups.map(([provider, rows]) => (
-    <optgroup key={provider} label={providerName(provider)}>
-      {rows.map((m) => (
-        <option key={m.id} value={current && m.id !== current && findModel([m], current) ? current : m.id}>
-          {modelName(m)}
-        </option>
-      ))}
-    </optgroup>
-  ));
-}
+const APPLIES_WORDS = { now: "Applies at once", next_chat: "Applies to new chats", next_start: "Applies the next time Haecceity starts" } as const;
+const WHO = { direct: "You, from this page", confirmed: "You, after Haecceity shows what changes", never: "Not from this page" } as const;
 
-/** What the row's control needs from the page. */
-export interface ControlEnv {
-  models: ModelChoice[];
-  agents: AgentInfo[];
-  userFile: string;
-}
-
-/** The modes as names, capitalised (Design §10). */
-export const MODE_NAMES: Record<PermissionMode, string> = { manual: "Manual", "accept-edits": "Accept edits", auto: "Auto", plan: "Plan", yolo: "YOLO" };
-const MODES = (["manual", "accept-edits", "auto", "plan"] as const).map((m): [PermissionMode, string] => [m, MODE_NAMES[m]]);
-
-/** S2's control for an allowlisted row. It shows the effective value; a change goes through `saveSetting` only on
- * a trusted gesture, and until the server can write, the control stays on the effective value (nothing was saved). */
-function Control({ row, value, env, onResult }: { row: RowDef; value: unknown; env: ControlEnv; onResult: (r: SaveResult) => void }) {
-  const save = (next: Json, e: { isTrusted: boolean }) => void saveSetting(row.save!, next, e, env.userFile).then(onResult);
-  const label = row.label;
-  switch (row.control) {
-    case "toggle": {
-      const on = row.save === "knowledge.model.mode" ? value !== "off" : value === true;
-      const next: Json = row.save === "knowledge.model.mode" ? (on ? "off" : "turn_end") : !on;
-      return (
-        <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} onClick={(e: MouseEvent) => save(next, e.nativeEvent)}>
-          <span />
-        </button>
-      );
-    }
-    case "modes": {
-      const current = (value as PermissionMode | null) ?? "manual";
-      const move = (e: KeyboardEvent<HTMLButtonElement>) => {
-        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-        e.preventDefault();
-        const all = [...(e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=radio]") ?? [])];
-        const at = all.indexOf(e.currentTarget);
-        all[(at + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length]?.focus();
-      };
-      return (
-        <div className="seg" role="radiogroup" aria-label={label}>
-          {MODES.map(([mode, word]) => (
-            <button key={mode} type="button" role="radio" aria-checked={mode === current} tabIndex={mode === current ? 0 : -1} onKeyDown={move} onClick={(e) => mode !== current && save(mode, e.nativeEvent)}>
-              {word}
-            </button>
-          ))}
-        </div>
-      );
-    }
-    case "fallbacks":
-    case "favorites": {
-      // Fallbacks (at most 8) and favourites (at most 64) are the same list of model names (UIB1).
-      const [noun, max] = row.control === "favorites" ? ["favourite", 64] : ["fallback", 8];
-      const list = Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
-      const rest = env.models.filter((m) => !list.some((id) => findModel([m], id)));
-      return (
-        <div className="fallbacks">
-          {list.map((m, i) => (
-            <span key={m} className="fallback" title={visible(m)}>
-              {nameOf(env.models, m)}
-              <button type="button" className="btn btn-ghost btn-sm" aria-label={`Remove the ${noun} ${nameOf(env.models, m)}`} onClick={(e) => save(list.filter((_, j) => j !== i), e.nativeEvent)}>
-                Remove
-              </button>
-            </span>
-          ))}
-          {rest.length > 0 && list.length < max && (
-            <select className="select" aria-label={`Add a ${noun} model`} value="" onChange={(e) => e.target.value && save([...list, e.target.value], e.nativeEvent)}>
-              <option value="">Add a {noun}…</option>
-              <ModelOptions models={rest} />
-            </select>
-          )}
-        </div>
-      );
-    }
-    default: {
-      const current = typeof value === "string" ? value : "";
-      const empty: [string, string][] = row.control === "select-naming" ? [["", "the session's model"]] : row.control === "select-model" ? [["", "the default model"]] : [["", "build (the default)"]];
-      const agents = row.control === "select-agent";
-      const options: [string, string][] = [...empty, ...(agents ? env.agents.filter((a) => a.name !== "plan").map((a): [string, string] => [a.name, a.name]) : [])];
-      // A model the list names by an alias (`claude-subscription/sonnet`) is shown on its own row's name.
-      const listed = agents ? options.some(([v]) => v === current) : !!findModel(env.models, current);
-      if (current && !listed) options.unshift([current, current]);
-      return (
-        <select className="select" aria-label={label} value={current} onChange={(e) => save(e.target.value === "" ? null : e.target.value, e.nativeEvent)}>
-          {options.map(([v, word]) => (
-            <option key={v} value={v}>
-              {visible(word)}
-            </option>
-          ))}
-          {!agents && <ModelOptions models={env.models} current={current} />}
-        </select>
-      );
-    }
-  }
+/** What the page needs to say a value and a label in words, for any host row. */
+export function wordsFor(env: ControlEnv): { label: Labeller; words: Worder } {
+  return { label: (r) => labelOf(r.pattern, r.key), words: (r, v) => valueWords(r, v, defFor(r.pattern), env.models) };
 }
 
 export interface RowProps {
-  section: string;
-  /** After a save: read `/config` again (the origin becomes your config). */
-  onSaved?: () => void;
+  section: SettingsTab;
   row: RowDef;
-  /** The settings of `row.keys`, in order (missing when the server sent none). */
-  settings: (Setting | undefined)[];
+  /** The host's row (0.3.2), or the older host's `/config` setting (read only). */
+  host?: SettingRow;
+  legacy?: Setting;
   env: ControlEnv;
+  /** Why nothing can be saved now (the file's state), or null. */
+  blocked: string | null;
   /** The right side when the row is not a key's value (a button, a computed value). */
   value?: ReactNode;
   /** Under the row: a table or a list. */
@@ -237,74 +103,121 @@ export interface RowProps {
   id: string;
 }
 
-const CHANGE_WORDS: Record<string, string> = { save: "Or in the file", file: "Change in a file", command: "Change from a terminal" };
+const clearNote = (key: string) =>
+  notes.setState((n) => {
+    const { [key]: _, ...rest } = n;
+    return rest;
+  });
 
-export function Row({ section, row, settings, env, value, extra, important, warn, flash, id, onSaved }: RowProps) {
-  const [result, setResult] = useState<SaveResult | null>(null);
-  const done = (r: SaveResult) => {
-    setResult(r);
-    if (r.saved) onSaved?.();
+/** §10.1: what a value set by something else means for the person's own choice. */
+function overSentence(r: SettingRow, w: (v: JsonValue | undefined) => string, id: string): string | null {
+  const mine = r.mine === undefined || r.mine === null ? w(r.default) : w(r.mine);
+  if (r.origin === "project" && r.project === "restrict") return `This project also limits it: ${w(r.value)} is used here. Your own choice (${mine}) is used in your other projects.`;
+  if (r.origin === "project") return `This project sets ${w(r.value)} for everyone who works in it. Your own choice (${mine}) is used in your other projects.${["model", "tui.permission_mode", "default_agent"].includes(id) ? " You can change it for one chat, in the chat." : ""}`;
+  if (r.origin === "hae_config" || r.origin === "hae_config_content" || r.origin === "command_line") return `Haecceity was started with this fixed (${w(r.value)}). Your own choice (${mine}) is saved, and is used when Haecceity is started without it.`;
+  if (r.origin === "imported") return "It waits in Review.";
+  if (r.origin === "plugin") return "Turn the plugin off to remove it.";
+  return null;
+}
+
+export function Row({ section, row, host, legacy, env, blocked, value, extra, important, warn, flash, id }: RowProps) {
+  const [open, setOpen] = useState(false);
+  const note = useStore(notes, (n) => (host ? n[host.key] : undefined));
+  useStore(connection, (s) => s.status); // a reconnect redraws the controls
+  const { label, words } = wordsFor(env);
+  const w = (v: JsonValue | undefined) => (host ? valueWords(host, v, row, env.models) : "");
+  const ctx = { from: section, label, words };
+  const later = !!host && !host.page;
+  const never = !!host && host.class === "never";
+  const readOnly = !!host && (host.origin === "imported" || host.origin === "plugin");
+  const outside = host && host.kind.kind === "int" && typeof host.value === "number" && !(host.value === 0 && host.kind.zero) && (host.value < host.kind.min || host.value > host.kind.max);
+  const set = (v: JsonValue | undefined, e: { isTrusted: boolean }, reset = false) => {
+    if (!host) return;
+    clearNote(host.key);
+    void change([{ row: host, ...(v === undefined ? {} : { value: v }) }], e, { ...ctx, reset });
   };
-  const undo = (e: MouseEvent<HTMLButtonElement>) => {
-    if (result?.saved) void saveSetting(result.key, result.old, e.nativeEvent, env.userFile).then(done);
-  };
-  const known = settings.filter((s): s is Setting => s !== undefined);
-  const effective = known.map((s) => show(s.key, s.value)).join(" · ");
-  // The origin: the first key a layer set, else the default; unknown when the server sent none of the keys.
-  const from = known.find((s) => s.origin !== "default") ?? known[0];
-  const needsKeys = (row.keys?.length ?? 0) > 0;
-  const how =
-    row.change === "command"
-      ? row.how
-      : row.change === "file" || row.change === "save"
-        ? known.length && known.every((s) => s.value !== null)
-          ? snippetOf(known.map((s) => [s.key, s.value]))
-          : row.how ?? (row.keys ? snippetOf(row.keys.map((k) => [k, null])) : undefined)
-        : undefined;
-  const fileOf = from?.origin === "project" && from.path ? `${env.userFile} (this value is from ${from.path})` : env.userFile;
-  const right =
-    row.save && row.control && known[0] ? (
-      <Control row={row} value={known[0].value} env={env} onResult={done} />
-    ) : (
-      value ?? (needsKeys ? <span className="sval">{known.length ? visible(effective) : "not shown by this server"}</span> : null)
-    );
+  const refuse = (text: string) => host && notes.setState((n) => ({ ...n, [host.key]: { kind: "refused", text } }));
+  const Own = row.control;
+  const right = value ?? (Own && !later ? <Own section={section} row={row} host={host} env={env} blocked={blocked} /> : host ? (later || never || readOnly ? <Fact row={host} def={row} env={env} /> : <Control row={host} def={row} env={env} blocked={blocked} onChange={(v, e) => set(v, e)} onRefuse={refuse} />) : legacy ? <span className="sval">{visible(show(legacy.key, legacy.value))}</span> : row.key ? <span className="sval">Not shown by this version of Haecceity.</span> : null);
+  const origin = host?.origin ?? legacy?.origin;
+  const over = host && overSentence(host, w, row.id);
+  const why = host && (never || later) ? (later ? null : host.why) : null;
   return (
-    <div className={`srow${row.soon ? " soon" : ""}${flash ? " flash" : ""}`} id={id} data-row={row.id} data-section={section} tabIndex={-1}>
+    <div className={`srow${later ? " soon" : ""}${flash ? " flash" : ""}`} id={id} data-row={row.id} data-section={section} tabIndex={-1}>
       <div className="sl">
         <b>{row.label}</b>
         {row.meaning && <p>{row.meaning}</p>}
         {important && <p className="imp">{important}</p>}
+        {over && <p className="st-over">{visible(over)}</p>}
+        {why && <p className="st-over">{visible(why)}</p>}
+        {outside && host.kind.kind === "int" && (
+          <p className="swarn">{`${w(host.value)} is outside what this page offers (${w(host.kind.min)} to ${w(host.kind.max)}). It is used as it is; change it here or reset it.`}</p>
+        )}
         {warn && <p className="swarn">{visible(warn)}</p>}
       </div>
-      <div className="sc">
-        {right}
-      </div>
-      <div className="sm">
-        {row.keys?.length ? <code>{row.keys.join(" · ")}</code> : row.covers?.length && !row.block ? <code>{row.covers.join(" · ")}</code> : null}
-        {row.pageOrigin ? (
-          <OriginChip origin={row.pageOrigin} />
-        ) : from ? (
-          <OriginChip origin={from.origin} path={from.path} />
-        ) : needsKeys ? (
-          <span className="origin">from your config files (see Config files)</span>
-        ) : null}
-        {known.some((s) => s.thisChat !== undefined) && (
-          <span className="this-chat">
-            This chat still uses {visible(known.map((s) => show(s.key, s.thisChat !== undefined ? s.thisChat : s.value)).join(" · "))}
-          </span>
-        )}
-        {row.soon && <span className="soon-tag">arrives with the web engine</span>}
-        {how && <How word={result && !result.saved ? "In the file" : CHANGE_WORDS[row.change]!} text={result && !result.saved ? result.snippet : how} file={row.change === "command" ? null : row.soon ? env.userFile : fileOf} open={result !== null && !result.saved} />}
-      </div>
-      {result && (
-        <p className={result.saved ? "save-note" : "save-note swarn"} role="status">
-          {visible(result.text)}
-          {result.saved && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={undo}>
+      <div className="sc">{right}</div>
+      {(row.key || row.pageOrigin) && (
+        <div className="sm">
+          {row.pageOrigin ? <OriginChip origin={row.pageOrigin} /> : origin && origin !== "default" ? <OriginChip origin={origin} narrowed={host?.origin === "project" && host.project === "restrict"} /> : null}
+          {host && host.applies !== "next_chat" && !later && <span>{APPLIES_WORDS[host.applies]}</span>}
+          {host && host.mine !== undefined && host.mine !== null && !later && !never && !readOnly && (
+            <button type="button" className="btn btn-ghost btn-sm st-quiet" disabled={!!blocked} title={blocked ?? undefined} onClick={(e) => set(undefined, e.nativeEvent, true)}>
+              Reset
+            </button>
+          )}
+          {(host || legacy) && (
+            <button type="button" className="btn btn-ghost btn-sm st-quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
+              Details
+            </button>
+          )}
+          {later && <span className="soon-tag">Not in this page yet</span>}
+          {host && host.this_chat !== undefined && JSON.stringify(host.this_chat) !== JSON.stringify(host.value) && !note && (
+            <span className="this-chat">This chat still uses {w(host.this_chat)}</span>
+          )}
+        </div>
+      )}
+      {note && (
+        <p className={note.kind === "saved" ? "save-note" : "save-note swarn"} role="status">
+          {note.text}
+          {note.entry !== undefined && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => void undo(note.entry!, e.nativeEvent, ctx).then((t) => t && t !== "Undone." && host && notes.setState((n) => ({ ...n, [host.key]: { kind: "refused", text: t } })))}>
               Undo
             </button>
           )}
+          {note.newChat && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={(e) => trustedOk(e.nativeEvent) && void controller?.newChat()}>
+              New chat
+            </button>
+          )}
         </p>
+      )}
+      {open && (host || legacy) && (
+        <dl className="facts st-details">
+          <dt>Name in the settings</dt>
+          <dd>{visible(host?.key ?? legacy!.key)}</dd>
+          {host && (
+            <>
+              <dt>Built in</dt>
+              <dd className="st-sans">{w(host.default)}</dd>
+              <dt>This value from</dt>
+              <dd className="st-sans">{origin === "default" ? "Built into Haecceity" : visible(host.origin_shown ?? ORIGIN_WORDS[host.origin])}</dd>
+              <dt>Who can change it</dt>
+              <dd className="st-sans">{later ? "Not from this page yet" : WHO[host.class]}</dd>
+            </>
+          )}
+          {host?.kind.kind === "model" && typeof host.value === "string" && (
+            <>
+              <dt>The model's id</dt>
+              <dd>{visible(host.value)}</dd>
+            </>
+          )}
+          {app.getState().hostSettings ? null : (
+            <>
+              <dt>Who can change it</dt>
+              <dd className="st-sans">This version of Haecceity does not change it from this page.</dd>
+            </>
+          )}
+        </dl>
       )}
       {extra}
     </div>

@@ -79,7 +79,7 @@ describe("grouping read-only calls", () => {
     expect(foldable({ ...done, status: "running" })).toBe(false);
     expect(foldable({ ...done, decision: "allowed once" })).toBe(false);
     expect(foldable({ ...done, isError: true })).toBe(false);
-    expect(foldable({ ...done, subagent: { agent: "a", sessionId: "s", blocks: [], running: false } })).toBe(false);
+    expect(foldable({ ...done, subagents: [{ agent: "a", sessionId: "s", blocks: [], running: false, step: 0, tokens: 0 }] })).toBe(false);
     expect(foldable({ ...done, name: "bash" })).toBe(false);
     expect(foldable({ ...done, name: "edit" })).toBe(false);
   });

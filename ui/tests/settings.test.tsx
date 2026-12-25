@@ -1,93 +1,98 @@
-// Settings (UI-DESIGN-2 §5.3, plan W5b): the section table covers every key the engine serves, search finds a row by
-// its label and by its key, no value of a key-like field is ever drawn, and a save needs a person's gesture.
+// Settings, the page's core (SETTINGS-UI.md §9, §10, §6.3; package ST5): every row of the host's table has a label;
+// no row shows JSON, a path or a command; one control per kind; a script's click saves nothing; a confirmed change
+// waits for the host's view and its gate; a stale row shows the new value and saves nothing; each file state; Reset,
+// Undo, Recent changes, "Since you last looked"; an older host keeps the values read only.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { SettingRow, SettingsGetResult } from "../src/gen";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
-import { configData, settingsOptions } from "../e2e/settings-fixtures";
+import { configData, hostFixture, settingsOptions } from "../e2e/settings-fixtures";
+import type { HostRowFixture } from "../e2e/settings-host";
 import { loadSettings, settingsData } from "../src/pages/settings/data";
-import { saveSetting, snippetOf, SAVE_KEYS } from "../src/pages/settings/save";
+import { noWords, yesWords } from "../src/pages/settings/Confirm";
+import { change, confirmPending, keepIt, notes, pending, saveSetting, undo } from "../src/pages/settings/save";
 import { findSettings } from "../src/pages/settings/search";
-import { NOT_SHOWN, SECTIONS } from "../src/pages/settings/sections";
+import { covers, defFor, labelOf, SECTIONS } from "../src/pages/settings/sections";
 import { Settings } from "../src/pages/settings/Settings";
-import { show } from "../src/pages/settings/Row";
+import { wordsFor } from "../src/pages/settings/Row";
+import { valueWords } from "../src/pages/settings/words";
 import { start, controller } from "../src/start";
 import { openPage, pages, type SettingsTab } from "../src/state/dialogs";
-import { commandFor } from "../src/state/app";
 import { emptySlot } from "../src/state/slot";
 import { connection, slot, useStore } from "../src/state/store";
 import { mockFactory } from "./fake-socket";
 import { mount } from "./render-helpers";
 
-// The keys the engine serves (`/config` data `settings`, S1): its scalar rows, its map prefixes and what it leaves out.
-const source = readFileSync(join(process.cwd(), "..", "crates/hae-core/src/commands/config.rs"), "utf8");
-const scalarBlock = source.slice(source.indexOf("const SCALARS"), source.indexOf("];", source.indexOf("const SCALARS")));
-const scalars = [...scalarBlock.matchAll(/\(\s*"([a-z_.]+)",/g)].map((m) => m[1]!);
-const settingsFn = source.slice(source.indexOf("fn settings(loaded"));
-const prefixes = [...new Set([...settingsFn.matchAll(/format!\("([a-z_.]+)\.\{/g)].map((m) => m[1]!))];
-// The engine's NOT_SHOWN keys, written by its own test (`every_config_key_is_a_row_or_not_shown`), not copied by hand.
-const serverNotShown: string[] = JSON.parse(readFileSync(join(process.cwd(), "src/pages/settings/not-shown.gen.json"), "utf8"));
+// The table of settings, read from its source (crates/hae-config/src/settings.rs, ST0): every pattern and its page flag.
+const table = readFileSync(join(process.cwd(), "..", "crates/hae-config/src/settings.rs"), "utf8");
+const body = table.slice(table.indexOf("pub const ROWS"), table.indexOf("#[cfg(test)]"));
+const patterns = body
+  .split('row("')
+  .slice(1)
+  .map((c) => ({ pattern: c.slice(0, c.indexOf('"')), page: c.includes(".page()") }));
+// ST0's recorded transcript of the wire: a real `settings/get` answer.
+const golden = readFileSync(join(process.cwd(), "..", "crates/hae-protocol/tests/wire/settings.jsonl"), "utf8")
+  .split("\n")
+  .filter(Boolean)
+  .map((l) => JSON.parse(l) as { id?: number; result?: unknown });
+const recorded = golden.find((m) => m.id === 2 && m.result)!.result as SettingsGetResult;
 
 const rows = SECTIONS.flatMap((s) => s.rows);
-const shown = rows.flatMap((r) => r.keys ?? []);
-const covered = rows.flatMap((r) => r.covers ?? []);
-const covers = (key: string) => shown.includes(key) || covered.some((c) => c === key || (c.endsWith(".*") && key.startsWith(c.slice(0, -1)) && !key.slice(c.length - 1).includes(".permission")) || c === key.replace(/^agent\.[^.]+\./, "agent.*."));
+const labelled = (pattern: string) => rows.some((r) => r.key === pattern || r.covers?.some((c) => covers(c, pattern)));
 
-describe("the section table (Design §5.3.2)", () => {
-  it("reads a real key list from the engine", () => {
-    expect(scalars.length).toBeGreaterThan(50);
-    expect(prefixes).toEqual(expect.arrayContaining(["providers", "models", "agent", "command", "mcp", "lsp.servers", "hooks"]));
-    expect(serverNotShown).toEqual(expect.arrayContaining(["version", "permission", "tui.mouse"]));
+describe("the rows of the page (ST5: labels on the host's table)", () => {
+  it("reads the whole table from its source", () => {
+    expect(patterns.length).toBeGreaterThan(180);
+    expect(patterns.find((p) => p.pattern === "compaction.auto")?.page).toBe(true);
+    expect(patterns.find((p) => p.pattern === "hooks.*.command")?.page).toBe(false);
   });
 
-  it("every key the engine serves is a row, or not shown with a reason", () => {
-    const missing = [...scalars, ...prefixes.map((p) => `${p}.x`), ...serverNotShown]
-      .filter((k) => !covers(k) && !(k in NOT_SHOWN))
-      .filter((k) => !(k.endsWith(".*.permission") && covered.includes(k)));
-    expect(missing).toEqual([]);
+  it("every_row_of_the_host_has_a_label: each pattern of the table is a row's key or covered by one", () => {
+    expect(patterns.filter((p) => !labelled(p.pattern)).map((p) => p.pattern)).toEqual([]);
   });
 
-  it("the page's NOT_SHOWN is exactly the engine's, less what a row covers", () => {
-    const engine = serverNotShown.filter((k) => !covers(k) && !(k.endsWith(".*.permission") && covered.includes(k))).sort();
-    expect(Object.keys(NOT_SHOWN).sort()).toEqual(engine);
+  it("every row of a recorded settings/get has a label, and no row names a pattern the table does not have", () => {
+    for (const r of recorded.rows) expect(labelled(r.pattern), r.pattern).toBe(true);
+    const known = new Set(patterns.map((p) => p.pattern));
+    expect(rows.flatMap((r) => (r.key && !known.has(r.key) ? [r.key] : []))).toEqual([]);
+    expect(labelOf("model", "model")).toBe("Model for new chats");
+    expect(labelOf("hooks.*.command", "hooks.fmt.command")).toBe("Hooks");
   });
 
-  it("no row names a key the engine does not serve", () => {
-    const stale = shown.filter((k) => !scalars.includes(k));
-    expect(stale).toEqual([]);
-  });
-
-  it("every allowlisted key of S2 has a row with its control", () => {
-    for (const key of SAVE_KEYS) {
-      const row = rows.find((r) => r.save === key);
-      expect(row, key).toBeDefined();
-      expect(row!.control, key).toBeDefined();
-    }
-  });
-});
-
-describe("Find a setting", () => {
-  it("finds a row by its label, by its config key and by its meaning", () => {
-    expect(findSettings("compact long")[0]?.row.id).toBe("compaction.auto");
-    expect(findSettings("knowledge.model.mode")[0]?.row.id).toBe("knowledge.model.mode");
-    expect(findSettings("first byte")[0]?.section).toBe("providers");
-    expect(findSettings("timeout").map((h) => h.row.id)).toEqual(expect.arrayContaining(["provider.connect_timeout_ms", "verify.timeout_ms"]));
-    expect(findSettings("nothing like this")).toEqual([]);
+  it("each section shows at most seven rows; the rest fold under More", () => {
+    for (const s of SECTIONS) expect(s.rows.filter((r) => !r.more && !r.block).length, s.id).toBeLessThanOrEqual(7);
   });
 });
 
 describe("values in words", () => {
-  it("shows units, modes and key states, never a key", () => {
-    expect(show("provider.connect_timeout_ms", 10000)).toBe("10 s");
-    expect(show("tool_output.max_bytes", 51200)).toBe("50 KB");
-    expect(show("knowledge.map_tokens", 600)).toBe("600 tokens");
-    expect(show("tui.permission_mode", "accept-edits")).toBe("Accept edits");
-    expect(show("tui.permission_mode", null)).toBe("Manual");
-    expect(show("provider.api_key", { set: true, variable: "NVIDIA_API_KEY" })).toBe("Set");
-    expect(show("knowledge.model.mode", "off")).toBe("Off");
-    expect(snippetOf([["knowledge.model.mode", "off"]])).toBe(`"knowledge": { "model": { "mode": "off" } }`);
-    expect(snippetOf([["tool_output.max_lines", 2000], ["tool_output.max_bytes", 51200]])).toBe(`"tool_output": { "max_lines": 2000, "max_bytes": 51200 }`);
+  const r = (kind: SettingRow["kind"]) => ({ kind });
+  it("units, the zero word, choices and empty values; never JSON", () => {
+    expect(valueWords(r({ kind: "int", min: 1000, max: 120000, unit: "ms" }), 10000)).toBe("10 s");
+    expect(valueWords(r({ kind: "int", min: 4096, max: 1048576, unit: "bytes" }), 51200)).toBe("50 KB");
+    expect(valueWords(r({ kind: "int", min: 0, max: 600, unit: "requests", zero: "no_limit" }), 0)).toBe("No limit");
+    expect(valueWords(r({ kind: "int", min: 0, max: 8000, unit: "tokens", zero: "off" }), 0)).toBe("Off");
+    expect(valueWords(r({ kind: "int", min: 0, max: 8000, unit: "tokens" }), 600)).toBe("600 tokens");
+    expect(valueWords(r({ kind: "choice", values: ["manual", "auto"] }), "auto", defFor("tui.permission_mode"))).toBe("Auto");
+    expect(valueWords(r({ kind: "model", nullable: true }), null, defFor("knowledge.model.model"))).toBe("The chat's model");
+    expect(valueWords(r({ kind: "secret_map", max: 16 }), { Authorization: { set: true } })).toBe("Authorization");
+    expect(valueWords(r({ kind: "bool" }), true)).toBe("On");
+  });
+
+  it("the confirm button names the action, and its opposite keeps what is there (P3)", () => {
+    expect(yesWords("Start new chats in Auto?")).toBe("Start new chats in Auto");
+    expect(noWords([{ before: "Manual", mono: false }])).toBe("Keep Manual");
+    expect(noWords([{ before: null, mono: true }])).toBe("Cancel");
+  });
+});
+
+describe("Find a setting", () => {
+  it("finds a row by its label, by its name in the settings and by its meaning", () => {
+    expect(findSettings("shorten long")[0]?.row.id).toBe("compaction.auto");
+    expect(findSettings("knowledge.model.mode")[0]?.row.id).toBe("knowledge.model.mode");
+    expect(findSettings("answer to start")[0]?.section).toBe("providers");
+    expect(findSettings("nothing like this")).toEqual([]);
   });
 });
 
@@ -96,7 +101,9 @@ const frame = () => new Promise((r) => setTimeout(r, 30));
 async function connect(options: MockWireOptions) {
   const mock = createMockWire(options);
   slot.setState(emptySlot); // the last test's slot belongs to its own mock wire
-
+  settingsData.setState((s) => ({ ...s, host: null, loaded: false }));
+  notes.setState({});
+  pending.setState({ current: null });
   await act(async () => {
     await start({
       location: { hash: `#pair=${MOCK_DEFAULTS.secret}`, pathname: "/", search: "", host: "127.0.0.1:53817" },
@@ -126,7 +133,19 @@ function Place() {
   return tab ? <Settings tab={tab} /> : null;
 }
 
+async function open(tab: SettingsTab, options: MockWireOptions = settingsOptions) {
+  const mock = await connect(options);
+  act(() => openPage("settings", tab));
+  const root = await mount(<Place />);
+  await settle();
+  return { mock, root };
+}
+
 const PLANTED = "PLANTED-SECRET-9f8e7d";
+const trusted = { isTrusted: true };
+const hostRow = (key: string) => settingsData.getState().host!.rows.find((r) => r.key === key)!;
+const ctx = () => ({ from: "memory" as SettingsTab, ...wordsFor({ models: [], agents: [] }) });
+const withRows = (extra: HostRowFixture[], more: Partial<typeof hostFixture> = {}): MockWireOptions => ({ ...settingsOptions, settingsHost: { ...hostFixture, ...more, rows: [...hostFixture.rows, ...extra] } });
 
 describe("Settings against the mock wire", () => {
   afterEach(() => {
@@ -135,94 +154,225 @@ describe("Settings against the mock wire", () => {
     document.body.innerHTML = "";
   });
 
-  it("draws no value of a key-like field, in any section, even when one is sent", async () => {
-    // A server that (wrongly) sent values beside the names: the page still draws names and set / not set only.
-    const leaky = structuredClone(configData);
-    for (const s of leaky.settings as { key: string; value: unknown }[]) {
-      if (s.key === "provider.api_key") s.value = { set: true, variable: "NVIDIA_API_KEY", value: PLANTED };
-      if (s.key === "provider.headers") s.value = { Authorization: `Bearer ${PLANTED}` };
-      if (s.key === "providers.nvidia") (s.value as Record<string, unknown>).api_key = { set: true, variable: "NVIDIA_API_KEY", key: PLANTED };
-      if (s.key === "mcp.github") (s.value as Record<string, unknown>).headers = { Authorization: PLANTED };
-    }
-    await connect({ ...settingsOptions, settings: { ...settingsOptions.settings!, config: leaky } });
-    act(() => openPage("settings", "overview"));
-    const root = await mount(<Place />);
-    await settle();
+  it("no_row_shows_json_a_path_or_a_command, and no value of a secret, in any section", async () => {
+    const leaky = withRows([{ key: "provider.headers", kind: { kind: "secret_map", max: 16 }, value: { Authorization: { set: true } }, default: null, page: false }]);
+    const config = structuredClone(configData);
+    for (const s of config.settings as { key: string; value: unknown }[]) if (s.key === "provider.api_key") s.value = { set: true, variable: "NVIDIA_API_KEY", value: PLANTED };
+    const { root } = await open("overview", { ...leaky, settings: { ...settingsOptions.settings!, config } });
+    // Sections whose blocks are later packages' (their texts are W14, W15: ST6m, ST7b; ST6a's W10 is checked) are checked for the
+    // secret only. Server and data folds "If you start Haecceity from a terminal" on purpose (§12).
+    const later = new Set(["connections"]);
     for (const tab of SECTIONS.map((s) => s.id)) {
-      act(() => openPage("settings", tab as SettingsTab));
+      act(() => openPage("settings", tab));
       await settle(2);
-      expect(root.textContent, tab).not.toContain(PLANTED);
       expect(root.innerHTML, tab).not.toContain(PLANTED);
+      if (later.has(tab)) continue;
+      const text = [...root.querySelectorAll(".sbody > *:not(.st-more)"), ...root.querySelectorAll(".st-more > :not(summary):not(dl.facts)")].map((e) => e.textContent ?? "").join(" ");
+      // Settings file names the places, for people who look for them (the approved mock).
+      for (const bad of ['{"', ...(tab === "layers" ? [] : ["hae.jsonc", "~/.config"]), "in a terminal", "where hae serve runs", "export ", "Change in a file", "hae mcp", "hae serve", "hae doctor"]) expect(text, `${tab}: ${bad}`).not.toContain(bad);
+      // The setting's name in the file is in Details only (Q7).
+      for (const r of root.querySelectorAll("[data-row] .sl, [data-row] .sm")) expect(r.querySelector("code"), tab).toBeNull();
     }
   });
 
-  it("Overview says what needs the person, with origins; the rows carry their origin and the exact change", async () => {
-    await connect(settingsOptions);
-    act(() => openPage("settings", "overview"));
-    const root = await mount(<Place />);
-    await settle();
-    const needs = root.querySelector('section[aria-labelledby="needs-h"]')!;
-    expect(needs.textContent).toContain("openrouter has no key");
-    expect(needs.textContent).toContain("Set OPENROUTER_API_KEY where hae serve runs");
-    expect(needs.textContent).toContain("linear needs you to sign in");
-    expect(needs.textContent).toContain("1 config warning");
-    act(() => openPage("settings", "verify"));
+  it("one control per kind, from the host's row", async () => {
+    const { root } = await open("memory", withRows([]));
+    const row = (id: string) => root.querySelector(`[data-row="${id}"]`)!;
+    expect(row("compaction.auto").querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
+    const reserved = row("compaction.reserved_tokens").querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect(reserved.placeholder).toBe("Automatic");
+    expect(row("compaction.reserved_tokens").textContent).toContain("tokens");
+    expect(row("tool_output.max_lines").querySelector<HTMLInputElement>("input")!.value).toBe("2000");
+    expect(row("tool_output.max_lines").textContent).toContain("100 to 20,000");
+    // A row not in the page yet: its value and the tag, no control.
+    expect(row("instructions").querySelector(".soon-tag")?.textContent).toBe("Not in this page yet");
+    expect(row("instructions").querySelector("input, [role=switch]")).toBeNull();
+    act(() => openPage("settings", "permissions"));
     await settle(2);
-    const row = root.querySelector('[data-row="verify.protected"]')!;
-    expect(row.textContent).toContain("tests/**");
-    expect(row.querySelector(".origin")?.textContent).toContain("Project");
-    expect(row.querySelector(".how-text")?.textContent).toBe(`"verify": { "protected": ["tests/**"] }`);
+    const modes = row("tui.permission_mode").querySelectorAll('[role="radio"]');
+    expect([...modes].map((m) => m.querySelector("b")?.textContent)).toEqual(["Manual", "Accept edits", "Plan", "Auto"]);
+    expect(row("tui.permission_mode").textContent).toContain("Asks before it changes a file or runs a command.");
+    act(() => openPage("settings", "providers"));
+    await settle(2);
+    expect([...row("provider.requests_per_minute").querySelectorAll('[role="radio"]')].map((b) => b.textContent)).toEqual(["No limit", "At most"]);
+    expect(row("provider.connect_timeout_ms").textContent).toContain("1 to 120");
+    // A value outside the control's range is shown as it is, with a line; Reset is there because your file sets it.
+    expect(row("provider.max_retries").textContent).toContain("99 is outside what this page offers");
+    expect(row("provider.max_retries").querySelector(".origin")?.textContent).toBe("Yours");
+    expect([...row("provider.max_retries").querySelectorAll("button")].some((b) => b.textContent === "Reset")).toBe(true);
+    act(() => openPage("settings", "models"));
+    await settle(2);
+    // ST6a: the model row's own control opens the model sheet (tests/settings-models.test.tsx).
+    expect(row("model").querySelector('button[aria-haspopup="dialog"]')).not.toBeNull();
+    expect(row("fallback_models").querySelectorAll("li").length).toBe(1);
+    expect(row("fallback_models").querySelector('[aria-label^="Move"]')).not.toBeNull();
+    act(() => openPage("settings", "isolation"));
+    await settle(2);
+    // A never row: the fact and the host's sentence; no control.
+    expect(row("isolation.children").textContent).toContain("The isolation can be turned off only in your settings file, by hand.");
+    expect(row("isolation.children").querySelector("[role=switch], [role=radio]")).toBeNull();
+    act(() => openPage("settings", "web"));
+    await settle(2);
+    expect(row("web.deny_domains").querySelector('input[aria-label="Add to Never these sites"]')).not.toBeNull();
+    expect(row("web.deny_domains").textContent).toContain("Applies the next time Haecceity starts");
   });
 
-  it("a saved setting shows as the file's, with what this chat still uses; a new chat starts with it (UID-W7)", async () => {
-    await connect(settingsOptions);
-    act(() => openPage("settings", "permissions"));
-    const root = await mount(<Place />);
-    await settle();
-    const row = () => root.querySelector('[data-row="tui.permission_mode"]')!;
-    expect(row().querySelector(".this-chat")).toBeNull();
-    // The save itself is S2's (gesture-checked in its own test); here the files change under an open chat.
-    await act(async () => void (await commandFor(controller!, "config", 'set tui.permission_mode "accept-edits"')));
-    await act(async () => loadSettings(controller!));
+  it("a row's own control (a later package's sheet) takes the place of the generic one, with the host's row", async () => {
+    await open("memory");
+    const { Row } = await import("../src/pages/settings/Row");
+    const seen: string[] = [];
+    const Own = ({ host }: { host: SettingRow | undefined }) => (seen.push(host?.key ?? ""), <button type="button">Open the sheet</button>);
+    const root = await mount(<Row id="x" section="memory" row={{ id: "compaction.auto", label: "Shorten long chats by itself", meaning: "", key: "compaction.auto", control: Own }} host={hostRow("compaction.auto")} env={{ models: [], agents: [] }} blocked={null} />);
+    expect(root.querySelector("[role=switch]")).toBeNull();
+    expect(root.textContent).toContain("Open the sheet");
+    expect(seen).toContain("compaction.auto");
+  });
+
+  it("Details holds the setting's name, the built-in value, where it comes from and who can change it", async () => {
+    const { root } = await open("memory");
+    const r = root.querySelector('[data-row="compaction.auto"]')!;
+    expect(r.querySelector(".st-details")).toBeNull();
+    const details = [...r.querySelectorAll("button")].find((b) => b.textContent === "Details")!;
+    act(() => details.click());
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    const dl = r.querySelector(".st-details")!.textContent!;
+    expect(dl).toContain("compaction.auto");
+    expect(dl).toContain("Built into Haecceity");
+    expect(dl).toContain("You, from this page");
+  });
+
+  it("a_script_click_saves_nothing", async () => {
+    const { mock, root } = await open("code");
+    const lsp = root.querySelector<HTMLButtonElement>('[data-row="lsp.enabled"] [role="switch"]')!;
+    act(() => lsp.click()); // not trusted
+    await settle(3);
+    expect(root.querySelector('[data-row="lsp.enabled"] [role="status"]')?.textContent).toContain("only a click or a key of yours");
+    expect(mock.settingsHost!.writes).toEqual([]);
+    expect((await saveSetting("lsp.enabled", true, { isTrusted: false })).saved).toBe(false);
+  });
+
+  it("a direct change is written, says when it applies, and Undo puts it back; Reset removes the key", async () => {
+    const { mock, root } = await open("memory");
+    await act(async () => void (await change([{ row: hostRow("compaction.auto"), value: false }], trusted, ctx())));
+    await settle(3);
+    expect(mock.settingsHost!.writes).toEqual([{ key: "compaction.auto", value: false, confirmed: false }]);
+    const r = () => root.querySelector('[data-row="compaction.auto"]')!;
+    expect(r().querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false");
+    expect(r().querySelector(".save-note")?.textContent).toContain("Saved. New chats use it.");
+    expect(r().querySelector(".origin")?.textContent).toBe("Yours");
+    const entry = notes.getState()["compaction.auto"]!.entry!;
+    await act(async () => void (await undo(entry, trusted, ctx())));
+    await settle(3);
+    expect(r().querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(r().querySelector(".save-note")?.textContent).toContain("Undone.");
+    // Reset is a removal, never the default's value written down (D6).
+    await act(async () => void (await change([{ row: hostRow("provider.max_retries") }], trusted, { ...ctx(), reset: true })));
+    await settle(3);
+    expect(mock.settingsHost!.rows.find((x) => x.key === "provider.max_retries")!.mine).toBeUndefined();
+    expect(notes.getState()["provider.max_retries"]?.text).toContain("Back to the default (5)");
+  });
+
+  it("confirm_waits_for_the_end_300_ms_and_focus: the host's view, Cancel first, a single-use confirm", async () => {
+    const { mock, root } = await open("permissions");
+    await act(async () => void (await change([{ row: hostRow("tui.permission_mode"), value: "auto" }], trusted, { ...ctx(), from: "permissions" })));
     await settle(2);
-    expect(row().querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe("Accept edits");
-    expect(row().querySelector(".origin")?.textContent).toContain("Your config");
-    expect(row().querySelector(".this-chat")?.textContent).toBe("This chat still uses Manual");
-    expect(slot.getState().mode).toBe("manual");
-    const before = slot.getState().slot;
-    await act(async () => controller!.newChat());
-    expect(slot.getState().slot).not.toBe(before);
-    expect(slot.getState().mode).toBe("accept-edits");
-    await act(async () => loadSettings(controller!));
+    expect(mock.settingsHost!.writes).toEqual([]);
+    const sheet = root.querySelector('[role="dialog"]')!;
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+    expect(sheet.querySelector("h2")?.textContent).toBe("Start new chats in Auto?");
+    expect(sheet.textContent).toContain("In Auto, new chats run commands and change files without asking you first.");
+    expect(document.activeElement?.textContent).toBe("Keep Manual");
+    const yes = [...sheet.querySelectorAll("button")].find((b) => b.textContent === "Start new chats in Auto")!;
+    expect(yes.disabled).toBe(true); // the end of the view was never on screen (no IntersectionObserver here)
+    expect(sheet.querySelector("#st-conf-why")?.textContent).toContain("Read to the end");
+    // The rest of Settings is inert while it is open.
+    expect(root.querySelector<HTMLElement>(".snav")!.inert).toBe(true);
+    // Escape is Cancel.
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await settle(1);
+    expect(pending.getState().current).toBeNull();
+    expect(root.querySelector('[role="dialog"]')).toBeNull();
+    // Asked again; the host refuses a confirm sooner than 300 ms, then writes once.
+    await act(async () => void (await change([{ row: hostRow("tui.permission_mode"), value: "auto" }], trusted, { ...ctx(), from: "permissions" })));
+    const view = pending.getState().current!.view;
+    await act(async () => confirmPending(ctx()));
+    expect(pending.getState().current?.refused).toBe("too_soon");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 320))));
+    await act(async () => confirmPending(ctx()));
+    await settle(3);
+    expect(mock.settingsHost!.writes).toEqual([{ key: "tui.permission_mode", value: "auto", confirmed: true }]);
+    expect(notes.getState()["tui.permission_mode"]?.text).toContain("It is also written in the window where Haecceity runs.");
+    // The same id and hash again: refused, nothing written twice (T65-002's class).
+    const again = mock.settingsHost!.handle("settings/confirm", { id: view.id, hash: view.hash }, "c1");
+    expect("error" in again).toBe(true);
+    expect(mock.settingsHost!.writes.length).toBe(1);
+  });
+
+  it("a_stale_row_shows_the_new_value_and_saves_nothing", async () => {
+    const { mock, root } = await open("memory", { ...settingsOptions, settingsHost: { ...hostFixture, staleOnce: "compaction.auto" } });
+    await act(async () => void (await change([{ row: hostRow("compaction.auto"), value: false }], trusted, ctx())));
+    await settle(4);
+    expect(mock.settingsHost!.writes).toEqual([]);
+    const r = root.querySelector('[data-row="compaction.auto"]')!;
+    expect(r.querySelector(".save-note")?.textContent).toBe("This was changed outside this page a moment ago. It now shows the new value. Choose again if you still want to change it.");
+    expect(r.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false"); // the hand edit
+  });
+
+  it("a never value and a bad value are refused with the host's words", async () => {
+    await open("memory");
+    await act(async () => void (await change([{ row: hostRow("tool_output.max_lines"), value: 5 }], trusted, ctx())));
+    expect(notes.getState()["tool_output.max_lines"]?.text).toBe("Longest tool result kept in the chat takes a whole number from 100 to 20000. Nothing was saved.");
+  });
+
+  for (const [state, words] of [
+    ["invalid", "Nothing can be saved until this is fixed."],
+    ["loose", "Other accounts on this computer can change your settings."],
+    ["link", "Haecceity does not write through links"],
+    ["no_home", "Haecceity has no place on this computer where it can keep your settings"],
+    ["invalid_value", "The built-in value is used for it"],
+  ] as const) {
+    it(`the file state ${state} is said in words, at the top and in Needs you`, async () => {
+      const { root } = await open("memory", { ...settingsOptions, settingsHost: { ...hostFixture, file: state, problem: "line 13: a comma is missing" } });
+      expect(root.querySelector(".st-file-note")?.textContent).toContain(words);
+      const sw = root.querySelector<HTMLButtonElement>('[data-row="compaction.auto"] [role="switch"]')!;
+      expect(sw.disabled).toBe(state !== "invalid_value");
+      if (state === "loose") expect([...root.querySelectorAll("button")].some((b) => b.textContent === "Make it private to me")).toBe(true);
+      act(() => openPage("settings", "overview"));
+      await settle(2);
+      expect(root.querySelector('section[aria-labelledby="needs-h"]')?.textContent).toContain(state === "invalid" ? "Your settings cannot be read" : "");
+    });
+  }
+
+  it("Overview: Since you last looked with Keep it, Recent changes with what cannot be undone", async () => {
+    const { root } = await open("overview");
+    const since = root.querySelector(".st-since")!;
+    expect(since.textContent).toContain("At the end of a session was changed (Ask me → Publish by itself)");
+    expect(since.textContent).toContain("from this page");
+    const recent = root.querySelector('section[aria-labelledby="recent-h"]')!;
+    expect(recent.textContent).toContain("less careful");
+    expect(recent.textContent).toContain("Cannot be undone");
+    expect(recent.textContent).toContain("a command");
+    expect(await act(async () => keepIt([41], trusted))).toContain("Kept.");
     await settle(2);
-    expect(row().querySelector(".this-chat")).toBeNull();
+    expect(root.querySelector(".st-since")).toBeNull();
+  });
+
+  it("an older host (no settings/*) shows the values read only, and the star still saves through /config set", async () => {
+    const { root } = await open("memory", { ...settingsOptions, settingsHost: undefined });
+    const r = root.querySelector('[data-row="compaction.auto"]')!;
+    expect(r.querySelector("[role=switch]")).toBeNull();
+    expect(r.querySelector(".sval")?.textContent).toBe("On");
+    expect((await saveSetting("ui.favorite_models", ["nvidia/nemotron-3-ultra"], trusted)).saved).toBe(true);
   });
 
   it("an open Settings loads again from the new chat after New chat (T53-002)", async () => {
-    await connect(settingsOptions);
-    act(() => openPage("settings", "overview"));
-    await mount(<Place />);
-    await settle();
+    await open("overview");
     const before = slot.getState().slot;
-    // What a load sent to the chat being left looks like (the host refuses a detached slot's ops).
     act(() => settingsData.setState((s) => ({ ...s, errors: { config: "attach to the slot before sending it ops" } })));
     await act(async () => controller!.newChat());
     await settle();
     expect(slot.getState().slot).not.toBe(before);
     expect(settingsData.getState().errors).toEqual({});
-  });
-
-  it("a script's click on a control saves nothing", async () => {
-    await connect(settingsOptions);
-    act(() => openPage("settings", "code"));
-    const root = await mount(<Place />);
-    await settle();
-    const lsp = root.querySelector<HTMLButtonElement>('[data-row="lsp.enabled"] [role="switch"]')!;
-    expect(lsp.getAttribute("aria-checked")).toBe("false");
-    act(() => lsp.click()); // not trusted
-    await settle(3);
-    expect(root.querySelector('[data-row="lsp.enabled"] [role="status"]')?.textContent).toContain("only a click or a key of yours");
-    expect(root.querySelector('[data-row="lsp.enabled"] .origin')?.textContent).toContain("Default");
-    expect((await saveSetting("lsp.enabled", true, { isTrusted: false })).saved).toBe(false);
+    await act(async () => loadSettings(controller!));
   });
 });

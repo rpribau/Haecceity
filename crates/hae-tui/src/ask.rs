@@ -466,6 +466,28 @@ impl AppState {
         }
         of(&mut value);
         head.extend(row(g, mark(), &w.verb, value, Vec::new()));
+        // SUBAGENTS §7.2, S9 (SA7a W8): an ask from a subagent names it; the label is model
+        // text, quoted, cut at 60
+        let child = self.child_of(request);
+        if let Some((agent, label)) = &child {
+            let dot = theme::glyph(theme::SEP);
+            let label = chrome::cut(&visible(label), 60);
+            let value = vec![
+                styled("subagent ", Role::Ink),
+                styled(
+                    chrome::cut(&visible(agent), chrome::LABEL - 1),
+                    Role::Strong,
+                ),
+                styled(format!(" {dot} \"{label}\""), Role::Ink),
+            ];
+            head.extend(row(g, None, "from", value, Vec::new()));
+        }
+        // a subagent's "always" is its own, empty, and ends with it (§6.4, S5; SA7a W10)
+        let scope = if child.is_some() {
+            "until this subagent ends"
+        } else {
+            "for this chat"
+        };
 
         let trust = trust_lines(request);
         if let Some(items) = &trust {
@@ -547,6 +569,16 @@ impl AppState {
             if !what {
                 region.extend(code(g, "for", &lines_visible(&request.patterns.join("\n"))));
             }
+            // T70-003: what the child is told, not only the label the model wrote for it.
+            if request.permission == keys::TASK
+                && let Some(brief) = text("brief")
+            {
+                region.extend(quoted(g, None, "brief", &visible(brief), false));
+                if let Some(more) = meta.get("brief_more").and_then(|m| m.as_u64()) {
+                    let cut = format!("cut here: {more} more characters not shown");
+                    region.extend(field(g, "", &cut, Role::Attn));
+                }
+            }
             if request.permission == keys::BASH
                 && let Some(why) = text("description").filter(|d| !d.trim().is_empty())
             {
@@ -570,11 +602,12 @@ impl AppState {
         }
         if !request.always.is_empty() {
             if request.always.iter().all(|p| p == "*") {
-                let any = format!("would allow {} for this chat", w.any);
+                let any = format!("would allow {} {scope}", w.any);
                 tail.extend(field(g, "always", &any, Role::Ink));
             } else {
                 // The rule is derived from the model's call: quoted, never on the choices row.
-                tail.extend(field(g, "always", "would allow, for this chat:", Role::Ink));
+                let what = format!("would allow, {scope}:");
+                tail.extend(field(g, "always", &what, Role::Ink));
                 tail.extend(code(g, "", &lines_visible(&request.always.join("\n"))));
             }
         }

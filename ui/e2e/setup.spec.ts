@@ -286,7 +286,7 @@ test("a failing check and a config that is a link", async ({ page }) => {
   await shot(page, "20-config-link");
 });
 
-test("Settings › Providers and keys: a saved key's date and path, Remove asks once, Replace opens its key step", async ({ page }) => {
+test("Settings › Providers and keys: a saved key's date in words, no path or variable, Remove asks once", async ({ page }) => {
   const mock = await installMockWire(page, { ...settingsOptions, setup: { ready: "all" } });
   await page.goto(`/#pair=${MOCK_DEFAULTS.secret}`);
   await expect(page.locator(".shell")).toHaveAttribute("data-connection", "ready");
@@ -296,12 +296,14 @@ test("Settings › Providers and keys: a saved key's date and path, Remove asks 
   await page.keyboard.press("Enter");
   await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers and keys", exact: true }).click();
   const table = page.getByRole("table", { name: "Providers" });
-  await expect(table).toContainText("Saved 21 Dec · in ~/.local/share/hae/model-keys/keys.json");
-  await expect(table).toContainText("A restart of hae serve picks up a changed variable.");
+  // ST6a (SETTINGS-UI.md §9.2): the key's source in words; no file, no variable, no "restart" in the table.
+  await expect(table).toContainText("Saved here on 21 Dec.");
+  await expect(table).not.toContainText("keys.json");
+  await expect(table).not.toContainText("NVIDIA_API_KEY");
   await shot(page, "21-settings-providers");
-  await table.getByRole("button", { name: "Remove", exact: true }).click();
-  await table.getByRole("button", { name: "Remove the saved key?" }).click();
-  await expect(table).not.toContainText("Saved 21 Dec");
+  await table.getByRole("button", { name: "Remove the key for OpenRouter" }).click();
+  await table.getByRole("button", { name: "Remove the saved key for OpenRouter?" }).click();
+  await expect(table).not.toContainText("Saved here on 21 Dec");
   expect(mock.setup!.saved.has("openrouter")).toBe(false);
 });
 

@@ -8,6 +8,7 @@
 
 pub mod child;
 mod discover;
+pub mod forge_ca;
 pub mod frontmatter;
 pub mod import;
 pub mod keys;

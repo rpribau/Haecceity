@@ -3,6 +3,7 @@
 // (`PLANTED_SECRET`) appears nowhere here on purpose: the server never sends one, and the page must not invent one.
 import { capabilities } from "./ask-fixtures";
 import type { MockWireOptions } from "./mock-wire";
+import type { HostRowFixture, SettingsHostFixture } from "./settings-host";
 
 const USER = "~/.config/hae/hae.jsonc";
 const s = (key: string, value: unknown, def: unknown, origin = "default", path: string | null = null, restricted = false) => ({
@@ -111,10 +112,112 @@ export const permissionsData = {
   agent_rules: [],
 };
 
+const bool = { kind: "bool" } as const;
+const int = (min: number, max: number, unit: "ms" | "tokens" | "lines" | "requests" | "none", zero?: "no_limit" | "off") => ({ kind: "int", min, max, unit, ...(zero ? { zero } : {}) }) as const;
+const list = { kind: "list", max: 64, item_max: 256 } as const;
+
+/** The host's rows (0.3.2 `settings/get`), agreeing with `configData` above: every kind the first step draws. */
+export const hostRows: HostRowFixture[] = [
+  { key: "model", kind: { kind: "model", nullable: false }, value: "nvidia/nemotron-3-ultra", default: "nvidia/nemotron-3-ultra", mine: "nvidia/nemotron-3-ultra", project: "yes", origin: "user", origin_shown: USER },
+  { key: "fallback_models", kind: { kind: "models", max: 8 }, value: ["openrouter/qwen/qwen3-coder"], default: [], mine: ["openrouter/qwen/qwen3-coder"], origin: "user", project: "yes" },
+  { key: "ui.favorite_models", kind: { kind: "models", max: 32 }, value: [], default: [], applies: "now" },
+  { key: "default_agent", kind: { kind: "agent" }, value: null, default: null },
+  {
+    key: "tui.permission_mode",
+    label: "How a new chat starts",
+    kind: { kind: "choice", values: ["manual", "accept-edits", "plan", "auto"] },
+    value: "manual",
+    default: "manual",
+    class: "confirmed",
+    classOf: (_o, n) => (n === "manual" || n === "plan" ? "direct" : "confirmed"),
+    view: (_o, n) => ({ title: n === "auto" ? "Start new chats in Auto?" : "Start new chats in Accept edits?", means: n === "auto" ? ["In Auto, new chats run commands and change files without asking you first.", "Haecceity's own rules still ask (your settings, your keys, commands like rm -rf).", "This chat is not changed. You can switch any chat back to Manual in the chat."] : ["In Accept edits, new chats change files without asking you first. They still ask before they run a command.", "This chat is not changed."] }),
+    this_chat: "manual",
+  },
+  { key: "extensions.project", kind: bool, value: true, default: true, class: "confirmed", classOf: (_o, n) => (n === false ? "direct" : "confirmed"), view: () => ({ title: "Read this project's agents, commands and hooks again?", means: ["Every project's own agents, commands, hooks and plugins are read again; each still waits in Review."] }) },
+  { key: "isolation.children", kind: { kind: "choice", values: ["on", "off"] }, value: "on", default: "on", class: "never", applies: "next_start", why: "The isolation can be turned off only in your settings file, by hand." },
+  { key: "provider.connect_timeout_ms", kind: int(1000, 120000, "ms"), value: 10000, default: 10000 },
+  { key: "provider.first_byte_timeout_ms", kind: int(5000, 1800000, "ms"), value: 300000, default: 300000 },
+  { key: "provider.requests_per_minute", kind: int(0, 600, "requests", "no_limit"), value: 30, default: 30 },
+  { key: "provider.max_retries", kind: int(0, 20, "none"), value: 99, default: 5, mine: 99, origin: "user" },
+  { key: "compaction.auto", kind: bool, value: true, default: true, project: "yes" },
+  { key: "compaction.prune", kind: bool, value: false, default: false, project: "yes" },
+  { key: "compaction.reserved_tokens", kind: int(0, 1000000, "tokens"), value: null, default: null },
+  { key: "tool_output.max_lines", kind: int(100, 20000, "lines"), value: 2000, default: 2000 },
+  { key: "learn.ledger", kind: bool, value: true, default: true },
+  { key: "instructions", kind: list, value: [], default: [], page: false, class: "confirmed", why: "Not in this page yet." },
+  { key: "lsp.enabled", kind: bool, value: false, default: false, project: "restrict" },
+  { key: "verify.remind", kind: bool, value: false, default: false },
+  { key: "verify.protected", kind: list, value: ["tests/**"], default: [], origin: "project", project: "restrict", page: false, origin_shown: ".hae/config.jsonc" },
+  { key: "knowledge.enabled", kind: bool, value: true, default: true },
+  { key: "knowledge.map_tokens", kind: int(0, 8000, "tokens", "off"), value: 600, default: 600 },
+  { key: "knowledge.model.mode", kind: { kind: "choice", values: ["turn_end", "off"] }, value: "turn_end", default: "turn_end" },
+  { key: "knowledge.model.model", kind: { kind: "model", nullable: true }, value: null, default: null },
+  { key: "knowledge.model.max_tokens_per_turn", kind: int(500, 50000, "tokens"), value: 4000, default: 4000 },
+  { key: "knowledge.chats.enabled", kind: bool, value: true, default: true },
+  { key: "knowledge.chats.retain_days", kind: { kind: "int", min: 0, max: 3650, unit: "days", zero: "no_limit" }, value: 0, default: 0 },
+  { key: "knowledge.exclude", kind: list, value: ["eval/**"], default: [], origin: "project", project: "restrict", mine: [] },
+  { key: "web.deny_domains", kind: list, value: [], default: [], applies: "next_start" },
+  { key: "team.publish", kind: { kind: "choice", values: ["ask", "auto", "off"] }, value: "ask", default: "ask", class: "confirmed", classOf: (_o, n) => (n === "auto" ? "confirmed" : "direct"), view: () => ({ title: "Publish your sessions by themselves?", means: ["At the end of every session, what you worked on is published to the team's repository without asking you."], weakening: true }) },
+  { key: "tui.theme", kind: { kind: "choice", values: ["auto", "dark", "light"] }, value: "auto", default: "auto", applies: "next_start", project: "yes" },
+];
+
+/** ST6m: the host's rows of one server (`mcp.<name>.<field>`), as `settings/get` serves an entry of the map `mcp`. */
+export function serverRows(name: string, value: { type: string; url?: string; command?: string[]; [k: string]: unknown }, origin = "mcp_list"): HostRowFixture[] {
+  const ms = (min: number) => ({ kind: "int" as const, min, max: 3_600_000, unit: "ms" as const });
+  const f = (field: string, kind: HostRowFixture["kind"], def: unknown, page = true): HostRowFixture => {
+    const mine = value[field];
+    return { key: `mcp.${name}.${field}`, pattern: `mcp.*.${field}`, path: ["mcp", name, ...field.split(".")], kind, value: (mine ?? def) as never, default: def as never, ...(mine !== undefined ? { mine: mine as never } : {}), origin: (mine !== undefined ? origin : "default") as never, page };
+  };
+  const remote = value.type === "remote";
+  return [
+    { ...f("type", { kind: "choice", values: ["local", "remote"] }, null, false), value: value.type, mine: value.type, origin: origin as never },
+    remote ? { ...f("url", { kind: "text", max: 2048 }, null, false), value: value.url ?? "", mine: value.url ?? "", origin: origin as never } : { ...f("command", { kind: "words", max: 64 }, [], false), value: value.command ?? [], mine: value.command ?? [], origin: origin as never },
+    f(remote ? "headers" : "environment", { kind: "secret_map", max: 16 }, null, false),
+    f("required", { kind: "bool" }, false),
+    f("include", { kind: "list", max: 256, item_max: 256 }, []),
+    f("exclude", { kind: "list", max: 256, item_max: 256 }, []),
+    f("startup_timeout_ms", ms(1000), 15000),
+    f("tool_timeout_ms", ms(1000), 120000),
+    f("max_output_chars", { kind: "int", min: 1000, max: 10_000_000, unit: "chars" }, null),
+    f("oauth.client_id", { kind: "text", max: 256 }, null, false),
+  ];
+}
+
+export const serverHostRows: HostRowFixture[] = [
+  ...serverRows("github", { type: "remote", url: "https://api.githubcopilot.com/…", startup_timeout_ms: 30000 }),
+  ...serverRows("linear", { type: "remote", url: "https://mcp.linear.app/…" }),
+  ...serverRows("docs", { type: "local", command: ["docs-server", "--stdio"] }, "project"),
+  { key: "mcp_catalog.enabled", kind: { kind: "bool" }, value: true, default: true, applies: "now" },
+];
+
+/** The pretend host's words for an added server (the real host's are in crates/hae-host/src/settings.rs `view`). */
+export const serverEntries: NonNullable<SettingsHostFixture["entries"]> = {
+  map: "mcp",
+  rows: (name, value) => serverRows(name, value as never),
+  view: (name, value) => {
+    const v = value as { type: string; url?: string; command?: string[] };
+    return v.type === "local"
+      ? { title: `Add a program as the server ${name}?`, means: ["This adds something every later chat uses."], lines: [{ label: "The program", after: (v.command ?? []).join(" "), mono: true }] }
+      : { title: `Add the server ${name}?`, means: ["This adds something every later chat uses."], lines: [{ label: "The address", after: v.url ?? "", mono: true }] };
+  },
+};
+
+export const hostFixture: SettingsHostFixture = {
+  rows: [...hostRows, ...serverHostRows],
+  entries: serverEntries,
+  notes: ["/work/my-project/.hae/config.jsonc: knowledge.model.max_tokens_per_session from a project config is ignored"],
+  recent: [
+    { id: 41, at_ms: 1_790_000_000_000, surface: "web", class: "confirmed", weakening: true, changes: [{ key: "team.publish", path: ["team", "publish"], old: null, new: "auto" }], can_undo: false },
+    { id: 40, at_ms: 1_789_990_000_000, surface: "cli", class: "direct", weakening: false, changes: [{ key: "mcp.docs.headers", path: ["mcp", "docs", "headers"], old: null, new: { set: true }, hidden: true }], can_undo: false },
+  ],
+  since: [41],
+};
+
 export const settingsOptions: MockWireOptions = {
   ...capabilities,
   knowledge: true,
   settings: { config: configData, permissions: permissionsData },
+  settingsHost: hostFixture,
   mcpServers: [
     { server: "docs", type: "local", project: true, status: { type: "pending" }, tools: [], origin: "project", path: ".hae/config.jsonc", auth: "none" },
     { server: "github", type: "remote", project: false, status: { type: "connected", tool_count: 12 }, tools: ["search_issues", "create_pr"], origin: "mcp_list", path: "~/.config/hae/mcp.json", auth: "signed_in" },

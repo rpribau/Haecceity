@@ -218,6 +218,9 @@ impl AppState {
         if let Some(line) = self.focus_line(g).or_else(|| self.scroll_line(g)) {
             return Some(line);
         }
+        if let Some(line) = self.at_subagent_line(g) {
+            return Some(line);
+        }
         let pending = self.trust_pending();
         if self.trust_screen.is_some() || pending == 0 || listed {
             return None;
@@ -252,6 +255,22 @@ impl AppState {
                 g.w,
             ),
         })
+    }
+
+    /// SUBAGENTS SA6 (SA7a `at-agent`, `at-file`): what Enter does with `@<subagent> …`.
+    fn at_subagent_line(&self, g: Grid) -> Option<Line<'static>> {
+        let text = self.input.lines().join("\n");
+        let (name, read_only, file) = self.at_subagent(&text)?;
+        let name = crate::visible(name);
+        let words = match (file, read_only) {
+            (true, _) => format!("@{name} is a file here; /task @{name} runs the subagent"),
+            (false, true) => format!("enter runs this in subagent {name} (read-only)"),
+            (false, false) => format!("enter runs this in subagent {name}"),
+        };
+        Some(Line::from(vec![
+            pad(MARGIN),
+            styled(chrome::cut(&words, g.inner()), Role::Quiet),
+        ]))
     }
 
     /// The card question in the gap row's slot (TKL, §4.22): what it asks, the card's title
@@ -345,7 +364,12 @@ impl AppState {
                 crate::app::COMPOSER_HINT
             };
             let right = if self.busy {
-                vec![styled("esc stops", Role::Quiet)]
+                // SA7a: Esc ends the turn and every subagent of it (no stop of one child, Q-B)
+                let words = match self.subagents_running() {
+                    n if n > 1 => format!("esc stops all {n}"),
+                    _ => "esc stops".to_owned(),
+                };
+                vec![styled(words, Role::Quiet)]
             } else {
                 Vec::new()
             };

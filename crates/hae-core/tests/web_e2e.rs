@@ -399,7 +399,7 @@ async fn subagent() {
     })
     .await;
     let search = r#"{"query": "q", "sources": ["crates"], "read": false}"#;
-    let task = json!({"description": "Look it up", "subagent_type": "scout", "prompt": "search"})
+    let task = json!({"description": "Look it up", "subagent_type": "scout", "prompt": "search in this project."})
         .to_string();
     let script = vec![
         calls(&[("t", "task", &task)]),

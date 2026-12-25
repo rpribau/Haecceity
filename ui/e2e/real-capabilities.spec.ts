@@ -177,14 +177,24 @@ test.describe("Settings against the real binary", () => {
   const PLANTED = "sk-or-PLANTED-e2e-7c1d";
   test.use({ serveOptions: { env: { OPENROUTER_API_KEY: PLANTED } } });
 
-  test("providers show a key's state by its variable name; no key value is ever in the page", async ({ page, serve }) => {
+  test("providers say where a key comes from in words, the variable only under a provider's Details; no key value is ever in the page", async ({ page, serve }) => {
     await pair(page, serve);
     await openTab(page, /Config/);
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers and keys" }).click();
     const table = page.getByRole("table", { name: "Providers" });
-    await expect(table).toContainText("OPENROUTER_API_KEY");
-    for (const section of ["Overview", "Models", "Providers and keys", "Connections", "Config files"]) {
-      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: section, exact: true }).click();
+    // ST6a (SETTINGS-UI.md §9.2): the source in words; the variable's name is in the provider's Details only.
+    await expect(table).toContainText("This computer already provides a key for OpenRouter.");
+    await expect(table).not.toContainText("OPENROUTER_API_KEY");
+    await table.getByRole("button", { name: "OpenRouter", exact: true }).click();
+    await page.locator(".st-provsheet .srow").first().getByRole("button", { name: "Details" }).click();
+    await expect(page.locator(".st-provsheet dl")).toContainText("OPENROUTER_API_KEY");
+    expect(await page.content()).not.toContain(PLANTED);
+    await page.getByRole("button", { name: "‹ Providers and keys" }).click();
+    for (const section of ["Overview", "Models", "Providers and keys", "Connections", "Settings file"]) {
+      const nav = page.getByRole("navigation", { name: "Settings" });
+      // Settings file is folded under More settings (the approved mock's P1); Overview carries a count.
+      if (section === "Settings file") await nav.locator("details.st-more-nav > summary").click();
+      await nav.getByRole("button", section === "Overview" ? { name: /^Overview/ } : { name: section, exact: true }).click();
       await expect(page.getByRole("heading", { level: 2 })).toHaveText(section);
       const html = await page.content();
       expect(html, section).not.toContain(PLANTED);
@@ -192,14 +202,21 @@ test.describe("Settings against the real binary", () => {
     }
   });
 
-  test("the mode for new chats is saved to your config file on a click, and a new chat starts in it", async ({ page, context, serve }) => {
+  test("the mode for new chats is saved to your config file on a click and its confirmation, and a new chat starts in it", async ({ page, context, serve }) => {
     await pair(page, serve);
     await expect(page.getByRole("button", { name: "Mode: manual" })).toBeVisible();
     await openTab(page, /Config/);
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Permissions", exact: true }).click();
     const row = page.locator('[data-row="tui.permission_mode"]');
     await row.getByRole("radio", { name: "Accept edits" }).click();
-    await expect(row.getByRole("status")).toContainText("saved to");
+    // Accept edits loosens what a new chat asks: the host's confirmation first (SETTINGS-UI.md Q2), nothing written yet.
+    const sheet = page.getByRole("dialog");
+    await expect(sheet).toBeVisible();
+    expect(JSON.parse(readFileSync(join(serve.home, "config/hae/hae.jsonc"), "utf8")).tui).toBeUndefined();
+    const confirm = sheet.locator(".detail-actions .btn-primary, .detail-actions .btn-danger");
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(row.getByRole("status")).toContainText("Saved. New chats use it.");
     await expect(row.getByRole("radio", { name: "Accept edits" })).toHaveAttribute("aria-checked", "true");
     const file = readFileSync(join(serve.home, "config/hae/hae.jsonc"), "utf8");
     expect(JSON.parse(file)).toMatchObject({ tui: { permission_mode: "accept-edits" } });

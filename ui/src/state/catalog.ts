@@ -99,7 +99,7 @@ export function refusalWords(e: unknown): string {
   const message = said(e);
   switch (reason) {
     case "disabled":
-      return 'The catalog is off: "mcp_catalog": { "enabled": false } in your config. Nothing was sent.';
+      return 'The registry is off: turn on "Look for servers in the registry" in Settings › Connections. Nothing was sent.';
     case "not_paired":
       return "This window cannot add servers: only a paired browser window a person reads can. Open a new link from hae serve.";
     case "get_required":
@@ -110,13 +110,15 @@ export function refusalWords(e: unknown): string {
     case "not_addable":
       return `This server cannot be added from here: ${message}.`;
     case "bad_name":
-      return message.includes("hae mcp remove") ? `${message}.` : "That name cannot be used: letters, digits, - and _, 32 at most.";
+      return message.includes("was not added from the catalog") // the host's words name a terminal command
+        ? "This server is no longer as the registry added it. Open it by its name in Connections and use Remove there."
+        : "That name cannot be used: letters, digits, - and _, 32 at most.";
     case "name_taken":
       return "That name is taken in your config: choose another.";
     case "bad_variable":
       return `${message}.`;
     case "file_refused":
-      return `Nothing was written: ${message}. Fix the file, or add the server with hae mcp add in a terminal.`;
+      return `Nothing was written: ${message}.`;
     case "registry":
       if (urlRefused(e)) return `${message.slice(message.indexOf("mcp_catalog.url"))}.`;
       return `The registry did not answer as expected: ${message}.`;

@@ -184,6 +184,7 @@ fn tui(
             sink.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
+    tui_ready(&mut writer, &raw, (40, 120));
     let start = Instant::now();
     for (delay, text) in keys {
         std::thread::sleep(*delay);

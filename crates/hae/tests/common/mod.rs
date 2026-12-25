@@ -236,8 +236,26 @@ pub struct Project {
     pub dir: PathBuf,
 }
 
+/// Start `hae` once before any test clock runs. cargo writes a new `target/debug/hae` on each run
+/// and macOS holds the first start of a new executable (9 s measured, then 0.01 s): T80-003.
+pub fn warm_binary() {
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        let home = TempDir::new().unwrap();
+        let status = std::process::Command::new(BIN)
+            .arg("--version")
+            .env_clear()
+            .env("HOME", home.path())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "hae --version: {status}");
+    });
+}
+
 impl Project {
     pub fn new() -> Self {
+        warm_binary();
         let home = TempDir::new().unwrap();
         let dir = home.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&dir).unwrap();
@@ -639,6 +657,8 @@ pub fn exists(path: &Path) -> bool {
 /// remember), a pause, Enter, Esc. No code is read or typed anywhere.
 pub const TRUST_SESSION: &str = "\u{0}trust-session";
 pub const TRUST_REMEMBER: &str = "\u{0}trust-remember";
+/// The first half of the two above: open the first pending item's detail and leave it open.
+pub const TRUST_OPEN: &str = "\u{0}trust-open";
 
 /// Write one entry of a pty test's key list; [`TRUST_SESSION`] and [`TRUST_REMEMBER`] drive the
 /// trust screen, reading what hae has drawn so far into `raw` (`rows`×`cols`).
@@ -649,6 +669,7 @@ pub fn send_keys(
     keys: &str,
 ) {
     let arrows = match keys {
+        TRUST_OPEN => 0,
         TRUST_SESSION => 1,
         TRUST_REMEMBER => 2,
         _ => {
@@ -663,7 +684,8 @@ pub fn send_keys(
         std::thread::sleep(Duration::from_millis(pause));
     };
     let wait_for = |what: &str| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // a hang guard: a busy host draws late
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !screen_text(&raw.lock().unwrap(), size).contains(what) {
             assert!(Instant::now() < deadline, "{what:?} never on screen");
             std::thread::sleep(Duration::from_millis(50));
@@ -679,6 +701,9 @@ pub fn send_keys(
     std::thread::sleep(Duration::from_millis(450));
     send("\r", 0);
     wait_for("enter decides");
+    if arrows == 0 {
+        return;
+    }
     std::thread::sleep(Duration::from_millis(400));
     for _ in 0..6 {
         send("\x1b[6~", 80);
@@ -689,6 +714,31 @@ pub fn send_keys(
     std::thread::sleep(Duration::from_millis(150));
     send("\r", 400);
     send("\x1b", 300);
+}
+
+/// Call before the first key to a TUI in a pty. A key typed while the tty is still cooked is echoed
+/// and its `\r` turns into a newline in the composer (T80-001), so: wait for the start-up query
+/// (written only in raw mode), answer it, then wait for the first frame's composer.
+pub fn tui_ready(writer: &mut impl std::io::Write, raw: &Mutex<Vec<u8>>, size: (u16, u16)) {
+    let wait = |what: &str, seen: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !seen() {
+            assert!(
+                Instant::now() < deadline,
+                "no {what}:\n{}",
+                String::from_utf8_lossy(&raw.lock().unwrap())
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("terminal query", &|| {
+        raw.lock().unwrap().windows(3).any(|w| w == b"\x1b[c")
+    });
+    writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
+    writer.flush().unwrap();
+    wait("composer", &|| {
+        screen_text(&raw.lock().unwrap(), size).contains("/ commands")
+    });
 }
 
 /// The text of the screen `raw` draws.

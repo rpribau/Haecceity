@@ -1,0 +1,30 @@
+---
+source: crates/hae-core/tests/subagent_person.rs
+expression: "&messages[messages.len() - 2..]"
+---
+[
+  {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "[id]",
+        "name": "task",
+        "input": {
+          "prompt": "where is Retry-After parsed?",
+          "subagent_type": "explore"
+        }
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "tool_result",
+        "tool_use_id": "[id]",
+        "content": "[report]"
+      }
+    ]
+  }
+]

@@ -1,6 +1,7 @@
 //! MC3 (0.3.1 §4.5, R7): no `Op`, tool, slash command, skill or subagent reaches the writer of `mcp.json`. The
-//! four writer functions of `hae_config::mcp_write` are called from the host's catalog verbs (behind their gate)
-//! and from `hae mcp` only: asserted over the sources, as `unattended_table_covers_every_key` reads them.
+//! writer functions of `hae_config::mcp_write` are called from the host's catalog verbs (behind their gate), its
+//! settings verbs (ST6m, SETTINGS-UI §7.1: behind the settings gate and its confirmation) and from `hae mcp`
+//! only: asserted over the sources, as `unattended_table_covers_every_key` reads them.
 
 use std::path::{Path, PathBuf};
 
@@ -9,12 +10,14 @@ const WRITERS: &[&str] = &[
     "add_user_servers",
     "add_project_server",
     "remove_user_server",
+    "replace_user_server",
 ];
 
 /// Where a call may stand, relative to `crates/`.
 const ALLOWED: &[&str] = &[
     "hae-config/src/mcp_write.rs",
     "hae-host/src/catalog.rs",
+    "hae-host/src/settings.rs",
     "hae/src/mcp_cmd.rs",
 ];
 
@@ -59,13 +62,17 @@ fn only_the_catalog_and_hae_mcp_reach_the_mcp_json_writer() {
             for w in WRITERS.iter().filter(|w| names(&text, w)) {
                 assert!(
                     ALLOWED.contains(&rel.as_str()),
-                    "{rel} names `{w}`: only the catalog's gate and `hae mcp` may write mcp.json"
+                    "{rel} names `{w}`: only the catalog's and the settings' gates and `hae mcp` may write mcp.json"
                 );
                 seen.push(rel.clone());
             }
         }
     }
-    for must in ["hae-host/src/catalog.rs", "hae/src/mcp_cmd.rs"] {
+    for must in [
+        "hae-host/src/catalog.rs",
+        "hae-host/src/settings.rs",
+        "hae/src/mcp_cmd.rs",
+    ] {
         assert!(
             seen.iter().any(|s| s == must),
             "{must} no longer calls the writer: {seen:?}"

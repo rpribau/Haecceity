@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Where is the wait before an upload retry decided, and what calls it?                           1
+
+    explore  retry wait and its callers                                                        12s
+             stopped by you · 5 calls · read 2 files
+
+▌ enter queues a message                                                                 esc stops
+  manual · working 12s · nemotron-3-ultra · high                                                                   hae

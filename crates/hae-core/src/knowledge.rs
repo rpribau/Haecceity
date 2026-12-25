@@ -1535,7 +1535,7 @@ impl KnowledgeCore {
                 at,
             });
         }
-        if tool == "task"
+        if keys::is_task(tool)
             && let Some(child) = facts.metadata["session_id"]
                 .as_str()
                 .filter(|c| plain_id(c))

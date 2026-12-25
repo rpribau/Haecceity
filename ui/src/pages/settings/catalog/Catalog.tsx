@@ -7,7 +7,6 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "re
 import type { CatalogEntry, CatalogSearchResult } from "../../../gen";
 import { trustedOk } from "../../../dialogs/gesture";
 import { Icon } from "../../../icons/Icon";
-import { CopyButton } from "../../../render/Code";
 import { toast } from "../../../state/app";
 import { ago, catalogView, DEFAULT_SOURCE, ownerOf, queryProblem, refusalWords, search, showScreen } from "../../../state/catalog";
 import { openPage } from "../../../state/dialogs";
@@ -151,7 +150,7 @@ function Search() {
 
 const LocalOnly = ({ count }: { count: number }) => (
   <p className="fine2">
-    {count} more need a program on this machine (npm, PyPI or a container). Add those in a terminal: <code>hae mcp add &lt;name&gt; -- &lt;command&gt;</code>.
+    {count} more need a program on this computer (npm, PyPI or a container). Install it, then add it with Add a server › A program on this computer.
   </p>
 );
 
@@ -271,16 +270,7 @@ function Done() {
       )}
       {a.signIn && (
         <>
-          <p className="panel-note">If it asks you to sign in, do it from a terminal:</p>
-          <div className="turn-error-cmd">
-            <pre>
-              <span className="prompt" aria-hidden="true">
-                ${" "}
-              </span>
-              hae mcp login {local}
-            </pre>
-            <CopyButton text={`hae mcp login ${a.local_name}`} label="Copy the sign-in command" />
-          </div>
+          <p className="panel-note">If it asks you to sign in: signing in from this page comes in a later version of Haecceity.</p>
         </>
       )}
       <div className="code-block cat-entry">

@@ -509,3 +509,98 @@ pub fn trust_pending(events: &[AgentEvent]) -> Vec<hae_protocol::PermissionReque
         })
         .collect()
 }
+
+/// SUBAGENTS SA4: a provider for children that run at the same time. A request goes to the script
+/// whose key its first user message contains, else to `parent`, so the order in which the engine
+/// interleaves the children never changes who gets which answer.
+pub struct Routed {
+    pub parent: Arc<ScriptedProvider>,
+    pub children: Vec<(&'static str, Arc<ScriptedProvider>)>,
+}
+
+impl Provider for Routed {
+    fn stream_chat(
+        &self,
+        request: ChatRequest,
+    ) -> BoxFuture<'_, Result<EventStream, ProviderError>> {
+        let first = request.messages.iter().find_map(|m| match m {
+            hae_protocol::Message::User { content } => Some(content.clone()),
+            _ => None,
+        });
+        let first = first.unwrap_or_default();
+        let child = self.children.iter().find(|(key, _)| first.contains(key));
+        child.map_or(&self.parent, |(_, p)| p).stream_chat(request)
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<Vec<String>, ProviderError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// `meet {n, ms}`: `met` once `n` calls are inside at the same time, `alone` after `ms`.
+#[derive(Default)]
+pub struct MeetTool {
+    inside: tokio::sync::watch::Sender<u64>,
+}
+
+impl Tool for MeetTool {
+    fn name(&self) -> &str {
+        "meet"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        definition(
+            "meet",
+            json!({"type": "object", "properties": {"n": {"type": "integer"}, "ms": {"type": "integer"}}}),
+        )
+    }
+
+    fn execute(&self, args: Value, _: ToolContext) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let n = args["n"].as_u64().unwrap_or(2);
+            let ms = args["ms"].as_u64().unwrap_or(10_000);
+            let mut seen = self.inside.subscribe();
+            self.inside.send_modify(|i| *i += 1);
+            // The count never falls, so everyone who met sees it.
+            let met = tokio::time::timeout(Duration::from_millis(ms), seen.wait_for(|i| *i >= n));
+            let met = met.await.is_ok();
+            if !met {
+                self.inside.send_modify(|i| *i -= 1);
+            }
+            Ok(ToolOutput {
+                title: "meet".into(),
+                output: if met { "met" } else { "alone" }.into(),
+                metadata: Value::Null,
+            })
+        })
+    }
+}
+
+/// The most children of `events` that ran at the same time.
+pub fn most_at_once(events: &[AgentEvent]) -> usize {
+    let (mut now, mut most) = (0usize, 0);
+    for event in events {
+        if let AgentEvent::Subagent { event, .. } = event {
+            match **event {
+                AgentEvent::TurnStarted => now += 1,
+                AgentEvent::TurnFinished { .. } => now -= 1,
+                _ => {}
+            }
+        }
+        most = most.max(now);
+    }
+    most
+}
+
+/// The MCP fixture server (`cargo test --workspace` builds it).
+pub fn mcp_fixture() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let target = exe.parent().unwrap().parent().unwrap();
+    let fixture = target.join("examples/fixture_server");
+    assert!(
+        fixture.exists(),
+        "build the MCP fixture first (cargo test --workspace builds it): {}",
+        fixture.display()
+    );
+    fixture
+}

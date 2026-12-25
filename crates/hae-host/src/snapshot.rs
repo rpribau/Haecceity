@@ -242,7 +242,7 @@ impl State {
 }
 
 /// `into` absorbs `next` when both are text deltas, both reasoning deltas, or both wrap one of
-/// those for the same child call.
+/// those for the same child (a batch has several under one call).
 fn merge(into: &mut AgentEvent, next: &AgentEvent) -> bool {
     match (into, next) {
         (AgentEvent::TextDelta { text }, AgentEvent::TextDelta { text: more })
@@ -253,15 +253,19 @@ fn merge(into: &mut AgentEvent, next: &AgentEvent) -> bool {
         (
             AgentEvent::Subagent {
                 parent_call_id,
+                session_id,
                 event,
                 ..
             },
             AgentEvent::Subagent {
                 parent_call_id: next_parent,
+                session_id: next_session,
                 event: next_event,
                 ..
             },
-        ) if parent_call_id == next_parent => merge(event, next_event),
+        ) if parent_call_id == next_parent && session_id == next_session => {
+            merge(event, next_event)
+        }
         _ => false,
     }
 }
@@ -329,6 +333,40 @@ mod tests {
         assert_eq!(s.history, file);
         assert_eq!(s.title.as_deref(), Some("t"));
         assert_eq!(s.snapshot("s1", false).seq, 5);
+    }
+
+    /// SUBAGENTS SA4 (§6.4): a batch has several children under one call.
+    #[test]
+    fn deltas_of_two_children_of_one_call_are_not_merged() {
+        let reload = |_: &str| None;
+        let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
+        let delta = |seq, session: &str, text: &str| {
+            let event = Box::new(AgentEvent::TextDelta { text: text.into() });
+            ev(
+                seq,
+                AgentEvent::Subagent {
+                    parent_call_id: "t".into(),
+                    session_id: session.into(),
+                    agent: "explore".into(),
+                    event,
+                },
+            )
+        };
+        for (seq, session, text) in [(1, "a", "x"), (2, "a", "y"), (3, "b", "z"), (4, "a", "w")] {
+            s.apply(&delta(seq, session, text), &reload);
+        }
+        let turn: Vec<(u64, &str, &str)> = (s.turn.iter())
+            .map(|e| match &e.event {
+                AgentEvent::Subagent {
+                    session_id, event, ..
+                } => match event.as_ref() {
+                    AgentEvent::TextDelta { text } => (e.seq, session_id.as_str(), text.as_str()),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(turn, [(2, "a", "xy"), (3, "b", "z"), (4, "a", "w")]);
     }
 
     #[test]

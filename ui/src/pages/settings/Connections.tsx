@@ -2,8 +2,10 @@
 // from `McpStatusChanged`), sign-in state, origin and file (S1), the failure's cause and stderr as text; Reconnect
 // (`McpRestart`); "Use it in this project" (`/mcp enable|disable`, remembered for this project and applied when the
 // next chat starts, never written to the config) on a trusted gesture; a project server waiting for approval links
-// to Review. Signing in happens in a terminal (`hae mcp login`): no token passes through the page. A server added from
+// to Review. No token passes through the page; signing in from it is a later step (ST7b). A server added from
 // the MCP Registry (MC4: `/mcp` data's `catalog`) says so, opens its recipe and has Remove (`catalog/remove`).
+// ST6m: a server's name opens its sheet (tools/ServerSheet.tsx); Add a server opens the three ways
+// (tools/AddServer.tsx); a server added from this page since the chat started is listed from the host's settings.
 import { useState } from "react";
 import type { McpFailure, McpStatus } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
@@ -16,12 +18,15 @@ import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import type { McpRow } from "./data";
 import { removeAdded } from "./catalog/Catalog";
-import { How, OriginChip } from "./Row";
+import { OriginChip } from "./Row";
+import { notes } from "./save";
+import { EMPTY_DRAFT, hostServers, openServers, serverView } from "./tools/servers";
+import { settingsData } from "./data";
 
 const CAUSE: Record<McpFailure, string> = {
-  not_found: "The command was not found: check that it is installed and on PATH.",
+  not_found: "The program was not found: check that it is installed on this computer.",
   exited: "The server exited: its stderr is below.",
-  timeout: "The server did not answer in time: raise its timeout or check the command.",
+  timeout: "The server did not answer in time: give it longer to start in its sheet, or check the program.",
   unauthorized: "The server refused the credentials.",
   network: "The server could not be reached.",
   config: "The configuration is not valid.",
@@ -59,21 +64,28 @@ const RecipeLink = ({ name, version }: { name: string; version: string }) => (
   </button>
 );
 
-/** Remove a server the catalog added (`catalog/remove`, a person's gesture); any other is removed in a terminal. */
+/** Remove a server the catalog added (`catalog/remove`, a person's gesture); any other is removed in its sheet (ST6m). */
 const RemoveButton = ({ local, onRemoved }: { local: string; onRemoved: () => void }) => (
   <button type="button" className="btn btn-danger btn-sm" aria-label={`Remove ${visible(local)}`} onClick={(e) => void removeAdded(local, e).then(onRemoved)}>
     Remove
   </button>
 );
 
-/** The "Add a server" row's control: opens the catalog's search in place of this section's body. */
+/** The "Add a server" row's control: opens the three ways in place of this section's body (ST6m). */
 export function AddServer() {
   return (
-    <button type="button" className="btn btn-secondary btn-sm" onClick={() => catalogView.setState((s) => ({ ...s, screen: "search" }))}>
+    <button type="button" className="btn btn-secondary btn-sm" onClick={() => (catalogView.setState((s) => ({ ...s, screen: null })), serverView.setState((s) => ({ ...s, draft: EMPTY_DRAFT })), openServers("add"))}>
       Add a server
     </button>
   );
 }
+
+/** A server's name: opens its sheet. */
+const NameLink = ({ name }: { name: string }) => (
+  <button type="button" className="st-link" onClick={() => openServers("server", name)}>
+    <b>{visible(name)}</b>
+  </button>
+);
 
 export function Connections({ servers, onChanged }: { servers: McpRow[] | null; onChanged: () => void }) {
   const live = useStore(slot, (s) => s.mcp);
@@ -82,10 +94,16 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
   const added = useStore(catalogView, (s) => s.fresh);
   const fresh = added.filter((a) => !(servers ?? []).some((r) => r.server === a.local_name));
   const gone = useStore(catalogView, (s) => s.gone);
+  const removed = useStore(serverView, (s) => s.removed);
+  const said = useStore(notes, (n) => n);
+  // ST6m: added from this page (the host serves it; the open chat's `/mcp` cannot list it yet).
+  const host = useStore(settingsData, (s) => s);
+  const listed = new Set([...(servers ?? []).map((r) => r.server), ...fresh.map((a) => a.local_name)]);
+  const byPage = hostServers(host).filter((n) => !listed.has(n));
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   if (servers === null) return null;
-  if (!servers.length && !fresh.length) return <p className="fine2">No MCP servers configured. Add one from the MCP Registry below, or with hae mcp add in a terminal (https://github.com/rpribau/Haecceity/blob/main/docs/MCP.md).</p>;
+  if (!servers.length && !fresh.length && !byPage.length) return <p className="fine2">No servers yet. Add a server gives the agent more tools: from the registry, at an address, or a program on this computer.</p>;
   const restart = (server: string) => {
     setError(null);
     controller?.send({ type: "mcp_restart", server, enabled: null }).catch((e) => setError(refusalText(e)));
@@ -123,9 +141,9 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
           return (
             <li key={r.server} className="server2">
               <div>
-                <b>{name}</b> <span className={`st ${tone}`}>{word}</span> {r.origin ? <OriginChip origin={r.origin} path={r.path} /> : r.project ? <OriginChip origin="project" /> : null}
+                <NameLink name={r.server} /> <span className={`st ${tone}`}>{word}</span> {r.origin ? <OriginChip origin={r.origin} path={r.path} /> : r.project ? <OriginChip origin="project" /> : null}
                 <p className="d">
-                  {visible(r.type)}
+                  {r.type === "local" ? "A program on this computer" : r.type === "remote" ? "A server at an address" : visible(r.type)}
                   {r.auth === "signed_in" && " · signed in"}
                   {r.tools.length > 0 && ` · ${r.tools.map((t) => visible(t)).join(", ")}`}
                 </p>
@@ -145,10 +163,15 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
                   </p>
                 )}
                 {r.catalog && changed.includes(r.server) && <p className="swarn">Changed in the registry since you added it.</p>}
-                {signIn && <How word="Sign in from a terminal, then Reconnect" text={`hae mcp login ${r.server}`} file={null} open />}
+                {signIn && <p className="d">It asks you to sign in. Signing in from this page comes in a later version of Haecceity.</p>}
+                {said[`mcp.${r.server}`] && (
+                  <p className={said[`mcp.${r.server}`]!.kind === "saved" ? "save-note" : "save-note swarn"} role="status">
+                    {visible(said[`mcp.${r.server}`]!.text)}
+                  </p>
+                )}
               </div>
               <div className="acts">
-                {gone.includes(r.server) ? (
+                {gone.includes(r.server) || removed.includes(r.server) ? (
                   <span className="st">Removed: this chat keeps it until it ends</span>
                 ) : r.catalog ? (
                   <RemoveButton local={r.server} onRemoved={onChanged} />
@@ -184,6 +207,18 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
             </li>
           );
         })}
+        {byPage.map((n) => (
+          <li key={n} className="server2">
+            <div>
+              <NameLink name={n} /> <span className="st">Starts in your next chat</span> <OriginChip origin="mcp_list" />
+              {said[`mcp.${n}`] && (
+                <p className={said[`mcp.${n}`]!.kind === "saved" ? "save-note" : "save-note swarn"} role="status">
+                  {visible(said[`mcp.${n}`]!.text)}
+                </p>
+              )}
+            </div>
+          </li>
+        ))}
         {fresh.map((a) => (
           <li key={a.local_name} className="server2">
             <div>
@@ -199,7 +234,7 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
         ))}
       </ul>
       <p className="fine2">
-        The switch is remembered for this project and applied when the next chat starts; it never writes your config (<code>/mcp enable|disable</code>).
+        The switch is remembered for this project and applied when the next chat starts; it does not change your settings.
       </p>
     </>
   );

@@ -475,18 +475,21 @@ describe("the set-up against the mock wire", () => {
 });
 
 describe("Settings › Providers and keys, and the missing-key block", () => {
-  it("a saved key: its date and path, Replace opens its key step, Remove asks once", async () => {
+  it("a saved key: its date in words and no path, Replace opens its key step, Remove asks once", async () => {
     const mock = await connect({ ready: "all" }, { settings: { config: { settings: [{ key: "providers.openrouter", value: { dialect: "openai", base_url: "https://openrouter.ai/api/v1", api_key: { set: true, variable: "key file" } }, origin: "builtin", path: null, default: {} }] }, permissions: {} } });
     const root = await mount(<Providers data={{ loaded: true, config: { settings: [{ key: "providers.openrouter", value: { dialect: "openai", base_url: "https://openrouter.ai/api/v1", api_key: { set: true, variable: "key file" } }, origin: "builtin", path: null }] } } as never} />);
     await settle(12);
-    expect(root.textContent).toContain("Saved 21 Dec · in ~/.local/share/hae/model-keys/keys.json");
+    // ST6a (§9.2): the source in words; no file, no variable outside a provider's Details.
+    expect(root.textContent).toContain("Saved here on 21 Dec.");
+    expect(root.textContent).not.toContain("keys.json");
+    expect(root.textContent).not.toContain("NVIDIA_API_KEY");
     await click(button(root, "Remove"));
     expect(button(root, "Remove the saved key?")).toBeTruthy();
     await click(button(root, "Remove the saved key?"));
     await settle(12);
     expect(mock.setup!.saved.has("openrouter")).toBe(false);
-    expect(root.textContent).not.toContain("Saved 21 Dec");
-    await click(button(root, "Set up a model"));
+    expect(root.textContent).not.toContain("Saved here on 21 Dec");
+    await click(button(root, "Add a key"));
     expect(pages.getState().page).toBe("setup");
   });
 

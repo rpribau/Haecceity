@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+             ┃ 2^n, None after the budget.
+             ┃ crates/tamarind-http/src/upload/client.rs:1
+             ┃ 18 send_with_retry, the only caller outside
+             ┃ tests.
+             ┃ crates/tamarind-http/src/upload/client.rs:1
+             ┃ 31 the Retry-After hint is read here and
+             ┃ passed in.
+             ┃ Not found: any other caller of next_delay.
+    read     crates/tamarind-http/src/upload/retry.rs,
+             crates/tamarind-http/src/upload/client.rs,
+             crates/tamarind-http/src/upload/mod.rs, +3
+             more
+    changed  nothing
+    cost     7 steps · 12 calls · 41s · 18.4k tokens
+             (17.0k in, 1.4k out)
+
+  The wait is decided in `Retry::next_delay`.
+
+▌ Ask · / commands · @ files or subagents · ? keys
+  manual · nemotron-3-ultra · high                     hae

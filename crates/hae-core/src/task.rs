@@ -3,22 +3,27 @@
 //! Also `exit_plan`, the other engine-registered tool: present a plan in plan mode
 //! (`docs/design/V0.2.1.md` §B5).
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use hae_config::{AgentMode, Offer};
-use hae_protocol::{AgentEvent, PermissionAction, PermissionMode, ToolDefinition, TurnEnd, keys};
+use hae_protocol::{
+    AgentEvent, ChildRef, PermissionAction, PermissionMode, ToolDefinition, TurnEnd, Usage, keys,
+};
 use hae_tools::{
     OutputLimits, PermissionAsk, Tool, ToolContext, ToolError, ToolOutput, TruncateDirection,
     truncate_output,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::agent::EXPLORE_AGENT;
-use crate::permission::{MAX_TRUST_ASK, ModeCell};
+use crate::gate::Kind;
+use crate::permission::{MAX_TRUST_ASK, ModeCell, PermissionManager};
 use crate::run::{ChildContext, ChildRun, add_usage, lock};
 use crate::verdict::tag;
 use crate::{AgentProfile, evaluate};
@@ -29,6 +34,8 @@ pub(crate) const DEFAULT_SUBAGENT_STEPS: u32 = 50;
 const MAX_AGENT_DESCRIPTION: usize = 200;
 /// Characters of `prompt` in the row title when the call has no `description`.
 const TITLE_PROMPT_CHARS: usize = 40;
+/// Characters of `prompt` the `task` ask shows (§3.5 step 7).
+const ASK_BRIEF_CHARS: usize = 200;
 const DESCRIPTION: &str = "Start a subagent: a separate agent with its own context that does one task and returns a short report. Use it when a search or review needs many tool calls and you only need the result. Do not use it for one read or one search. It sees nothing of this conversation: `prompt` must say what to find, where to look and what to report. The user does not see the report.";
 /// `len / 4` budget of the `explore` child's fixed request (system + tools, no map), and with
 /// a knowledge map; and of the `task` definition. Raising this is a decision:
@@ -55,29 +62,64 @@ pub(crate) fn delegatable(
         Offer::Off => false,
         Offer::Auto => delegates != Some(false),
     };
-    agents
-        .values()
+    listed(agents, caller)
         .filter(|a| {
             (a.name != EXPLORE_AGENT || explore)
-                && a.mode != AgentMode::Primary
-                && !a.hidden
-                && a.name != caller.name
                 && evaluate(keys::TASK, &a.name, &[&caller.permission]) != PermissionAction::Deny
         })
-        .map(|a| {
-            let description = a.description.as_deref().unwrap_or("");
-            (
-                a.name.clone(),
-                description.chars().take(MAX_AGENT_DESCRIPTION).collect(),
-            )
-        })
+        .map(described)
         .collect()
+}
+
+/// SUBAGENTS SA6 (§8.1): the agents a person may name in `/task @<name>` and `@<name>`:
+/// [`delegatable`]'s list with `explore` whatever `subagents.explore` says, and with the
+/// agents a rule denies, so `/task` can say the rule refused it (S16).
+pub(crate) fn person_agents(
+    agents: &BTreeMap<String, AgentProfile>,
+    caller: &AgentProfile,
+) -> Vec<(String, String)> {
+    listed(agents, caller).map(described).collect()
+}
+
+/// SUBAGENTS SA6 (Q-C): `(name, read-only)` of every agent a person may name with `@`, for a
+/// front end's hints; the engine decides again from its own list when the text arrives. Only a
+/// built-in's fixed tool list says read-only here: what an agent's rules leave it depends on the
+/// session (`ChildContext::read_only`).
+pub fn person_subagents(config: &hae_config::Config) -> Vec<(String, bool)> {
+    let Ok((agents, _)) = crate::resolve_agents(config) else {
+        return Vec::new();
+    };
+    agents
+        .values()
+        .filter(|a| a.mode != AgentMode::Primary && !a.hidden)
+        .map(|a| (a.name.clone(), fixed_read_only(a).unwrap_or(false)))
+        .collect()
+}
+
+fn listed<'a>(
+    agents: &'a BTreeMap<String, AgentProfile>,
+    caller: &'a AgentProfile,
+) -> impl Iterator<Item = &'a AgentProfile> {
+    agents
+        .values()
+        .filter(|a| a.mode != AgentMode::Primary && !a.hidden && a.name != caller.name)
+}
+
+fn described(a: &AgentProfile) -> (String, String) {
+    let description = a.description.as_deref().unwrap_or("");
+    (
+        a.name.clone(),
+        description.chars().take(MAX_AGENT_DESCRIPTION).collect(),
+    )
 }
 
 /// Registered per step by `build_request` while [`delegatable`] lists an agent.
 pub(crate) struct TaskTool {
     pub ctx: ChildContext,
     pub agents: Vec<(String, String)>,
+    /// SUBAGENTS SA6 `[B7]`: set only by the engine for the harness-made first call of a
+    /// `/task` or `@agent` turn (`by: "person"`, no brief check); never from a call's text or id.
+    pub person: bool,
 }
 
 impl Tool for TaskTool {
@@ -100,18 +142,37 @@ impl Tool for TaskTool {
         } else {
             json!(["prompt"])
         };
+        let mut parameters = json!({
+            "type": "object",
+            "properties": {
+                "description": { "type": "string", "description": "Optional: 3-5 words that name the task" },
+                "prompt": { "type": "string", "description": "The whole task: what to find, where to look, what to report" },
+                "subagent_type": { "type": "string", "enum": names, "description": "Which agent runs it" }
+            },
+            "required": required
+        });
+        // SUBAGENTS SA5 (§3.2): `prompt` or `tasks`, which `execute` checks.
+        if self.ctx.config.subagents.batch {
+            parameters["properties"]["tasks"] = json!({
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_BATCH,
+                "description": "Several independent tasks at once, instead of `prompt`",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string" },
+                        "subagent_type": { "type": "string", "enum": names }
+                    },
+                    "required": ["prompt"]
+                }
+            });
+            parameters["required"] = json!([]);
+        }
         ToolDefinition {
             name: keys::TASK.to_owned(),
             description,
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "description": { "type": "string", "description": "Optional: 3-5 words that name the task" },
-                    "prompt": { "type": "string", "description": "The whole task: what to find, where to look, what to report" },
-                    "subagent_type": { "type": "string", "enum": names, "description": "Which agent runs it" }
-                },
-                "required": required
-            }),
+            parameters,
         }
     }
 
@@ -121,85 +182,337 @@ impl Tool for TaskTool {
         ctx: ToolContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
-            let agent = match (args["subagent_type"].as_str(), self.agents.as_slice()) {
-                (Some(name), _) => name.to_owned(),
-                // The schema lets a one-agent list omit it (§3.1).
-                (None, [(only, _)]) => only.clone(),
-                (None, _) => String::new(),
+            let result_bytes = self.ctx.config.subagents.result_bytes as usize;
+            let batch = self.ctx.config.subagents.batch && !self.person;
+            let tasks = args["tasks"].as_array().filter(|_| batch);
+            let prompt = args["prompt"].as_str().unwrap_or_default();
+            // A model that writes the list may fill the other field with nothing.
+            if batch && tasks.is_some() != prompt.trim().is_empty() {
+                return Err(ToolError::Failed(
+                    "task: give `prompt` or `tasks`, not both.".into(),
+                ));
+            }
+            let Some(tasks) = tasks else {
+                let label = args["description"].as_str();
+                let done = self.child(&args, label, &ctx, result_bytes).await;
+                let done = done.map_err(|missed| missed.error)?;
+                return Ok(ToolOutput {
+                    title: format!("{}: {}", attr(&done.agent), done.label),
+                    output: done.block,
+                    metadata: json!({
+                        // Read by the knowledge core (`knowledge.rs`, `Line::Child`).
+                        "session_id": done.session,
+                        "agent": attr(&done.agent),
+                        "children": [done.record],
+                    }),
+                });
             };
-            let prompt = args["prompt"].as_str().unwrap_or_default().to_owned();
-            let label = match args["description"].as_str() {
-                Some(d) if !d.trim().is_empty() => d.to_owned(),
-                _ => prompt.chars().take(TITLE_PROMPT_CHARS).collect(),
-            };
-            ctx.permissions
-                .ask(PermissionAsk {
-                    permission: keys::TASK.to_owned(),
-                    patterns: vec![agent.clone()],
-                    always: vec![agent.clone()],
-                    metadata: json!({ "agent": agent, "description": label }),
-                })
-                .await?;
-            // Parallel calls queue here; the permit is held until the child's run ends.
-            let _permit = tokio::select! {
-                _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-                permit = self.ctx.subagents.acquire() => {
-                    permit.map_err(|e| ToolError::Failed(e.to_string()))?
+            // SUBAGENTS SA5 (§3.2): each item is a child of its own (its brief, place, ask, gate
+            // and caps), and has half of a report's room.
+            let items = tasks
+                .iter()
+                .map(|t| self.child(t, None, &ctx, result_bytes / 2));
+            let ended = futures::future::join_all(items).await;
+            if ctx.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let failed = ended.iter().all(Result::is_err);
+            let (mut blocks, mut children) = (Vec::new(), Vec::new());
+            // shortcut: the chat's journal links one child per call, the first; upgrade
+            // `Line::Child` when the batch form is offered by default.
+            let mut first = serde_json::Value::Null;
+            for (item, ended) in tasks.iter().zip(ended) {
+                match ended {
+                    Ok(done) => {
+                        if first.is_null() {
+                            first =
+                                json!({ "session_id": done.session, "agent": attr(&done.agent) });
+                        }
+                        blocks.push(done.block);
+                        children.push(done.record);
+                    }
+                    // The person said no to every one: their answer, as for a single call.
+                    Err(missed) if failed && matches!(missed.error, ToolError::Rejected { .. }) => {
+                        return Err(missed.error);
+                    }
+                    Err(missed) => {
+                        let agent = self.agent_of(item).unwrap_or_default();
+                        let (block, record) = missed.into_block(&agent);
+                        blocks.push(block);
+                        children.extend(record);
+                    }
                 }
-            };
-            let log = Arc::new(Mutex::new(ChildLog::default()));
-            let run = self
-                .ctx
-                .run(&ctx.call_id, &agent, prompt, &ctx.cancel, log.clone())
-                .await;
-            add_usage(&mut lock(&self.ctx.usage), run.usage);
-            let (status, closing) = match &run.end {
-                TurnEnd::Completed if needs_input(&run.answer).is_some() => (
-                    "needs_input",
-                    "A subagent wrote the question above. Answer it in a new task, or ask the user."
-                        .to_owned(),
-                ),
-                TurnEnd::Completed => ("completed", REPORT_CLOSING.to_owned()),
-                TurnEnd::MaxSteps => (
-                    "max_steps",
-                    format!(
-                        "The subagent reached its step limit ({}). Its report may be incomplete; check it.",
-                        run.step_limit
-                    ),
-                ),
-                TurnEnd::Failed { message } => {
-                    return Err(ToolError::Failed(format!(
-                        "Subagent {} failed: {message}",
-                        attr(&agent)
-                    )));
-                }
-                TurnEnd::Interrupted => return Err(ToolError::Cancelled),
-                TurnEnd::PermissionRejected => return Err(ToolError::Rejected { feedback: None }),
-            };
-            let body = match needs_input(&run.answer) {
-                Some(question) if status == "needs_input" => question,
-                _ => run.answer.clone(),
-            };
-            let body = escape_body(&body);
-            let limits = OutputLimits {
-                max_lines: ctx.limits.max_lines,
-                max_bytes: self.ctx.config.subagents.result_bytes as usize,
-            };
-            let body = truncate_output(&body, &limits, TruncateDirection::Head, &ctx.spill_dir)
-                .unwrap_or(body);
-            let log = lock(&log);
-            let record = child_record(&agent, &label, status, &run, &log);
-            let header = header(&agent, status, &run, &log);
+            }
+            let output = blocks.join("\n\n");
+            if failed {
+                return Err(ToolError::Failed(output));
+            }
+            first["children"] = children.into();
             Ok(ToolOutput {
-                title: format!("{}: {}", attr(&agent), clean(&label, MAX_RECORD_TEXT)),
-                output: format!("{header}\n{body}\n</task>\n{closing}"),
-                metadata: json!({
-                    // Read by the knowledge core (`knowledge.rs`, `Line::Child`).
-                    "session_id": run.session_id,
-                    "agent": attr(&agent),
-                    "children": [record],
-                }),
+                title: format!("{} tasks", tasks.len()),
+                output,
+                metadata: first,
             })
+        })
+    }
+}
+
+/// A child that returned a report: its block with its closing line, and what the result keeps.
+struct Done {
+    agent: String,
+    label: String,
+    session: String,
+    block: String,
+    record: serde_json::Value,
+}
+
+/// A task without a report.
+struct Missed {
+    error: ToolError,
+    /// The harness refused it before a child started (§3.5).
+    refused: bool,
+    /// Its child ran: the header of its block and its record.
+    ran: Option<Box<(String, serde_json::Value)>>,
+}
+
+impl Missed {
+    fn refused(text: String) -> Self {
+        Self {
+            refused: true,
+            ..ToolError::Failed(text).into()
+        }
+    }
+
+    /// SUBAGENTS SA5 (§3.5, §4.2): the item's block in a batch's result, and its child's record.
+    fn into_block(self, agent: &str) -> (String, Option<serde_json::Value>) {
+        let (header, record) = match self.ran {
+            Some(ran) => (ran.0, Some(ran.1)),
+            None => {
+                let status = if self.refused { "refused" } else { "failed" };
+                let agent = attr(agent);
+                let header = format!("<task agent=\"{agent}\" status=\"{status}\">");
+                (header, None)
+            }
+        };
+        let text = escape_body(&self.error.to_string());
+        (format!("{header}\n{text}\n</task>"), record)
+    }
+}
+
+/// An ask rejected or denied, or the wait cancelled.
+impl From<ToolError> for Missed {
+    fn from(error: ToolError) -> Self {
+        Self {
+            error,
+            refused: false,
+            ran: None,
+        }
+    }
+}
+
+impl TaskTool {
+    /// The agent `task` names, or the only one there is (§3.1); else the refusal.
+    fn agent_of(&self, task: &serde_json::Value) -> Result<String, String> {
+        match (task["subagent_type"].as_str(), self.agents.as_slice()) {
+            (Some(name), _) => Ok(name.to_owned()),
+            (None, [(only, _)]) => Ok(only.clone()),
+            (None, agents) => {
+                let names: Vec<&str> = agents.iter().map(|(n, _)| n.as_str()).collect();
+                Err(format!(
+                    "task: say in `subagent_type` which agent runs it: {}.",
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// Runs `task` (a call's arguments, or one item of its list) as a child; its report is cut
+    /// at `max_bytes`.
+    async fn child(
+        &self,
+        task: &serde_json::Value,
+        label: Option<&str>,
+        ctx: &ToolContext,
+        max_bytes: usize,
+    ) -> Result<Done, Missed> {
+        let agent = self.agent_of(task).map_err(Missed::refused)?;
+        let prompt = task["prompt"].as_str().unwrap_or_default().to_owned();
+        let label = match label {
+            Some(d) if !d.trim().is_empty() => d.to_owned(),
+            _ => prompt.chars().take(TITLE_PROMPT_CHARS).collect(),
+        };
+        let caps = &self.ctx.config.subagents;
+        let turn = self.ctx.turn_children.clone();
+        // §3.5 steps 3 to 6, all before the first `await` (`[B8]`): the calls of one step
+        // run at the same time, so the place and the brief are taken here, atomically.
+        // The person's own words have no minimum (§8.1).
+        if let Some(refusal) = short_brief(&prompt).filter(|_| !self.person) {
+            return Err(Missed::refused(refusal));
+        }
+        let mut claim = Claim::new(turn.clone(), (agent.clone(), fold(&prompt)));
+        if !claim.brief() {
+            return Err(Missed::refused(
+                "task: this same task already ran in this turn. Use its report above.".into(),
+            ));
+        }
+        if !claim.place(caps.per_turn) {
+            return Err(Missed::refused(format!(
+                "task: {} subagents already ran in this turn (the limit). Do the rest yourself.",
+                caps.per_turn
+            )));
+        }
+        if let Some(refusal) = budget_used(&turn, caps.tokens_per_turn) {
+            return Err(Missed::refused(refusal));
+        }
+        // T70-003 (§3.5 step 7): the person sees what the child is told, not only the
+        // model's `description`. Raw model text; each front end escapes it.
+        let shown: String = prompt.chars().take(ASK_BRIEF_CHARS).collect();
+        let mut metadata = json!({ "agent": agent, "description": label, "brief": shown });
+        let more = prompt.chars().count().saturating_sub(ASK_BRIEF_CHARS);
+        if more > 0 {
+            metadata["brief_more"] = more.into();
+        }
+        let ask = ctx.permissions.ask(PermissionAsk {
+            permission: keys::TASK.to_owned(),
+            patterns: vec![agent.clone()],
+            always: vec![agent.clone()],
+            metadata,
+        });
+        // The caller waits a little for a cancelled `task` call (`[B9]`); its dialog closes now.
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled.into()),
+            asked = ask => asked?,
+        }
+        // SUBAGENTS SA4 (§6): read-only children share the gate, any other child runs alone.
+        // Decided once, here; the place is held until the child's run ends.
+        let read_only = self.ctx.read_only(&agent);
+        let kind = if read_only {
+            let provider = self.ctx.provider_of(&agent);
+            Kind::Shared {
+                limit: parallel(&self.ctx.config, &provider),
+            }
+        } else {
+            Kind::Alone
+        };
+        let _place =
+            (self.ctx.gate.enter(kind, &ctx.cancel).await).map_err(|_| ToolError::Cancelled)?;
+        // A child that ran while this one waited may have used the budget up.
+        if let Some(refusal) = budget_used(&turn, caps.tokens_per_turn) {
+            return Err(Missed::refused(refusal));
+        }
+        claim.started();
+        let log = Arc::new(Mutex::new(ChildLog::default()));
+        let stop = Arc::new(ChildStop {
+            person: self.person,
+            ..ChildStop::new(
+                turn,
+                caps.tokens_per_turn,
+                caps.seconds,
+                self.ctx.usage.clone(),
+            )
+        });
+        // §5.2 `[B9]`: the child gets its own token, so a cap can stop it and still wait
+        // for it; the caller's cancel reaches it through this token too.
+        let child_cancel = ctx.cancel.child_token();
+        let who = ChildRef {
+            agent: agent.clone(),
+            call_id: ctx.call_id.clone(),
+            label: label.clone(),
+        };
+        let run = self.ctx.run(
+            who,
+            prompt,
+            read_only,
+            &child_cancel,
+            log.clone(),
+            stop.clone(),
+        );
+        tokio::pin!(run);
+        let run = loop {
+            tokio::select! {
+                run = &mut run => break Some(run),
+                _ = tokio::time::sleep(STOP_TICK) => if stop.tick() {
+                    child_cancel.cancel();
+                    break tokio::time::timeout(HARD_GRACE, &mut run).await.ok();
+                },
+            }
+        };
+        // Dropped after the grace: its trace record and ledger line are lost, its tokens
+        // are not (`ChildStop::add` counted them as they came).
+        let run = run.unwrap_or_else(|| stop.dropped());
+        let cut = stop.cause();
+        let (status, closing) = match &run.end {
+            TurnEnd::Completed | TurnEnd::MaxSteps | TurnEnd::Interrupted
+                if cut.is_some() && !ctx.cancel.is_cancelled() =>
+            {
+                match cut {
+                    Some(Cause::Timeout) => (
+                        "timeout",
+                        format!(
+                            "The subagent was stopped after {} s. Its report may be incomplete; check it.",
+                            caps.seconds
+                        ),
+                    ),
+                    _ => (
+                        "budget",
+                        format!(
+                            "The subagent was stopped: this turn's subagent token limit ({}) is used up. Its report may be incomplete; check it.",
+                            commas(caps.tokens_per_turn)
+                        ),
+                    ),
+                }
+            }
+            TurnEnd::Completed if needs_input(&run.answer).is_some() => (
+                "needs_input",
+                "A subagent wrote the question above. Answer it in a new task, or ask the user."
+                    .to_owned(),
+            ),
+            TurnEnd::Completed => ("completed", REPORT_CLOSING.to_owned()),
+            TurnEnd::MaxSteps => (
+                "max_steps",
+                format!(
+                    "The subagent reached its step limit ({}). Its report may be incomplete; check it.",
+                    run.step_limit
+                ),
+            ),
+            end => {
+                let error = match end {
+                    TurnEnd::Failed { message } => {
+                        ToolError::Failed(format!("Subagent {} failed: {message}", attr(&agent)))
+                    }
+                    TurnEnd::PermissionRejected => ToolError::Rejected { feedback: None },
+                    _ => ToolError::Cancelled,
+                };
+                let log = lock(&log);
+                let header = header(&agent, "failed", &run, &log);
+                let record = child_record(&agent, &label, "failed", &run, &log, self.person);
+                return Err(Missed {
+                    ran: Some(Box::new((header, record))),
+                    ..error.into()
+                });
+            }
+        };
+        let body = match needs_input(&run.answer) {
+            Some(question) if status == "needs_input" => question,
+            _ => run.answer.clone(),
+        };
+        let body = escape_body(&body);
+        let limits = OutputLimits {
+            max_lines: ctx.limits.max_lines,
+            max_bytes,
+        };
+        let body = truncate_output(&body, &limits, TruncateDirection::Head, &ctx.spill_dir)
+            .unwrap_or(body);
+        claim.reported();
+        let log = lock(&log);
+        let record = child_record(&agent, &label, status, &run, &log, self.person);
+        let header = header(&agent, status, &run, &log);
+        Ok(Done {
+            block: format!("{header}\n{body}\n</task>\n{closing}"),
+            record,
+            session: run.session_id.clone(),
+            label: clean(&label, MAX_RECORD_TEXT),
+            agent,
         })
     }
 }
@@ -268,14 +581,307 @@ impl ChildLog {
     }
 }
 
-/// A child that can neither change the tree nor run a program: for SA2 an agent whose fixed
-/// tool list (`[B1]`, the built-in `explore`) holds none of `edit`, `write`, `bash`.
-/// shortcut: an agent made read-only by its rules counts as writing (a gap, as before 0.3.2);
-/// SUBAGENTS SA4 adds the rules case (§6.1) with its MCP rule `[B12]`.
-pub(crate) fn read_only(agent: &AgentProfile) -> bool {
-    agent
-        .only
-        .is_some_and(|list| !list.iter().any(|t| ["edit", "write", "bash"].contains(t)))
+/// SUBAGENTS SA3 (§5.1): how often the `task` call looks at its child's caps.
+const STOP_TICK: Duration = Duration::from_secs(1);
+/// After the soft stop, how long a child may run past its deadline before it is cancelled.
+const HARD_AFTER: Duration = Duration::from_secs(60);
+/// How long a cancelled child is waited for before it is dropped (`[B9]`).
+pub(crate) const HARD_GRACE: Duration = Duration::from_secs(5);
+/// SUBAGENTS SA5 (§3.2): the most tasks of one list; the schema says it.
+const MAX_BATCH: usize = 4;
+/// Words of a model's brief; characters when it holds a non-ASCII letter (§3.5 step 3, `[B11]`).
+const MIN_BRIEF_WORDS: usize = 4;
+const MIN_BRIEF_CHARS: usize = 8;
+
+/// SUBAGENTS SA3 (§5.1): the children of the running turn, one per top-level engine, reset only
+/// where a turn starts (`Engine::turn`), so no step, retry or compaction of the model resets it.
+#[derive(Default)]
+pub(crate) struct TurnChildren {
+    /// Places taken (`[B8]`): raised before the call's first `await`, given back on a refusal.
+    started: AtomicU32,
+    /// Prompt + completion tokens of this turn's children, as each response arrives.
+    tokens: AtomicU64,
+    /// `(agent, folded brief)` of calls running or that returned a report (`[B8]`).
+    briefs: Mutex<HashSet<(String, String)>>,
+}
+
+impl TurnChildren {
+    pub(crate) fn reset(&self) {
+        self.started.store(0, Ordering::SeqCst);
+        self.tokens.store(0, Ordering::SeqCst);
+        lock(&self.briefs).clear();
+    }
+}
+
+/// One `task` call's hold on its turn's place and brief: given back when dropped unless the
+/// child started (the place) or returned a report (the brief).
+struct Claim {
+    turn: Arc<TurnChildren>,
+    key: (String, String),
+    brief: bool,
+    place: bool,
+}
+
+impl Claim {
+    fn new(turn: Arc<TurnChildren>, key: (String, String)) -> Self {
+        Self {
+            turn,
+            key,
+            brief: false,
+            place: false,
+        }
+    }
+
+    /// Takes the brief; false when the same one runs or already reported in this turn.
+    fn brief(&mut self) -> bool {
+        self.brief = lock(&self.turn.briefs).insert(self.key.clone());
+        self.brief
+    }
+
+    /// Takes a place; false (and nothing taken) when `limit` are taken.
+    fn place(&mut self, limit: u32) -> bool {
+        if self.turn.started.fetch_add(1, Ordering::SeqCst) >= limit {
+            self.turn.started.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        self.place = true;
+        true
+    }
+
+    /// The child started: its place is used whatever happens next.
+    fn started(&mut self) {
+        self.place = false;
+    }
+
+    /// A report came back: the same brief is refused for the rest of the turn.
+    fn reported(&mut self) {
+        self.brief = false;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.place {
+            self.turn.started.fetch_sub(1, Ordering::SeqCst);
+        }
+        if self.brief {
+            lock(&self.turn.briefs).remove(&self.key);
+        }
+    }
+}
+
+/// Which cap stopped a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    Timeout,
+    Budget,
+}
+
+impl Cause {
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Cause::Timeout => "timeout",
+            Cause::Budget => "budget",
+        }
+    }
+}
+
+/// SUBAGENTS SA3 (§5.2): one child's caps, shared by its `task` call and its engine.
+pub(crate) struct ChildStop {
+    turn: Arc<TurnChildren>,
+    /// 0 = none.
+    tokens_limit: u64,
+    /// The caller's live children usage, added to its session's total by its engine (`[B9]`).
+    parent_usage: Arc<Mutex<Usage>>,
+    state: Mutex<StopState>,
+    /// Set by `ChildContext::run`: what a dropped child still reports.
+    pub(crate) seed: Mutex<Option<ChildRun>>,
+    /// The child's permission manager: while it waits for the person, the clock stops (`[B10]`).
+    pub(crate) manager: OnceLock<Arc<PermissionManager>>,
+    /// SUBAGENTS SA6 `[B7]`: started by the person's `/task` (the trace's `by`), from
+    /// [`TaskTool::person`] only.
+    pub(crate) person: bool,
+}
+
+struct StopState {
+    started: Instant,
+    deadline: Option<Instant>,
+    last_tick: Instant,
+    usage: Usage,
+    responses: u32,
+    cause: Option<Cause>,
+}
+
+impl ChildStop {
+    pub(crate) fn new(
+        turn: Arc<TurnChildren>,
+        tokens_limit: u64,
+        seconds: u64,
+        parent_usage: Arc<Mutex<Usage>>,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            turn,
+            tokens_limit,
+            parent_usage,
+            state: Mutex::new(StopState {
+                started: now,
+                deadline: (seconds > 0).then(|| now + Duration::from_secs(seconds)),
+                last_tick: now,
+                usage: Usage::default(),
+                responses: 0,
+                cause: None,
+            }),
+            seed: Mutex::new(None),
+            manager: OnceLock::new(),
+            person: false,
+        }
+    }
+
+    /// One response of the child: counted in its usage, its turn's budget and its caller's
+    /// usage at once, so a child that is dropped later is still in every total (T66-001).
+    pub(crate) fn add(&self, usage: Usage) {
+        let mut state = lock(&self.state);
+        add_usage(&mut state.usage, usage);
+        state.responses += 1;
+        self.turn.tokens.fetch_add(
+            usage.prompt_tokens + usage.completion_tokens,
+            Ordering::SeqCst,
+        );
+        add_usage(&mut lock(&self.parent_usage), usage);
+    }
+
+    fn used(&self) -> u64 {
+        self.turn.tokens.load(Ordering::SeqCst)
+    }
+
+    /// The soft stop: true once the deadline passed or the turn's children used the budget;
+    /// the child's next step is its last (tools off).
+    pub(crate) fn soft(&self) -> bool {
+        let mut state = lock(&self.state);
+        if state.cause.is_none() {
+            if state.deadline.is_some_and(|d| Instant::now() >= d) {
+                state.cause = Some(Cause::Timeout);
+            } else if self.tokens_limit > 0 && self.used() >= self.tokens_limit {
+                state.cause = Some(Cause::Budget);
+            }
+        }
+        state.cause.is_some()
+    }
+
+    /// Called every [`STOP_TICK`] by the `task` call: moves the deadline by the time the child
+    /// waited for the person, and says whether the child must be cancelled now (the hard stop).
+    fn tick(&self) -> bool {
+        let now = Instant::now();
+        let waiting = self.manager.get().is_some_and(|m| m.waiting());
+        let mut state = lock(&self.state);
+        let paused = now - state.last_tick;
+        if waiting && let Some(deadline) = &mut state.deadline {
+            *deadline += paused;
+        }
+        state.last_tick = now;
+        let late = state.deadline.is_some_and(|d| now >= d + HARD_AFTER);
+        // Past 125 % of the limit: `4 × used > 5 × limit`.
+        let over = self.tokens_limit > 0
+            && self.used().saturating_mul(4) > self.tokens_limit.saturating_mul(5);
+        if (late || over) && state.cause.is_none() {
+            state.cause = Some(if late { Cause::Timeout } else { Cause::Budget });
+        }
+        late || over
+    }
+
+    pub(crate) fn cause(&self) -> Option<Cause> {
+        lock(&self.state).cause
+    }
+
+    /// The run of a child dropped after its grace: no answer, what was counted so far.
+    fn dropped(&self) -> ChildRun {
+        let state = lock(&self.state);
+        let mut run = lock(&self.seed).take().unwrap_or(ChildRun {
+            session_id: String::new(),
+            end: TurnEnd::Interrupted,
+            answer: String::new(),
+            steps: 0,
+            usage: Usage::default(),
+            evidence: None,
+            step_limit: 0,
+            seconds: 0,
+            read_only: false,
+        });
+        run.end = TurnEnd::Interrupted;
+        run.answer.clear();
+        run.steps = state.responses;
+        run.usage = state.usage;
+        run.seconds = state.started.elapsed().as_secs();
+        run
+    }
+}
+
+/// The brief with its white space folded, for the same-brief check.
+fn fold(brief: &str) -> String {
+    brief.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// §3.5 step 3: the refusal of a brief too short to be a task, or `None`.
+fn short_brief(brief: &str) -> Option<String> {
+    let advice = "The subagent sees nothing of this conversation: say what to find, where to look and what to report.";
+    // `[B11]`: Chinese or Japanese briefs have no spaces; count their characters.
+    if brief.chars().any(|c| !c.is_ascii() && c.is_alphabetic()) {
+        let chars = brief.chars().filter(|c| !c.is_whitespace()).count();
+        return (chars < MIN_BRIEF_CHARS)
+            .then(|| format!("task: the brief has {chars} characters. {advice}"));
+    }
+    let words = brief.split_whitespace().count();
+    (words < MIN_BRIEF_WORDS).then(|| {
+        let unit = if words == 1 { "word" } else { "words" };
+        format!("task: the brief has {words} {unit}. {advice}")
+    })
+}
+
+/// §3.5 step 6: the refusal once this turn's children used `limit` tokens (0 = none).
+fn budget_used(turn: &TurnChildren, limit: u64) -> Option<String> {
+    (limit > 0 && turn.tokens.load(Ordering::SeqCst) >= limit).then(|| {
+        format!(
+            "task: the subagents of this turn used {} tokens (the limit). Do the rest yourself.",
+            commas(limit)
+        )
+    })
+}
+
+/// `200000` → `200,000`.
+fn commas(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether the agent's fixed tool list (`[B1]`, a built-in's) holds nothing that writes or runs a
+/// program; `None` without such a list.
+pub(crate) fn fixed_read_only(agent: &AgentProfile) -> Option<bool> {
+    let list = agent.only?;
+    Some(!list.iter().any(|t| ["edit", "write", "bash"].contains(t)))
+}
+
+/// SUBAGENTS SA4 (§6.3): read-only children at once on `provider`.
+pub(crate) fn parallel(config: &hae_config::Config, provider: &str) -> u32 {
+    let caps = &config.subagents;
+    let own = caps.parallel_by_provider.get(provider);
+    own.copied().unwrap_or(caps.parallel)
+}
+
+/// `who` as an ask carries it: its strings cleaned like the record's (`[B13]`).
+pub(crate) fn shown_ref(who: &ChildRef) -> ChildRef {
+    ChildRef {
+        agent: clean(&who.agent, MAX_RECORD_TEXT),
+        call_id: who.call_id.clone(),
+        label: clean(&who.label, MAX_RECORD_TEXT),
+    }
 }
 
 /// Model or project text for a header, a title or a record: escapes made visible, cut at `max`
@@ -297,8 +903,11 @@ fn attr(text: &str) -> String {
 /// The child's text with every `<task`, `</task` and `<files` (any case) opened by `&lt;`, so
 /// it cannot close its block or forge a header (§4.1, S11).
 pub(crate) fn escape_body(text: &str) -> String {
+    // T70-002: no control or invisible character survives, so none can split a tag. Line by
+    // line, so the newlines and the indentation stay.
+    let text = text.lines().map(shown_line).collect::<Vec<_>>().join("\n");
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some(i) = rest.find('<') {
         out.push_str(&rest[..i]);
         rest = &rest[i + 1..];
@@ -314,6 +923,14 @@ pub(crate) fn escape_body(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// One line of a report through [`hae_protocol::text::visible`], keeping its tabs and runs of
+/// spaces: `visible` alone would collapse the indentation of quoted code.
+fn shown_line(line: &str) -> String {
+    let word = |w: &str| hae_protocol::text::visible(w);
+    let tabbed = |t: &str| t.split(' ').map(word).collect::<Vec<_>>().join(" ");
+    line.split('\t').map(tabbed).collect::<Vec<_>>().join("\t")
 }
 
 /// The answer from its first non-empty line on, when that line starts with `NEED:` (§4.2,
@@ -382,6 +999,7 @@ fn child_record(
     status: &str,
     run: &ChildRun,
     log: &ChildLog,
+    person: bool,
 ) -> serde_json::Value {
     let keep = |paths: &[String]| {
         paths
@@ -400,7 +1018,7 @@ fn child_record(
             "status": status,
             "evidence": run.evidence.map(|e| tag(&e)),
             "read_only": run.read_only,
-            "by": "model",
+            "by": if person { "person" } else { "model" },
             "steps": run.steps,
             "seconds": run.seconds,
             "usage": run.usage,
@@ -782,6 +1400,29 @@ mod tests {
 
     /// `ask_user` asks in every mode, also one called in plan and run after Shift+Tab out of it
     /// (V0.2.1-ASK-USER §2); the 4th question of a turn says what to do instead, by mode.
+    /// §3.5 step 3 and `[B11]`: words for ASCII, characters for a brief with other letters.
+    #[test]
+    fn a_brief_is_four_words_or_eight_characters() {
+        assert!(short_brief("Find the parser here").is_none());
+        assert!(short_brief("Find the parser").is_some());
+        assert!(
+            short_brief("  a\n b   c  ")
+                .unwrap()
+                .contains("has 3 words")
+        );
+        assert!(short_brief("在源码中找到解析器的位置").is_none());
+        assert!(
+            short_brief("解析器在哪")
+                .unwrap()
+                .contains("has 5 characters")
+        );
+        // One accented letter switches to characters (`[B11]` as written): 5 here.
+        assert!(short_brief("Où est").unwrap().contains("has 5 characters"));
+        assert_eq!(commas(200_000), "200,000");
+        assert_eq!(commas(100), "100");
+        assert_eq!(commas(1_000), "1,000");
+    }
+
     #[test]
     fn ask_user_asks_in_every_mode() {
         for mode in [

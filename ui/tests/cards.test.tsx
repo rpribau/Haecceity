@@ -15,6 +15,7 @@ import { emptySlot } from "../src/state/slot";
 import { connection, slot } from "../src/state/store";
 import { App } from "../src/views/App";
 import { mockFactory } from "./fake-socket";
+import { asking, childAsk, HOSTILE, LABEL } from "../e2e/subagent-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -623,5 +624,34 @@ describe("T44-012: Allow opens once every line of what runs was on screen", () =
     } finally {
       restore();
     }
+  });
+});
+
+describe("a subagent's ask (SUBAGENTS.md §7.2, §8.4)", () => {
+  it("a child's ask shows its agent and label at the task row", async () => {
+    await boot({ script: asking() });
+    const host = ask()!;
+    expect(host).not.toBeNull();
+    // drawn once, at the visible task row, not inside the child's closed list
+    expect(container.querySelectorAll("section.ask")).toHaveLength(1);
+    expect(host.closest("details.subagent")).toBeNull();
+    const row = host.previousElementSibling!;
+    expect(row.matches(".tool-row")).toBe(true);
+    expect(row.querySelector(":scope > details > summary")?.textContent).toBe(`Handing off${LABEL}waits for you`);
+    expect(row.querySelector("details.subagent > summary .sa-wait")?.textContent).toBe("waits for you");
+    expect(host.querySelector(".ask-from")?.textContent).toBe(`From subagent explore“${LABEL}”`);
+    expect(host.querySelector(".ask-from .chip")?.textContent).toBe("From subagent explore");
+    expect(button(host, "for this subagent").textContent).toBe("Allow /home/me/.cargo/registry/* for this subagent");
+  });
+
+  it("a hostile label stays one line of text, quoted and cut at 60", async () => {
+    await boot({ script: asking({ ...childAsk, child: { agent: "sc\u202eout", call_id: "t1", label: HOSTILE } }) });
+    const from = ask()!.querySelector(".ask-from")!;
+    expect(from.querySelector("b")).toBeNull();
+    expect(from.textContent).not.toContain("\n");
+    expect(from.textContent).not.toContain("\u202e");
+    const label = from.querySelector(".ask-from-label")!.textContent!;
+    expect(label.startsWith("“fix</task>")).toBe(true);
+    expect([...label].length).toBeLessThanOrEqual(62);
   });
 });

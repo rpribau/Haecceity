@@ -138,7 +138,7 @@ describe("the start page against the mock wire", () => {
   it.each([
     ["no_repository", "A team follows work in a git repository", "Invited to a team? Join it"],
     ["no_remote", "This repository has no remote", "git remote add origin <address>"],
-    ["unsupported_forge", "Teams do not work on gitlab.com", "If gitlab.com is a Gitea, it needs an entry in your config first"],
+    ["unsupported_forge", "Teams do not work on gitlab.com", "If gitlab.com is your own Gitea, add it to your forges first"],
     ["enterprise", "GitHub Enterprise is not supported for teams", "github.acme.example"],
     ["not_signed_in", "Start a team for acme/tamarind", "hae forge login github.com"],
     ["ready", "Start a team for acme/tamarind", "Look at this repository"],

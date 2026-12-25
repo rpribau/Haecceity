@@ -1,0 +1,87 @@
+/* Connections' sheets (ST6m): Add a server's three ways and form, a server's sheet. From the approved mock
+   (docs/design/ui-mock-3/settings/settings.css), tokens only. */
+.st-field {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  border: 0;
+  color: var(--ink-2);
+}
+
+.st-field legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+}
+
+.st-field .fine2 {
+  margin: 0;
+}
+
+.st-field .st-text {
+  width: 420px;
+}
+
+.st-link {
+  color: inherit;
+  text-align: left;
+}
+
+.st-link:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+.st-checks {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.st-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.st-ways3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.st-way {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border-radius: var(--r-m);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  text-align: left;
+}
+
+.st-way:hover {
+  background: var(--hover);
+}
+
+.st-way b {
+  font-weight: 600;
+}
+
+.st-way span {
+  color: var(--ink-2);
+}
+
+@media (max-width: 860px) {
+  .st-field .st-text {
+    width: 100%;
+  }
+  .st-field {
+    justify-items: stretch;
+  }
+}

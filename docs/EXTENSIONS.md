@@ -514,10 +514,10 @@ listed. No subagent ships built in, so with only the built-in agents there is no
 | Prompt | The agent's prompt, with the same environment block, `AGENTS.md` and MCP instructions as the caller. |
 | History | Only the `prompt`; it cannot see the caller's conversation. |
 | Tools | The same tools, minus `task` (no nesting) and `todowrite`. |
-| Permissions | The agent's own rules, then every caller rule that is `ask` or `deny`. So it is never less restricted than the caller where the caller asks or denies. The child shares the session's permission mode as it changes: in plan mode a child cannot edit, runs only read-only `bash` commands, and never gets `exit_plan`. A child never gets `ask_user` in any mode: it cannot ask you a question. Your "always" answers in the caller are not inherited. |
+| Permissions | The agent's own rules, then every caller rule that is `ask` or `deny`. So it is never less restricted than the caller where the caller asks or denies, and an `edit` or `bash` the agent denies everywhere stays denied. The child shares the session's permission mode as it changes: in plan mode a child cannot edit, runs only read-only `bash` commands, and never gets `exit_plan`. A child never gets `ask_user` in any mode: it cannot ask you a question. Your "always" answers in the caller are not inherited. |
 | Asks | Shown to you as usual (they name the child's session). `hae run --auto` answers them as it answers the caller's. |
 | Steps | The agent's `steps`, else 50. |
-| Concurrency | One child at a time per session; parallel `task` calls queue. |
+| Concurrency | Read-only children run at the same time, at most `subagents.parallel` (3) and `subagents.parallel_by_provider` of the child's provider (`nvidia`, `ollama`, `lmstudio`: 1). Read-only is `explore`, or an agent whose rules deny `edit` and `bash` and every tool of your MCP servers (deny a server's tools with `"<server>_*": "deny"`); what a server says of its own tools does not count. Such a child gets no MCP tool, also not one that appears while it runs. Any other child runs alone. After a rate-limit answer the session's subagents run one at a time. |
 | Interrupt | Esc stops the child with the caller's tool call. |
 | Storage | Not saved: no session file, so it cannot be resumed. |
 | Usage | Added to the caller's token totals; the child writes its own ledger line (§9). |
@@ -537,7 +537,8 @@ Agents (`subagent_type`):
 - explore: Read-only search of this repository. Give it a question; it answers with file:line references.
 ```
 
-Parameters: `prompt` and `subagent_type` (an `enum` of the agent names) required, `description` optional. Cost: about
+Parameters: `prompt` and `subagent_type` (an `enum` of the agent names) required, `description` optional. With
+`subagents.batch` (off) also `tasks`, a list of up to four `{prompt, subagent_type}` in place of `prompt`. Cost: about
 220 tokens fixed plus about 10 tokens + description / 4 per agent (descriptions are cut at 200 characters), in every
 request; and every request the child makes, which counts against the API's rate limit.
 

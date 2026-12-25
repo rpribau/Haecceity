@@ -310,7 +310,7 @@ export function Recipe() {
               <p className="fine2">Name a variable; set its value where hae serve runs. Haecceity never takes a value in this page.</p>
             </>
           ) : (
-            <p className="panel-note cat-noinputs">It needs no key. If it asks you to sign in, that happens in a terminal after it is added.</p>
+            <p className="panel-note cat-noinputs">It needs no key. If it asks you to sign in, that is not done from this page yet.</p>
           )}
           <h3>Name in your MCP list</h3>
           <LocalName value={local} problem={nameProblem} onChange={setLocal} />

@@ -15,7 +15,7 @@ hae-tools.workspace = true
 hae-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 tracing.workspace = true
 # 0.3.2 ST2: the settings verbs (a confirmation's hash and its random id; a forge's stored sign-in)
 sha2.workspace = true
@@ -28,6 +28,9 @@ hae-forge.workspace = true
 futures.workspace = true
 # WE9: the shared path end to end on the fixture web
 hae-fixture-web = { path = "../hae-fixture-web" }
+# ST6d: the fake Gitea reached after "Add your own Gitea"
+hae-fixture-forge = { path = "../hae-fixture-forge" }
+url.workspace = true
 hae-net = { workspace = true, features = ["test-support"] }
 hae-web.workspace = true
 tempfile.workspace = true

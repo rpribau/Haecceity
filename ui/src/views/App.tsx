@@ -244,6 +244,9 @@ export function App() {
                 <kbd>/</kbd> commands
               </span>
               <span>
+                <kbd>@</kbd> files and subagents
+              </span>
+              <span>
                 <kbd>⇧⇥</kbd> next mode
               </span>
               <span>

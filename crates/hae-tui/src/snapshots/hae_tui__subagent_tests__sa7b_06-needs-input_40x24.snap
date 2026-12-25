@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+
+
+
+
+
+
+
+
+  Where is the wait before an        1
+  upload retry decided, and what
+  calls it?
+
+    explore  retry wait and its
+             callers
+                     14s · 4.9k tokens
+             came back with a question
+             4 calls · read 2 files
+                         ctrl+o report
+
+  The wait is decided in
+  `Retry::next_delay`.
+
+▌ Ask · / commands · @ files or subag…
+  manual · nemotron-3-ultra        hae

@@ -1,0 +1,296 @@
+/* The model sheet and the providers table (ST6a), as the approved mock's settings.css draws them; tokens only. */
+.st-sheet {
+  width: min(820px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 64px));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sheet);
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    var(--shadow);
+}
+
+.st-sheet[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.st-sheet::backdrop {
+  background: var(--scrim);
+}
+
+.st-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--line);
+}
+
+.st-sheet-head h2 {
+  margin: 0;
+  font-size: var(--t-title);
+  font-weight: 600;
+}
+
+.st-sheet-body {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.st-sheet-left {
+  overflow-y: auto;
+  padding: var(--space-2);
+  border-right: 1px solid var(--line);
+}
+
+.st-sheet-right {
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-4) var(--space-5);
+}
+
+.st-prov {
+  display: grid;
+  width: 100%;
+  padding: 7px var(--space-2-5);
+  border-radius: var(--r-m);
+  text-align: left;
+}
+
+.st-prov b {
+  font-weight: 500;
+}
+
+.st-prov .st,
+.st-prov .st-q {
+  margin: 0;
+  font-size: var(--t-meta);
+}
+
+.st-prov:hover {
+  background: var(--hover);
+}
+
+.st-prov[aria-current="true"] {
+  background: var(--press);
+}
+
+.st-addprov {
+  margin-top: var(--space-2);
+  color: var(--ink-2);
+}
+
+.st-msearch {
+  width: 100%;
+  margin-bottom: var(--space-2);
+  background: var(--raised);
+}
+
+.st-mlist {
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.st-mrow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.st-mpick {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  min-width: 0;
+  padding: 7px var(--space-2);
+  border-radius: var(--r-m);
+  text-align: left;
+}
+
+.st-mpick:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.st-mpick[aria-pressed="true"] {
+  background: var(--press);
+}
+
+/* The quiet words of the chosen row stay readable on its pressed background (axe, both themes). */
+.st-prov[aria-current="true"] .st-q,
+.st-mpick[aria-pressed="true"] .st-mmeta,
+.st-mpick[aria-pressed="true"] .st-mid {
+  color: var(--ink-2);
+}
+
+.st-mpick:disabled {
+  opacity: 0.55;
+}
+
+.st-tick {
+  grid-row: 1 / 3;
+  align-self: center;
+}
+
+.st-mname {
+  font-weight: 500;
+}
+
+.st-mmeta {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-align: right;
+}
+
+.st-mid {
+  grid-column: 2 / 4;
+  padding: 0;
+  background: none;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.st-star {
+  color: var(--ink-3);
+}
+
+.st-star[aria-pressed="true"] {
+  color: var(--ink);
+}
+
+.st-nokey {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3);
+  border-radius: var(--r-m);
+  background: var(--attn-bg);
+}
+
+.st-nokey p {
+  margin: 0;
+}
+
+.st-nokey b {
+  color: var(--attn);
+}
+
+.st-loading {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.st-loading .working {
+  margin: 0;
+}
+
+.st-failed,
+.st-sheet-right > .st-q {
+  margin: 0 var(--space-2) var(--space-2);
+}
+
+.st-unlisted {
+  margin-top: var(--space-4);
+  padding: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+.st-unlisted summary {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.st-unlisted .st-add {
+  justify-content: flex-start;
+}
+
+.st-modelbtn {
+  gap: var(--space-2);
+}
+
+.st-sheet-wait {
+  padding: var(--space-4) var(--space-5);
+}
+
+.st-link {
+  color: inherit;
+  text-align: left;
+}
+
+.st-link:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+.st-keyw {
+  display: block;
+  max-width: 34ch;
+  color: var(--ink-2);
+}
+
+/* The table keeps an address and a state on one line where it can. */
+table.st-prov-t code,
+table.st-prov-t td:nth-child(2) {
+  white-space: nowrap;
+}
+
+/* Narrow (≤ 860 px), as the mock */
+@media (max-width: 860px) {
+  .st-sheet {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+  }
+  .st-sheet-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .st-sheet-left {
+    display: flex;
+    gap: var(--space-1);
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .st-sheet-left .menu-label {
+    display: none;
+  }
+  .st-prov {
+    flex: none;
+    width: auto;
+  }
+  .st-sheet-right {
+    padding: var(--space-3);
+    overflow-x: hidden;
+  }
+  .st-mpick {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .st-mmeta {
+    grid-column: 2;
+    text-align: left;
+  }
+  .st-mid {
+    grid-column: 2;
+  }
+  table.st-prov-t td:nth-child(n + 3) {
+    grid-column: 1 / -1;
+  }
+  table.st-prov-t td.st-acts {
+    text-align: left;
+  }
+}

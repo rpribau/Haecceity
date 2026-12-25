@@ -4,7 +4,7 @@
     "busy": false,
     "blocks": [
       "user: read notes",
-      "tool read running: {\"filePath\":\"notes.txt\"}",
+      "tool read done: notes.txt",
       "assistant: It says hello.",
       "verdict no_change: no_change: answered, nothing changed; looked at notes.txt"
     ],

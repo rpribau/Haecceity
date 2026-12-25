@@ -1,0 +1,29 @@
+---
+source: crates/hae-core/tests/subagent_person.rs
+expression: "&messages[messages.len() - 3..]"
+---
+[
+  {
+    "role": "user",
+    "content": "Run this in the subagent explore and answer from its report:\nwhere is Retry-After parsed?"
+  },
+  {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+      {
+        "id": "[id]",
+        "type": "function",
+        "function": {
+          "name": "task",
+          "arguments": "{\"prompt\":\"where is Retry-After parsed?\",\"subagent_type\":\"explore\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "[id]",
+    "content": "[report]"
+  }
+]

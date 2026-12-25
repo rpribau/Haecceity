@@ -55,6 +55,9 @@ pub enum McpFileError {
          that way)"
     )]
     ProjectJsonc,
+    /// ST6m: the entry is no longer what the caller decided on (a hand edit, another window).
+    #[error("{0} changed in the server list a moment ago")]
+    Stale(String),
     #[error("cannot write {}: {error}", path.display())]
     Io {
         path: PathBuf,
@@ -227,6 +230,77 @@ pub fn remove_user_server(config_dir: &Path, name: &str) -> Result<bool, McpFile
         return Ok(false);
     }
     update(&path, Kind::User, |_, mcp| Ok(mcp.remove(name).is_some()))
+}
+
+/// The servers of `<config_dir>/mcp.json` as they are now (no lock: a write is a rename), with the
+/// same refusals as a write (a link, not a file, loose, not plain JSON); a missing file is empty.
+pub fn read_user_servers(config_dir: &Path) -> Result<Map<String, Value>, McpFileError> {
+    let path = crate::mcp_file(config_dir);
+    match path.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(McpFileError::Symlink(path)),
+        Ok(meta) if !meta.is_file() => return Err(McpFileError::NotAFile(path)),
+        Ok(meta) if crate::write::loose(&meta) => return Err(McpFileError::Loose(path)),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => return Err(McpFileError::Io { path, error }),
+    }
+    let text = std::fs::read_to_string(&path).map_err(|error| McpFileError::Io {
+        path: path.clone(),
+        error,
+    })?;
+    let doc = serde_json::from_str::<Value>(&text).map_err(|e| McpFileError::NotJson {
+        path: path.clone(),
+        message: e.to_string(),
+    })?;
+    match doc.get("mcp") {
+        None => Ok(Map::new()),
+        Some(Value::Object(mcp)) => Ok(mcp.clone()),
+        Some(_) => Err(McpFileError::McpNotAnObject(path)),
+    }
+}
+
+/// The checks an entry of the person's server list passes before it is written (the name, the
+/// loader's shape, the secret rule): the host's settings verbs check before they draw a
+/// confirmation.
+pub fn check_user_entry(name: &str, entry: &Value) -> Result<(), McpFileError> {
+    check_entry(name, entry, false)
+}
+
+/// ST6m (SETTINGS-UI §7.1, §9.4): the host's settings verbs put the whole entry `name` of
+/// `<config_dir>/mcp.json` (`Some`), or remove it (`None`), under the folder's lock, only when the
+/// file holds what the caller decided on: `expect` is [`crate::write::h`] of the entry the caller
+/// read (`absent` for none), else [`McpFileError::Stale`] and nothing is written. A new entry
+/// passes [`check_user_entry`] (never a secret in clear). Returns the entry the file held.
+pub fn replace_user_server(
+    config_dir: &Path,
+    name: &str,
+    entry: Option<&Value>,
+    expect: &str,
+) -> Result<Option<Value>, McpFileError> {
+    check_name(name)?;
+    if let Some(entry) = entry {
+        check_entry(name, entry, false)?;
+    }
+    let path = crate::mcp_file(config_dir);
+    if entry.is_none() && path.symlink_metadata().is_err() {
+        return if expect == crate::write::ABSENT {
+            Ok(None)
+        } else {
+            Err(McpFileError::Stale(name.to_owned()))
+        };
+    }
+    let mut old = None;
+    update(&path, Kind::User, |_, mcp| {
+        if crate::write::h(mcp.get(name)) != expect {
+            return Err(McpFileError::Stale(name.to_owned()));
+        }
+        old = match entry {
+            Some(e) => mcp.insert(name.to_owned(), e.clone()),
+            None => mcp.remove(name),
+        };
+        Ok(old.is_some() || entry.is_some())
+    })?;
+    Ok(old)
 }
 
 fn check_name(name: &str) -> Result<(), McpFileError> {
@@ -404,6 +478,50 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// ST6m: a whole entry put or removed only when the file holds what the caller read; never a
+    /// secret in clear; the file stays 0600 and is read back with the same refusals.
+    #[test]
+    fn replace_checks_what_the_caller_read() {
+        use crate::write::{ABSENT, h};
+        let dir = tempfile::tempdir().unwrap();
+        let entry = json!({"type": "remote", "url": "https://w.example/mcp"});
+        assert!(matches!(
+            replace_user_server(dir.path(), "w", Some(&entry), "0000000000000000"),
+            Err(McpFileError::Stale(_))
+        ));
+        assert!(!crate::mcp_file(dir.path()).exists());
+        assert_eq!(
+            replace_user_server(dir.path(), "w", Some(&entry), ABSENT).unwrap(),
+            None
+        );
+        let servers = read_user_servers(dir.path()).unwrap();
+        assert_eq!(servers["w"], entry);
+        assert!(matches!(
+            replace_user_server(dir.path(), "w", Some(&entry), ABSENT),
+            Err(McpFileError::Stale(_))
+        ));
+        let secret = local(&["srv", "--token", "abc"], json!({}));
+        assert!(matches!(
+            replace_user_server(dir.path(), "s", Some(&secret), ABSENT),
+            Err(McpFileError::Literal(_))
+        ));
+        let old = replace_user_server(dir.path(), "w", None, &h(Some(&entry))).unwrap();
+        assert_eq!(old, Some(entry));
+        assert!(read_user_servers(dir.path()).unwrap().is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = crate::mcp_file(dir.path());
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(matches!(
+                read_user_servers(dir.path()),
+                Err(McpFileError::Loose(_))
+            ));
+        }
     }
 
     #[test]

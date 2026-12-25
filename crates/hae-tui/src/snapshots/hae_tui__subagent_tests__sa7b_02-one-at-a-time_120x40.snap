@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Where is the wait before an upload retry decided, and what calls it?                           1
+
+  … explore  retry wait and its callers                                            read-only · 12s
+             step 4 · search "fn next_delay"                                           6.1k tokens
+  … explore  where Retry-After is parsed                                                 read-only
+             waits its turn: nvidia runs one subagent at a time
+  … explore  tests that cover the upload retry                                           read-only
+             waits its turn
+
+▌ enter queues a message                                                           esc stops all 3
+  manual · 1 of 3 subagents 12s · nemotron-3-ultra · high                                                          hae

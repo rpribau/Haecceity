@@ -8,6 +8,7 @@ import "./cards.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PermissionMode, PermissionReply, PermissionRequest } from "../gen";
 import { Diff } from "../render/Diff";
+import { Icon } from "../icons/Icon";
 import { app, MODE_WORDS, modeCycle, toast } from "../state/app";
 import { askKind, askRuns, markMine, metaText, pages, questionOptions, refusalText } from "../state/dialogs";
 import type { CardProposed } from "../state/slot";
@@ -214,6 +215,27 @@ const ONCE: Record<string, [string, string]> = {
 
 const waitingNote = (index: number, total: number) => `${index + 1} of ${total} waiting`;
 
+/** A subagent's label as the ask shows it: model text, quoted, one line, cut at 60 (SUBAGENTS.md §7.2). */
+export function childLabel(label: string): string {
+  const v = visible(label);
+  return `“${v.length > 60 ? `${v.slice(0, 59)}…` : v}”`;
+}
+
+/** The ask names the child that asks (SUBAGENTS.md §7.2, S9): from the typed field the harness sets, never from tool
+ * metadata. The agent's name is in the chip, the label beside it in quotes. */
+function FromChild({ request }: { request: PermissionRequest }) {
+  if (!request.child) return null;
+  return (
+    <p className="ask-from">
+      <span className="chip">
+        <Icon name="git-fork" />
+        From subagent {visible(request.child.agent)}
+      </span>
+      <span className="ask-from-label">{childLabel(request.child.label)}</span>
+    </p>
+  );
+}
+
 function PermissionAsk({ request, total, reason, offline }: { request: PermissionRequest; total: number; reason: string; offline: boolean }) {
   const { send, busy, error } = useAnswer(request);
   const mode = useStore(slot, (s) => s.mode);
@@ -255,6 +277,7 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   const held = whole.whole ? {} : { "aria-describedby": [cmdBox, runsBox, diffBox].some((b) => b.over) ? `${id}-held` : undefined };
   return (
     <Frame request={request}>
+      <FromChild request={request} />
       <Head id={id} title={TITLE[request.permission] ?? `Allow ${permission}?`} note={waitingNote(0, total)} />
       {/* T45-023: the agent's words are quoted (a ruled blockquote), so they cannot pass for the card's own lines. */}
       {reason && <blockquote className="ask-ctx ask-quote">{visible(reason)}</blockquote>}
@@ -299,7 +322,7 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
         )}
         {request.always.length > 0 && (
           <Act className="btn ask-btn secondary" disabled={busy || !whole.whole} offline={offline} {...held} onAct={() => send({ reply: { type: "always" } })}>
-            Allow <code>{request.always.map((a) => visible(a)).join(", ")}</code> for this chat
+            Allow <code>{request.always.map((a) => visible(a)).join(", ")}</code> {request.child ? "for this subagent" : "for this chat"}
           </Act>
         )}
         <Act className="btn ask-btn primary" disabled={busy || !whole.whole} offline={offline} aria-busy={busy} {...held} onAct={() => send({ reply: { type: "once" } })}>
@@ -309,8 +332,8 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
       {denying && (
         <Reason
           label={deny}
-          name="Why not? What should it do instead (optional; the model reads it)"
-          placeholder="What should it do instead? (optional; the model reads this)"
+          name={`Why not? What should it do instead (optional; the ${request.child ? "subagent" : "model"} reads it)`}
+          placeholder={`What should it do instead? (optional; the ${request.child ? "subagent" : "model"} reads this)`}
           busy={busy}
           offline={offline}
           close={() => setDenying(false)}
@@ -491,8 +514,8 @@ function Question({ request, total, offline }: { request: PermissionRequest; tot
   );
 }
 
-/** What waits, in a few words, for the queued line and the announcement. */
-function summary(request: PermissionRequest): string {
+/** What waits, in a few words, for the queued line, the announcement and a waiting child's line. */
+export function askSummary(request: PermissionRequest): string {
   const kind = askKind(request);
   if (kind === "question") return visible(metaText(request, "question") ?? "a question");
   if (kind === "plan") return "a plan to review";
@@ -509,7 +532,7 @@ function Announce({ request }: { request: PermissionRequest }) {
   useEffect(() => {
     if (announced.has(request.id)) return;
     announced.add(request.id);
-    setSaid(`Haecceity waits for you: ${summary(request)}`);
+    setSaid(`Haecceity waits for you: ${askSummary(request)}`);
   }, [request]);
   return (
     <p className="visually-hidden" role="status">
@@ -525,7 +548,10 @@ export function AskSlot({ request, index, total, before, offline }: AskSlotProps
     return (
       <p className="ask-queued">
         <span className="verb">Waits</span>
-        <span className="obj">{summary(request)}</span>
+        <span className="obj">
+          {request.child && `from subagent ${visible(request.child.agent)} ${childLabel(request.child.label)}: `}
+          {askSummary(request)}
+        </span>
         <span className="res">{waitingNote(index, total)}</span>
       </p>
     );

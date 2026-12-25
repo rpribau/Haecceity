@@ -110,6 +110,27 @@ pub struct AgentInfo {
     pub description: Option<String>,
 }
 
+/// A subagent the person can start with `/task @name` or `@name` (SA7c, the `@` list).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SubagentInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The model it pins, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// One of the harness's own agents (`explore`), not the person's or a project's.
+    #[serde(default)]
+    pub built_in: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    /// The project folder has a file or folder of this name: a typed `@name` refers to it and only
+    /// `/task @name` runs the subagent (SUBAGENTS §8.2).
+    #[serde(default)]
+    pub file: bool,
+}
+
 /// A saved session as the wire lists it (`session/list`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

@@ -12,11 +12,12 @@ export const rowId = (name: string) => `slash-${name.replace(/[^A-Za-z0-9_-]/g, 
 const groupOf = (c: CommandInfo) => (c.project ? "This project" : c.source === "builtin" ? "Built-in" : "Yours");
 
 /** The typed prefix in the accent ink when the name starts with it (an alias match shows the name plain). */
-function Name({ name, typed }: { name: string; typed: string }) {
+export function Name({ name, typed, sigil = "/" }: { name: string; typed: string; sigil?: string }) {
   const n = typed && name.toLowerCase().startsWith(typed.toLowerCase()) ? typed.length : 0;
   return (
     <span className="slash-name">
-      /{n > 0 && <mark>{visible(name.slice(0, n))}</mark>}
+      {sigil}
+      {n > 0 && <mark>{visible(name.slice(0, n))}</mark>}
       {visible(name.slice(n))}
     </span>
   );

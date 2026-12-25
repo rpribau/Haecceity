@@ -7,6 +7,8 @@ import type { AgentEvent, Message, Verdict } from "../src/gen";
 import { bashAsk, capabilities, planAsk, questionAsk, waitingOn } from "./ask-fixtures";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
 import { settingsOptions } from "./settings-fixtures";
+import { st6rOptions } from "./settings-st6r-fixtures";
+import { AGENTS, asking, BRIEF, finished, history, personRunning, running, taskHelp } from "./subagent-fixtures";
 import { teamFixture } from "./team-fixtures";
 
 const verdict: Verdict = {
@@ -79,7 +81,7 @@ const streamingTurn: AgentEvent[] = [
   { type: "permission_requested", request: { id: "p1", session_id: "ses_1", tool_call_id: "w1", permission: "bash", patterns: ["cargo test --workspace"], always: [], metadata: {} } },
 ];
 
-type Scene = { options?: MockWireOptions; pair?: boolean; act?: (page: Page) => Promise<void>; ready: (page: Page) => Promise<void> };
+type Scene = { options?: MockWireOptions; pair?: boolean; before?: (page: Page) => Promise<void>; act?: (page: Page) => Promise<void>; ready: (page: Page) => Promise<void> };
 
 /** Type a command and run it (Esc closes the slash popup first). */
 async function command(page: Page, line: string) {
@@ -91,7 +93,89 @@ async function command(page: Page, line: string) {
 const connected = async (page: Page) => expect(page.locator(".shell")).toHaveAttribute("data-connection", "ready");
 const main = (page: Page) => page.getByRole("main", { name: "Transcript" });
 
+/** ST6r: one section of Settings on ST6r's rows, with its More open when `more`. */
+function st6rSection(name: string, more = false): Scene {
+  return {
+    options: st6rOptions,
+    act: async (page) => {
+      await command(page, "/config");
+      const nav = page.getByRole("navigation", { name: "Settings" });
+      if (name === "Terminal") await nav.locator("details.st-more-nav > summary").click();
+      await nav.getByRole("button", { name, exact: true }).click();
+      if (more) await page.locator("details.st-more > summary").first().click();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("heading", { level: 2 })).toHaveText(name),
+  };
+}
+
+const subAsked: Message[] = [{ role: "user", content: "Where is the wait before an upload retry decided, and what calls it?" }];
+/** The clock stands still, so a running child's seconds do not move between two runs. */
+const still = async (page: Page) => page.clock.setFixedTime(new Date("2026-12-24T12:00:00Z"));
+const blurred = async (page: Page) => {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(0, 0);
+};
+const editor = (page: Page) => page.getByRole("combobox", { name: "Message" });
+const childLine = (page: Page) => main(page).locator("details.subagent > summary");
+
 const SCENES: Record<string, Scene> = {
+  // SA7c: the approved mock's `one-running`, `report`, `ask`, `reloaded`, `task-runs`, `task-help`, `at-agent`, `at-file`.
+  "subagent-running": {
+    options: { snapshot: { history: subAsked, busy: true }, script: running(), pace: 5 },
+    before: still,
+    ready: async (page) => expect(childLine(page)).toContainText('step 2 · Searching "fn next_delay"'),
+  },
+  "subagent-report": {
+    options: { snapshot: { history: subAsked }, script: finished(), pace: 5 },
+    act: async (page) => {
+      await expect(main(page)).toContainText("The wait is decided in next_delay.");
+      await main(page).locator(".tool-row:has(> .subagent) > details:not(.subagent) > summary").click();
+      await blurred(page);
+    },
+    ready: async (page) => expect(main(page).locator(".sa-facts")).toBeVisible(),
+  },
+  "subagent-ask": {
+    options: { snapshot: { history: subAsked, busy: true }, script: asking(), pace: 5 },
+    before: still,
+    ready: async (page) => expect(main(page).locator(".ask-from")).toContainText("From subagent explore"),
+  },
+  "subagent-reloaded": {
+    options: { snapshot: { history: history() } },
+    act: async (page) => {
+      await childLine(page).click();
+      await blurred(page);
+    },
+    ready: async (page) => expect(main(page).locator(".sa-kept")).toBeVisible(),
+  },
+  "subagent-task": {
+    options: { onPrompt: personRunning },
+    before: still,
+    act: async (page) => {
+      await command(page, `/task ${BRIEF}`);
+      await blurred(page);
+    },
+    ready: async (page) => expect(main(page).locator(".tool-state").first()).toHaveText("running · by you"),
+  },
+  "subagent-help": {
+    options: { onPrompt: () => taskHelp },
+    act: async (page) => {
+      await command(page, "/task");
+      await blurred(page);
+    },
+    ready: async (page) => expect(main(page).locator(".command-reply")).toContainText("@explore"),
+  },
+  "subagent-at": {
+    options: { subagents: AGENTS, snapshot: { history: subAsked } },
+    act: async (page) => editor(page).fill("@"),
+    ready: async (page) => expect(page.getByRole("listbox", { name: "Subagents and files" })).toBeVisible(),
+  },
+  "subagent-at-file": {
+    options: { subagents: [{ ...AGENTS[1]!, file: true }], snapshot: { history: subAsked } },
+    act: async (page) => editor(page).fill("@explore which tests cover the upload retry?"),
+    ready: async (page) => expect(page.locator(".sa-note")).toBeVisible(),
+  },
   empty: { ready: async (page) => expect(page.getByRole("combobox", { name: "Message" })).toBeVisible() },
   done: {
     options: { snapshot: { history: asked }, script: finishedTurn },
@@ -185,24 +269,98 @@ const SCENES: Record<string, Scene> = {
     ready: async (page) => expect(page.locator('section[aria-labelledby="needs-h"]')).toContainText("linear needs you to sign in"),
   },
   "settings-providers": {
-    options: settingsOptions,
+    options: { ...settingsOptions, setup: { ready: "all" } },
     act: async (page) => {
       await command(page, "/config");
       await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers and keys" }).click();
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.mouse.move(0, 0);
     },
-    ready: async (page) => expect(page.getByRole("table", { name: "Providers" })).toContainText("OPENROUTER_API_KEY"),
+    ready: async (page) => expect(page.getByRole("table", { name: "Providers" })).toContainText("Saved here on 21 Dec."),
+  },
+  // ST6a: the model sheet (SETTINGS-UI.md §19.5): the ready providers, the measured models and the provider's own list.
+  "settings-model-sheet": {
+    options: { ...settingsOptions, setup: { ready: "all" } },
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Models", exact: true }).click();
+      await page.locator('[data-row="model"]').getByRole("button", { name: /nemotron-3-ultra/ }).click();
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("dialog", { name: "Model for new chats" })).toContainText("Asked integrate.api.nvidia.com for its list just now."),
   },
   "settings-knowledge": {
     options: settingsOptions,
     act: async (page) => {
       await command(page, "/config");
-      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Knowledge", exact: true }).click();
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Knowledge and chats", exact: true }).click();
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.mouse.move(0, 0);
     },
     ready: async (page) => expect(page.locator('[data-row="knowledge.model.mode"]').getByRole("switch")).toBeVisible(),
+  },
+  // ST6r: Web (with More open: the sources), Memory and context, Terminal, and the page's own question in Knowledge.
+  "settings-web": st6rSection("Web", true),
+  "settings-memory": st6rSection("Memory and context"),
+  "settings-terminal": st6rSection("Terminal"),
+  "settings-knowledge-ask": {
+    options: st6rOptions,
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Knowledge and chats", exact: true }).click();
+      await page.locator('[data-row="knowledge.chats.enabled"]').getByRole("switch").click();
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("group", { name: "Turn off chats on the map?" })).toBeVisible(),
+  },
+  // ST5: the host's confirmation of a confirmed change (SETTINGS-UI.md §19.8), with its gate open.
+  "settings-confirm": {
+    options: settingsOptions,
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Permissions", exact: true }).click();
+      await page.locator('[data-row="tui.permission_mode"]').getByRole("radio", { name: /^Auto/ }).click();
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("dialog").getByRole("button", { name: "Start new chats in Auto" })).toBeEnabled(),
+  },
+  // ST6m: Connections (the list, a server's sheet, Add a server › A program on this computer).
+  "settings-connections": {
+    options: settingsOptions,
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Connections", exact: true }).click();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.locator('[data-row="mcp_catalog.enabled"]').getByRole("switch")).toBeVisible(),
+  },
+  "settings-server": {
+    options: settingsOptions,
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Connections", exact: true }).click();
+      await page.getByRole("button", { name: "github", exact: true }).click();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("button", { name: "Remove github" })).toBeVisible(),
+  },
+  "settings-add-program": {
+    options: settingsOptions,
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Connections", exact: true }).click();
+      await page.locator('[data-row="mcp-add"]').getByRole("button", { name: "Add a server" }).click();
+      await page.getByRole("button", { name: /^A program on this computer/ }).click();
+      await page.getByRole("textbox", { name: "Name" }).fill("files");
+      await page.getByRole("textbox", { name: "The program" }).fill("npx");
+      await page.getByRole("button", { name: "Add an argument" }).click();
+      await page.getByLabel("Argument 1", { exact: true }).fill("@modelcontextprotocol/server-filesystem");
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("button", { name: "Next" })).toBeVisible(),
   },
   memory: {
     options: capabilities,
@@ -289,7 +447,7 @@ const SCENES: Record<string, Scene> = {
 const WIDTHS: [number, number, string[]][] = [
   [1440, 900, Object.keys(SCENES).filter((n) => n !== "sheet")],
   [820, 900, ["empty", "done", "permission", "plan", "question", "trust", "evidence", "nokey"]],
-  [390, 844, ["empty", "palette", "sheet", "streaming", "unpaired", "permission", "plan", "question", "trust", "settings-overview", "settings-providers", "settings-knowledge", "evidence", "nokey", "knowledge", "team-board"]],
+  [390, 844, ["empty", "palette", "sheet", "streaming", "unpaired", "permission", "plan", "question", "trust", "settings-overview", "settings-providers", "settings-model-sheet", "settings-knowledge", "settings-confirm", "settings-web", "settings-memory", "settings-terminal", "settings-knowledge-ask", "settings-connections", "settings-server", "settings-add-program", "evidence", "nokey", "knowledge", "team-board", ...Object.keys(SCENES).filter((n) => n.startsWith("subagent-"))]],
 ];
 
 for (const scheme of ["dark", "light"] as const) {
@@ -300,6 +458,7 @@ for (const scheme of ["dark", "light"] as const) {
         test(`${name} at ${width}`, async ({ page }) => {
           const scene = SCENES[name]!;
           await page.setViewportSize({ width, height });
+          await scene.before?.(page);
           await installMockWire(page, scene.options);
           await page.goto(scene.pair === false ? "/" : `/#pair=${MOCK_DEFAULTS.secret}`);
           if (scene.pair !== false) await connected(page);

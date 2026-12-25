@@ -359,6 +359,14 @@ impl Connection {
                 .flatten(),
             // 0.3.2 ST2: the settings verbs answer a paired page; stdio is refused them (R1).
             settings: websocket && self.shared.server.slots.is_some(),
+            // ST3a (§6.5): the page's copy of the start notice; its "Keep it" marks it seen.
+            weakenings: if websocket {
+                (self.shared.server.slots.as_ref())
+                    .and_then(|s| s.host().state_dir().map(hae_host::start_notice::for_page))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         };
         Outcome::Reply(response(
             id,

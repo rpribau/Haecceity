@@ -71,6 +71,7 @@ async function openCatalog(page: Page) {
   await send(page, "/mcp");
   await expect(page.getByRole("heading", { level: 2, name: "Connections" })).toBeVisible();
   await page.locator('[data-row="mcp-add"]').getByRole("button", { name: "Add a server" }).click();
+  await page.getByRole("button", { name: /^From the registry/ }).click(); // ST6m: the three ways first
 }
 
 async function search(page: Page, q: string) {
@@ -102,7 +103,7 @@ test.describe("the fixture registry", () => {
     for (const bad of ["\u001b", "\u202e", "\u200b"]) expect(html).not.toContain(bad);
     await expect(page.locator(".cat-results")).toContainText("\\u{202e}evil");
     // Package-only records are counted, never listed.
-    await expect(page.locator(".cat-results")).toContainText("need a program on this machine");
+    await expect(page.locator(".cat-results")).toContainText("need a program on this computer");
     await expect(page.locator('.cat-row[data-name="test.fixture/package-only"]')).toHaveCount(0);
     await page.locator('.cat-row[data-name="test.fixture/plain"]').click();
     await expect(page.getByRole("heading", { level: 2 })).toHaveText("test.fixture/plain");

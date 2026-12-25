@@ -869,6 +869,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let reading = hae_core::knowledge::progress_for(host.project_root());
             state.set_reading(Box::new(move || reading.snapshot()));
             state.set_agents(catalogs.agents.clone());
+            // SUBAGENTS SA6 (Q-C): the composer says what `@<subagent>` does before Enter
+            state.set_subagents(
+                hae_core::person_subagents(&host.loaded().config),
+                host.cwd().to_path_buf(),
+            );
             state.set_commands(catalogs.commands.iter().map(Into::into).collect());
             state.set_builtins(catalogs.core_builtins.clone());
             // UIB1: starred models first, in the table's order otherwise.
@@ -882,6 +887,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             state.allow_yolo(cli.yolo);
             if let Some(notice) = &purge_notice {
                 state.startup_notice(notice);
+            }
+            // ST3a (§6.5, Q6): a weakening since the last start, said once in the first frame.
+            if let Some(dir) = host.state_dir() {
+                let tui = hae_config::settings_log::Viewer::Tui;
+                for line in hae_host::start_notice::say_once(dir, tui) {
+                    state.startup_notice(&line);
+                }
             }
             let result = hae_tui::run_with_state(state, ops.clone(), events).await;
             shutdown(ops, task).await;
@@ -1639,7 +1651,7 @@ fn reply_text(text: &str) -> String {
 /// escaped); the finished line reads the call's record, which the harness wrote.
 fn child_lines(event: &AgentEvent, labels: &mut std::collections::HashMap<String, String>) {
     match event {
-        AgentEvent::ToolCallStarted { call } if call.name == keys::TASK => {
+        AgentEvent::ToolCallStarted { call } if keys::is_task(&call.name) => {
             let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
             let label = match args["description"].as_str() {
                 Some(d) if !d.trim().is_empty() => d.to_owned(),
@@ -1770,7 +1782,8 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
             }
         }
         AgentEvent::PermissionRequested { request } if plan => eprintln!(
-            "[permission] rejected {} {} (headless plan run)",
+            "[permission] {}rejected {} {} (headless plan run)",
+            asker(request),
             visible(&request.permission),
             visible(&request.patterns.join(" "))
         ),
@@ -1780,13 +1793,15 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
         {
             // T47-001: a forced ask; `--auto` refuses it too.
             eprintln!(
-                "[permission] rejected {} {} (--auto never approves this; answer it in the TUI)",
+                "[permission] {}rejected {} {} (--auto never approves this; answer it in the TUI)",
+                asker(request),
                 visible(&request.permission),
                 visible(&request.patterns.join(" "))
             )
         }
         AgentEvent::PermissionRequested { request } if !auto => eprintln!(
-            "[permission] rejected {} {} (use --auto to allow)",
+            "[permission] {}rejected {} {} (use --auto to allow)",
+            asker(request),
             visible(&request.permission),
             visible(&request.patterns.join(" "))
         ),
@@ -1811,6 +1826,12 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
         }
         _ => {}
     }
+}
+
+/// SUBAGENTS §7.2: `explore: ` before what a subagent asked for; nothing for the session's own.
+fn asker(request: &hae_protocol::PermissionRequest) -> String {
+    let child = request.child.as_ref();
+    child.map_or_else(String::new, |c| format!("{}: ", visible(&c.agent)))
 }
 
 async fn shutdown(ops: tokio::sync::mpsc::Sender<Op>, task: tokio::task::JoinHandle<()>) {
@@ -1943,6 +1964,20 @@ mod tests {
 
     /// T40-009: a stderr note keeps its line breaks, every other control, escape and bidi mark
     /// is shown escaped.
+    #[test]
+    fn a_task_call_in_another_case_gets_its_label() {
+        for name in ["task", "Task"] {
+            let call = hae_protocol::ToolCall {
+                id: "c1".into(),
+                name: name.into(),
+                arguments: r#"{"description": "map it"}"#.into(),
+            };
+            let mut labels = std::collections::HashMap::new();
+            super::child_lines(&AgentEvent::ToolCallStarted { call }, &mut labels);
+            assert_eq!(labels["c1"], "map it", "{name}");
+        }
+    }
+
     #[test]
     fn note_escapes_controls_and_keeps_lines() {
         assert_eq!(

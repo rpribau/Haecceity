@@ -143,14 +143,40 @@ pub(crate) struct ToolRow {
     pub(crate) is_error: bool,
     /// Unified diff from the `edit` permission metadata or the finished tool's metadata.
     pub(crate) diff: Option<String>,
-    /// A running `task` call's subagent: its agent, last step and last tool call.
-    pub(crate) subagent: Option<Box<(String, u32, Option<ToolCall>)>>,
+    /// A `task` call's subagents as their wrapped events told them, one per child session
+    /// (SUBAGENTS §8.3); kept after the call ends for the facts of a failed or stopped child.
+    pub(crate) subagent: Vec<Child>,
+    /// The record the `task` call kept (`metadata.children`, SUBAGENTS §4.4): live from
+    /// `ToolCallFinished`, after a resume from the session file. Model text inside: drawn as text.
+    pub(crate) children: Vec<serde_json::Value>,
     /// TD2: when it started (the running row's seconds), how long it took, the shell's exit
     /// code, and the person's answer when it asked (`once, by you`).
     pub(crate) started: Option<Instant>,
     pub(crate) secs: Option<f64>,
     pub(crate) exit: Option<i64>,
     pub(crate) allowed: Option<PermissionReply>,
+    /// SUBAGENTS SA6: the harness's `task` call of a `/task` or `@agent` the person typed here
+    /// (`by you` while it runs; the record says `by: "person"` after).
+    pub(crate) person: bool,
+}
+
+/// A subagent while it runs (SUBAGENTS §8.3), from the `AgentEvent::Subagent` events of its
+/// `task` call: where it is, what it has done, what it has cost.
+pub(crate) struct Child {
+    pub(crate) session: String,
+    pub(crate) agent: String,
+    pub(crate) step: u32,
+    /// The call it is on.
+    pub(crate) call: Option<ToolCall>,
+    pub(crate) calls: u32,
+    /// Files its `read` calls opened.
+    pub(crate) read: std::collections::BTreeSet<String>,
+    /// Prompt and completion tokens of its requests so far.
+    pub(crate) tokens: u64,
+    /// Its first event: it got its place (a waiting child has sent none).
+    pub(crate) since: Instant,
+    /// Seconds it ran, once its `task` call ended.
+    pub(crate) secs: Option<u64>,
 }
 
 /// Rendered lines for one wrap width; `None` after a change.
@@ -223,7 +249,7 @@ pub struct AppState {
     /// FIFO; each closes on its `PermissionResolved`.
     pub(crate) pending: VecDeque<PermissionRequest>,
     /// Requests already answered locally, hidden until the engine resolves them.
-    replied: HashSet<String>,
+    pub(crate) replied: HashSet<String>,
     /// Every trust item of the session (`AgentEvent::TrustState`): the trust screen's rows, the
     /// notice line and the `trust N` status segment.
     pub(crate) trust: Vec<TrustEntry>,
@@ -252,6 +278,12 @@ pub struct AppState {
     pub(crate) queued: VecDeque<(String, bool)>,
     pub(crate) show_thinking: bool,
     agents: Vec<String>,
+    /// SUBAGENTS SA6 (Q-C): `(name, read-only)` of the subagents `@name` may start, and the
+    /// folder where an `@name` file wins over the agent (`set_subagents`).
+    pub(crate) subagents: Vec<(String, bool)>,
+    pub(crate) subagent_dir: Option<std::path::PathBuf>,
+    /// The person sent `/task` or `@agent` while idle: the turn's first `task` call is theirs.
+    person_task: bool,
     pub(crate) models: Vec<ModelChoice>,
     /// Agents that pin a model in their config: name → model id.
     pub(crate) pinned: BTreeMap<String, String>,
@@ -366,6 +398,9 @@ impl AppState {
             queued: VecDeque::new(),
             show_thinking: config.show_thinking,
             agents: PRIMARY_AGENTS.map(str::to_owned).to_vec(),
+            subagents: Vec::new(),
+            subagent_dir: None,
+            person_task: false,
             models: Vec::new(),
             pinned: BTreeMap::new(),
             picker: None,
@@ -457,8 +492,13 @@ impl AppState {
             AgentEvent::TextDelta { text } => self.delta(text, false),
             AgentEvent::ToolCallStarted { call } => {
                 let started = Some((self.clock)());
+                // the engine names its own call `call_person_…`; only a `/task` typed here counts
+                let person = call.name == "task"
+                    && call.id.starts_with("call_person_")
+                    && std::mem::take(&mut self.person_task);
                 self.push(Block::Tool(Box::new(ToolRow {
                     started,
+                    person,
                     ..ToolRow::new(call.clone())
                 })))
             }
@@ -477,8 +517,10 @@ impl AppState {
                     row.exit = metadata.get("exit").and_then(|e| e.as_i64());
                     row.secs =
                         (row.started).map(|t| now.saturating_duration_since(t).as_secs_f64());
-                    // an interrupted child ends without a wrapped `TurnFinished`
-                    row.subagent = None;
+                    for child in &mut row.subagent {
+                        child.secs = Some(now.saturating_duration_since(child.since).as_secs());
+                    }
+                    row.children = children_of(metadata);
                     // allowed edits never ask, so the diff may only arrive here
                     if let Some(diff) = metadata.get("diff").and_then(|d| d.as_str()) {
                         row.diff = Some(diff.to_owned());
@@ -561,21 +603,50 @@ impl AppState {
             }
             AgentEvent::Subagent {
                 parent_call_id,
+                session_id,
                 agent,
                 event,
-                ..
             } => {
+                let now = (self.clock)();
                 if let Some((row, cache)) = self.tool_row(parent_call_id)
                     && row.output.is_none()
                 {
-                    let status = row
-                        .subagent
-                        .get_or_insert_with(|| Box::new((agent.clone(), 0, None)));
+                    let at = match (row.subagent.iter()).position(|c| c.session == *session_id) {
+                        Some(at) => at,
+                        None => {
+                            row.subagent.push(Child {
+                                session: session_id.clone(),
+                                agent: agent.clone(),
+                                step: 0,
+                                call: None,
+                                calls: 0,
+                                read: Default::default(),
+                                tokens: 0,
+                                since: now,
+                                secs: None,
+                            });
+                            row.subagent.len() - 1
+                        }
+                    };
+                    let child = &mut row.subagent[at];
                     match event.as_ref() {
-                        AgentEvent::StepStarted { step } => status.1 = *step,
-                        AgentEvent::ToolCallStarted { call } => status.2 = Some(call.clone()),
-                        AgentEvent::TurnFinished { .. } => row.subagent = None,
-                        _ => return,
+                        AgentEvent::StepStarted { step } => child.step = *step,
+                        AgentEvent::ToolCallStarted { call } => {
+                            child.calls += 1;
+                            if call.name == hae_protocol::keys::READ
+                                && let Ok(args) =
+                                    serde_json::from_str::<serde_json::Value>(&call.arguments)
+                                && let Some(path) = args.get("filePath").and_then(|p| p.as_str())
+                            {
+                                child.read.insert(path.to_owned());
+                            }
+                            child.call = Some(call.clone());
+                        }
+                        // one per step, the step's own request (`run.rs`, `last_usage`)
+                        AgentEvent::UsageUpdated { usage, .. } => {
+                            child.tokens += usage.prompt_tokens + usage.completion_tokens;
+                        }
+                        _ => {}
                     }
                     *cache = None;
                 }
@@ -865,6 +936,23 @@ impl AppState {
         Some(secs - secs % step)
     }
 
+    /// SUBAGENTS SA6 (Q-C): the subagents `@name` may start (`hae_core::person_subagents`), and
+    /// the working directory, where a file of the same name keeps `@name` a file reference.
+    pub fn set_subagents(&mut self, subagents: Vec<(String, bool)>, dir: std::path::PathBuf) {
+        self.subagents = subagents;
+        self.subagent_dir = Some(dir);
+    }
+
+    /// The composer's text starts with `@<subagent>`: `Some((name, read-only, a file of that
+    /// name is here))`. The words of the gap row (SA7a `at-agent`, `at-file`).
+    pub(crate) fn at_subagent(&self, text: &str) -> Option<(&str, bool, bool)> {
+        let rest = text.trim_start().strip_prefix('@')?;
+        let name = rest.split(char::is_whitespace).next()?;
+        let (name, read_only) = self.subagents.iter().find(|(n, _)| n == name)?;
+        let file = (self.subagent_dir.as_ref()).is_some_and(|d| d.join(name).exists());
+        Some((name, *read_only, file))
+    }
+
     pub fn set_agents(&mut self, agents: Vec<String>) {
         if !agents.is_empty() {
             self.agents = agents;
@@ -1115,8 +1203,12 @@ impl AppState {
         for message in history {
             match message {
                 Message::System { .. } => {}
+                // SA7a W13: a `/task` turn shows what the person typed, not the engine's sentence
                 Message::User { content } => self.push(Block::User(
-                    hae_protocol::text::without_knowledge(content).to_owned(),
+                    match hae_protocol::text::person_task(content) {
+                        Some((agent, brief)) => format!("/task @{agent} {brief}"),
+                        None => hae_protocol::text::without_knowledge(content).to_owned(),
+                    },
                 )),
                 Message::Assistant {
                     content,
@@ -1147,6 +1239,7 @@ impl AppState {
                         row.title = text("title").map(str::to_owned);
                         row.diff = text("diff").map(str::to_owned);
                         row.exit = metadata.get("exit").and_then(|e| e.as_i64());
+                        row.children = children_of(metadata);
                         *cache = None;
                     }
                 }
@@ -1714,6 +1807,7 @@ impl AppState {
                     Some(def) if def.run == Run::Turn => {
                         self.clear_input();
                         self.push(Block::User(trimmed.clone()));
+                        self.person_task = def.name == "task" && !args.trim().is_empty();
                         return Some(Op::RunCommand {
                             name: def.name.to_owned(),
                             arguments: args.to_owned(),
@@ -1737,6 +1831,7 @@ impl AppState {
         self.clear_input();
         // Shown now only when nothing runs or waits ahead; otherwise at its `TurnStarted`.
         let shown = !self.busy && self.queued.is_empty();
+        self.person_task = shown && self.at_subagent(&trimmed).is_some_and(|(_, _, file)| !file);
         self.queued.push_back((trimmed.clone(), shown));
         if shown {
             self.push(Block::User(trimmed.clone()));
@@ -1866,7 +1961,7 @@ impl AppState {
         });
     }
 
-    fn push(&mut self, block: Block) {
+    pub(crate) fn push(&mut self, block: Block) {
         self.entries.push(Entry { block, cache: None });
     }
 
@@ -1893,8 +1988,15 @@ impl AppState {
     }
 }
 
+/// The subagents' record of a `task` call's metadata (SUBAGENTS §4.4); empty for any other.
+fn children_of(metadata: &serde_json::Value) -> Vec<serde_json::Value> {
+    (metadata.get("children").and_then(|c| c.as_array()))
+        .map(|c| c.iter().filter(|c| c.is_object()).cloned().collect())
+        .unwrap_or_default()
+}
+
 /// The composer's placeholder while idle (§4.2, §4.4); `?` opens the keys (TD4).
-pub(crate) const COMPOSER_HINT: &str = "Ask · / commands · @ files · ? keys";
+pub(crate) const COMPOSER_HINT: &str = "Ask · / commands · @ files or subagents · ? keys";
 /// While a turn runs, Enter queues (§4.3).
 pub(crate) const COMPOSER_BUSY_HINT: &str = "enter queues a message";
 

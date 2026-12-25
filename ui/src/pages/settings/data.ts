@@ -1,9 +1,13 @@
-// What Settings reads (UI-DESIGN-2 §5.3, the JSON contract of docs/design/notes/S1.md): `/config`, `/permissions`,
-// `/mcp`, `/skills`, `/memory`, `/knowledge status`, each a command reply's `data`. The engine whitelists every value
-// and scrubs the reply; the page only parses what is there and never rebuilds a value it withheld (a key is
-// `{set, variable}`, a header is its name).
-import type { PermissionMode, PermissionRule } from "../../gen";
-import { commandFor, type CommandReplyEvent } from "../../state/app";
+// What Settings reads. 0.3.2 (SETTINGS-UI.md §8.2): `settings/get`, the host's rows with their kind, class, origin and
+// `h`, the recent changes and the file's state; every row control is drawn from it. Besides (UI-DESIGN-2 §5.3, the
+// JSON contract of docs/design/notes/S1.md): `/config`, `/permissions`, `/mcp`, `/skills`, `/memory`,
+// `/knowledge status`, each a command reply's `data`, for the blocks (servers, rules, skills, the store) and for an
+// older host that has no `settings/*`. The host and the engine redact every value; the page only parses what is there
+// and never rebuilds a value it withheld (a key is `{set, variable}`, a header is its name).
+import type { PermissionMode, PermissionRule, SettingRow, SettingsGetResult } from "../../gen";
+import { app, commandFor, type CommandReplyEvent } from "../../state/app";
+import { slot } from "../../state/store";
+import { settingsGet } from "../../wire/client";
 import { refusalText } from "../../state/dialogs";
 import { createStore } from "../../state/store";
 import type { Controller } from "../../state/app";
@@ -101,6 +105,8 @@ export interface KnowledgeData {
 }
 
 export interface SettingsData {
+  /** `settings/get` (0.3.2); null on a host without `settings/*` or when it failed (`errors.settings`). */
+  host: SettingsGetResult | null;
   config: ConfigData | null;
   permissions: PermissionsData | null;
   mcp: McpRow[] | null;
@@ -110,11 +116,12 @@ export interface SettingsData {
   memoryPending: number;
   knowledge: KnowledgeData | null;
   /** A command that failed, in words, by section; the rest of the page still shows. */
-  errors: Partial<Record<"config" | "permissions" | "mcp" | "skills" | "memory" | "knowledge", string>>;
+  errors: Partial<Record<"settings" | "config" | "permissions" | "mcp" | "skills" | "memory" | "knowledge", string>>;
   loaded: boolean;
 }
 
 export const settingsData = createStore<SettingsData>({
+  host: null,
   config: null,
   permissions: null,
   mcp: null,
@@ -248,7 +255,15 @@ export async function loadSettings(c: Controller): Promise<void> {
       errors[section] = refusalText(e);
     }
   };
+  if (app.getState().hostSettings) {
+    try {
+      next.host = await getHost(c);
+    } catch (e) {
+      errors.settings = refusalText(e);
+    }
+  }
   await ask("config", "config", "", (r) => (next.config = parseConfig(r.data)));
+  if (next.host) next.host = withChat(next.host, next.config ?? null);
   await ask("permissions", "permissions", "", (r) => (next.permissions = parsePermissions(r.data)));
   await ask("mcp", "mcp", "", (r) => (next.mcp = parseMcp(r.data)));
   await ask("skills", "skills", "", (r) => (next.skills = parseSkills(r.data)));
@@ -256,6 +271,64 @@ export async function loadSettings(c: Controller): Promise<void> {
   await ask("memory", "memory", "pending", (r) => (next.memoryPending = arr(obj(r.data).pending).length));
   await ask("knowledge", "knowledge", "status", (r) => (next.knowledge = parseKnowledge(r)));
   if (load === loads) settingsData.setState((s) => ({ ...s, ...next, errors, loaded: true }));
+}
+
+/** What the open chat started with, per row (§10.1 "This chat still uses …"). A host that does not fill `this_chat`
+ * gets it from `/config` of the same chat: its `this_chat` where the chat differs from the files, else its value. */
+function withChat(host: SettingsGetResult, config: ConfigData | null): SettingsGetResult {
+  if (!config) return host;
+  const byKey = new Map(config.settings.map((s) => [s.key, s]));
+  return {
+    ...host,
+    rows: host.rows.map((r) => {
+      const s = byKey.get(r.key);
+      if (r.this_chat !== undefined && r.this_chat !== null) return r;
+      // `null` is a value here (none: the built-in one), so a row with no `/config` twin has no `this_chat` at all.
+      const { this_chat: _, ...rest } = r;
+      return s ? { ...rest, this_chat: (s.thisChat !== undefined ? s.thisChat : s.value) as SettingRow["this_chat"] } : rest;
+    }),
+  };
+}
+
+const getHost = (c: Controller) => settingsGet(c.client!, slot.getState().slot ? { slot: slot.getState().slot } : {});
+
+/** Read `settings/get` again (after a write, a refusal, focus, another window's change); the rest stays. */
+export async function reloadHost(c: Controller): Promise<void> {
+  if (!app.getState().hostSettings || !c.client) return;
+  try {
+    const host = await getHost(c);
+    settingsData.setState((s) => ({ ...s, host: withChat(host, s.config), errors: { ...s.errors, settings: undefined } }));
+  } catch (e) {
+    settingsData.setState((s) => ({ ...s, errors: { ...s.errors, settings: refusalText(e) } }));
+  }
+}
+
+/** Put the rows a write answered in place of the served ones (same path), so the controls show them at once. */
+export function mergeRows(rows: SettingRow[], rev: string): void {
+  settingsData.setState((s) => {
+    if (!s.host) return s;
+    const byKey = new Map(rows.map((r) => [r.path.join("\u0000"), r]));
+    // A write does not change what the open chat started with: keep it on the new row.
+    const merged = (r: SettingRow) => {
+      const n = byKey.get(r.path.join("\u0000"));
+      if (!n) return r;
+      const { this_chat: _, ...rest } = n;
+      return n.this_chat !== undefined && n.this_chat !== null ? n : r.this_chat === undefined ? rest : { ...rest, this_chat: r.this_chat };
+    };
+    return { ...s, host: { ...s.host, file: { ...s.host.file, rev }, rows: s.host.rows.map(merged) } };
+  });
+}
+
+const samePath = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** The host's row at `path`, if it served one. */
+export function hostRow(data: SettingsData, path: string[]): SettingRow | undefined {
+  return data.host?.rows.find((r) => samePath(r.path, path));
+}
+
+/** The host's row of a table pattern with no `*` (`compaction.auto`): the rows of a page section. */
+export function hostRowOf(data: SettingsData, pattern: string): SettingRow | undefined {
+  return data.host?.rows.find((r) => r.pattern === pattern && r.key === pattern);
 }
 
 /** The setting of a key for new chats (the files as they are now), if the server sent it. */

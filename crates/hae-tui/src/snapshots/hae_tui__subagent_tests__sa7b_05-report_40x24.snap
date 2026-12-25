@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+      ┃ crates/tamarind-http/src/uploa
+      ┃ d/client.rs:131 the
+      ┃ Retry-After hint is read here
+      ┃ and passed in.
+      ┃ Not found: any other caller of
+      ┃ next_delay.
+    read
+      crates/tamarind-http/src/upload/
+      retry.rs, crates/tamarind-http/s
+      rc/upload/client.rs,
+      crates/tamarind-http/src/upload/
+      mod.rs, +3 more
+    changed
+      nothing
+    cost
+      7 steps · 12 calls · 41s ·
+      18.4k tokens (17.0k in, 1.4k
+      out)
+
+  The wait is decided in
+  `Retry::next_delay`.
+
+▌ Ask · / commands · @ files or subag…
+  manual · nemotron-3-ultra        hae

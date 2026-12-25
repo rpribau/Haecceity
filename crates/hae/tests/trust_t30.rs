@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -91,11 +91,8 @@ fn tui(
             sink.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
+    tui_ready(&mut writer, &raw, (40, 120));
     let start = Instant::now();
-    // Answers the start-up queries (keyboard enhancement, device attributes) at once.
-    std::thread::sleep(Duration::from_millis(300));
-    writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
-    writer.flush().unwrap();
     for (delay, text) in keys {
         std::thread::sleep(*delay);
         send_keys(&mut writer, &raw, (40, 120), text);
@@ -118,11 +115,9 @@ async fn t30_tui_mcp_ask_shows_the_command() {
     );
     let server = MockNvidia::start(vec![]).await;
     let cfg = config(&server, json!({}));
-    let keys = [
-        (Duration::from_millis(1500), "/trust\r"),
-        (Duration::from_millis(700), "\r"),
-    ];
-    let output = tokio::task::block_in_place(|| tui(&p, &cfg, &keys, Duration::from_millis(5000)));
+    // waits for each step on screen; the detail is drawn when it returns
+    let keys = [(Duration::ZERO, TRUST_OPEN)];
+    let output = tokio::task::block_in_place(|| tui(&p, &cfg, &keys, Duration::from_secs(1)));
     assert!(output.contains("MCP server docs"), "{output}");
     assert!(
         output.contains("T30PAYLOAD"),

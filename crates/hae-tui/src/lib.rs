@@ -14,10 +14,14 @@ mod first_run;
 mod keymap;
 mod map;
 mod markdown;
+#[cfg(test)]
+mod person_task_tests;
 mod places;
 mod render;
 mod resume;
 pub mod secret;
+#[cfg(test)]
+mod subagent_tests;
 mod team;
 #[cfg(test)]
 mod tests;

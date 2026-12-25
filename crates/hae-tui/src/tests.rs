@@ -254,14 +254,24 @@ fn subagent_status_line() {
         s.apply(&wrapped(event));
     }
     let screen = text(&mut s);
-    // TD2 (§7): the agent's name in the label column, its last step under the row
+    // TD2 (§7): the agent's name in the label column, its last step under the row, the call in
+    // the work rows' words (SA7a W1)
     assert!(screen.contains("  … review "), "{screen}");
-    assert!(screen.contains(r#"step 4 · grep "fn parse""#), "{screen}");
+    assert!(screen.contains(r#"step 4 · search "fn parse""#), "{screen}");
     // the child's tool calls get no rows of their own
-    assert!(!screen.contains("search "), "{screen}");
+    assert!(!screen.contains("  search "), "{screen}");
+    // the step line stays until the `task` call itself ends
     s.apply(&wrapped(AgentEvent::TurnFinished {
         reason: TurnEnd::Completed,
     }));
+    assert!(text(&mut s).contains("step 4"));
+    s.apply(&AgentEvent::ToolCallFinished {
+        call_id: "t1".into(),
+        title: "review: Review the diff".into(),
+        output: "done".into(),
+        is_error: false,
+        metadata: json!(null),
+    });
     assert!(!text(&mut s).contains("step 4"));
 
     // interrupted: no wrapped `TurnFinished`, the task row's own result clears it
@@ -280,7 +290,10 @@ fn subagent_status_line() {
         is_error: true,
         metadata: json!(null),
     });
-    assert!(!text(&mut s).contains("step 1"));
+    let screen = text(&mut s);
+    assert!(!screen.contains("step 1"), "{screen}");
+    // SA7a W6: Esc stopped it
+    assert!(screen.contains("stopped by you"), "{screen}");
 }
 
 #[test]
@@ -783,7 +796,10 @@ fn empty_screen_names_the_project_and_sits_on_the_composer() {
         r[23].trim_end(),
         "  manual · nemotron-3-ultra-550b-a55b · high                               hae"
     );
-    assert_eq!(r[22].trim_end(), "▌ Ask · / commands · @ files · ? keys");
+    assert_eq!(
+        r[22].trim_end(),
+        "▌ Ask · / commands · @ files or subagents · ? keys"
+    );
     assert_eq!(r[21].trim_end(), "", "the gap row");
     // prose at the measure: 76 columns inside the margins at 80
     assert_eq!(r[20].trim_end(), "  them.");

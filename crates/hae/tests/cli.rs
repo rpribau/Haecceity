@@ -345,6 +345,7 @@ fn wait_for(
 async fn pty_end_to_end() {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
+    common::warm_binary();
     let server = chat_server().await;
     let home = TempDir::new().unwrap();
     let pair = native_pty_system()

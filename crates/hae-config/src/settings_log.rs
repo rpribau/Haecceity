@@ -295,6 +295,27 @@ pub fn redact<S: AsRef<str>>(
     }
 }
 
+/// `scheme://host[:port]`, and `/…` when the address had more (a path or a query can carry a
+/// token, S1's rule for servers).
+pub fn url_shown(s: &str) -> String {
+    let Some(i) = s.find("://") else {
+        return "…".into();
+    };
+    let rest = &s[i + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let more = if end < rest.len() && &rest[end..] != "/" {
+        "/…"
+    } else {
+        ""
+    };
+    format!("{}://{host}{more}", &s[..i])
+}
+
+/// T68-002: an address under these keys is logged as its origin; user info, path and query go.
+const ADDRESS_KEYS: [&str; 3] = ["url", "base_url", "repository"];
+
 fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bool) -> Value {
     if secret_path(path) {
         *hidden = true;
@@ -303,6 +324,16 @@ fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bo
     match value {
         Value::String(s) => {
             let mut out = s.clone();
+            if path
+                .last()
+                .is_some_and(|k| ADDRESS_KEYS.contains(&k.as_str()))
+            {
+                let shown = url_shown(&out);
+                if shown != out {
+                    *hidden = true;
+                    out = shown;
+                }
+            }
             for secret in secrets.iter().filter(|s| !s.is_empty()) {
                 if out.contains(secret.as_str()) {
                     out = out.replace(secret.as_str(), HIDDEN);

@@ -424,7 +424,8 @@ async fn project_permission_string_or_null_keeps_the_floor() {
 #[tokio::test]
 async fn subagent_task_rules_hold_and_children_do_not_nest() {
     let task = |id: &str| {
-        let args = json!({"description": "x", "subagent_type": "review", "prompt": "go"});
+        let args =
+            json!({"description": "x", "subagent_type": "review", "prompt": "go in this project."});
         calls(&[(id, "task", &args.to_string())])
     };
     let review = json!({"mode": "subagent", "description": "r", "permission": {"task": "allow"}});
@@ -487,7 +488,8 @@ async fn skill_floor_holds_in_a_subagent() {
         json!({"agent": {"review": review}}),
         &[],
     );
-    let args = json!({"description": "x", "subagent_type": "review", "prompt": "go"});
+    let args =
+        json!({"description": "x", "subagent_type": "review", "prompt": "go in this project."});
     let mut h = start(
         dir.path(),
         config,
@@ -901,7 +903,8 @@ fn routes(h: &Harness) -> Vec<(String, String)> {
 }
 
 fn review_task(id: &str) -> common::Reply {
-    let args = json!({"description": "x", "subagent_type": "review", "prompt": "go"});
+    let args =
+        json!({"description": "x", "subagent_type": "review", "prompt": "go in this project."});
     calls(&[(id, "task", &args.to_string())])
 }
 

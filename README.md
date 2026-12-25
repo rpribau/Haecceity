@@ -5,7 +5,7 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.0 (stable) · 0.3.1-prerelease-2 (preview) · MIT · macOS and Linux
+Alpha · 0.3.0 (stable) · 0.3.1-prerelease-3 (preview) · MIT · macOS and Linux
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
@@ -42,11 +42,11 @@ newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
 picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
 
-**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-2 is a preview**,
+**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-3 is a preview**,
 published as a GitHub pre-release: the script never picks it by itself, only when you name it:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-2 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-3 sh
 ```
 
 Read its release notes first: they say what is new and, under "Before you use it", what it exposes you to. This page

@@ -1,12 +1,15 @@
-// Settings (UI-DESIGN-2 §5.3, plan W5b): every setting Haecceity has, grouped by what a person is doing, each row with
-// where its value comes from and how it changes. Left: "Find a setting", then the sections in five groups, Overview
-// first with the count of what needs the person. Right: the section's title, one line of what it is for, its rows.
+// Settings (SETTINGS-UI.md §9, the approved mock docs/design/ui-mock-3/settings/): every setting Haecceity has, grouped
+// by what a person is doing, each row with a control drawn from the host's `settings/get` (Row.tsx). Left: "Find a
+// setting", then the sections in their groups (the mock's P1: six folded under "More settings"), Overview first with
+// the count of what needs the person. Right: the file's state when it stops a save, the section's title and line, its
+// rows (the rest under "More"); a confirmed change replaces the body with the host's confirmation (Confirm.tsx).
 // Narrow: the section list is the home; a section opens full width with "‹ Settings" back.
-import { findModel, modelName, nameOf } from "../../state/models";
+import { nameOf } from "../../state/models";
 import "../pages.css";
+import "./settings.css";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
-import { app, commandFor, levels, levelWord } from "../../state/app";
+import { app, commandFor, levelWord } from "../../state/app";
 import { openPage, refusalText, type SettingsTab } from "../../state/dialogs";
 import { connection, slot, useStore } from "../../state/store";
 import { controller } from "../../start";
@@ -15,17 +18,24 @@ import { visible, visibleLines } from "../../text/visible";
 import { trustWaiting } from "../../state/slot";
 import { catalogView } from "../../state/catalog";
 import { Catalog } from "./catalog/Catalog";
+import { Confirm } from "./Confirm";
 import { AddServer, Connections } from "./Connections";
-import { loadSettings, settingOf, settingsData, type SettingsData } from "./data";
+import { AddServerSheet } from "./tools/AddServer";
+import { ServerSheet } from "./tools/ServerSheet";
+import { serverView } from "./tools/servers";
+import { hostRowOf, loadSettings, reloadHost, settingOf, settingsData, type SettingsData } from "./data";
+import { blockedBy, FileBanner } from "./FileState";
 import { namingNote, Store } from "./Knowledge";
 import { Layers } from "./Layers";
 import { needsYou, Overview } from "./Overview";
 import { Rules } from "./Permissions";
 import { missingKeys, Providers } from "./Providers";
-import { MODE_NAMES, Row, type ControlEnv } from "./Row";
+import { MODE_NAMES, Row, wordsFor, type ControlEnv } from "./Row";
+import { pending } from "./save";
 import { findSettings, openSetting, settingsLanding } from "./search";
-import { GROUPS, rowDomId, SECTIONS, sectionOf, USER_CONFIG, type RowDef } from "./sections";
+import { GROUPS, rowDomId, SECTIONS, sectionOf, type RowDef } from "./sections";
 import { Extensions, Skills } from "./Skills";
+import { ForgeSheet, forgeView } from "./team/Forges";
 
 const THEMES: [ThemeChoice, string][] = [
   ["system", "System"],
@@ -75,24 +85,22 @@ const toComposer = (panel: "model" | "mode") => {
   app.setState({ panel });
 };
 
-/** What a row shows besides its keys: the blocks of each section. */
+/** What a row shows besides its control: the blocks of each section, and the facts of rows with no key. */
 function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: ReactNode; extra?: ReactNode; important?: ReactNode; warn?: string | null } {
   const s = slot.getState();
   const ui = app.getState();
   const config = data.config;
   const names = (prefix: string) => (config?.settings ?? []).filter((x) => x.key.startsWith(prefix)).map((x) => x.key.slice(prefix.length));
-  const list = (prefix: string) => <span className="sval">{visible(names(prefix).join(", ") || "none")}</span>;
+  const list = (prefix: string) => <span className="sval">{visible(names(prefix).join(", ") || "None")}</span>;
   switch (row.id) {
     case "chat-model": {
       const level = s.settings && levelWord({ thinking: s.settings.thinking, budget: s.settings.reasoning_budget });
       return {
         value: (
           <>
-            <span className="sval" title={s.settings ? visible(s.settings.model) : undefined}>
-              {s.settings ? `${nameOf(ui.models, s.settings.model)} · thinking ${level}` : "no chat open"}
-            </span>
+            <span className="sval">{s.settings ? `${nameOf(ui.models, s.settings.model)} · thinking ${level}` : "No chat open"}</span>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => toComposer("model")}>
-              Change in the composer
+              Change in the chat
             </button>
           </>
         ),
@@ -102,36 +110,27 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
       return {
         value: (
           <>
-            <span className="sval">{s.mode ? MODE_NAMES[s.mode] : "no chat open"}</span>
+            <span className="sval">{s.mode ? MODE_NAMES[s.mode] : "No chat open"}</span>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => toComposer("mode")}>
-              Change in the composer
+              Change in the chat
             </button>
           </>
         ),
       };
     case "fallback_models": {
       const missing = missingKeys(data).filter((m) => m.uses.some((u) => u.startsWith("fallback")));
-      return { warn: missing.length ? missing.map((m) => `${m.id} has no key: this fallback cannot run.`).join(" ") : null };
-    }
-    case "thinking": {
-      const id = s.settings?.model ?? config?.model;
-      const m = findModel(ui.models, id ?? undefined);
-      return { value: <span className="sval">{m ? `${modelName(m)}: ${levels(m).map(levelWord).join(" · ") || "no thinking"}` : "the model's profile"}</span> };
+      return { warn: missing.length ? missing.map((m) => `${m.id} has no key yet, so this fallback cannot run.`).join(" ") : null };
     }
     case "models":
       return { value: list("models.") };
     case "agents":
-      return { value: <span className="sval">{visible(ui.agents.map((a) => a.name).join(", ") || names("agent.").join(", ") || "none")}</span> };
+      return { value: <span className="sval">{visible(ui.agents.map((a) => a.name).join(", ") || names("agent.").join(", ") || "None")}</span> };
     case "commands":
       return { value: list("command.") };
     case "providers":
       return { extra: <Providers data={data} /> };
-    case "endpoints": {
-      const mine = (config?.settings ?? []).filter((x) => x.key.startsWith("providers.") && x.default === null).map((x) => x.key.slice(10));
-      return { value: <span className="sval">{visible(mine.join(", ") || "none")}</span> };
-    }
     case "yolo":
-      return { value: <span className="sval">{ui.yoloAllowed ? "Available: started with --yolo" : "Not available: started without --yolo"}</span> };
+      return { value: <span className="sval">{ui.yoloAllowed ? "Can be turned on in a chat" : "Off"}</span> };
     case "floor":
       return { value: <span className="sval">{data.permissions ? `${data.permissions.floor.length} rules` : ""}</span> };
     case "permission": {
@@ -155,39 +154,18 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
       return { extra: <Connections servers={data.mcp} onChanged={reload} /> };
     case "mcp-add":
       return { value: <AddServer /> };
-    case "mcp.startup_timeout_ms":
-    case "mcp.tool_timeout_ms": {
-      const field = row.id.slice(4);
-      const set = (config?.settings ?? []).flatMap((x) => {
-        const v = (x.value ?? {}) as Record<string, unknown>;
-        return x.key.startsWith("mcp.") && typeof v[field] === "number" ? [`${x.key.slice(4)}: ${(v[field] as number) / 1000} s`] : [];
-      });
-      return { value: <span className="sval">{visible(set.join(", ") || "the default on every server")}</span> };
-    }
-    case "mcp.include": {
-      const set = (config?.settings ?? []).filter((x) => {
-        const v = (x.value ?? {}) as Record<string, unknown>;
-        return x.key.startsWith("mcp.") && ((Array.isArray(v.include) && v.include.length > 0) || (Array.isArray(v.exclude) && v.exclude.length > 0));
-      });
-      return { value: <span className="sval">{set.length ? visible(set.map((x) => x.key.slice(4)).join(", ")) : "every tool of every server"}</span> };
-    }
     case "skills":
       return { extra: <Skills skills={data.skills} waiting={s.trust.filter((e) => e.item.kind === "skill" && e.status === "pending")} onChanged={reload} /> };
-    case "plugins":
+    case "skills-install":
+      return { value: <span className="soon-tag">Not in this page yet</span> };
+    case "plugins.disabled":
       return { extra: config && <Extensions items={config.extensions} kind="plugin" label="Plugins" /> };
     case "lsp.servers":
       return { value: list("lsp.servers."), extra: config && <Extensions items={config.extensions} kind="lsp" label="Language servers" /> };
     case "hooks":
       return { value: list("hooks."), extra: config && <Extensions items={config.extensions} kind="hook" label="Hooks" /> };
-    case "webfetch": {
-      const rule = [...(data.permissions?.rules ?? [])].reverse().find((r) => r.rule.permission === "webfetch");
-      return { value: <span className="sval">{rule ? `${rule.rule.action === "allow" ? "Runs" : rule.rule.action === "ask" ? "Asks" : "Refused"} (your rule)` : "As the mode says"}</span> };
-    }
-    case "web.enabled":
-    case "web.index.record":
-    case "web.domains":
-    case "web.limits":
-      return { value: <span className="sval">Not in this build</span> };
+    case "web-sources":
+      return { value: list("web.sources.") };
     case "instruction-files":
       return {
         extra: (
@@ -207,10 +185,10 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
     case "store":
       return { extra: <Store knowledge={data.knowledge} error={data.errors.knowledge} onChanged={reload} /> };
     case "knowledge.model.mode": {
-      const note = namingNote(data.knowledge, settingOf(data, "knowledge.model.mode")?.value);
+      const note = namingNote(data.knowledge, (hostRowOf(data, "knowledge.model.mode") ?? settingOf(data, "knowledge.model.mode"))?.value);
       return { important: note && visible(note) };
     }
-    case "knowledge.budget": {
+    case "knowledge.model.max_tokens_per_turn": {
       const b = data.knowledge?.budget;
       const t = data.knowledge?.tier;
       return { important: b ? `This session: ${b.tokens.toLocaleString("en-US")} tokens in ${b.calls} ${b.calls === 1 ? "call" : "calls"}${t?.rejected_items ? `; ${t.rejected_items} rejected` : ""}.` : undefined };
@@ -224,7 +202,7 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
     case "version":
       return { value: <span className="sval">{visible(connection.getState().server?.version ?? "")}</span> };
     case "doctor":
-      return { value: <RunCommand name="doctor" label="Run /doctor" /> };
+      return { value: <RunCommand name="doctor" label="Check the setup" /> };
     case "licences":
       return {
         value: (
@@ -238,6 +216,46 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
   }
 }
 
+/** The rail: the groups in order; "More settings" folds and opens by itself when one of its sections is current. */
+function Nav({ tab, go, needs }: { tab: SettingsTab; go: (id: SettingsTab) => void; needs: number }) {
+  const item = (id: SettingsTab, title: string) => (
+    <button key={id} type="button" className="snav-i" aria-current={tab === id ? "page" : undefined} onClick={() => go(id)}>
+      {title}
+      {id === "overview" && needs > 0 && (
+        <span className="count">
+          {needs}
+          <span className="visually-hidden"> {needs === 1 ? "needs" : "need"} you</span>
+        </span>
+      )}
+    </button>
+  );
+  return (
+    <nav aria-label="Settings">
+      {item("overview", "Overview")}
+      {GROUPS.map((g) => {
+        const items = SECTIONS.filter((s) => s.group === g);
+        const gid = `snav-${g.replace(/\W+/g, "-")}`;
+        if (g === "More settings") {
+          return (
+            <details key={g} className="st-more-nav" open={items.some((s) => s.id === tab) || undefined}>
+              <summary className="snav-g">More settings</summary>
+              {items.map((s) => item(s.id, s.title))}
+            </details>
+          );
+        }
+        return (
+          <div key={g} role="group" aria-labelledby={gid}>
+            <div className="snav-g" id={gid}>
+              {g}
+            </div>
+            {items.map((s) => item(s.id, s.title))}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function Settings({ tab }: { tab: SettingsTab }) {
   const data = useStore(settingsData, (s) => s);
   const live = useStore(slot, (s) => s.mcp);
@@ -246,10 +264,14 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   const ready = useStore(connection, (s) => s.status === "ready");
   const models = useStore(app, (s) => s.models);
   const agents = useStore(app, (s) => s.agents);
+  const rev = useStore(app, (s) => s.settingsRev);
+  const sheet = useStore(pending, (p) => p.current);
   useStore(slot, (s) => s.settings); // the chat's model and mode rows follow the chat
   useStore(slot, (s) => s.mode);
   const landing = useStore(settingsLanding, (s) => s);
   const catalog = useStore(catalogView, (s) => s.screen !== null);
+  const forgeScreen = useStore(forgeView, (s) => s.screen !== null);
+  const servers = useStore(serverView, (s) => s.screen); // ST6m: a server's sheet, Add a server
   const [query, setQuery] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -259,6 +281,15 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   useEffect(() => {
     if (ready) reload();
   }, [ready, slotId]);
+  // §7.3: read the file again when the window comes back and when another window wrote (no file watcher).
+  useEffect(() => {
+    if (ready && rev) void (controller && reloadHost(controller));
+  }, [rev]);
+  useEffect(() => {
+    const back = () => ready && controller && void reloadHost(controller);
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [ready]);
   // Land on a row: scroll it into view, give it the focus and highlight it for a moment.
   useEffect(() => {
     if (!landing.row || landing.section !== tab) return;
@@ -266,19 +297,28 @@ export function Settings({ tab }: { tab: SettingsTab }) {
     const el = document.getElementById(id);
     if (!el) return;
     settingsLanding.setState({ section: null, row: null });
+    el.closest("details")?.setAttribute("open", "");
     el.scrollIntoView?.({ block: "center" });
     el.focus({ preventScroll: true });
     setFlash(id);
     const t = setTimeout(() => setFlash(null), 1600);
     return () => clearTimeout(t);
   }, [landing, tab, data.loaded]);
+  // After a confirmation closes, focus goes back to the section's heading.
+  const hadSheet = useRef(false);
+  useEffect(() => {
+    if (hadSheet.current && !sheet) heading.current?.focus({ preventScroll: true });
+    hadSheet.current = !!sheet;
+  }, [sheet]);
 
   const section = sectionOf(tab);
   const needs = needsYou(data, live, waiting + data.memoryPending);
-  const userFile = data.config?.layers.find((l) => l.code === "user")?.path ?? USER_CONFIG;
-  const env: ControlEnv = { models, agents, userFile };
-  const go = (id: SettingsTab) => {
+  const env: ControlEnv = { models, agents };
+  const ctx = wordsFor(env);
+  const blocked = blockedBy(data.host?.file);
+  const go = (id: SettingsTab, land?: string) => {
     setQuery("");
+    if (land) return openSetting(id, land);
     openPage("settings", id);
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
   };
@@ -293,7 +333,38 @@ export function Settings({ tab }: { tab: SettingsTab }) {
       openSetting(hits[0].section, hits[0].row.id);
     }
   };
-  const errors = Object.entries(data.errors);
+  const errors = Object.entries(data.errors).filter(([, t]) => t);
+  const q = query.toLowerCase();
+  const drawRow = (row: RowDef) => {
+    const id = rowDomId(section.id, row.id);
+    const { value, extra, important, warn } = parts(row, data, reload);
+    if (row.block && ["providers", "servers", "skills", "store", "layers"].includes(row.block)) {
+      return (
+        <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
+          {row.block === "layers" ? <Layers config={data.config} file={data.host?.file} notes={data.host?.notes} /> : extra}
+        </div>
+      );
+    }
+    // ST6d: the forges are a list of entries with their own control, drawn full width (the mock's screen 16).
+    if (row.id === "forges" && row.control) {
+      const Own = row.control;
+      return (
+        <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
+          <Own section={section.id} row={row} host={undefined} env={env} blocked={blocked} />
+        </div>
+      );
+    }
+    const host = row.key ? hostRowOf(data, row.key) : undefined;
+    const legacy = row.key && !host ? settingOf(data, row.key) : undefined;
+    return <Row key={row.id} id={id} section={section.id} row={row} host={host} legacy={legacy} env={env} blocked={blocked} value={value} extra={extra} important={important} warn={warn} flash={flash === id} />;
+  };
+  const inSight = section.rows.filter((r) => !r.more);
+  const folded = section.rows.filter((r) => r.more);
+  // P2: the section says "new chats" once, when a row it offers applies then; the other rows say their own time.
+  const forNewChats = section.rows.some((r) => {
+    const h = r.key ? hostRowOf(data, r.key) : undefined;
+    return h?.applies === "next_chat" && h.page && h.class !== "never";
+  });
   return (
     <div className={`set${tab !== "overview" ? " in-section" : ""}`}>
       <aside className="snav" aria-label="Settings sections">
@@ -310,10 +381,10 @@ export function Settings({ tab }: { tab: SettingsTab }) {
                     <b>{h.row.label}</b>
                     <span>
                       {h.sectionTitle}
-                      {h.row.keys?.[0] && (
+                      {h.row.key && h.row.key.includes(q) && !h.row.label.toLowerCase().includes(q) && (
                         <>
                           {" "}
-                          · <code>{h.row.keys[0]}</code>
+                          · <code>{h.row.key}</code>
                         </>
                       )}
                     </span>
@@ -321,73 +392,80 @@ export function Settings({ tab }: { tab: SettingsTab }) {
                 </div>
               ))
             ) : (
-              <p className="fine2">No setting matches “{query}”.</p>
+              <p className="fine2">No setting matches “{visible(query)}”. Try another word: “key”, “model”, “ask”, “theme”.</p>
             )}
           </div>
         ) : (
-          <nav aria-label="Settings">
-            <button type="button" className="snav-i" aria-current={tab === "overview" ? "page" : undefined} onClick={() => go("overview")}>
-              Overview
-              {needs.length > 0 && (
-                <span className="count">
-                  {needs.length}
-                  <span className="visually-hidden"> {needs.length === 1 ? "needs" : "need"} you</span>
-                </span>
-              )}
-            </button>
-            {GROUPS.map((g) => (
-              <div key={g} role="group" aria-labelledby={`snav-${g.replace(/\W+/g, "-")}`}>
-                <div className="snav-g" id={`snav-${g.replace(/\W+/g, "-")}`}>
-                  {g}
-                </div>
-                {SECTIONS.filter((s) => s.group === g).map((s) => (
-                  <button key={s.id} type="button" className="snav-i" aria-current={tab === s.id ? "page" : undefined} onClick={() => go(s.id)}>
-                    {s.title}
-                  </button>
-                ))}
-              </div>
-            ))}
-          </nav>
+          <Nav tab={tab} go={go} needs={needs.length} />
         )}
       </aside>
-      <section className="sbody" aria-labelledby="set-h">
+      <section className="sbody" aria-labelledby={sheet ? "st-conf-h" : "set-h"}>
         {tab === "connections" && catalog ? (
           <Catalog />
+        ) : sheet ? (
+          <Confirm backTo={sectionOf(sheet.from).title} ctx={ctx} />
+        ) : tab === "team" && forgeScreen ? (
+          <ForgeSheet />
+        ) : tab === "connections" && servers ? (
+          servers === "server" ? <ServerSheet env={env} blocked={blocked} /> : <AddServerSheet env={env} />
         ) : (
           <>
             <button type="button" className="btn btn-ghost btn-sm back-narrow" onClick={() => go("overview")}>
               ‹ Settings
             </button>
+            <FileBanner file={data.host?.file} current={tab} go={go} />
             <h2 id="set-h" ref={heading} tabIndex={-1}>
               {section.title}
             </h2>
-            {section.lede && <p className="lede">{section.lede}</p>}
+            {section.lede && (
+              <p className="lede">
+                {section.lede}
+                {forNewChats && " Changes here apply to new chats."}
+              </p>
+            )}
             {errors.length > 0 && (
               <p className="page-error" role="alert">
-                {errors.map(([what, text]) => `/${what}: ${visible(text ?? "")}`).join(" · ")}
+                {errors.map(([what, text]) => `${what === "settings" ? "Your settings" : `/${what}`}: ${visible(text ?? "")}`).join(" · ")}
               </p>
             )}
             {!data.loaded ? (
               <p className="empty-line">Reading the settings…</p>
             ) : tab === "overview" ? (
-              <Overview data={data} live={live} trust={trust} needs={needs} go={go} />
+              <Overview data={data} live={live} trust={trust} needs={needs} go={go} ctx={ctx} />
             ) : (
-              section.rows.map((row) => {
-                const id = rowDomId(section.id, row.id);
-                const { value, extra, important, warn } = parts(row, data, reload);
-                if (row.block && ["providers", "servers", "skills", "store", "layers"].includes(row.block)) {
-                  return (
-                    <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
-                      {row.block === "layers" ? <Layers config={data.config} /> : extra}
-                    </div>
-                  );
-                }
-                return <Row key={row.id} id={id} section={section.id} row={row} settings={(row.keys ?? []).map((k) => settingOf(data, k))} env={env} value={value} extra={extra} important={important} warn={warn} flash={flash === id} onSaved={reload} />;
-              })
+              <>
+                {inSight.map(drawRow)}
+                {folded.length > 0 && (
+                  <details className="st-more">
+                    <summary>More</summary>
+                    {folded.map(drawRow)}
+                  </details>
+                )}
+                {tab === "server" && <FromATerminal />}
+              </>
             )}
           </>
         )}
       </section>
     </div>
+  );
+}
+
+/** §12: the three properties of the process, for the person who starts Haecceity from a terminal; folded. */
+function FromATerminal() {
+  return (
+    <details className="st-more">
+      <summary>If you start Haecceity from a terminal</summary>
+      <dl className="facts">
+        <dt>Another port</dt>
+        <dd>hae serve --port 8080</dd>
+        <dt>Live chats at once</dt>
+        <dd>hae serve --max-sessions 8</dd>
+        <dt>A new pairing link</dt>
+        <dd>p then Enter, in the window where Haecceity runs</dd>
+        <dt>More in its log</dt>
+        <dd>HAE_LOG=debug hae serve</dd>
+      </dl>
+    </details>
   );
 }

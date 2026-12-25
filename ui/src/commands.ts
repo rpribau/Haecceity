@@ -1,7 +1,7 @@
 // What a line typed in the composer does (UI.md §6.6): a plain prompt, a command of the web front end itself, or a
 // command of the catalog sent as the engine expects (`Command` for engine ones, `RunCommand` for turn, custom and
 // skill ones). Mirrors the TUI's `submit` (crates/hae-tui/src/app.rs).
-import type { CommandInfo, Op } from "./gen";
+import type { CommandInfo, Op, SubagentInfo } from "./gen";
 
 /** The TUI's front-end commands that the web front end carries out itself; `exit`/`quit` only say to close the tab. */
 export const WEB_COMMANDS = ["agent", "compact", "exit", "quit", "model", "queue", "resume", "skills", "stop", "thinking", "trust", "mcp", "memory", "knowledge", "config", "team", "kanban"] as const;
@@ -80,4 +80,20 @@ export function enterOnRow(row: CommandInfo, line: string, catalog: CommandInfo[
   if (typed === row.name) return { text: line, send: true };
   if (row.takes_args) return { text: `/${row.name} `, send: false };
   return { text: `/${row.name}`, send: true };
+}
+
+/** The `@` list (SA7a Q-C) for a draft that is only `@` and the start of a name: the subagents a person may name, those
+ * of a file's name last (their `@name` is the file). Not the chat's own agent, nor a name `@` cannot carry. */
+export function atRows(subagents: SubagentInfo[], draft: string, agent?: string): SubagentInfo[] {
+  const typed = /^\s*@(\S*)$/.exec(draft)?.[1]?.toLowerCase();
+  if (typed === undefined) return [];
+  return subagents
+    .filter((a) => a.name !== agent && !/\s/.test(a.name) && a.name.toLowerCase().startsWith(typed))
+    .sort((a, b) => Number(a.file) - Number(b.file) || (a.name < b.name ? -1 : 1));
+}
+
+/** The subagent a draft names with `@name …` where a file has that name: the message refers to the file (§8.2). */
+export function atFile(subagents: SubagentInfo[], draft: string): SubagentInfo | undefined {
+  const name = /^\s*@(\S+)\s/.exec(draft)?.[1];
+  return subagents.find((a) => a.file && a.name === name);
 }

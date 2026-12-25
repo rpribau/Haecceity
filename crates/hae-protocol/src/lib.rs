@@ -16,7 +16,7 @@ mod trust;
 mod verdict;
 pub mod wire;
 
-pub use catalog::{AgentInfo, CommandSource, ModelChoice, SessionSummary};
+pub use catalog::{AgentInfo, CommandSource, ModelChoice, SessionSummary, SubagentInfo};
 pub use event::{
     AgentEvent, KnowledgeRef, McpFailure, McpStatus, Op, PROTOCOL_VERSION, ReminderKind, TurnEnd,
 };

@@ -37,8 +37,41 @@ export interface ToolBlock {
   waiting: boolean;
   /** How the ask was answered. */
   decision?: string;
-  /** Events of a subagent started by this call (`task`). */
-  subagent?: { agent: string; sessionId: string; blocks: Block[]; running: boolean };
+  /** The id of the ask open on this call: `permission_resolved` clears this row, not the first waiting one. */
+  askId?: string;
+  /** The subagents this call (`task`) started, one per child session (a batch has several). */
+  subagents?: Child[];
+}
+
+/** One child's kept record: `metadata.children[]` of its `task` call (SUBAGENTS.md §4.4). Harness facts; every string
+ * was cleaned and cut when written, and is still drawn as text only. */
+export interface ChildRecord {
+  agent: string;
+  session: string;
+  label: string;
+  status: string;
+  readOnly: boolean;
+  by: string;
+  steps: number;
+  seconds: number;
+  promptTokens: number;
+  completionTokens: number;
+  calls: { tool: string; arg: string; error: boolean }[];
+  moreCalls: number;
+  read: string[];
+  changed: string[];
+}
+
+/** A subagent under its call: live from its wrapped events, and after the turn (or a reload) from its record. */
+export interface Child {
+  agent: string;
+  sessionId: string;
+  blocks: Block[];
+  running: boolean;
+  /** The child's last step and token count, from its own `step_started` and `usage_updated`. */
+  step: number;
+  tokens: number;
+  record?: ChildRecord;
 }
 
 export type Block =
@@ -143,6 +176,54 @@ export function replyWords(reply: PermissionReply): string {
   }
 }
 
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** The child records a `task` call's metadata holds; anything malformed is dropped (session files outlive versions). */
+export function childRecords(metadata: JsonValue | undefined): ChildRecord[] {
+  const list = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata.children : null;
+  if (!Array.isArray(list)) return [];
+  const out: ChildRecord[] = [];
+  for (const c of list) {
+    if (!c || typeof c !== "object" || Array.isArray(c) || typeof c.agent !== "string") continue;
+    const usage = c.usage && typeof c.usage === "object" && !Array.isArray(c.usage) ? c.usage : {};
+    const calls = Array.isArray(c.calls) ? c.calls : [];
+    out.push({
+      agent: c.agent,
+      session: str(c.session),
+      label: str(c.label),
+      status: str(c.status),
+      readOnly: c.read_only === true,
+      by: str(c.by),
+      steps: num(c.steps),
+      seconds: num(c.seconds),
+      promptTokens: num(usage.prompt_tokens),
+      completionTokens: num(usage.completion_tokens),
+      calls: calls.flatMap((k) => (k && typeof k === "object" && !Array.isArray(k) ? [{ tool: str(k.tool), arg: str(k.arg), error: k.error === true }] : [])),
+      moreCalls: num(c.more_calls),
+      read: strs(c.read),
+      changed: strs(c.changed),
+    });
+  }
+  return out;
+}
+
+/** The children of a finished call: each live child gets its record (by session id); a record with no live child (a
+ * reload, a resume) becomes a child with no rows of its own. */
+function withRecords(live: Child[] | undefined, metadata: JsonValue | undefined): Child[] | undefined {
+  const records = childRecords(metadata);
+  const ended = (live ?? []).map((c) => ({ ...c, running: false }));
+  for (const record of records) {
+    // By session id; else the first live child of that agent still without one (a transcript whose ids were blanked).
+    let i = ended.findIndex((c) => c.sessionId === record.session && !c.record);
+    if (i < 0) i = ended.findIndex((c) => c.agent === record.agent && !c.record && !records.some((r) => r.session === c.sessionId));
+    if (i >= 0) ended[i] = { ...ended[i]!, record };
+    else ended.push({ agent: record.agent, sessionId: record.session, blocks: [], running: false, step: record.steps, tokens: 0, record });
+  }
+  return ended.length ? ended : undefined;
+}
+
 type Builder = { blocks: Block[]; next: number };
 
 function add(b: Builder, block: NewBlock & { id?: string }): void {
@@ -156,10 +237,17 @@ export function withoutKnowledge(content: string): string {
   return i < 0 ? content : content.slice(0, i);
 }
 
+/** A stored user message as the person typed it: a `/task` turn holds the engine's sentence for the model
+ * (`hae_protocol::text::person_task`), drawn as `/task @<agent> <brief>` (SA7a W13). */
+export function typedText(content: string): string {
+  const task = /^Run this in the subagent (\S+) and answer from its report:\n([\s\S]*)$/.exec(content);
+  return task ? `/task @${task[1]} ${task[2]}` : withoutKnowledge(content);
+}
+
 /** History messages (a session file) as blocks: tool results join their call. */
 export function fromHistory(messages: Message[], b: Builder = { blocks: [], next: 0 }): Builder {
   for (const m of messages) {
-    if (m.role === "user") add(b, { kind: "user", text: withoutKnowledge(m.content) });
+    if (m.role === "user") add(b, { kind: "user", text: typedText(m.content) });
     else if (m.role === "assistant") {
       if (m.content || m.reasoning) {
         add(b, { kind: "assistant", text: m.content ?? "", reasoning: m.reasoning ?? "", streaming: false });
@@ -172,8 +260,10 @@ export function fromHistory(messages: Message[], b: Builder = { blocks: [], next
       if (i >= 0) {
         // UI9: the display data the call finished with (absent in older session files).
         const meta = m.metadata as { title?: unknown } | null | undefined;
+        const t = b.blocks[i] as ToolBlock;
         b.blocks[i] = {
-          ...(b.blocks[i] as ToolBlock),
+          ...t,
+          subagents: withRecords(t.subagents, m.metadata),
           output: m.content,
           metadata: m.metadata,
           title: typeof meta?.title === "string" ? meta.title : undefined,
@@ -226,6 +316,20 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
   };
   const toolIndex = (id: string | null | undefined) =>
     id == null ? -1 : blocks.findIndex((x) => x.kind === "tool" && x.id === id);
+  /** Applies `e` inside the first child `has` picks (an ask, or its answer, on one of the child's calls). */
+  const inChild = (has: (c: Child) => boolean) => {
+    for (let i = 0; i < blocks.length; i++) {
+      const t = blocks[i]!;
+      const at = t.kind === "tool" ? (t.subagents ?? []).findIndex(has) : -1;
+      if (at < 0) continue;
+      const list = (t as ToolBlock).subagents!.slice();
+      const inner = applyBlocks(list[at]!.blocks, b.next, e);
+      b.next = inner.next;
+      list[at] = { ...list[at]!, blocks: inner.blocks };
+      replace(i, { ...(t as ToolBlock), subagents: list });
+      return;
+    }
+  };
   const push = (block: NewBlock) => {
     b.blocks = endStreaming(blocks).concat({ ...block, id: `b${b.next++}` } as Block);
   };
@@ -264,30 +368,48 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
           metadata: e.metadata,
           status: e.is_error ? "error" : "done",
           waiting: false,
-          subagent: t.subagent && { ...t.subagent, running: false },
+          askId: undefined,
+          subagents: withRecords(t.subagents, e.metadata),
         });
       }
       break;
     }
     case "permission_requested": {
       const i = toolIndex(e.request.tool_call_id);
-      if (i >= 0) replace(i, { ...(blocks[i] as ToolBlock), waiting: true });
+      if (i >= 0) replace(i, { ...(blocks[i] as ToolBlock), waiting: true, askId: e.request.id });
+      // A child's ask arrives unwrapped (its manager sends on the session's channel): it marks the child's own row.
+      else inChild((c) => c.blocks.some((x) => x.kind === "tool" && x.id === e.request.tool_call_id));
       break;
     }
     case "permission_resolved": {
-      const i = blocks.findIndex((x) => x.kind === "tool" && x.waiting);
-      if (i >= 0) replace(i, { ...(blocks[i] as ToolBlock), waiting: false, decision: replyWords(e.reply) });
+      // The row of this request: with two children asking, the first waiting row may be the other one's.
+      const i = blocks.findIndex((x) => x.kind === "tool" && x.waiting && x.askId === e.request_id);
+      if (i >= 0) replace(i, { ...(blocks[i] as ToolBlock), waiting: false, askId: undefined, decision: replyWords(e.reply) });
+      else inChild((c) => c.blocks.some((x) => x.kind === "tool" && x.askId === e.request_id));
       break;
     }
     case "subagent": {
       const i = toolIndex(e.parent_call_id);
       if (i < 0) break;
       const t = blocks[i] as ToolBlock;
-      const sub = t.subagent ?? { agent: e.agent, sessionId: e.session_id, blocks: [], running: true };
+      // Children of one call fold by their session id (a batch has several under one call).
+      const list = t.subagents ?? [];
+      const at = list.findIndex((c) => c.sessionId === e.session_id);
+      const sub = at >= 0 ? list[at]! : { agent: e.agent, sessionId: e.session_id, blocks: [], running: true, step: 0, tokens: 0 };
       const inner = applyBlocks(sub.blocks, b.next, e.event);
       b.next = inner.next;
-      const running = e.event.type === "turn_finished" ? false : sub.running;
-      replace(i, { ...t, subagent: { ...sub, blocks: inner.blocks, running } });
+      const ev = e.event;
+      const child: Child = {
+        ...sub,
+        blocks: inner.blocks,
+        running: ev.type === "turn_finished" ? false : sub.running,
+        step: ev.type === "step_started" ? ev.step : sub.step,
+        tokens: ev.type === "usage_updated" ? ev.usage.total_tokens : sub.tokens,
+      };
+      const subagents = list.slice();
+      if (at >= 0) subagents[at] = child;
+      else subagents.push(child);
+      replace(i, { ...t, subagents });
       break;
     }
     case "error": {

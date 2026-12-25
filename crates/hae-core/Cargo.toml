@@ -43,6 +43,8 @@ nix = { version = "0.31", features = ["signal", "user", "fs"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 tempfile.workspace = true
 insta.workspace = true
+# SA6: the parent request of a `/task` turn through the real dialects, to a local mock
+wiremock.workspace = true
 # TK4: the scripted `Forge` double
 hae-forge = { workspace = true, features = ["test-support"] }
 # TK6: the real team path against the loopback fake GitHub

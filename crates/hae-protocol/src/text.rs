@@ -41,6 +41,11 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// SUBAGENTS SA4 (§6.3, W18): the engine's one notice (an `AgentEvent::Error`) when a provider's
+/// rate limit lowered the children at once to one, for the rest of the chat.
+pub const SUBAGENTS_ONE_AT_A_TIME: &str =
+    "The provider limited requests: subagents now run one at a time in this chat.";
+
 /// The allow rule: the plain space, or a letter, mark, number, punctuation or symbol that is not
 /// default-ignorable (drawn as nothing by terminals: variation selectors, Hangul fillers, …) and
 /// not drawn as a blank.
@@ -203,6 +208,19 @@ pub fn without_knowledge(content: &str) -> &str {
         Some(i) => &content[..i],
         None => content,
     }
+}
+
+/// SUBAGENTS SA6 (§8.1 step 1): the user message of a `/task` or `@agent` turn is
+/// `{TASK_HEAD}<agent>{TASK_TAIL}\n<brief>`, written for the model.
+pub const TASK_HEAD: &str = "Run this in the subagent ";
+pub const TASK_TAIL: &str = " and answer from its report:";
+
+/// `(agent, brief)` of a stored `/task` turn's user message, so a front end draws what the
+/// person typed (`/task @<agent> <brief>`, SA7a W13) instead of the engine's sentence.
+pub fn person_task(content: &str) -> Option<(&str, &str)> {
+    let (first, brief) = content.strip_prefix(TASK_HEAD)?.split_once('\n')?;
+    let agent = first.strip_suffix(TASK_TAIL)?;
+    (!agent.is_empty() && !agent.contains(char::is_whitespace)).then_some((agent, brief))
 }
 
 /// The tag names of [`SUSPICIOUS`] (`system`, `memory`, …): the delimiters of the blocks Haecceity

@@ -69,16 +69,7 @@ fn tui_keys(
         }
     });
     let mut writer = pair.master.take_writer().unwrap();
-    let _ = writer.write_all(b"\x1b[?62c");
-    // Ready: the composer's placeholder is drawn (the signal e2e_subagent and retest_t5 wait on;
-    // `/ commands` holds in the ASCII glyph set too, which a test without a locale gets),
-    // so the TUI has the terminal in raw mode and the keys are not echoed and lost.
-    let ready = Instant::now();
-    while !String::from_utf8_lossy(&raw.lock().unwrap()).contains("/ commands")
-        && ready.elapsed() < Duration::from_secs(15)
-    {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    tui_ready(&mut writer, &raw, (24, 80));
     let start = Instant::now();
     for (pause, text) in keys {
         std::thread::sleep(*pause);

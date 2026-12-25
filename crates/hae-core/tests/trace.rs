@@ -228,7 +228,9 @@ async fn a_path_outside_the_project_is_recorded_as_outside() {
 
 #[tokio::test]
 async fn a_subagents_records_go_into_the_parents_trace_with_child_set() {
-    let task = json!({"description": "d", "subagent_type": "scout", "prompt": "look"}).to_string();
+    let task =
+        json!({"description": "d", "subagent_type": "scout", "prompt": "look in this project."})
+            .to_string();
     let mut h = Harness::start(
         vec![
             calls(&[("t", "task", &task)]),

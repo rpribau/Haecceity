@@ -80,10 +80,10 @@ export function refusalText(error: unknown): string {
 /** The places of design 2 (UI-DESIGN-2 §5). The palette is an overlay, not a place. */
 /** `setup`: the guided set-up of a model (0.3.1 FR4), opened by itself when `initialize` says `setup_needed`. */
 export type Page = "chat" | "knowledge" | "team" | "review" | "settings" | "setup";
-/** The sections of Settings, in the rail's order (UI-DESIGN-2 §5.3.2; the ids of ui-mock-2/settings.js). */
+/** The sections of Settings (SETTINGS-UI.md §9.0; the rail's order and groups are pages/settings/rows/index.ts). */
 export const SETTINGS_SECTIONS = [
-  "overview", "models", "providers", "permissions", "verify", "connections", "skills", "code", "web", "memory",
-  "knowledge", "appearance", "server", "layers", "about",
+  "overview", "models", "providers", "permissions", "isolation", "connections", "skills", "web", "knowledge", "memory",
+  "team", "appearance", "about", "verify", "agents", "code", "terminal", "server", "layers",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_SECTIONS)[number];
 /** The 0.2 names that bare `/trust`, `/mcp`, `/skills`, `/memory`, `/knowledge` name. */

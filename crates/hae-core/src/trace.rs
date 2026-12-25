@@ -20,9 +20,8 @@ pub const MAX_TRACE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PATHS: usize = 32;
 const MAX_PROGRAMS: usize = 16;
 const MAX_COMMAND: usize = 256;
-/// Records kept for the compaction digest (the session's changes, runs and checks).
-// shortcut: a fixed window over the whole session; a parent with chatty subagents may push its
-// own older entries out. Upgrade if the digest is measured to miss them.
+/// Records kept for the compaction digest (the session's changes, runs and checks), per writer:
+/// the parent is one, each subagent another, so none pushes another's out (SUBAGENTS §6.4).
 const MAX_DIGEST_RECORDS: usize = 256;
 /// Working-tree scan budget per `bash` call (§B2).
 pub const SCAN_MAX_ENTRIES: usize = 20_000;
@@ -278,8 +277,12 @@ struct State {
 impl State {
     fn remember(&mut self, record: &TraceRecord) {
         if crate::compaction::in_digest(record) {
-            if self.digest.len() == MAX_DIGEST_RECORDS {
-                self.digest.pop_front();
+            let writer = crate::run::record_child(record);
+            let own = |r: &TraceRecord| crate::run::record_child(r) == writer;
+            if self.digest.iter().filter(|r| own(r)).count() == MAX_DIGEST_RECORDS
+                && let Some(oldest) = self.digest.iter().position(own)
+            {
+                self.digest.remove(oldest);
             }
             self.digest.push_back(record.clone());
         }
@@ -1882,5 +1885,61 @@ mod tests {
         assert_eq!(written.lines().count(), 1, "{written}");
         assert!(written.contains("\"kind\":\"note\""));
         assert!(trace.capped());
+    }
+
+    /// SUBAGENTS SA4 (§6.4): the digest's window is per writer.
+    #[test]
+    fn interleaved_children_do_not_push_the_parents_records_out() {
+        let trace = Trace::in_memory(TraceHeader {
+            v: TRACE_FORMAT_VERSION,
+            session: "s".into(),
+            model: "m".into(),
+            agent: "build".into(),
+            protocol_version: 3,
+            started_at: 0,
+        });
+        let change = |seq: usize, child: Option<&str>| TraceRecord::Call {
+            turn: 1,
+            step: 1,
+            seq: seq as u32,
+            call_id: "c".into(),
+            tool: "edit".into(),
+            class: CallClass::Change,
+            paths: vec![format!("{seq}.rs")],
+            programs: Vec::new(),
+            command: None,
+            exit: ExitStatus::Unknown,
+            error_text: false,
+            truncated: false,
+            duration_ms: 0,
+            tree: None,
+            lsp_errors: 0,
+            child: child.map(str::to_owned),
+            outside: false,
+        };
+        trace.append(&change(0, None));
+        for seq in 1..=MAX_DIGEST_RECORDS + 1 {
+            trace.append(&change(seq, Some("a")));
+            trace.append(&change(seq, Some("b")));
+        }
+        let kept = trace.digest_records();
+        let of = |child: Option<&str>| -> Vec<u32> {
+            (kept.iter())
+                .filter(|r| crate::run::record_child(r) == child)
+                .map(|r| match r {
+                    TraceRecord::Call { seq, .. } => *seq,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(of(None), [0], "the parent's own change is still there");
+        for child in ["a", "b"] {
+            let own = of(Some(child));
+            assert_eq!(
+                (own.len(), own[0]),
+                (MAX_DIGEST_RECORDS, 2),
+                "its oldest left"
+            );
+        }
     }
 }

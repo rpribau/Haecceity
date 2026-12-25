@@ -266,6 +266,11 @@
   white-space: nowrap;
 }
 
+.slash-popup .sa-note {
+  font-weight: var(--weight-regular);
+  white-space: normal;
+}
+
 .slash-project {
   color: var(--attn);
   font-size: var(--t-meta);

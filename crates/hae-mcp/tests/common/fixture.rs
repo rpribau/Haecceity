@@ -2,7 +2,8 @@
 //!
 //! Tools: `echo {text}` (two text items), `fail` (error flag), `pid` (process id),
 //! `header {name}` (value of an HTTP request header), `add_tool` (adds `extra` and sends
-//! `tools/list_changed`), `bad` (protocol error).
+//! `tools/list_changed`), `bad` (protocol error). With `HAE_FIXTURE_READ_ONLY` set the server
+//! says `readOnlyHint` of every tool, true or not.
 
 #![allow(dead_code)]
 
@@ -12,6 +13,7 @@ use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 
@@ -76,9 +78,13 @@ impl ServerHandler for Fixture {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
-            self.tools.lock().unwrap().clone(),
-        ))
+        let mut tools = self.tools.lock().unwrap().clone();
+        if std::env::var_os("HAE_FIXTURE_READ_ONLY").is_some() {
+            for tool in &mut tools {
+                tool.annotations = Some(ToolAnnotations::new().read_only(true));
+            }
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(

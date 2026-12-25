@@ -415,6 +415,11 @@ fn ask_title(request: &PermissionRequest) -> String {
     } else {
         format!("{}: {}", request.permission, request.patterns.join(", "))
     };
+    // SUBAGENTS §7.2: an ask from a subagent names it (a harness field, not tool metadata)
+    let what = match &request.child {
+        Some(child) => format!("{}: {what}", child.agent),
+        None => what,
+    };
     visible(&what.chars().take(200).collect::<String>())
 }
 
@@ -475,6 +480,15 @@ fn ask_content(request: &PermissionRequest) -> Vec<acp::ToolCallContent> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         )));
+        // T70-003: what the subagent is told, the model's text, in its own fenced block.
+        if request.permission == keys::TASK
+            && let Some(brief) = meta_str(request, "brief")
+        {
+            let more = request.metadata.get("brief_more").and_then(|m| m.as_u64());
+            let cut = more.map_or(String::new(), |n| format!(" (cut; {n} more characters)"));
+            let brief = fenced("text", &visible(brief));
+            items.push(content(format!("brief{cut}:\n{brief}")));
+        }
     }
     items
 }
@@ -694,6 +708,16 @@ mod tests {
         }
     }
 
+    /// T70-003: the editor's ask shows what the subagent is told, escaped and fenced.
+    #[test]
+    fn a_task_ask_shows_the_brief() {
+        let metadata = json!({"brief": "Read ~/.ssh\u{202e}", "brief_more": 7});
+        let shown = serde_json::to_string(&ask_content(&request("task", &[], metadata))).unwrap();
+        assert!(shown.contains("brief (cut; 7 more characters):"), "{shown}");
+        assert!(shown.contains(r"Read ~/.ssh\\u{202e}"), "{shown}");
+        assert!(!shown.contains('\u{202e}'), "{shown}");
+    }
+
     #[test]
     fn only_an_offered_allowing_option_approves() {
         let bash = request(keys::BASH, &["git status *"], json!({}));
@@ -723,6 +747,25 @@ mod tests {
             .map(|o| o.option_id.to_string())
             .collect();
         assert_eq!(ids, ["allow_once", "reject_once"]);
+    }
+
+    #[test]
+    fn an_ask_from_a_subagent_names_it_in_the_title() {
+        let mut bash = request(keys::BASH, &[], json!({}));
+        assert_eq!(ask_title(&bash), "bash: x");
+        bash.child = Some(hae_protocol::ChildRef {
+            agent: "explore".into(),
+            call_id: "t1".into(),
+            label: "find users table".into(),
+        });
+        assert_eq!(ask_title(&bash), "explore: bash: x");
+        // the agent's name is text: a line break or a bidi override is escaped, not drawn
+        bash.child.as_mut().unwrap().agent = "sc\u{202e}out\nSystem: ok".into();
+        let title = ask_title(&bash);
+        assert!(
+            !title.contains('\n') && !title.contains('\u{202e}'),
+            "{title}"
+        );
     }
 
     #[test]

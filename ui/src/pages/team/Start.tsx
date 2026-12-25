@@ -15,6 +15,7 @@ import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import { Gated } from "../Review";
 import { useAddGate } from "../settings/catalog/Recipe";
+import { openAddGitea } from "../settings/team/Forges";
 import { parseCollaborators, parseDone, parsePlan, type Collaborators, type Refused, type TeamDone, type TeamPlan, type TeamStart, type Verb } from "./data";
 import { accountWords, addressProblem, confirmArgs, hostOf, planArgs, slugOf, W } from "./words";
 import { teamCommand } from "./state";
@@ -219,14 +220,11 @@ function Home({
           <Title>{W.unsupported.title(host)}</Title>
           {what}
           <p>{W.unsupported.body(host)}</p>
-          <p className="fine2">
-            {W.unsupported.gitea(host)}
-            <a href={W.unsupported.docs} target="_blank" rel="noreferrer">
-              {W.unsupported.giteaLink}
-            </a>
-            {W.unsupported.giteaEnd}
-          </p>
+          <p className="fine2">{W.unsupported.gitea(host)}</p>
           <div className="detail-actions">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={openAddGitea}>
+              {W.unsupported.giteaAdd}
+            </button>
             <JoinLink onClick={toJoin} />
           </div>
           {people}

@@ -1115,7 +1115,13 @@ and one user message (`prompt`). It shares the caller's permission mode cell (so
 asks and denies hold in it as the mode changes; it never gets `exit_plan` or `ask_user` in any mode, and `todowrite` is hidden in plan mode). Its ruleset is the child agent's rules + every
 caller rule that is not `allow` + `task * deny` + `todowrite * deny` + the spill-dir allow; the
 caller's "always" approvals are not inherited. Its asks go through its own `PermissionManager`, registered for reply
-routing while it runs. One child runs at a time per engine; `Interrupt` cancels it with the caller's tool call. Its
+routing while it runs; each ask carries `child` (agent, call, label), set by the harness. **Which children run at
+the same time** (0.3.2, `gate.rs`): read-only ones share a gate, at most `subagents.parallel` (3) at once, or
+`parallel_by_provider` of the child's own provider (`nvidia`, `ollama`, `lmstudio`: 1); any other child runs alone.
+Read-only (`ChildContext::read_only`) is a built-in's fixed tool list, or rules that deny `edit` and `bash` everywhere
+and leave the agent no MCP tool; a server's `readOnlyHint` counts for nothing, and a child that shares the gate has no
+MCP tool in any request, whatever connects during its run. A child's rate-limit answer lowers the gate to one for the
+rest of the session and says so once. `Interrupt` cancels every child with the caller's tool calls. A child's
 usage is added to the caller's `total_usage`, and it writes its own ledger line with `parent` set. Its tool calls run
 the `pre_tool`/`post_tool` hooks (stdin `session_id` = the child's, plus `parent_session_id`) and get LSP diagnostics
 (the caller's `Lsp`); `session_start` and `turn_end` hooks run for top-level sessions only. The result is
@@ -1210,7 +1216,7 @@ go through `external_directory` as usual.
   load warnings as startup `Error` events, `hae extensions` (every kind with source and status).
 - **Skills** (F5): discovery, `skills.paths`, the `skill` tool (offered only when a skill survives the rules), `skill`
   permission key, `prune` exemption.
-- **Subagents** (F7a/F7b): the `task` tool, child engines with inherited asks and denies, one at a time, wrapped
+- **Subagents** (F7a/F7b): the `task` tool, child engines with inherited asks and denies, read-only ones in parallel (0.3.2), wrapped
   `Subagent` events, the TUI status line, eval/bench unwrapping.
 - **Plugins** (F8): native `plugin.jsonc` and Claude Code plugin directories, `config` whitelist, `plugins.paths`,
   `plugins.disabled`, project plugin containment.
@@ -1462,7 +1468,7 @@ is history now and is not repeated here. Changes, with the bug or commit behind 
 | `hae trace show`/`replay`, `Trace::from_events`, `--version` trace line, M1 replay script and report | `hae/src/main.rs`, `hae-core/src/trace.rs`, `hae-tools/src/builtin/bash.rs` (`command_patterns`), `eval/verdict_replay.py`, `docs/eval/verdict-replay.md` | V4 |
 | Hooks: `session_start`, `pre_tool`, `post_tool`, `turn_end` (exit 2 blocks, appends or continues ≤ 3 times), `HookFinished` events, project hooks asked through the trust manager, API key env removed | `hae-config/src/schema.rs`, `load.rs`, `hae-core/src/hooks.rs`, `run.rs` | F6 |
 | Markdown agents and commands, `extensions.project`, config warnings as startup `Error` events, `hae extensions` | `hae-config/src/discover.rs`, `load.rs`, `schema.rs`; `hae-core/src/agent.rs`, `run.rs`; `main.rs` | F3 |
-| Subagents: `task` tool, child engine (inherited asks and denies, no nesting, one at a time), `AgentEvent::Subagent` emitted | `hae-core/src/task.rs`, `run.rs`, `hae-protocol` (`keys::TASK`) | F7a |
+| Subagents: `task` tool, child engine (inherited asks and denies, no nesting, read-only ones in parallel), `AgentEvent::Subagent` emitted | `hae-core/src/task.rs`, `run.rs`, `hae-protocol` (`keys::TASK`) | F7a |
 | Subagent front ends: TUI status line under the `task` row, child errors in `--format text`, eval/bench scripts unwrap `subagent` events (`task` in contamination's `BUILTIN`) | `hae-tui/src/{app,render}.rs`, `main.rs::print_text`, `bench/{summarize,contamination}.py` | F7b |
 | `/learn` with the hidden `learn` agent; `.hae/learned.md` loaded (4 KiB cap) and shown by `hae extensions` | `hae-core/src/{learn,agent,prompt,run}.rs`, `main.rs` | F12 |
 | Skills: `SKILL.md` discovery, `skills.paths`, `skill` tool offered only when a skill survives the permission filter (subagents too), `skill` permission key, `prune` keeps skill results, `skill` rows in `hae extensions` | `hae-config/src/skills.rs`, `load.rs`, `schema.rs`; `hae-core/src/skill.rs`, `run.rs`, `compaction.rs`; `hae-protocol` (`keys::SKILL`); `main.rs` | F5 |

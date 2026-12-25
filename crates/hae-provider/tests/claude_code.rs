@@ -359,6 +359,73 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     assert_eq!(body["messages"][2]["content"][0]["content"], "contents");
 }
 
+/// SUBAGENTS SA6 (`[B19]`, audit-2 row 13): a `/task` turn's history holds the harness's own
+/// `task` call with no thinking block, and the request may define no `task` tool (a small
+/// profile, `subagents.explore: "off"`). The fake CLI replays it as any tool turn: the call
+/// under its native name, Haecceity's result answering it by id.
+#[tokio::test]
+async fn a_harness_made_task_call_replays_through_the_cli() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let fake = Fake::new();
+    let id = "call_person_00112233aabbccdd";
+    let next = request(vec![
+        Message::User {
+            content: "Run this in the subagent explore and answer from its report:\nwhere is it?"
+                .into(),
+        },
+        Message::Assistant {
+            content: None,
+            reasoning: None,
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "task".into(),
+                arguments: r#"{"prompt":"where is it?","subagent_type":"explore"}"#.into(),
+            }],
+        },
+        Message::Tool {
+            tool_call_id: id.into(),
+            content: "<task agent=\"explore\" status=\"completed\">src/a.rs:1</task>".into(),
+            is_error: false,
+            metadata: Value::Null,
+        },
+    ]);
+    assert!(next.tools.iter().all(|t| t.name != "task"));
+    let server = upstream(ok(text_reply("Done"))).await;
+    let p = fake.provider(settings(&server));
+    let events = collect(&p, next).await.unwrap();
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Finish(FinishReason::Stop))
+    );
+    let run = fake.log().pop().unwrap();
+    assert_eq!(run["frames"][0]["shouldQuery"], false);
+    let call = &run["frames"][1]["message"]["content"][0];
+    assert_eq!(call["type"], "tool_use");
+    // Not offered in this request, so not mapped to a native `mcp__hae__` name: it goes back
+    // under its own (pinned here; see docs/design/notes/SUB-SA6.md, Known limits).
+    assert_eq!(call["name"], "task");
+    let answer = &run["frames"][2]["message"]["content"][0];
+    assert_eq!(answer["type"], "tool_result");
+    assert_eq!(answer["tool_use_id"], call["id"]);
+    let body: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let sent = &body["messages"];
+    assert_eq!(sent[1]["content"][0]["type"], "tool_use");
+    assert!(
+        (sent[1]["content"].as_array().unwrap().iter()).all(|b| b["type"] != "thinking"),
+        "no thinking block to give back"
+    );
+    assert_eq!(
+        sent[2]["content"][0]["tool_use_id"],
+        sent[1]["content"][0]["id"]
+    );
+    assert!(
+        sent[2]["content"][0]["content"]
+            .to_string()
+            .contains("src/a.rs:1")
+    );
+}
+
 #[tokio::test]
 async fn a_native_sign_in_error_names_the_next_step() {
     let _one = ONE_AT_A_TIME.lock().await;

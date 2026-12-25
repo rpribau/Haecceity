@@ -6,8 +6,8 @@
 // is next in order; moving there answers nothing).
 import "./composer.css";
 import { useEffect, useRef, useState } from "react";
-import { enterOnRow, slashRows } from "../commands";
-import type { CommandInfo, PermissionMode, UsageSnapshot } from "../gen";
+import { atFile, atRows, enterOnRow, slashRows } from "../commands";
+import type { CommandInfo, PermissionMode, SubagentInfo, UsageSnapshot } from "../gen";
 import { Icon, type IconName } from "../icons/Icon";
 import { app, levelWord, MODE_WORDS, modeCycle, type AppState } from "../state/app";
 import { findModel, nameOf } from "../state/models";
@@ -16,6 +16,7 @@ import { useStore } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
 import { webActions } from "./webActions";
+import { AT_NOTE_ID, AtPopup, atRowId } from "./AtPopup";
 import { POPUP_ID, rowId, SlashPopup } from "./SlashPopup";
 
 export const MODE_ICONS: Record<PermissionMode, IconName> = {
@@ -67,7 +68,7 @@ export function contextUse(usage: UsageSnapshot | null | undefined): string | nu
 }
 
 export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
-  const { commands, agents, models, yoloAllowed } = useStore(app, (s: AppState) => s);
+  const { commands, agents, subagents, models, yoloAllowed } = useStore(app, (s: AppState) => s);
   // Local state, not the frame-batched store: a controlled editor must see each keystroke at once.
   const [draft, setLocalDraft] = useState("");
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -95,7 +96,12 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   };
 
   const rows: CommandInfo[] = dismissed === draft || slot.busy ? [] : slashRows(commands, draft);
-  const active = rows.length ? Math.min(selected, rows.length - 1) : -1;
+  // The `@` list: `@` and a name completes it; after a name that is a file here, one line says so and takes no key.
+  const named = slot.busy ? undefined : atFile(subagents, draft);
+  const noted = named && !dismissed?.trimStart().startsWith(`@${named.name}`) ? named : undefined;
+  const ats: SubagentInfo[] = dismissed === draft || slot.busy ? [] : atRows(subagents, draft, slot.settings?.agent);
+  const count = rows.length || ats.length;
+  const active = count ? Math.min(selected, count - 1) : -1;
 
   const send = (text: string) => {
     // Offline the draft stays: it goes when the connection is back and the person sends it.
@@ -114,17 +120,25 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
     editor.current?.focus();
   };
 
+  /** Completes the name; the person writes what to find and sends it. */
+  const chooseAt = (row: SubagentInfo) => {
+    setDraft(`@${row.name} `);
+    setSelected(0);
+    editor.current?.focus();
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (rows.length) {
+    if (count) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        const step = e.key === "ArrowDown" ? 1 : rows.length - 1;
-        setSelected((active + step) % rows.length);
+        const step = e.key === "ArrowDown" ? 1 : count - 1;
+        setSelected((active + step) % count);
         return;
       }
       if (e.key === "Tab" && !e.shiftKey) {
         e.preventDefault();
-        setDraft(`/${rows[active]!.name} `);
+        if (rows.length) setDraft(`/${rows[active]!.name} `);
+        else chooseAt(ats[active]!);
         return;
       }
       if (e.key === "Escape") {
@@ -134,9 +148,15 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
       }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        choose(rows[active]!);
+        if (rows.length) choose(rows[active]!);
+        else chooseAt(ats[active]!);
         return;
       }
+    }
+    if (noted && e.key === "Escape") {
+      e.preventDefault();
+      setDismissed(draft);
+      return;
     }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -190,6 +210,8 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
         }}
       >
         {rows.length > 0 && <SlashPopup rows={rows} selected={active} typed={draft.slice(1)} onPick={choose} />}
+        {ats.length > 0 && <AtPopup rows={ats} selected={active} typed={draft.trimStart().slice(1)} models={models} onPick={chooseAt} />}
+        {noted && <AtPopup rows={[noted]} selected={-1} typed={noted.name} models={models} onPick={() => editor.current?.focus()} />}
         <textarea
           ref={editor}
           aria-label="Message"
@@ -197,9 +219,10 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
           value={draft}
           rows={1}
           role="combobox"
-          aria-expanded={rows.length > 0}
-          aria-controls={rows.length ? POPUP_ID : undefined}
-          aria-activedescendant={rows.length ? rowId(rows[active]!.name) : undefined}
+          aria-expanded={count > 0 || !!noted}
+          aria-controls={count || noted ? POPUP_ID : undefined}
+          aria-activedescendant={rows.length ? rowId(rows[active]!.name) : ats.length ? atRowId(active) : undefined}
+          aria-describedby={noted || ats.some((a) => a.file) ? AT_NOTE_ID : undefined}
           aria-autocomplete="list"
           onChange={(e) => {
             setDraft(e.target.value);

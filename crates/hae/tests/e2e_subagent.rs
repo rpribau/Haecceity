@@ -1,6 +1,6 @@
 //! Subagents through the front ends (docs/design/V0.1-EXTENSIONS.md §B3, F7b): wrapped events
 //! in `--format json`, `--auto` answering a child's ask, child errors in `--format text`, and
-//! the TUI status line under the `task` row.
+//! the TUI's line under the `task` row while it runs and its summary after.
 #![cfg(unix)]
 
 mod common;
@@ -25,7 +25,7 @@ fn delegation(command: &str) -> Vec<Reply> {
         calls(&[(
             "t1",
             "task",
-            json!({"description": "Review the diff", "subagent_type": "review", "prompt": "Review it."}),
+            json!({"description": "Review the diff", "subagent_type": "review", "prompt": "Review it in this project."}),
         )]),
         calls(&[("c1", "bash", json!({"command": command}))]),
         answer("no bugs"),
@@ -127,6 +127,27 @@ async fn text_format_prints_child_errors_with_the_agent() {
     assert!(run.stdout.contains("Finished."), "{run:?}");
 }
 
+/// SUBAGENTS SA4 (§7.2): a refused ask of a subagent is said with its name, the session's own as
+/// before.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_format_names_the_subagent_of_a_refused_ask() {
+    let own = vec![calls(&[("p1", "bash", json!({"command": "echo mine"}))])];
+    for (script, line) in [
+        (own, "[permission] rejected bash echo mine"),
+        (
+            delegation("echo theirs"),
+            "[permission] review: rejected bash echo theirs",
+        ),
+    ] {
+        let p = Project::new();
+        let server = MockNvidia::start(script).await;
+        let mut cfg = config(&server, review(json!({"permission": {"bash": "ask"}})));
+        merge(&mut cfg, &json!({"permission": {"bash": "ask"}}));
+        let run = hae(&p, &cfg, &["run", "go"]).await;
+        assert!(run.stderr.contains(line), "{run:?}");
+    }
+}
+
 /// SUBAGENTS SA2 (§8.6): `--format text` prints a started and a finished line per child.
 #[tokio::test(flavor = "multi_thread")]
 async fn text_format_prints_two_lines_per_child() {
@@ -154,10 +175,10 @@ async fn text_format_prints_two_lines_per_child() {
     );
 }
 
-/// PTY: the dim status line appears under the `task` row while the child runs and is gone once
-/// it finished (checked on the full redraw that a resize forces).
+/// PTY: the dim status line appears under the `task` row while the child runs; once it finished
+/// its summary line stays (SUBAGENTS §8.3, SA7b), checked on the full redraw that a resize forces.
 #[tokio::test(flavor = "multi_thread")]
-async fn tui_status_line_follows_the_child() {
+async fn the_summary_line_survives_the_turn() {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
     let p = Project::new();
@@ -235,7 +256,12 @@ async fn tui_status_line_follows_the_child() {
         let redrawn = || String::from_utf8_lossy(&raw.lock().unwrap()[before..]).into_owned();
         // a full redraw skips blank cells, so only space-free text is matched
         assert!(wait(&|| redrawn().contains("Finished.")), "{}", redrawn());
-        assert!(redrawn().contains("review:"), "{}", redrawn());
+        // the row: the agent and its label; under it the summary from `metadata.children`
+        assert!(redrawn().contains("review"), "{}", redrawn());
+        assert!(redrawn().contains("diff"), "{}", redrawn());
+        assert!(redrawn().contains("tokens"), "{}", redrawn());
+        assert!(redrawn().contains("call"), "{}", redrawn());
+        assert!(redrawn().contains("report"), "{}", redrawn());
         assert!(!redrawn().contains("step"), "{}", redrawn());
         assert!(!redrawn().contains("while"), "{}", redrawn());
         writer.write_all(b"\x04").unwrap();

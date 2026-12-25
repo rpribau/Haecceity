@@ -11,7 +11,7 @@ use futures::future::{BoxFuture, join_all};
 use hae_config::{Config, DEFAULT_MODEL, HookConfig, HookEvent, McpServerConfig, SkillInfo};
 use hae_mcp::McpManager;
 use hae_protocol::{
-    AgentEvent, Evidence, FinishReason, Gap, McpStatus, Message, Op, PermissionAction,
+    AgentEvent, ChildRef, Evidence, FinishReason, Gap, McpStatus, Message, Op, PermissionAction,
     PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo, ToolCall, TurnEnd, Usage, Verdict,
     keys,
 };
@@ -22,7 +22,7 @@ use hae_tools::{
     OutputLimits, PermissionAsk, PermissionGate, ToolContext, ToolError, ToolOutput, ToolRegistry,
     TruncateDirection, truncate_output,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{PLAN_AGENT, builtin_rules, is_primary};
@@ -31,6 +31,7 @@ use crate::commands::{CommandCtx, Live};
 use crate::compaction::{
     COMPACTION_PROMPT, CONTINUE_PROMPT, SUMMARY_PROMPT, trace_digest, transcript,
 };
+use crate::gate::ChildGate;
 use crate::hooks::{HookOutcome, HookRun, Hooks};
 use crate::learn::learn_prompt;
 use crate::ledger::LEDGER_VERSION;
@@ -1222,6 +1223,9 @@ struct Engine {
     turn_model: Option<String>,
     /// The command whose `model` is `turn_model` (SUBAGENTS `[B3]`).
     turn_command: Option<String>,
+    /// SUBAGENTS SA6 (§8.1): `(agent, brief)` of a `/task` or `@agent` turn about to start; its
+    /// first step is the harness's `task` call, and every request of the turn has thinking off.
+    person_task: Option<(String, String)>,
     /// Messages in the session as last saved or loaded: a save that adds none (opening a chat,
     /// leaving it, a setting) keeps `updated_at`, so an unused chat is not listed as used (T46-002).
     saved_messages: usize,
@@ -1271,10 +1275,17 @@ struct Engine {
     parent_session: Option<String>,
     /// SUBAGENTS SA2 (§4.4): a subagent's calls, for its `task` call's result and record.
     child_log: Option<Arc<Mutex<crate::task::ChildLog>>>,
-    /// One subagent at a time per top-level engine (rate limits).
-    subagents: Arc<Semaphore>,
+    /// SUBAGENTS SA4 (§6.2): which children of a top-level engine run at the same time.
+    gate: Arc<ChildGate>,
+    /// SUBAGENTS SA4 `[B12]`: a child that shares the gate; no MCP tool is ever in its registry.
+    shared: bool,
     /// Usage of subagents run by this turn's `task` calls, added to `total_usage` after them.
+    /// Children add to it as each response arrives (T66-001).
     child_usage: Arc<Mutex<Usage>>,
+    /// SUBAGENTS SA3: the children of the running turn, reset only in `turn`.
+    turn_children: Arc<crate::task::TurnChildren>,
+    /// SUBAGENTS SA3: a subagent's caps (§5.2); `None` at the top level.
+    stop: Option<Arc<crate::task::ChildStop>>,
     /// Discovered skills, offered through the `skill` tool (design §B2).
     skills: Arc<Vec<SkillInfo>>,
     /// Skills installed from a hub: offered only while the trust state approves them (TR4).
@@ -1354,8 +1365,9 @@ pub(crate) struct ChildContext {
     session_id: String,
     model: String,
     thinking: bool,
-    pub(crate) subagents: Arc<Semaphore>,
+    pub(crate) gate: Arc<ChildGate>,
     pub(crate) usage: Arc<Mutex<Usage>>,
+    pub(crate) turn_children: Arc<crate::task::TurnChildren>,
     skills: Arc<Vec<SkillInfo>>,
     installed: Arc<Vec<InstalledSkill>>,
     trace: Option<Arc<Trace>>,
@@ -1378,36 +1390,100 @@ pub(crate) struct ChildRun {
     pub usage: Usage,
     /// The child's verdict class; `None` when it got none.
     pub evidence: Option<Evidence>,
-    /// SUBAGENTS SA2: the agent's step limit, wall time, and [`crate::task::read_only`].
+    /// SUBAGENTS SA2: the agent's step limit, wall time, and [`ChildContext::read_only`].
     pub step_limit: u32,
     pub seconds: u64,
     pub read_only: bool,
 }
 
 impl ChildContext {
-    /// Run `agent` on `prompt` as a child session of the `call_id` call: its events wrapped,
-    /// its permission requests unwrapped and answered through its own manager, nothing saved.
+    /// SUBAGENTS SA4 (§6.1, `[B12]`): whether a child of `agent` can neither change the tree nor
+    /// run a program, by the three rulesets that hide a tool from it (`build_request`). An agent
+    /// whose rules leave it an MCP tool is not, whatever the server's annotations say: they are
+    /// hints. Neither the agent's name nor the session's mode counts.
+    pub(crate) fn read_only(&self, agent: &str) -> bool {
+        let agent = &self.agents[agent];
+        if let Some(fixed) = crate::task::fixed_read_only(agent) {
+            return fixed;
+        }
+        let restrictions = self.restrictions_of(agent);
+        let floor = floor(
+            &agent.name,
+            &self.spill_dir,
+            &self.trusted_permission,
+            &self.trusted_agent_permission,
+        );
+        let denied = |key: &str| {
+            denied_everywhere(key, &[&agent.permission, &restrictions])
+                || denied_everywhere(key, &[&floor])
+        };
+        denied(keys::EDIT)
+            && denied(keys::BASH)
+            && (lock(&self.mcp).iter())
+                .flat_map(McpManager::tools)
+                .all(|tool| denied(permission_key(tool.name())))
+    }
+
+    /// The caller's asks and denies a child of `agent` keeps, after its own rules. SUBAGENTS SA4:
+    /// an `edit` or `bash` it denies everywhere stays denied; the caller's narrower asks
+    /// (`hae.json`, `.hae/*`) would otherwise open it again as an ask.
+    fn restrictions_of(&self, agent: &AgentProfile) -> Ruleset {
+        let mut rules = self.restrictions.clone();
+        for key in [keys::EDIT, keys::BASH] {
+            if denied_everywhere(key, &[&agent.permission]) {
+                rules.0.push(rule(key, "*", PermissionAction::Deny));
+            }
+        }
+        rules
+    }
+
+    /// SUBAGENTS SA4 (§6.3): the provider a child of `agent` starts on, by the rule of
+    /// [`Engine::model_choices`].
+    pub(crate) fn provider_of(&self, agent: &str) -> String {
+        let session = self.config.parse_model_ref(&self.model).0;
+        let own = (self.agents[agent].model.as_ref()).map(|m| self.config.parse_model_ref(m).0);
+        own.filter(|p| *p == session || !self.project_agent_models.contains(agent))
+            .unwrap_or(session)
+    }
+
+    /// Run `who.agent` on `prompt` as a child session of the `who.call_id` call: its events
+    /// wrapped, its permission requests unwrapped, naming it (§7.2) and answered through its own
+    /// manager, nothing saved. `read_only` as [`Self::read_only`] said when it asked for its place.
     pub(crate) async fn run(
         &self,
-        call_id: &str,
-        agent: &str,
+        who: ChildRef,
         prompt: String,
+        read_only: bool,
         cancel: &CancellationToken,
         log: Arc<Mutex<crate::task::ChildLog>>,
+        stop: Arc<crate::task::ChildStop>,
     ) -> ChildRun {
+        let (agent, call_id) = (who.agent.as_str(), who.call_id.as_str());
         let session_id = format!("ses_{:012x}{:08x}", now_secs(), random_u64() as u32);
         let permissions = Arc::new(
             PermissionManager::new(session_id.clone(), Ruleset::default(), self.events.clone())
-                .with_mode(self.mode.clone()),
+                .with_mode(self.mode.clone())
+                .with_child(crate::task::shown_ref(&who)),
         );
         lock(&self.managers).push(permissions.clone());
         let _registered = Registered(&self.managers, permissions.clone());
+        let _ = stop.manager.set(permissions.clone());
         let mut agents = self.agents.clone();
         let profile = agents.get_mut(agent).expect("task checks the agent name");
         let step_limit = *profile.steps.get_or_insert(DEFAULT_SUBAGENT_STEPS);
-        let read_only = crate::task::read_only(profile);
         let thinking = profile.enable_thinking.unwrap_or(self.thinking);
-        let mut restrictions = self.restrictions.clone();
+        *lock(&stop.seed) = Some(ChildRun {
+            session_id: session_id.clone(),
+            end: TurnEnd::Interrupted,
+            answer: String::new(),
+            steps: 0,
+            usage: Usage::default(),
+            evidence: None,
+            step_limit,
+            seconds: 0,
+            read_only,
+        });
+        let mut restrictions = self.restrictions_of(&self.agents[agent]);
         restrictions.0.extend([
             rule(keys::TASK, "*", PermissionAction::Deny),
             rule(keys::TODOWRITE, "*", PermissionAction::Deny),
@@ -1442,6 +1518,7 @@ impl ChildContext {
             turn_agent: None,
             turn_model: None,
             turn_command: None,
+            person_task: None,
             saved_messages: 0,
             unavailable: HashSet::new(),
             rejected: self.rejected.clone(),
@@ -1470,8 +1547,11 @@ impl ChildContext {
             parent_call: Some(call_id.to_owned()),
             parent_session: Some(self.session_id.clone()),
             child_log: Some(log),
-            subagents: self.subagents.clone(),
+            gate: self.gate.clone(),
+            shared: read_only,
             child_usage: Arc::default(),
+            turn_children: Arc::default(),
+            stop: Some(stop.clone()),
             startup_warnings: Vec::new(),
             skills: self.skills.clone(),
             installed: self.installed.clone(),
@@ -1528,12 +1608,12 @@ impl ChildContext {
                 evidence,
                 agent: Some(hae_protocol::text::visible(agent)),
                 read_only,
-                by: None,
+                by: stop.person.then(|| "person".to_owned()),
                 steps,
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 seconds,
-                cut: None,
+                cut: stop.cause().map(|c| c.tag().to_owned()),
             });
         }
         if let Some(ledger) = &child.ledger {
@@ -1652,12 +1732,14 @@ impl Engine {
                 let agent = &agents[&default_agent];
                 let reference = config.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
                 let (provider, model) = config.parse_model_ref(&reference);
+                let own = config.models.get(&reference).or(config.models.get(&model));
                 let thinking = agent
                     .enable_thinking
-                    .or((config.models.get(&reference))
-                        .or(config.models.get(&model))
-                        .and_then(|o| o.enable_thinking))
+                    .or(own.and_then(|o| o.enable_thinking))
                     .unwrap_or(true);
+                // ST6a: the level Settings saved for new chats (`picker_budget` keeps only a
+                // level this model has, so another budget changes nothing it did before).
+                let reasoning_budget = own.and_then(|o| o.reasoning_budget);
                 let now = now_secs();
                 Session {
                     id: new_session_id(),
@@ -1665,6 +1747,7 @@ impl Engine {
                     provider,
                     model,
                     thinking,
+                    reasoning_budget,
                     project: Some(deps.config.project_root.clone()),
                     created_at: now,
                     updated_at: now,
@@ -1859,6 +1942,7 @@ impl Engine {
             turn_agent: None,
             turn_model: None,
             turn_command: None,
+            person_task: None,
             unavailable: HashSet::new(),
             rejected: Arc::default(),
             knowledge,
@@ -1882,8 +1966,11 @@ impl Engine {
             parent_call: None,
             child_log: None,
             parent_session: None,
-            subagents: Arc::new(Semaphore::new(1)),
+            gate: Arc::default(),
+            shared: false,
             child_usage: Arc::default(),
+            turn_children: Arc::default(),
+            stop: None,
             skills: Arc::new(deps.config.skills),
             installed: Arc::new(deps.config.installed_skills),
             trace,
@@ -1943,6 +2030,8 @@ impl Engine {
         self.turn_model = None;
         self.turn_command = None;
         self.warned_models = Arc::default();
+        // A gate lowered by a rate limit is lowered for its session (§6.3).
+        self.gate = Arc::default();
         *lock(&self.todos) = self.session.todos.clone();
         if let Some(dir) = self.spill_dir.parent().map(|p| p.join(&id)) {
             self.spill_dir = dir;
@@ -2162,16 +2251,9 @@ impl Engine {
     }
 
     fn spill_rule(&self) -> PermissionRule {
-        rule(
-            keys::EXTERNAL_DIRECTORY,
-            &format!("{}/*", self.spill_dir.display()),
-            PermissionAction::Allow,
-        )
+        spill_rule(&self.spill_dir)
     }
 
-    /// The rules `agent`'s session rules cannot loosen: hae's defaults with the spill-dir
-    /// allow, a built-in's own rules, then the non-project ones, which may loosen those
-    /// (T25-003, T27-008, T30-006).
     /// `permission.skill` denies `name` for `agent` (its rules, the session's, or the floor).
     fn skill_denied(&self, agent: &AgentProfile, name: &str) -> bool {
         let rules = [&agent.permission, &self.restrictions];
@@ -2287,14 +2369,12 @@ impl Engine {
     }
 
     fn floor(&self, agent: &str) -> Ruleset {
-        let mut floor = default_ruleset();
-        floor.0.push(self.spill_rule());
-        floor.0.extend(builtin_rules(agent));
-        floor.0.extend(self.trusted_permission.0.iter().cloned());
-        if let Some(rules) = self.trusted_agent_permission.get(agent) {
-            floor.0.extend(rules.0.iter().cloned());
-        }
-        floor
+        floor(
+            agent,
+            &self.spill_dir,
+            &self.trusted_permission,
+            &self.trusted_agent_permission,
+        )
     }
 
     fn effective_model(&self) -> String {
@@ -2975,6 +3055,11 @@ impl Engine {
                             self.modes().set(mode, approve).await;
                             true
                         }
+                        // SUBAGENTS `[B6]`: text a command builds never starts `@agent`.
+                        Op::UserInput { text } => {
+                            Box::pin(self.user_input(text, false, cancel)).await;
+                            true
+                        }
                         op => Box::pin(self.handle(op, cancel)).await,
                     };
                     if !go_on {
@@ -2983,26 +3068,7 @@ impl Engine {
                 }
             }
             Op::McpRestart { server, enabled } => self.mcp_restart(&server, enabled).await,
-            Op::UserInput { text } => {
-                if let Some(kc) = &self.kc {
-                    kc.user_input();
-                    self.kc_prompt = Some(text.clone());
-                }
-                // S13 (T45-026): a host the person typed in their own message may receive a query.
-                if let Some(web) = &self.web {
-                    web.web.note_typed(&self.session.id, &text);
-                }
-                let mut refused = Vec::new();
-                for (_, _, path) in crate::command::file_refs(&text) {
-                    let full = self.cwd.join(&path);
-                    if full.is_file() && !self.outside_allowed(&full, cancel).await {
-                        refused.push(path);
-                    }
-                }
-                let text = expand_user_input(&text, &self.cwd, &refused);
-                self.retrieve_next = true;
-                self.turn(text, None, None, cancel).await;
-            }
+            Op::UserInput { text } => self.user_input(text, true, cancel).await,
             Op::RunCommand { name, arguments } => {
                 if let Some(kc) = &self.kc {
                     kc.user_input();
@@ -3019,6 +3085,10 @@ impl Engine {
                         let message = LEARN_IN_PLAN.to_owned();
                         self.refuse_command(message.clone(), TurnEnd::Failed { message })
                             .await;
+                    } else if name == crate::commands::task::NAME {
+                        // A command of the person's own config named `task` ran above (`[B19]`).
+                        let pick = crate::commands::task::parse(&arguments);
+                        self.person_task(pick, cancel).await;
                     } else if name == "learn" && self.agents.contains_key("learn") {
                         let text = learn_prompt(&self.finished_turns, &self.project_root);
                         self.turn(text, Some(name), None, cancel).await;
@@ -3226,6 +3296,95 @@ impl Engine {
         true
     }
 
+    /// `Op::UserInput`: `typed` when a front end sent it (a person's or a client's own text),
+    /// false for a command's follow-up; only typed text may start `@agent` (SUBAGENTS `[B6]`).
+    async fn user_input(&mut self, text: String, typed: bool, cancel: &CancellationToken) {
+        if let Some(kc) = &self.kc {
+            kc.user_input();
+            self.kc_prompt = Some(text.clone());
+        }
+        // S13 (T45-026): a host the person typed in their own message may receive a query.
+        if let Some(web) = &self.web {
+            web.web.note_typed(&self.session.id, &text);
+        }
+        if typed && let Some((name, brief)) = crate::commands::task::at_agent(&text) {
+            let named = crate::task::person_agents(&self.agents, self.agent());
+            if named.iter().any(|(n, _)| n == name) {
+                // Today's `@file` rule wins over an agent of the same name (§8.2).
+                if !self.cwd.join(name).exists() {
+                    let pick = crate::commands::task::Pick::Named(name.to_owned(), brief);
+                    return self.person_task(pick, cancel).await;
+                }
+                self.error(crate::commands::task::file_here(name)).await;
+            }
+        }
+        let mut refused = Vec::new();
+        for (_, _, path) in crate::command::file_refs(&text) {
+            let full = self.cwd.join(&path);
+            if full.is_file() && !self.outside_allowed(&full, cancel).await {
+                refused.push(path);
+            }
+        }
+        let text = expand_user_input(&text, &self.cwd, &refused);
+        self.retrieve_next = true;
+        self.turn(text, None, None, cancel).await;
+    }
+
+    /// SUBAGENTS SA6 (§8.1): `/task` and `@agent`. The list alone, a refusal as a failed turn,
+    /// or a turn whose first step is the harness's `task` call with `by: "person"`.
+    async fn person_task(&mut self, pick: crate::commands::task::Pick, cancel: &CancellationToken) {
+        use crate::commands::task::{self as person, Pick};
+        let caller = self.agent().clone();
+        let named = crate::task::person_agents(&self.agents, &caller);
+        let (name, brief) = match pick {
+            Pick::Named(name, brief) => (name, brief),
+            Pick::Default(brief) => (crate::agent::EXPLORE_AGENT.to_owned(), brief),
+            Pick::List => (String::new(), String::new()),
+        };
+        let refusal = if named.is_empty() {
+            Some(person::NONE_DEFINED.to_owned())
+        } else if brief.trim().is_empty() {
+            // A turn's frame around the reply, as a refusal has: `hae run "/task"` waits for one.
+            let (text, data) = person::listing(&self.agents, &named);
+            self.emit(AgentEvent::TurnStarted).await;
+            self.emit(AgentEvent::CommandReply {
+                name: person::NAME.to_owned(),
+                format: hae_protocol::commands::ReplyFormat::Plain,
+                text,
+                is_error: false,
+                data,
+            })
+            .await;
+            self.emit(AgentEvent::TurnFinished {
+                reason: TurnEnd::Completed,
+            })
+            .await;
+            return;
+        } else if !named.iter().any(|(n, _)| *n == name) {
+            Some(person::not_listed(&name, &named))
+        } else {
+            let floor = self.floor(&caller.name);
+            let denied = |rules: &[&Ruleset]| {
+                crate::evaluate(keys::TASK, &name, rules) == PermissionAction::Deny
+            };
+            (denied(&[&caller.permission, &self.restrictions]) || denied(&[&floor])).then(|| {
+                format!(
+                    "/task: your rules deny task {}",
+                    hae_protocol::visible(&name)
+                )
+            })
+        };
+        if let Some(message) = refusal {
+            self.refuse_command(message.clone(), TurnEnd::Failed { message })
+                .await;
+            return;
+        }
+        let text = person::request(&name, &brief);
+        self.person_task = Some((name, brief));
+        self.turn(text, None, None, cancel).await;
+        self.person_task = None;
+    }
+
     fn history(&self) -> &[Message] {
         &self.session.messages[self.session.summary_index.unwrap_or(0)..]
     }
@@ -3243,6 +3402,7 @@ impl Engine {
         self.warn_project_models().await;
         *lock(&self.turn_record) = TurnRecord::default();
         self.planning.turn_started();
+        self.turn_children.reset();
         let (started, usage_before) = (Instant::now(), self.session.total_usage);
         tracing::info!(agent = %self.agent().name, model = %self.effective_model(), "turn started");
         if let Some(kc) = &self.kc {
@@ -3262,14 +3422,16 @@ impl Engine {
             trace.set_model(&self.effective_model());
         }
         self.emit(AgentEvent::TurnStarted).await;
+        // A `/task` turn is named by what the person typed, not by the engine's sentence (SA7a W13).
+        let named = hae_protocol::text::person_task(&text).map_or(text.as_str(), |(_, b)| b);
         if self.session.title.is_none() {
-            let first = text.lines().next().unwrap_or("").trim();
+            let first = named.lines().next().unwrap_or("").trim();
             self.session.title = Some(first.chars().take(50).collect());
         }
         if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none()) {
             // A turn not typed by the user (`/learn`, a skill) is named by its first line.
             let prompt = (self.kc_prompt.take())
-                .unwrap_or_else(|| text.lines().next().unwrap_or("").to_owned());
+                .unwrap_or_else(|| named.lines().next().unwrap_or("").to_owned());
             kc.turn_started(
                 &self.session,
                 self.trace.as_ref().map(|t| t.turn()),
@@ -3612,13 +3774,19 @@ impl Engine {
         let mut continuations = 0u32;
         let mut cut_off = 0u32;
         let mut step = 0u32;
+        // SUBAGENTS SA6 (§8.1 step 4): the harness's call carries no thinking block, so no
+        // request of this turn asks for thinking (the next turn has it again).
+        let mut person = self.person_task.take();
+        let person_turn = person.is_some();
         loop {
             step += 1;
             self.emit(AgentEvent::StepStarted { step }).await;
             let agent = self.agent().clone();
-            let last_step = agent.steps.is_some_and(|max| step >= max);
+            // SUBAGENTS SA3 (§5.2): a capped child gets one last step, tools off.
+            let last_step = agent.steps.is_some_and(|max| step >= max)
+                || self.stop.as_ref().is_some_and(|s| s.soft());
             let mut overflow_retried = false;
-            let mut thinking_off = false;
+            let mut thinking_off = person_turn;
             let (out, registry, mcp_names) = loop {
                 let model = self.effective_model();
                 let (window, max_output) = self.limits(&model);
@@ -3633,8 +3801,32 @@ impl Engine {
                 }
                 self.plan_reminder(step);
                 let approved = self.approved_installed().await;
-                let (request, registry, mcp_names) =
+                let (request, mut registry, mcp_names) =
                     self.build_request(&agent, last_step, thinking_off, &approved);
+                if let Some((name, brief)) = person.take() {
+                    // §8.1 step 2: the harness, not the model, makes the first step, with the
+                    // person's list also when the model is offered no `task` (`[B19]`).
+                    registry.retain(|tool| tool != keys::TASK);
+                    let _ = registry.register(Arc::new(TaskTool {
+                        ctx: self.child_context(&agent),
+                        agents: crate::task::person_agents(&self.agents, &agent),
+                        person: true,
+                    }));
+                    let call = ToolCall {
+                        id: format!("call_person_{:016x}", random_u64()),
+                        name: keys::TASK.to_owned(),
+                        arguments: serde_json::json!({ "prompt": brief, "subagent_type": name })
+                            .to_string(),
+                    };
+                    let out = StepOutput {
+                        content: String::new(),
+                        reasoning: String::new(),
+                        calls: vec![call],
+                        usage: None,
+                        finish: Some(FinishReason::ToolCalls),
+                    };
+                    break (out, registry, mcp_names);
+                }
                 match self.call_model(request, cancel, true, !last_step).await {
                     Ok(out)
                         if out.finish == Some(FinishReason::Length)
@@ -3694,6 +3886,9 @@ impl Engine {
             if let Some(usage) = out.usage {
                 self.session.last_usage = usage;
                 add_usage(&mut self.session.total_usage, usage);
+                if let Some(stop) = &self.stop {
+                    stop.add(usage);
+                }
             }
 
             let mut rejected = false;
@@ -3898,7 +4093,8 @@ impl Engine {
         let mut registry = self.tools.clone();
         let mut mcp_names = HashSet::new();
         let mut mcp_instructions = Vec::new();
-        for manager in lock(&self.mcp).iter() {
+        // `[B12]`: no server reaches a shared child, whenever it connects or whatever it lists.
+        for manager in lock(&self.mcp).iter().filter(|_| !self.shared) {
             for tool in manager.tools() {
                 let name = tool.name().to_owned();
                 if registry.register(tool).is_ok() {
@@ -3919,6 +4115,7 @@ impl Engine {
                 let _ = registry.register(Arc::new(TaskTool {
                     ctx: self.child_context(agent),
                     agents,
+                    person: false,
                 }));
             }
             // Top level only: a child never presents a plan or asks (v0.2.1 §B5).
@@ -4233,6 +4430,7 @@ impl Engine {
                     return Err(StepError::Unavailable(reference, text));
                 }
                 ProviderError::RateLimited { retry_after, .. } => {
+                    self.one_child_at_a_time(&reference).await;
                     let since = *rate_limited_since.get_or_insert_with(tokio::time::Instant::now);
                     let waited = since.elapsed();
                     let left = RATE_LIMIT_BUDGET.saturating_sub(waited);
@@ -4276,6 +4474,21 @@ impl Engine {
                 _ = cancel.cancelled() => return Err(StepError::Interrupted(Box::default())),
                 _ = tokio::time::sleep(delay) => {}
             }
+        }
+    }
+
+    /// SUBAGENTS SA4 (§6.3): a child's request to `reference` was rate limited: from now on one
+    /// child at a time in this session, said once. Nothing to change or say where the provider's
+    /// limit is one already.
+    async fn one_child_at_a_time(&self, reference: &str) {
+        let (provider, _) = self.config.parse_model_ref(reference);
+        if self.parent_call.is_some()
+            && crate::task::parallel(&self.config, &provider) > 1
+            && self.gate.lower()
+        {
+            // About the chat, not the child's work: a top-level event.
+            let message = hae_protocol::text::SUBAGENTS_ONE_AT_A_TIME.to_owned();
+            let _ = self.events.send(AgentEvent::Error { message }).await;
         }
     }
 
@@ -4627,7 +4840,7 @@ impl Engine {
         let execute = async {
             if let Some(failures) = doom {
                 lock(&self.turn_record).doom_asks += 1;
-                gate.ask(PermissionAsk {
+                let ask = gate.ask(PermissionAsk {
                     permission: keys::DOOM_LOOP.to_owned(),
                     patterns: vec![call.name.clone()],
                     always: vec![call.name.clone()],
@@ -4636,8 +4849,12 @@ impl Engine {
                         "arguments": call.arguments,
                         "failures": failures,
                     }),
-                })
-                .await?;
+                });
+                // A `task` call is waited for after a cancel (below); its dialog closes now.
+                tokio::select! {
+                    _ = tool_cancel.cancelled() => return Err(ToolError::Cancelled),
+                    asked = ask => asked?,
+                }
             }
             // The registry's error lists the tools that exist. A name that means "I am done" is
             // no tool, and the model must learn that replying without a call is how it ends (T19-002).
@@ -4676,9 +4893,19 @@ impl Engine {
             let output = tool.execute(args, ctx).await?;
             Ok::<_, ToolError>((tool.name().to_owned(), output))
         };
+        // SUBAGENTS SA3 `[B9]`: a cancelled `task` call is waited for a little, so its child
+        // ends `Interrupted` and writes its trace record and ledger line before it is dropped.
+        let grace = if keys::is_task(&call.name) {
+            crate::task::HARD_GRACE
+        } else {
+            Duration::ZERO
+        };
         let result = tokio::select! {
             biased;
-            _ = tool_cancel.cancelled() => Err(ToolError::Cancelled),
+            _ = async {
+                tool_cancel.cancelled().await;
+                tokio::time::sleep(grace).await;
+            } => Err(ToolError::Cancelled),
             r = execute => r,
         };
         let rejected = matches!(result, Err(ToolError::Rejected { feedback: None }));
@@ -4968,8 +5195,9 @@ impl Engine {
             session_id: self.session.id.clone(),
             model: self.effective_model(),
             thinking: self.session.thinking,
-            subagents: self.subagents.clone(),
+            gate: self.gate.clone(),
             usage: self.child_usage.clone(),
+            turn_children: self.turn_children.clone(),
             skills: self.skills.clone(),
             installed: self.installed.clone(),
             trace: self.trace.clone(),
@@ -5720,6 +5948,33 @@ fn told_plan(session: &Session) -> bool {
     }
 }
 
+fn spill_rule(spill_dir: &Path) -> PermissionRule {
+    rule(
+        keys::EXTERNAL_DIRECTORY,
+        &format!("{}/*", spill_dir.display()),
+        PermissionAction::Allow,
+    )
+}
+
+/// The rules `agent`'s session rules cannot loosen: hae's defaults with the spill-dir
+/// allow, a built-in's own rules, then the non-project ones, which may loosen those
+/// (T25-003, T27-008, T30-006).
+fn floor(
+    agent: &str,
+    spill_dir: &Path,
+    trusted: &Ruleset,
+    trusted_agents: &BTreeMap<String, Ruleset>,
+) -> Ruleset {
+    let mut floor = default_ruleset();
+    floor.0.push(spill_rule(spill_dir));
+    floor.0.extend(builtin_rules(agent));
+    floor.0.extend(trusted.0.iter().cloned());
+    if let Some(rules) = trusted_agents.get(agent) {
+        floor.0.extend(rules.0.iter().cloned());
+    }
+    floor
+}
+
 fn permission_key(tool: &str) -> &str {
     match tool {
         "write" => keys::EDIT,
@@ -5728,7 +5983,7 @@ fn permission_key(tool: &str) -> &str {
 }
 
 /// The subagent session a trace record belongs to (`None` for the top level).
-fn record_child(record: &TraceRecord) -> Option<&str> {
+pub(crate) fn record_child(record: &TraceRecord) -> Option<&str> {
     match record {
         TraceRecord::Turn { child, .. }
         | TraceRecord::Call { child, .. }

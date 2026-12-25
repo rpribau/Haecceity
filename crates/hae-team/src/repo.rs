@@ -1179,7 +1179,7 @@ fn folder_bytes(dir: &std::path::Path) -> u64 {
 }
 
 /// `git ls-remote --heads` of `remote`, then (not empty) a depth-1 fetch of its default branch
-/// into `<data_dir>/team/.probe-<random>/`, removed before this returns, to read the roster. The
+/// into `<data_dir>/team/.probe-<random>/repo`, removed before this returns, to read the roster. The
 /// same runner, flags, overrides and askpass as the team clone; nothing written elsewhere.
 pub fn probe(data_dir: &std::path::Path, remote: &str) -> crate::Result<Probe> {
     probe_with(data_dir, remote, PROBE_CLONE_MAX)
@@ -1224,14 +1224,22 @@ pub fn probe_with(
     getrandom::fill(&mut seed)
         .map_err(|e| crate::TeamError::Invalid(format!("no random bytes: {e}")))?;
     let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
-    let dir = base.join(format!(".probe-{hex}"));
+    // T71-001: the clone is `<team>/.probe-<hex>/repo`, a place the engine-git policy's
+    // `<team>/*/repo` row already makes writable (and that a model command never gains: the row
+    // is in the `EngineGit` policy only), made empty first for the Linux bind (as `ensure_clone`).
+    let holder = base.join(format!(".probe-{hex}"));
+    let dir = holder.join("repo");
     struct Gone(std::path::PathBuf);
     impl Drop for Gone {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let _gone = Gone(dir.clone());
+    let _gone = Gone(holder);
+    std::fs::create_dir_all(&dir).map_err(|source| crate::TeamError::Io {
+        path: dir.clone(),
+        source,
+    })?;
     run(
         None,
         &Git::ProbeClone {

@@ -4,7 +4,7 @@
     "busy": false,
     "blocks": [
       "user: run echo",
-      "tool bash running: {\"command\":\"echo hi\",\"description\":\"say hi\"}",
+      "tool bash error: bash",
       "assistant: Ran it.",
       "verdict no_change: no_change: answered, nothing changed"
     ],

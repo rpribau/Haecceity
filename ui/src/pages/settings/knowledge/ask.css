@@ -1,0 +1,20 @@
+/* The page's own questions before a change (SETTINGS-UI.md §9.5 "asks, in the page"), as the approved mock draws
+   them; tokens only. Owner: ST6r. */
+.st-ask {
+  max-width: 40ch;
+  margin-top: var(--space-2);
+  padding: 10px var(--space-3);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+}
+
+.st-ask p {
+  margin: 0;
+}
+
+.st-ask .detail-actions {
+  justify-content: flex-end;
+  margin-top: var(--space-2);
+}

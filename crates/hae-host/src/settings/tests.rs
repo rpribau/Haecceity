@@ -108,6 +108,8 @@ fn fixture(env: &[(&str, &str)]) -> Fixture {
         loaded,
         load_error: None,
         secrets: Vec::new(),
+        listed: Some(BTreeSet::new()),
+        doubled: BTreeSet::new(),
     };
     Fixture { dir, ctx }
 }
@@ -115,7 +117,7 @@ fn fixture(env: &[(&str, &str)]) -> Fixture {
 impl Fixture {
     fn load(&self, value: Value) -> LoadedConfig {
         let (user, state, options) = self.ctx.writable().unwrap();
-        load_candidate(options, user, state, &value).unwrap()
+        load_candidate(options, user, state, &value, None).unwrap()
     }
 
     fn invariant(&self, before: Value, after: Value) -> Result<(), String> {

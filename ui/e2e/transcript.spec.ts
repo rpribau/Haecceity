@@ -3,6 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { AgentEvent, Message, Verdict } from "../src/gen";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
+import { AGENTS, finished, history, HOSTILE, personRunning } from "./subagent-fixtures";
 
 async function open(page: Page, options: MockWireOptions) {
   await page.addInitScript(() => {
@@ -72,10 +73,34 @@ test("a diff, reasoning and a subagent's rows", async ({ page }) => {
   await expect(edit.locator(".diff-add")).toBeHidden();
 
   const sub = main(page).locator("details.subagent");
-  await expect(sub.locator(":scope > summary")).toHaveText("Subagent explore: 1 call, done");
+  // SA7c: the task row is the hand-off; the child's line under it, its call list behind it
+  await expect(main(page).locator(".tool-row:has(> .subagent) > details:not(.subagent) > summary")).toHaveText("Handed offexploredone");
+  await expect(sub.locator(":scope > summary")).toHaveText("explore1 call");
   await sub.locator(":scope > summary").click();
   await expect(sub.locator(".tool-row .act").first()).toHaveText("Searchedold");
   expect(await violations(page)).toEqual([]);
+});
+
+test("child rows survive a reload after the turn", async ({ page, context }) => {
+  await open(page, { script: finished(), pace: 10 });
+  await expect(main(page)).toContainText("The wait is decided in next_delay.");
+  const line = "explore12 calls · read 4 files · changed nothing7 steps · 41 s · 18.4k tokens";
+  await expect(main(page).locator("details.subagent > summary")).toHaveText(line);
+  // What came back: the report's body, then the record's facts
+  const task = main(page).locator(".tool-row:has(> .subagent) > details:not(.subagent)");
+  await task.locator("summary").click();
+  await expect(task.locator(".sa-caption")).toHaveText("What came back. The model read this and answered from it.");
+  await expect(task.locator(".tool-body pre")).toHaveText("src/retry.rs:40 next_delay computes the wait.\nsrc/client.rs:118 send_with_retry, the only caller.");
+  await expect(task.locator(".outcome-fact").nth(2)).toHaveText("Cost7 steps · 12 calls · 41 s · 18.4k tokens (17.0k in, 1.4k out)");
+  expect(await violations(page)).toEqual([]);
+  // A reload after the turn: the server's snapshot holds the session file, where a child has only its record.
+  const again = await context.newPage();
+  await open(again, { snapshot: { history: history() } });
+  await expect(main(again).locator("details.subagent > summary")).toHaveText(line);
+  await main(again).locator("details.subagent > summary").click();
+  await expect(main(again).locator(".sub-call")).toHaveText(["Searchedsrc/**/*.rs", 'Searched"fn next_delay"', "Readsrc/retry.rs", "Readsrc/client.rs"]);
+  await expect(main(again).locator(".sa-kept")).toHaveText("Kept after the turn: what it called, not what each call returned.");
+  expect(await violations(again)).toEqual([]);
 });
 
 test("a 5,000-message session opens fast and shows the newest", async ({ page }) => {
@@ -166,4 +191,55 @@ test("a turn reads Request → Work → Outcome, a failed read stays its own lin
   await expect(evidence.locator("dl")).toContainText("outside effect");
   await expect(page.locator("aside.drawer")).toHaveCount(0);
   expect(await violations(page)).toEqual([]);
+});
+
+test("the @ list completes a subagent's name; the typed line goes as the person's own message", async ({ page }) => {
+  const sent: string[] = [];
+  const hostile = { ...AGENTS[0]!, name: "zz", description: HOSTILE };
+  await open(page, { subagents: [...AGENTS, hostile], onPrompt: (text) => (sent.push(text), personRunning()), pace: 10 });
+  await expect(page.locator(".shell")).toHaveAttribute("data-connection", "ready");
+  const box = page.getByRole("combobox", { name: "Message" });
+  const list = page.getByRole("listbox", { name: "Subagents and files" });
+  await box.fill("@");
+  await expect(list.locator(".menu-label")).toHaveText("Subagents: runs your message there");
+  await expect(list.getByRole("option")).toHaveCount(3);
+  await expect(list.getByRole("option").nth(0)).toContainText("configured, on small");
+  await expect(list.getByRole("option").nth(1)).toContainText("built in");
+  // a project file's text is text
+  await expect(list.locator("b")).toHaveCount(0);
+  await expect(list.getByRole("option").nth(2)).toContainText("<b>bold</b>");
+  await box.press("ArrowDown");
+  await expect(box).toHaveAttribute("aria-activedescendant", (await list.getByRole("option").nth(1).getAttribute("id"))!);
+  // Enter completes and sends nothing: the person writes what to find
+  await box.press("Enter");
+  await expect(box).toHaveValue("@explore ");
+  await expect(list).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await box.pressSequentially("where is it parsed?");
+  await box.press("Enter");
+  await expect(main(page).locator("h2.request")).toContainText("@explore where is it parsed?");
+  await expect(main(page).locator(".tool-state").first()).toHaveText("running · by you");
+  expect(sent).toEqual(["@explore where is it parsed?"]);
+  expect(await violations(page)).toEqual([]);
+});
+
+test("@name where a file has that name: the list says so and takes no key", async ({ page }) => {
+  const sent: string[] = [];
+  await open(page, { subagents: [{ ...AGENTS[1]!, file: true }], onPrompt: (text) => (sent.push(text), null), pace: 10 });
+  await expect(page.locator(".shell")).toHaveAttribute("data-connection", "ready");
+  const box = page.getByRole("combobox", { name: "Message" });
+  await box.fill("@explore which tests?");
+  const note = "explore is a file here, so @explore points at it. To run the subagent: /task @explore …";
+  await expect(page.locator(".sa-note")).toHaveText(note);
+  await expect(box).toHaveAccessibleDescription(note);
+  await page.getByRole("option").click();
+  await expect(box).toHaveValue("@explore which tests?");
+  await box.press("Escape");
+  await expect(page.locator(".sa-note")).toHaveCount(0);
+  await box.pressSequentially(" now");
+  await expect(page.locator(".sa-note")).toHaveCount(0);
+  await box.fill("");
+  await box.pressSequentially("@explore x");
+  await box.press("Enter");
+  await expect.poll(() => sent).toEqual(["@explore x"]);
 });

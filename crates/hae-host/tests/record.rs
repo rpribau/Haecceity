@@ -14,10 +14,14 @@ use serde_json::Value;
 fn normalize(value: &mut Value, project: &str) {
     match value {
         Value::Object(map) => {
+            // A tool call's own id is the script's (`c1`, `t1`), the same every run: kept, so the reducer joins a
+            // call to its result and a child's events to their `task` call.
+            let call = map.contains_key("name") && map.contains_key("arguments");
             for (key, v) in map.iter_mut() {
                 let varies = key.ends_with("_ms")
-                    || matches!(key.as_str(), "session_id" | "request_id" | "tool_call_id")
-                    || (key == "id" && v.is_string());
+                    // `session`: a child's session id in a `task` call's record (SUBAGENTS.md §4.4)
+                    || matches!(key.as_str(), "session_id" | "session" | "request_id" | "tool_call_id")
+                    || (key == "id" && v.is_string() && !call);
                 if varies {
                     *v = Value::Null;
                 } else {

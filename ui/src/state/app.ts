@@ -19,6 +19,9 @@ import type {
   SessionOpenResult,
   SessionPromptParams,
   SessionSummary,
+  SettingsChangedParams,
+  AgentsListResult,
+  SubagentInfo,
 } from "../gen";
 import { allowedWhileBusy, classify, type Action } from "../commands";
 import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, RpcError, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
@@ -45,9 +48,15 @@ export interface AppState {
   /** Starred model ids (`ui.favorite_models`), in starred order (UIB1). */
   favorites: string[];
   agents: AgentInfo[];
+  /** The subagents the `@` list offers (SA7c); the engine decides again from its own when the text arrives. */
+  subagents: SubagentInfo[];
   yoloAllowed: boolean;
   /** SB1: the server's isolation line while the isolation of the agent's commands is not fully on (`initialize`). */
   isolationWarning: string | null;
+  /** 0.3.2: the host answers `settings/*` (`InitializeResult.settings`); false keeps `/config set`. */
+  hostSettings: boolean;
+  /** The `rev` of the last `settings/changed` (another window wrote): an open Settings reads again. */
+  settingsRev: string | null;
   toasts: Toast[];
   panel: Panel;
 }
@@ -59,8 +68,11 @@ export const app = createStore<AppState>({
   models: [],
   favorites: [],
   agents: [],
+  subagents: [],
   yoloAllowed: false,
   isolationWarning: null,
+  hostSettings: false,
+  settingsRev: null,
   toasts: [],
   panel: null,
 });
@@ -159,7 +171,7 @@ export class Controller {
     const { client, info } = opened;
     this.client = client;
     this.attempt = 0;
-    app.setState({ yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null });
+    app.setState({ yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true });
     client.onNotification((n) => this.notified(n.method, n.params));
     client.onClose((e) => this.closed(e));
     try {
@@ -218,9 +230,9 @@ export class Controller {
     const [commands, models, agents] = await Promise.all([
       client.request<{ commands: CommandInfo[] }>("commands/list", {}),
       client.request<ModelsListResult>("models/list", {}),
-      client.request<{ agents: AgentInfo[] }>("agents/list", {}),
+      client.request<AgentsListResult>("agents/list", {}),
     ]);
-    app.setState({ commands: commands.commands, models: models.models, favorites: models.favorites ?? [], agents: agents.agents });
+    app.setState({ commands: commands.commands, models: models.models, favorites: models.favorites ?? [], agents: agents.agents, subagents: agents.subagents ?? [] });
     await this.refreshSessions();
   }
 
@@ -281,6 +293,14 @@ export class Controller {
       case "host/sessions_changed":
         void this.refreshSessions().catch(() => {});
         return;
+      case "settings/changed": {
+        // Sent to every other paired window after a write (SETTINGS-UI.md §6.5). The setting's name in the file is for
+        // Details only (Q7), so the toast does not list the keys.
+        const p = params as SettingsChangedParams;
+        app.setState({ settingsRev: p.rev });
+        toast(p.keys.length === 1 ? "A setting was changed in another window." : "Settings were changed in another window.");
+        return;
+      }
     }
   }
 

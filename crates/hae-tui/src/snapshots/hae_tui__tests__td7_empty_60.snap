@@ -24,5 +24,5 @@ expression: "plain(&mut s, 60, 24)"
   hae knows 9,412 things here: 812 files and 38 sessions.   
   /knowledge opens them.                                    
                                                             
-> Ask - / commands - @ files - ? keys                       
+> Ask - / commands - @ files or subagents - ? keys          
   manual - nemotron-3-ultra-550b-a55b - high           hae

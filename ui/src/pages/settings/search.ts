@@ -1,5 +1,5 @@
 // "Find a setting" and the palette's Settings group (UI-DESIGN-2 §5.3.3): every row by its name, its meaning and
-// its config key; choosing one opens its section and lands on the row (highlighted for a moment).
+// its name in the settings (shown only when that is what matched, Q7); choosing one opens its section and lands on the row (highlighted for a moment).
 import { openPage, type SettingsTab } from "../../state/dialogs";
 import { createStore } from "../../state/store";
 import { SECTIONS, type RowDef } from "./sections";
@@ -18,9 +18,9 @@ export function findSettings(query: string): SettingHit[] {
   for (const s of SECTIONS) {
     for (const row of s.rows) {
       if (!row.label || row.block === "layers") continue;
-      const text = [row.label, row.meaning, row.id, ...(row.keys ?? []), ...(row.covers ?? []), s.title].join(" ").toLowerCase();
+      const text = [row.label, row.meaning, row.id, row.key ?? "", ...(row.covers ?? []), s.title].join(" ").toLowerCase();
       if (!words.every((w) => text.includes(w))) continue;
-      const rank = words.every((w) => row.label.toLowerCase().includes(w)) ? 0 : (row.keys ?? []).some((k) => k.includes(words[0]!)) ? 1 : 2;
+      const rank = words.every((w) => row.label.toLowerCase().includes(w)) ? 0 : row.key?.includes(words[0]!) ? 1 : 2;
       hits.push([rank, { section: s.id, sectionTitle: s.title, row }]);
     }
   }

@@ -32,6 +32,11 @@ pub mod keys {
     pub const PROJECT_CODE: &str = "project_code";
     /// Delegating to a subagent through the `task` tool; pattern is the agent name.
     pub const TASK: &str = "task";
+    /// Whether a call's name is the `task` tool. The registry resolves names without case, so
+    /// the model's spelling (`Task`) is never compared exactly (T70-001).
+    pub fn is_task(name: &str) -> bool {
+        name.eq_ignore_ascii_case(TASK)
+    }
     /// Loading a skill through the `skill` tool; pattern is the skill name.
     pub const SKILL: &str = "skill";
     /// Presenting a plan in plan mode through the `exit_plan` tool; pattern `*`, metadata

@@ -1,0 +1,16 @@
+{
+  "s1": {
+    "seq": 22,
+    "busy": false,
+    "blocks": [
+      "user: find hello",
+      "tool task done: explore: find hello / tool grep done: hello | assistant: notes.txt:1 hello | verdict no_change: no_change: answered, nothing changed; looked at . [completed, 1 calls]",
+      "assistant: It says hello.",
+      "verdict no_change: no_change: answered, nothing changed; looked at ."
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

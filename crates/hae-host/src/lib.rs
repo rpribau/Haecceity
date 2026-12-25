@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod doctor;
 pub mod settings;
 pub mod setup;
+pub mod start_notice;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -109,6 +110,8 @@ pub struct Catalogs {
     /// Core's built-ins (`learn` only while its agent exists).
     pub core_builtins: Vec<CommandDef>,
     pub agents: Vec<String>,
+    /// SA7c: the subagents the person can name (`/task @name`, `@name`), for the page's `@` list.
+    pub subagents: Vec<hae_protocol::SubagentInfo>,
     /// agent → model, for every agent that pins one.
     pub pinned: BTreeMap<String, String>,
 }
@@ -139,6 +142,8 @@ pub struct Host {
     web: std::sync::OnceLock<Option<Arc<hae_core::web::WebStack>>>,
     /// ST0 (`[A7]`): what `settings/get` served each connection (ST2 fills it).
     settings: settings::Memory,
+    /// ST3a (§7.4): why the last reload failed, in fixed words; `None` once it loads again.
+    problem: std::sync::Mutex<Option<String>>,
 }
 
 /// How [`Host::spawn`] starts an engine.
@@ -263,9 +268,27 @@ impl Host {
             .filter_map(|a| Some((a.name.clone(), a.model.clone()?)))
             .collect();
         let agents: Vec<String> = resolved
-            .into_values()
+            .values()
             .filter(|a| a.mode != AgentMode::Subagent && !a.hidden)
+            .map(|a| a.name.clone())
+            .collect();
+        let built_in: Vec<String> = hae_core::builtin_agents()
+            .into_iter()
             .map(|a| a.name)
+            .collect();
+        let subagents = hae_core::person_subagents(&loaded.config)
+            .into_iter()
+            .map(|(name, read_only)| {
+                let a = resolved.get(&name);
+                hae_protocol::SubagentInfo {
+                    built_in: built_in.contains(&name),
+                    description: a.and_then(|a| a.description.clone()),
+                    model: a.and_then(|a| a.model.clone()),
+                    name,
+                    read_only,
+                    file: false, // looked at when the list is asked for (`agents/list`)
+                }
+            })
             .collect();
         let store = SessionStore {
             dir: data.join("sessions"),
@@ -280,6 +303,7 @@ impl Host {
                 commands,
                 core_builtins,
                 agents,
+                subagents,
                 pinned,
             },
             store,
@@ -290,6 +314,7 @@ impl Host {
             reload: None,
             web: std::sync::OnceLock::new(),
             settings: settings::Memory::default(),
+            problem: std::sync::Mutex::new(None),
         })
     }
 
@@ -334,17 +359,39 @@ impl Host {
         self.reload.as_ref()
     }
 
-    /// The config a new engine starts with: loaded again when [`Host::with_reload`] was given
-    /// (a load that fails now keeps the config of the start, with a log line), else the start's.
+    /// The config a new engine starts with: loaded again when [`Host::with_reload`] was given,
+    /// else the start's. ST3a: a load that fails now keeps the config of the start, is kept for
+    /// [`Host::config_problem`], and is said in the new chat's start warnings (no longer silent).
     pub fn current(&self) -> LoadedConfig {
-        match self.reload.as_ref().map(hae_config::load) {
+        let result = self.reload.as_ref().map(hae_config::load);
+        let problem = result
+            .as_ref()
+            .and_then(|r| r.as_ref().err())
+            .map(start_notice::problem);
+        *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem.clone();
+        match result {
             Some(Ok(loaded)) => loaded,
             Some(Err(err)) => {
                 tracing::warn!(error = %err, "config reload failed; new chats keep the config of the start");
-                self.loaded.clone()
+                let mut loaded = self.loaded.clone();
+                if let Some(problem) = problem {
+                    loaded
+                        .warnings
+                        .insert(0, start_notice::reload_warning(&problem));
+                }
+                loaded
             }
             None => self.loaded.clone(),
         }
+    }
+
+    /// ST3a: why the settings did not load at the last [`Host::current`], in fixed words (a path,
+    /// a line, a reason; never a value). `None`: it loaded, or the host does not reload.
+    pub fn config_problem(&self) -> Option<String> {
+        self.problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn loaded(&self) -> &LoadedConfig {

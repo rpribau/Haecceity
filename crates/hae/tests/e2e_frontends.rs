@@ -10,86 +10,15 @@ use std::time::{Duration, Instant};
 use common::*;
 use serde_json::json;
 
-/// Run the TUI in an 80x24 pty until it exits (or `timeout`); returns (exit ok, raw output).
-fn run_tui(
-    project: &Project,
-    config: &serde_json::Value,
-    timeout: Duration,
-) -> (Option<bool>, String) {
-    run_tui_keys(project, config, timeout, &[])
+/// Run the TUI in an 80x24 pty, typing nothing, until it exits; returns (exit ok, raw output).
+fn run_tui(project: &Project, config: &serde_json::Value) -> (Option<bool>, String) {
+    let mut t = Pty::start(project, config, AUTO, &[]);
+    let status = t.wait_exit();
+    (status, t.raw())
 }
 
-/// [`run_tui`], typing each `(delay, text)` after its delay.
-fn run_tui_keys(
-    project: &Project,
-    config: &serde_json::Value,
-    timeout: Duration,
-    keys: &[(Duration, &str)],
-) -> (Option<bool>, String) {
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .unwrap();
-    let mut cmd = CommandBuilder::new(BIN);
-    // The TUI starts in manual (v0.2.1 Q1); this test predates it.
-    cmd.args(["--permission-mode", "auto"]);
-    cmd.cwd(&project.dir);
-    cmd.env_clear();
-    cmd.env("PATH", std::env::var("PATH").unwrap_or_default());
-    cmd.env("HOME", project.home.path());
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("HAE_CONFIG_CONTENT", config.to_string());
-    for (var, dir) in [
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_STATE_HOME", "state"),
-    ] {
-        cmd.env(var, project.home.path().join(dir));
-    }
-    let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
-    let raw = Arc::new(Mutex::new(Vec::new()));
-    let mut reader = pair.master.try_clone_reader().unwrap();
-    let sink = raw.clone();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        while let Ok(n @ 1..) = reader.read(&mut buf) {
-            sink.lock().unwrap().extend_from_slice(&buf[..n]);
-        }
-    });
-    // Dropping the writer sends EOF to the program, so take it only when there is input.
-    if !keys.is_empty() {
-        let mut writer = pair.master.take_writer().unwrap();
-        let keys: Vec<(Duration, String)> = keys.iter().map(|(d, k)| (*d, k.to_string())).collect();
-        std::thread::spawn(move || {
-            for (delay, text) in keys {
-                std::thread::sleep(delay);
-                let _ = writer.write_all(text.as_bytes());
-                let _ = writer.flush();
-            }
-        });
-    }
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break Some(status.success());
-        }
-        if start.elapsed() > timeout {
-            child.kill().unwrap();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    std::thread::sleep(Duration::from_millis(200));
-    let text = String::from_utf8_lossy(&raw.lock().unwrap()).into_owned();
-    (status, text)
-}
+/// The TUI starts in manual (v0.2.1 Q1); these tests predate it.
+const AUTO: &[&str] = &["--permission-mode", "auto"];
 
 /// T1-012: when the engine stops right after the TUI starts (here: every primary agent is
 /// disabled, which only the engine rejects), the TUI closes with exit code 0 and the error is
@@ -102,8 +31,7 @@ async fn engine_failure_after_tui_start_is_reported() {
         &server,
         json!({"agent": {"build": {"disable": true}, "plan": {"disable": true}}}),
     );
-    let (status, output) =
-        tokio::task::block_in_place(|| run_tui(&p, &cfg, Duration::from_secs(10)));
+    let (status, output) = tokio::task::block_in_place(|| run_tui(&p, &cfg));
     assert_eq!(status, Some(false), "the TUI must exit non-zero:\n{output}");
     assert!(
         output.contains("unknown agent"),
@@ -160,19 +88,14 @@ async fn markdown_agent_cycles_and_bad_file_shows_a_toast() {
     );
     let server = MockNvidia::start(vec![]).await;
     let cfg = config(&server, json!({}));
-    let second = Duration::from_secs(1);
     let (status, output) = tokio::task::block_in_place(|| {
-        run_tui_keys(
-            &p,
-            &cfg,
-            Duration::from_secs(15),
-            // The first answers the terminal's device-attributes query (no keyboard enhancement).
-            &[
-                (second / 2, "\x1b[?62c"),
-                (2 * second, "\t"),
-                (second, "/exit\r"),
-            ],
-        )
+        let mut t = Pty::start(&p, &cfg, AUTO, &[]);
+        tui_ready(&mut t.writer, &t.raw, SIZE);
+        t.wait_for("config: .hae/agents/bad.md");
+        t.send("\t");
+        t.wait_for("focus");
+        t.send("/exit\r");
+        (t.wait_exit(), t.raw())
     });
     assert_eq!(status, Some(true), "{output}");
     assert!(output.contains("focus"), "agent never cycled to:\n{output}");
@@ -196,18 +119,13 @@ async fn skill_call_row_is_titled_with_the_skill_name() {
     ])
     .await;
     let cfg = config(&server, json!({"knowledge": {"model": {"mode": "off"}}}));
-    let second = Duration::from_secs(1);
     let (status, output) = tokio::task::block_in_place(|| {
-        run_tui_keys(
-            &p,
-            &cfg,
-            Duration::from_secs(15),
-            &[
-                (second / 2, "\x1b[?62c"),
-                (second, "go\r"),
-                (3 * second, "/exit\r"),
-            ],
-        )
+        let mut t = Pty::start(&p, &cfg, AUTO, &[]);
+        tui_ready(&mut t.writer, &t.raw, SIZE);
+        t.send("go\r");
+        t.wait_for("loaded");
+        t.send("/exit\r");
+        (t.wait_exit(), t.raw())
     });
     assert_eq!(status, Some(true), "{output}");
     assert_eq!(server.requests().len(), 2, "{output}");
@@ -231,19 +149,15 @@ async fn verdict_segment_and_evidence_panel() {
     ])
     .await;
     let cfg = config(&server, json!({"permission": {"edit": "allow"}}));
-    let second = Duration::from_secs(1);
     let (status, output) = tokio::task::block_in_place(|| {
-        run_tui_keys(
-            &p,
-            &cfg,
-            Duration::from_secs(15),
-            &[
-                (second / 2, "\x1b[?62c"),
-                (second, "go\r"),
-                (3 * second, "\x07"),
-                (second, "/exit\r"),
-            ],
-        )
+        let mut t = Pty::start(&p, &cfg, AUTO, &[]);
+        tui_ready(&mut t.writer, &t.raw, SIZE);
+        t.send("go\r");
+        t.wait_for("unchecked");
+        t.send("\x07");
+        t.wait_for("changed  ");
+        t.send("/exit\r");
+        (t.wait_exit(), t.raw())
     });
     assert_eq!(status, Some(true), "{output}");
     // TD1: the mark and the word; `o` is the ASCII glyph when the locale is not UTF-8

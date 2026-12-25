@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{AgentInfo, CommandInfo, ModelChoice, SessionSummary};
+use crate::catalog::{AgentInfo, CommandInfo, ModelChoice, SessionSummary, SubagentInfo};
 use crate::{
     AgentEvent, McpStatus, Message, Op, PermissionMode, PermissionRequest, Todo, TrustEntry, Usage,
     Verdict,
@@ -272,7 +272,7 @@ pub struct Limits {
     pub ring_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InitializeResult {
     pub wire: u32,
@@ -299,6 +299,10 @@ pub struct InitializeResult {
     /// keeps the `/config set` path (an older host, or one whose verbs are still stubs).
     #[serde(default, skip_serializing_if = "is_false")]
     pub settings: bool,
+    /// 0.3.2 ST3a (SETTINGS-UI.md §6.5, Q6): the weakenings logged since this page last kept
+    /// them (`settings/seen`), oldest first, said once at the start. Absent: none, or stdio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weakenings: Vec<SettingsLogEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -398,6 +402,9 @@ pub struct ModelsListResult {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AgentsListResult {
     pub agents: Vec<AgentInfo>,
+    /// SA7c: the subagents the person can name (`/task @name`, `@name`); none on older hosts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubagentInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

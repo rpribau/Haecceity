@@ -606,7 +606,7 @@ async fn project_plugin_hook_asks_and_global_plugin_hook_runs() {
 /// `parent_session_id`; `turn_end` runs for the caller's turn only (design §B3, §B4).
 #[tokio::test]
 async fn child_calls_fire_tool_hooks_with_parent_session_id() {
-    let task = json!({"subagent_type": "review", "prompt": "Echo."}).to_string();
+    let task = json!({"subagent_type": "review", "prompt": "Echo in this project."}).to_string();
     let mut h = Harness::start(
         vec![
             calls(&[("t", "task", &task)]),

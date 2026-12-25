@@ -88,10 +88,14 @@ test("no key: the page opens on the set-up; a key saved there serves the first c
   await page.keyboard.press("Enter");
   await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers and keys", exact: true }).click();
   const table = page.getByRole("table", { name: "Providers" });
-  await expect(table).toContainText("model-keys/keys.json");
-  await table.getByRole("button", { name: "Remove", exact: true }).click();
-  await table.getByRole("button", { name: "Remove the saved key?" }).click();
-  await expect(table).not.toContainText("model-keys/keys.json");
+  // ST6a (§9.2): where the key comes from in words; the key file is not named.
+  const nvidia = table.getByRole("row").filter({ hasText: /^NVIDIA/ });
+  await expect(nvidia).toContainText("Saved here on");
+  await expect(table).not.toContainText("keys.json");
+  await nvidia.getByRole("button", { name: "Remove the key for NVIDIA" }).click();
+  await nvidia.getByRole("button", { name: "Remove the saved key for NVIDIA?" }).click();
+  await expect(nvidia).not.toContainText("Saved here on");
+  await expect(nvidia).toContainText("No key yet");
   const left = (() => {
     try {
       return readFileSync(keyFile, "utf8");

@@ -5,6 +5,46 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security round T81 (open findings)
+
+- The settings write path had its second independent security round (`docs/bugs/T81-round.md`), after connections, team
+  and forges, providers and the broken-file report. Tests: `crates/hae-host/tests/settings_t81.rs` (19 pass, 16 ignored
+  findings). Open: a plugin's server takes a new address or program and keeps its header and variables (T81-001, high);
+  a file that does not load lets a server move, a signed-in forge open and a changed server be approved (T81-002); the
+  confirmation of a program is cut (T81-003); a server sent field by field skips the checks (T81-004); a relative
+  program with no folder is approved for every project (T81-008); seven low ones (T81-005 to 007, 009 to 012).
+
+### Fixed (fix-T80)
+
+- `cargo build -p hae-serve` (and `-p hae-host`, `-p hae-acp`) alone builds again: `hae-host` declares tokio's
+  `rt-multi-thread` (T80-002, `docs/bugs/T80-002.md`).
+- The terminal tests wait for the interface to be drawn before they type, so they no longer fail when run together on a
+  loaded machine (T80-001, `docs/bugs/T80-001.md`). Test code only.
+- `cargo test -p hae --test trust_t30` no longer fails on macOS: the tests no longer count their limits from a start
+  that macOS can hold for seconds (T80-003, `docs/bugs/T80-003.md`). Test code only.
+
+### Fixed (fix-T70, subagents security round A)
+
+- The `task` ask shows what the subagent is told (the brief's first 200 characters, and how many more there are), not
+  only the model's description: terminal UI and ACP; the request carries `brief` and `brief_more` (T70-003).
+- A `task` call the model spelled `Task` keeps the cancel grace, its label and its row, and is in the chat's journal
+  (T70-001).
+- A subagent's report reaches the parent model with control and invisible characters made visible (T70-002).
+
+### Fixed (fix-PROBE)
+
+- **`/team start` and `/team join` on a repository that already has content work again with the isolation on** (T71-001,
+  `docs/bugs/T71-001.md`). The probe that reads the roster cloned into a folder the isolation does not let git write, on macOS
+  (0.3.1 pre-releases) and Linux, so the plan was blocked. It now clones into `<team>/.probe-<hex>/repo`, a place the team's
+  git may already write; no command the agent runs gains a write place.
+
+
+### Fixed (fix-T68)
+
+- Settings: a server's folder is part of a relative program and is never changed in place (T68-001); an address's user
+  info, path and query reach neither the settings log nor `settings/get` (T68-002); a forge host in another case is decided as its lower-case form
+  (T68-003).
+
 ### The isolation on Linux
 
 - **On Linux, the isolation of the commands the agent runs** (SB2, `docs/design/notes/SB2.md`). The same policy as
@@ -75,6 +115,163 @@ All notable changes to Haecceity are recorded here. The format follows
   subagents (tokens and runs, and the last five by name); `hae run --format text` prints `[explore] started: …` and
   `[explore] finished: completed, 7 steps, 41 s`; `hae trace show` prints a row per child
   (`[sub explore ro 7 steps 41 s]`). Notes `docs/design/notes/SUB-SA2.md`.
+- **Subagents in the web page** (SUBAGENTS.md SA7c, §8.4, the approved mock `docs/design/ui-mock-3/subagents.html`).
+  A `task` call reads as the hand-off (`Handing off` / `Handed off`, its label, its state in words: `running`,
+  `waits its turn`, `waits for you`, `done`, `came back with a question`, `hit its step limit (25)`, `hit its time
+  limit`, `hit this turn's token limit`, `failed`, `stopped by you`, `· by you`); under it one line per child (its
+  step and call, `read-only`, time and tokens while it runs; its calls, files read and changed, steps, time and
+  tokens after), opening to its calls. Opened, the task row shows what came back: the report's body without the
+  harness's tags, then Read / Changed / Cost from the record. After a reload or a resume the rows come back from
+  `metadata.children` (the calls without their outputs, and a line that says so). A child's ask is drawn at its task
+  row with the chip `From subagent <name>` and its label quoted (once the ask carries `child`), and its "always" says
+  `for this subagent`; answering one of two asks clears its own row. The status line above the composer says how
+  many subagents run and wait, and that Esc or Stop ends them with the turn. Every label, name, argument and report
+  is drawn as text. Notes `docs/design/notes/SUB-SA7c.md`.
+- **Your own subagent from the web page** (SUBAGENTS.md SA7c part 2). `@` in the message lists the subagents, with
+  what each does and where it comes from; choosing one completes its name, and you write the rest and send it. Where a
+  file has that name, the page says that `@name` means the file and how to run the subagent. The row of a task you
+  started says `by you` while it runs, a reloaded `/task` turn is headed by what you typed, and its chat is named
+  by it too (it was named by the sentence written for the model). `agents/list` gains `subagents` (wire 1, additive).
+- **Subagents: caps on what one turn's children may do** (SUBAGENTS.md SA3, §3.5, §5, `[B8]` to `[B11]`). At
+  most `subagents.per_turn` (8) children per turn, counted when the call starts, so the calls of one step cannot
+  pass it together; a refused call does not count. The children of one turn share `subagents.tokens_per_turn`
+  (200,000; 0 = none); each child gets `subagents.seconds` (600; 0 = none), not counted while its question waits
+  for you. A child that reaches a cap gets one last step without tools to write what it found, and its result says
+  `status="timeout"` or `"budget"`; one still running 60 s later (or past 125 % of the budget) is cancelled, waited
+  for 5 s, then dropped, and its result still lists the files it read. A brief under four words (eight characters
+  in a language written without spaces) is refused with a sentence that says what a brief needs, and the same brief
+  for the same agent is refused once it returned a report in this turn. Only a new turn of yours resets the counts;
+  no step, retry or compaction of the model does. Notes `docs/design/notes/SUB-SA3.md`.
+- **Subagents in the terminal UI** (SUBAGENTS.md SA7b, §7.2, §8.3; drawn to the approved SA7a mock). A `task` row
+  has its agent in the label column and its task as the object; under it, while the child runs, its step, the call
+  it is on in the work rows' words (`step 4 · search "fn next_delay"`) and its tokens so far, `read-only` and its
+  seconds on the right; a `task` call whose child has not started while another runs says `waits its turn` (the
+  first one why: `nvidia runs one subagent at a time`); a child whose call waits for you is marked `?` and says
+  `waits for you`. After the turn, and after a resume, the row stays as a summary from `metadata.children`
+  (`41s · 18.4k tokens`, `12 calls · read 6 files · changed nothing`), with how a child ended in words
+  (`came back with a question`, `hit its step limit (25)`, `hit its time limit`, `hit this turn's token limit`,
+  `failed` with the error, `stopped by you`); ctrl+o opens the report the model read, quoted, with what it read and
+  changed and its cost. The status line says `1 subagent 12s`, `3 subagents 12s` or `1 of 3 subagents 12s`, and the
+  composer `esc stops all 3`. An ask from a subagent has a `from` line (`subagent explore · "find users table"`) and
+  its "always" lasts `until this subagent ends`. ACP: an ask from a subagent's title starts with its agent
+  (`explore: `). Labels and agent names are drawn as escaped text. Notes `docs/design/notes/SUB-SA7b.md`.
+- **Read-only subagents at the same time** (SUBAGENTS.md SA4, §6, §7, `[B12]`, `[B14]`). Read-only `task` calls of one
+  step run in parallel, at most `subagents.parallel` (3), or `subagents.parallel_by_provider` of the subagent's own
+  provider (1 on `nvidia`, `ollama` and `lmstudio`); a subagent that may write or run commands still runs alone, and
+  one that waits is not starved. Read-only is `explore`, or an agent whose rules deny `edit` and `bash` and leave it
+  no MCP tool; a server's `readOnlyHint` never counts, and such a subagent gets no MCP tool, also not one that appears
+  while it runs. When a provider answers a subagent with a rate limit, the chat's subagents run one at a time from then
+  on, and it says so once. An ask from a subagent carries which one asks (`child`), so the terminal's `from` line, the
+  page's chip and ACP's title show it; `hae run` prints `[permission] explore: rejected …`. Notes
+  `docs/design/notes/SUB-SA4.md`.
+- **Several tasks in one `task` call** (SUBAGENTS.md SA5, §3.2), off: `"subagents": {"batch": true}` lets a model that
+  makes one call per step hand off up to four tasks as a list. Each is a subagent of its own (its ask, its place in the
+  turn's count, its report and record); a refused or failed one does not stop the others.
+- Subagents: an `edit` or `bash` that an agent denies everywhere stays denied. The caller's narrower asks (`hae.json`,
+  `.hae/*`) opened it again as an ask for an agent defined in a project file.
+- **`/task` and `@agent`: run one task in a subagent yourself** (SUBAGENTS.md SA6, §8.1, §8.2, `[B4]` to `[B7]`,
+  `[B19]`). `/task <what to find>` runs it in the built-in read-only `explore`; `/task @<agent> <what to find>`, or a
+  message that starts with `@<agent>`, in another subagent. The harness makes the turn's first step (no model
+  request before the child), the model answers from the report, and every request of that turn has thinking off.
+  Works on every profile and with `subagents.explore: "off"`, in plan mode, from `hae run "/task …"`, ACP and the
+  page's command path. A bare first word never picks an agent (a project agent named `review` cannot take
+  `/task review the login code`); an `ask` rule on `task` is asked; `task <agent> deny` refuses it; the record and
+  the trace say `by: "person"` only from the code path, never from a call id; `@agent` fires only on text a front
+  end sent, never on a command template, a skill's text or a command's follow-up; an `@name` where a file of that
+  name exists stays a file reference (`@explore is a file here; /task @explore runs the subagent`). `/task` alone
+  lists the agents. A command named `task` in your own config runs instead, and the start says so once. Terminal:
+  the composer says `@ files or subagents`, the gap row says what Enter does with `@explore …`, the palette shows
+  `/task [@agent] <what to find>` and what it does, the person's row says `by you`, and a resumed `/task` turn shows
+  what was typed. Notes `docs/design/notes/SUB-SA6.md`.
+
+### Settings (0.3.2, ST6a)
+
+- **The model sheet.** Settings › Models › *Model for new chats* is a button with the model's name and its provider;
+  it opens a sheet: on the left the providers that are ready (a key from any source, no key needed, or Claude Code
+  found), then the ones with **No key yet**; on the right the chosen provider's models Haecceity measured, then the
+  ones the provider itself lists, asked when the sheet shows it ("Asked `<host>` for its list just now", **Ask
+  again** when it did not answer), a search, a star for favourites, and **Use a model that is not listed**, which
+  saves any well-formed id. A model Haecceity has not measured is saved with "Haecceity has not measured this model:
+  it uses general settings for it." A provider with no key yet offers **Add a key**, the set-up's key step.
+- **Thinking for new chats**: Automatic, then the levels of the model for new chats (Off, Low, Medium, High, and
+  Extra high and Max where the model has them; "This model does not think" otherwise). One level writes
+  `models.<the model>.enable_thinking` and `.reasoning_budget` in one change; Automatic removes both. A new chat now
+  reads the saved budget, so a model whose thinking is a level word (OpenAI, OpenRouter, Claude Code) starts at the
+  saved level too; before, only Nemotron did.
+- **Providers and keys**: one table, a line per provider: its state in words (Ready, No key yet, Needs no key), where
+  requests go, where its key comes from in words ("Saved here on 21 Dec.", "This computer already provides a key for
+  NVIDIA. It is used first; …", "A key is written in your settings. It is used first.") and **Add a key**, **Replace**,
+  **Remove**. A provider's name opens its sheet: the key, where requests go and what it talks like, as facts; the
+  variable a key is read from is named under its **Details** only. No path, variable or command is in the section any
+  more; the timeouts follow under "For every provider".
+- Fixed: a change to a model the settings file had no entry for (`models.<id>.…`) asked for a confirmation that said
+  "These fields are added to every request to this model": the entry's empty fields were classed as asked. Notes
+  `docs/design/notes/ST6a.md`.
+
+### Settings (0.3.2, ST6r)
+
+- Settings › Web turns each search source on or off, a switch each, from the list Haecceity has; a source that needs a
+  key says "Needs a key" (adding the key is not in this page yet). Web's switch, remembered pages, the two site lists
+  and the three budgets change from the page.
+- Settings › Knowledge and chats asks in the page before turning chats off the map ("The chats themselves stay") and
+  before emptying the text of older chats (from 30 days; Undo says the emptied text does not come back).
+- Settings › Terminal: Plain characters is Automatic, Always or Never; each row says it applies the next time the
+  terminal UI starts. The keys table waits for the second step. Notes `docs/design/notes/ST6r.md`.
+
+### Settings (0.3.2, ST6m)
+
+- Settings › Connections adds a server without a terminal: **Add a server** offers the registry, **At an address** (a
+  name and an address) and **A program on this computer** (a name, the program, its arguments one per field, the
+  folder it starts in). Both show Haecceity's own confirmation first and are written to your list of servers, which
+  also counts as your approval of that server. A server's name opens its sheet: its address or program as a fact
+  (never changed in place: remove it and add it again), **Tools it offers** (All · Only these · All but these, from
+  the tools it reported), **Stop the chat when it cannot start**, how long to wait for it to start and for a tool, its
+  longest result, and **Remove**. A project's server is shown and not changed. **Look for servers in the registry**
+  is a switch. No text of Connections or the registry's screens names `hae mcp` or a terminal any more.
+- The host: `settings/set` writes a server of your server list (`mcp.json`), and a server added from the page, in
+  that file (`hae_config::mcp_write::replace_user_server`, checked against what the page saw), with the same decision,
+  confirmation, invariant and log as every other setting; one change set touches one server. A server defined both
+  in your settings file and in your list is not changed from the page. Notes `docs/design/notes/ST6m.md`.
+
+### Settings (0.3.2, ST5)
+
+- The web page's Settings, rebuilt on the host's own table (`settings/get`), to the approved mock: every setting is a
+  row with a control of its kind (a switch, a choice, a number with its unit, its range and its "No limit" or "Off",
+  text, a model, an ordered list of models, an agent, a list), a line that says where its value comes from only when
+  it is not the default and when a change applies only when it is not "new chats", **Reset** (back to the default:
+  the setting is removed from your file), and **Details**, the only place that names the setting in the file. A value
+  a project or the start of Haecceity fixes says so, and what your own choice does then. A row the page does not
+  offer yet says "Not in this page yet". No row shows JSON, a path to open or a command.
+- A change that loosens what Haecceity asks shows Haecceity's own confirmation in the page (what is now, what comes
+  after, what it means, "This makes Haecceity less careful" for a weakening); its button names the action ("Start
+  new chats in Auto", "Keep Manual") and acts only once its end was on screen for 300 ms, in a focused window, from
+  your own click or a key that arrived by Tab. The rest of the page waits while it is open; Escape is Cancel.
+- After a change the row says what happened and when it applies, with **Undo** and, when this chat keeps the old
+  value, **New chat**. A file changed by hand since the page read it is never overwritten: the row shows the new
+  value and asks to choose again. Overview gains **Recent changes** (where from, before and after, Undo, what cannot
+  be undone) and **Since you last looked** with **Undo** and **Keep it**. The settings file's state is said in words
+  at the top of every section, in Needs you and in Settings file (with **Make it private to me** when other accounts
+  can change it). Six sections for people who write code or use a terminal fold under **More settings**.
+- Another window's change reloads an open Settings and says so in one toast. A host without `settings/*` shows the
+  values read only; the model picker's star and the set-up still save. Notes `docs/design/notes/ST5.md`.
+
+### Settings (0.3.2, ST6d)
+
+- **Team and forges** in the web page's Settings: what the end of a session does, what is published, what may be
+  shared from a chat and the two "never published" lists are changed from the page (more of your work leaving the
+  machine asks first; less is direct). **Your team** names the team with **Open Team**. **Forges** lists github.com
+  and your own, each with whether Haecceity is signed in to it.
+- **Add your own Gitea**, in three parts: its address, whether it is on your own network, and its certificate. The
+  page reads the certificate file you choose; Haecceity checks it is certificates only (at most 64 KB, no key) and
+  keeps its own copy (`<config dir>/forge-ca/`, private to you), and the confirmation shows the certificate's SHA-256
+  fingerprint to compare with your administrator's. A forge's sheet turns its private network off or removes its
+  certificate (direct) or chooses another one (asks first). The Team place's "Teams do not work on …" offers
+  **Add your own Gitea** instead of a link to the docs.
+- **Security:** a forge Haecceity holds a sign-in for, and github.com or a GitHub host, keeps its kind, its network
+  and its certificate from the page in every spelling of its name (a port, a trailing dot; T69-001), and in another
+  case the host name is refused (T68-003, fixed). From the page a forge's certificate is only a copy Haecceity made
+  of a file you chose there, never a path; a new certificate is a new copy, so it always counts as a change.
+  Notes `docs/design/notes/ST6d.md`.
 
 ### Settings (0.3.2, ST2)
 
@@ -98,6 +295,18 @@ All notable changes to Haecceity are recorded here. The format follows
   first; one whose values were edited in the log, or held a secret, is refused). At most 30 direct changes and six
   confirmations a minute per window. "Keep it" (`settings/seen`) silences the page's notice only. "Make it private
   to me" sets your settings file to 0600 after a confirmation. Notes `docs/design/notes/ST2.md`.
+
+### Settings (0.3.2, ST3a)
+
+- A settings file that stops loading while Haecceity runs (a hand edit that breaks it) is no longer silent: every
+  new chat starts with "Your settings file cannot be read (<file>: <the parser's reason> on line <n> column <m>).
+  New chats use the settings Haecceity started with until it is fixed." A value of the wrong type is named by its
+  setting, never quoted. The page's Settings says it too (`settings/get`'s `file.state`, ST2).
+- A change that loosens a protection (the list of SETTINGS-UI.md §6.2) is said once at the next start: in
+  `hae serve`'s banner, in the terminal UI's first screen ("Since you last looked: isolation.children changed from
+  on to off on Tue 22 Dec at 14:02, from the web page."), and to a paired page in `InitializeResult.weakenings`
+  (additive under wire 1), which keeps it until the page's "Keep it" (`settings/seen`). Each surface keeps its own
+  copy: the page cannot silence the terminal's line. Notes `docs/design/notes/ST3a.md`.
 
 ### Settings (0.3.2, ST1)
 
@@ -136,6 +345,9 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ### Fixed
 
+- **An interrupted subagent's tokens are counted** (T66-001). A child's tokens are added to the session's total as
+  each of its responses arrives, so Esc during a child no longer drops them; a child cancelled by Esc is waited for
+  up to 5 s, so its trace record and ledger line are written too.
 - **Any model, from the page.** The set-up's model step saves any model id a provider offers, also one Haecceity
   has not measured; it no longer answers "put this line in the file". `/config set model` (and
   `fallback_models`, `knowledge.model.model`) takes any well-formed id of a provider that exists (ST-A).
@@ -144,8 +356,22 @@ All notable changes to Haecceity are recorded here. The format follows
   before, `["{file:<path>}"]` saved as a favourite model came back with the file's content in the model picker's
   list. Open in 0.3.1 too.
 
+### Security round T68 (open findings)
+
+- The settings write path (ST1, ST2) had its first independent security round (`docs/bugs/T68-round.md`). Open:
+  a server's folder can move a relative program with its variables (T68-001); a token in a server's address
+  reaches the settings log and `settings/get`'s recent changes, and `team.repository`'s user info is served
+  (T68-002). Tests: `crates/hae-host/tests/settings_t68.rs`. Fixed by ST6d: a forge host spelled in another case
+  was written past its sign-in guard (T68-003).
+
 ### Documents
 
+- Subagents, security round A (T70, SA1, SA8, SA2, SA3): `docs/bugs/T70-round.md`, 18 attack tests in
+  `crates/hae-core/tests/subagent_round_a.rs`. Held: `explore`'s fixed tools under every rule, mode and spelling, the
+  caps (count, twins, budget, time, Esc on a stuck child, a project's `subagents`), the provider rule, "always" per
+  child, the stored record. Open, not fixed: T70-003 (medium: the `task` ask does not show the brief), T70-002 (low:
+  raw control and invisible characters in a child's report), T70-001 (low: a `Task` call in another case skips the
+  cancel grace).
 - The documents say what the code does. `ARCHITECTURE.md` "Not implemented" no longer lists what is built (namespaced
   command directories, remote skill URLs, built-in subagents, automatic MCP reconnect, the Anthropic dialect, Gitea,
   the release workflow, a catalog server and a key from the page) and says that CI runs on pushes to `main`; it no
@@ -156,6 +382,31 @@ All notable changes to Haecceity are recorded here. The format follows
   `docs/design/tui-mock/subagent-*.txt`); one child or three, waiting its turn, what came back, every way a child
   ends, an ask that names its child, after a reload, `/task` and `@agent`, `/usage`. Proposed words and questions:
   `docs/design/notes/SA7a.md`.
+
+## [0.3.1-prerelease-3] - 2026-12-23
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-3`). It replaces 0.3.1-prerelease-2 with two security fixes.
+
+### What changed
+
+- **Settings values are stored and read literally.** A value written from the web page's settings or with
+  `/config set` (for example `ui.favorite_models`) can no longer hold `{file:...}` or `{env:...}`: those are refused
+  there, so a text setting can no longer be used to read a file or a variable of yours.
+- **`/search` frames past chat text for a reader that is not you.** `hae run`, a stdio or ACP client and anything the
+  model starts get the capped, framed form; `hae run "/search --all ..."` asks first, as `--all` reads every project.
+
+Everything else is as in 0.3.1-prerelease-2: see its section below for what is new and for the known limits.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T67-001 (high): `set_key` (the one path of the web settings page and `/config set`) refuses a value that holds
+  `{file:...}` or `{env:...}`, for every key and every caller; the loader expands such text on the next load and
+  `models/list` returned it.
+- T65-001 (medium): `/search` gives past chat text in the framed, capped form to a reader that is not a person (the
+  one predicate `query::guard` uses), and `hae run "/search --all ..."` is a forced ask.
 
 ## [0.3.1-prerelease-2] - 2026-12-23
 

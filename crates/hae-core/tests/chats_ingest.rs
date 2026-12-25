@@ -1340,3 +1340,34 @@ async fn a_live_mcp_call_names_its_server_and_keeps_no_argument() {
     );
     let _ = h.shutdown().await;
 }
+
+/// T70-001's sibling: a subagent called as `Task` is still the chat's child in its journal.
+#[tokio::test]
+async fn a_task_call_in_another_case_is_still_a_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemStore::new());
+    let (events, _rx) = tokio::sync::mpsc::channel(64);
+    let core = KnowledgeCore::new(store, options(dir.path()), events, None);
+    let s = session("ses_t", dir.path());
+    let metadata = json!({"session_id": "ses_kid", "agent": "explore"});
+    let args = json!({"description": "map it"});
+    core.turn_started(&s, Some(1), "go");
+    core.call_with(
+        &call(1, 1, "Task", &[], None),
+        "ses_t",
+        CallFacts {
+            metadata: &metadata,
+            args: &args,
+            server: None,
+        },
+    );
+    core.turn_finished("completed", "done", false);
+    core.settled().await;
+    let journal = hae_knowledge::journal::read(&dir.path().join("chats/ses_t.jsonl"));
+    assert!(
+        journal
+            .iter()
+            .any(|l| matches!(l, Line::Child { session, .. } if session == "ses_kid")),
+        "{journal:?}"
+    );
+}

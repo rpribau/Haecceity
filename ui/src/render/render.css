@@ -289,6 +289,58 @@ details[open] > summary > .chev {
   padding: 1px 0;
 }
 
+/* ── Subagents (SA7c, the approved mock ui-mock-3/subagents.css): a child's own line sits under its task row, its
+   calls behind a hairline (UI-VISUAL §8.8) ── */
+.tool-row > .subagent {
+  padding-left: 22px;
+}
+
+.subagent-rows {
+  margin-left: 6px;
+  padding: 2px 0 6px 14px;
+  border-left: 1px solid var(--line-2);
+}
+
+/* the child's step and call are words, not code: the product's quiet line (as `.turn-steps .obj`) */
+.subagent > summary > .sa-now {
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: var(--t-ui);
+}
+
+.sa-now .sa-wait {
+  color: var(--attn);
+  font-weight: var(--weight-medium);
+}
+
+/* a call kept after the turn opens to nothing: no chevron, the same column */
+.sub-call .chev-space {
+  flex: none;
+  width: var(--icon-sm);
+}
+
+.sa-caption,
+.sa-kept,
+.sa-more {
+  margin: var(--space-1) 0 0;
+}
+
+.outcome-facts.sa-facts {
+  margin-left: 0;
+}
+
+.status-line .sa-stop {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+@media (max-width: 560px) {
+  .status-line .sa-stop {
+    display: none;
+  }
+}
+
 .tool-body {
   padding: var(--space-1-5) 0 var(--space-2-5);
 }
@@ -871,6 +923,13 @@ details[open] > summary > .chev {
   .act > .obj {
     white-space: normal;
     word-break: break-all;
+  }
+
+  /* a child's words wrap in their own column, beside its name */
+  .subagent > summary > .sa-now {
+    flex: 1 1 0;
+    word-break: normal;
+    overflow-wrap: anywhere;
   }
 
   .act > .res {

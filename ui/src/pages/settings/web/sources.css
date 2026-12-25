@@ -1,0 +1,26 @@
+/* Web › Where it searches: the sources, a switch each, as the approved mock draws them; tokens only. Owner: ST6r. */
+.st-sources {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 240px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.st-sources li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+
+.st-sources .save-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.st-sources .st-q {
+  color: var(--ink-3);
+}

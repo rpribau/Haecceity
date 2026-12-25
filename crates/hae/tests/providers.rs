@@ -24,7 +24,7 @@ async fn each_key_reaches_only_its_provider() {
         calls(&[(
             "t1",
             "task",
-            json!({"description": "Check env", "subagent_type": "review", "prompt": "Check."}),
+            json!({"description": "Check env", "subagent_type": "review", "prompt": "Check in this project."}),
         )]),
         answer("Finished."),
     ])

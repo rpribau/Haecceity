@@ -157,7 +157,7 @@ async fn no_reminder_by_default() {
 #[tokio::test]
 async fn a_subagent_gets_no_reminder() {
     let task =
-        json!({"description": "Edit", "subagent_type": "scout", "prompt": "Edit it."}).to_string();
+        json!({"description": "Edit", "subagent_type": "scout", "prompt": "Edit it in this project."}).to_string();
     let mut h = Harness::start(
         vec![
             calls(&[("t", "task", &task)]),

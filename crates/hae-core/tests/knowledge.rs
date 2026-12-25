@@ -1263,7 +1263,7 @@ fn tier_requests(h: &Harness) -> usize {
 #[tokio::test]
 async fn the_tier_makes_one_extra_request_only_with_a_person_present() {
     let agents = json!({"agent": {"review": {"mode": "subagent", "description": "Reviews."}}});
-    let task = json!({"subagent_type": "review", "prompt": "look"}).to_string();
+    let task = json!({"subagent_type": "review", "prompt": "look in this project."}).to_string();
     let echo = r#"{"text": "looked"}"#;
     // (mode, questions, script, extra tier requests expected)
     let cases = [
@@ -2565,7 +2565,8 @@ async fn the_note_stays_silent_where_it_cannot_help() {
                 calls(&[(
                     "t",
                     "task",
-                    &json!({"subagent_type": "review", "prompt": "look"}).to_string(),
+                    &json!({"subagent_type": "review", "prompt": "look in this project."})
+                        .to_string(),
                 )]),
                 calls(&[("g", "grep", grep)]),
                 text("child done"),

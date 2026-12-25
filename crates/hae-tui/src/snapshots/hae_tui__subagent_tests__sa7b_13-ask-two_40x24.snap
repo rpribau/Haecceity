@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+             step 2 · waits for you ·…
+
+  ? read
+      waits for you · 1 of 2
+    from
+      subagent explore · "retry wait
+      and its callers"
+    file
+      ┃ ~/.cargo/registry/src/index.cr
+      ┃ ates.io-6f17d22bba15001f/reqwe
+      ┃ st-0.12.9/src/retry.rs
+    for
+      ┃ ~/.cargo/registry/src/index.cr
+      ┃ ates.io-6f17d22bba15001f/reqwe
+      ┃ st-0.12.9/src/retry.rs
+    always
+      would allow, until this
+      subagent ends:
+      ┃ ~/.cargo/registry/*
+
+
+▌ o allow once   a always
+  r don't allow   f don't, say why
+  manual                 2 waits   hae

@@ -38,16 +38,20 @@ const SECTION_WORDS: Record<SettingsTab, string> = {
   models: "Models",
   providers: "Providers and keys",
   permissions: "Permissions",
-  verify: "Verification",
+  isolation: "Isolation",
+  verify: "Checks",
   connections: "Connections (MCP servers)",
   skills: "Skills and plugins",
-  code: "Language servers and hooks",
+  agents: "Agents and commands",
+  code: "Code helpers",
   web: "Web",
   memory: "Memory and context",
-  knowledge: "Knowledge",
+  knowledge: "Knowledge and chats",
+  team: "Team and forges",
   appearance: "Appearance",
+  terminal: "Terminal",
   server: "Server and data",
-  layers: "Config files",
+  layers: "Settings file",
   about: "About",
 };
 
@@ -64,13 +68,14 @@ export function settingsResults(query: string): PaletteResult[] {
     where: "Settings",
     run: () => openPage("settings", s),
   }));
-  // Settings with a config key, by their label or key only: the meaning is for Find a setting, where it is shown.
+  // Settings with a key, by their label or key only: the meaning is for Find a setting, where it is shown. The name in
+  // the file is shown only when it is what matched (Q7: it lives in Details).
   const rows: PaletteResult[] = findSettings(q)
-    .filter((h) => !!h.row.keys?.length && (h.row.keys.some((k) => has(k, q)) || has(h.row.label, q)))
+    .filter((h) => !!h.row.key && (has(h.row.key, q) || has(h.row.label, q)))
     .map((h) => ({
     group: "Settings",
     label: h.row.label,
-    where: h.row.keys?.[0] ?? h.sectionTitle,
+    where: has(h.row.label, q) ? h.sectionTitle : h.row.key!,
     run: () => openSetting(h.section, h.row.id),
   }));
   return [...sections, ...rows];
@@ -243,7 +248,7 @@ export function Palette({ commands, onClose }: PaletteProps) {
   }, []);
 
   const q = query.trim().toLowerCase();
-  const rows: PaletteResult[] = [
+  const found: PaletteResult[] = [
     ...chats.slice(0, q ? 6 : 5).map((s) => ({
       group: "Chats" as const,
       label: sessionLabel(s),
@@ -260,6 +265,11 @@ export function Palette({ commands, onClose }: PaletteProps) {
       .filter((r) => !q || has(r.label, q) || has(r.where, q))
       .slice(0, q ? 8 : 6),
   ];
+  // A result named exactly what was typed comes first after the chats ("settings" opens Settings, not the Settings
+  // file section).
+  const exact = found.findIndex((r) => r.group !== "Chats" && r.label.toLowerCase() === q);
+  const lead = found.filter((r) => r.group === "Chats").length;
+  const rows = exact > lead ? [...found.slice(0, lead), found[exact]!, ...found.slice(lead).filter((r) => r !== found[exact])] : found;
   const keyOf = (r: PaletteResult) => `${r.group}\u0000${r.label}\u0000${r.where}`;
   const picked = pick?.query === query ? rows.findIndex((r) => keyOf(r) === pick.key) : -1;
   const at = Math.max(0, picked);

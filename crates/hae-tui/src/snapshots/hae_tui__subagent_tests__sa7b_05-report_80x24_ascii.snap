@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, 80, 24, true)"
+---
+
+
+
+  Where is the wait before an upload retry decided, and what calls it?       1
+
+    explore  retry wait and its callers                     41s - 18.4k tokens
+             12 calls - read 6 files - changed nothing           ctrl+o report
+    report   | crates/tamarind-http/src/upload/retry.rs:40 Retry::next_delay
+             | computes the wait: base * 2^n, None after the budget.
+             | crates/tamarind-http/src/upload/client.rs:118 send_with_retry,
+             | the only caller outside tests.
+             | crates/tamarind-http/src/upload/client.rs:131 the Retry-After
+             | hint is read here and passed in.
+             | Not found: any other caller of next_delay.
+    read     crates/tamarind-http/src/upload/retry.rs,
+             crates/tamarind-http/src/upload/client.rs,
+             crates/tamarind-http/src/upload/mod.rs, +3 more
+    changed  nothing
+    cost     7 steps - 12 calls - 41s - 18.4k tokens (17.0k in, 1.4k out)
+
+  The wait is decided in `Retry::next_delay`.
+
+> Ask - / commands - @ files or subagents - ? keys
+  manual - nemotron-3-ultra - high                                         hae

@@ -37,7 +37,7 @@ const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times
 
 /** A call folds only when it looked, finished well, and nobody was asked about it. */
 export function foldable(t: ToolBlock): boolean {
-  return t.name in LOOKS && t.status === "done" && !t.isError && !t.waiting && t.decision === undefined && !t.subagent;
+  return t.name in LOOKS && t.status === "done" && !t.isError && !t.waiting && t.decision === undefined && !t.subagents;
 }
 
 /** "Read 2 files, searched once": the group line's words, in the order the kinds first appear. */
@@ -164,7 +164,36 @@ export function toolIds(blocks: Block[], into = new Set<string>()): Set<string> 
   for (const b of blocks) {
     if (b.kind !== "tool") continue;
     into.add(b.id);
-    if (b.subagent) toolIds(b.subagent.blocks, into);
+    for (const c of b.subagents ?? []) toolIds(c.blocks, into);
   }
   return into;
+}
+
+/** A `task` call that waits in the gate (SA7a Q-A): it runs, has no child yet, and another call's child runs. The
+ * value says whether it is the first one waiting (that row says why). */
+export function queuedTasks(tools: ToolBlock[]): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  if (!tools.some((t) => t.subagents?.some((c) => c.running))) return out;
+  for (const t of tools) if (t.name === "task" && t.status === "running" && !t.subagents?.length) out.set(t.id, out.size === 0);
+  return out;
+}
+
+/** Whether `t` is the call the engine made for the person's own `/task` or `@agent` (SA6): the first call of a turn they
+ * typed so, with the engine's id. Drawing only, while it runs; a finished call's record says who (`by`). */
+export function byPerson(turn: Turn, t: ToolBlock): boolean {
+  const first = turn.items.find((i) => i.kind === "tool" || i.kind === "group");
+  return t.name === "task" && t.id.startsWith("call_person_") && first?.key === t.id && /^(\/task\s+\S|@\S)/.test(turn.request?.text.trim() ?? "");
+}
+
+/** The calls of the last turn (after the last user block), for the status line. */
+export function lastTurnTools(blocks: Block[]): ToolBlock[] {
+  const from = blocks.findLastIndex((b) => b.kind === "user");
+  return blocks.slice(from + 1).filter((b): b is ToolBlock => b.kind === "tool");
+}
+
+/** Children running now, and calls waiting for a place (the status line's numbers). */
+export function childCounts(blocks: Block[]): { running: number; waiting: number } {
+  const tools = lastTurnTools(blocks);
+  const running = tools.reduce((n, t) => n + (t.status === "running" ? (t.subagents ?? []).filter((c) => c.running).length : 0), 0);
+  return { running, waiting: queuedTasks(tools).size };
 }

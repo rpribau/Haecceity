@@ -48,12 +48,12 @@ sh scripts/test-install.sh
 sh scripts/test-public-tree.sh
 
 # 2. The version is stated once, in the workspace Cargo.toml; the binary agrees.
-grep -m1 '^version = ' Cargo.toml                    # version = "0.3.1-prerelease-2"
+grep -m1 '^version = ' Cargo.toml                    # version = "0.3.1-prerelease-3"
 cargo build --release --locked -p hae && target/release/hae --version
 
 # 3. The changelog: rename "## [Unreleased]" to "## [<version>] - <today, UTC>". The text above the
 #    release-notes-end marker becomes the release notes, so it must read well for a user.
-grep -n '^## \[0.3.1-prerelease-2\]' CHANGELOG.md
+grep -n '^## \[0.3.1-prerelease-3\]' CHANGELOG.md
 ```
 
 The tag must equal the workspace version or `release.yml` stops at its first step: the version bump and the

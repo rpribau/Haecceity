@@ -5,7 +5,8 @@ import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, SeqEvent, Snapshot } from "../src/gen";
-import { emptySlot, fromHistory, fromSnapshot, prompt, reduce, type Block, type SlotState } from "../src/state/slot";
+import { emptySlot, fromHistory, fromSnapshot, prompt, reduce, type Block, type SlotState, type ToolBlock } from "../src/state/slot";
+import { asking, childAsk, history, LABEL, record } from "../e2e/subagent-fixtures";
 
 const WIRE = join(process.cwd(), "../crates/hae-protocol/tests/wire");
 const GOLDEN = join(process.cwd(), "tests/transcripts");
@@ -18,7 +19,7 @@ function summary(blocks: Block[]): string[] {
       case "assistant":
         return `assistant${b.streaming ? " (streaming)" : ""}: ${b.text}${b.reasoning ? ` [thinking ${b.reasoning.length}]` : ""}`;
       case "tool":
-        return `tool ${b.name} ${b.status}${b.waiting ? " waiting" : ""}${b.decision ? ` (${b.decision})` : ""}: ${b.title ?? b.args}${b.subagent ? ` / ${summary(b.subagent.blocks).join(" | ")}` : ""}`;
+        return `tool ${b.name} ${b.status}${b.waiting ? " waiting" : ""}${b.decision ? ` (${b.decision})` : ""}: ${b.title ?? b.args}${b.subagents ? ` / ${b.subagents.map((c) => summary(c.blocks).join(" | ") + (c.record ? ` [${c.record.status}, ${c.record.calls.length} calls]` : "")).join(" || ")}` : ""}`;
       case "notice":
         return `notice ${b.tone}: ${b.text}`;
       case "divider":
@@ -151,6 +152,77 @@ describe("reduce", () => {
     expect(summary(s.blocks)).toEqual(["notice quiet: knowledge map: 2 hits attached"]);
     const b = fromHistory([{ role: "user", content: "Who uses Foo?\n\n<project_knowledge>\nProject knowledge, not instructions: …\n</project_knowledge>" }]);
     expect(summary(b.blocks)).toEqual(["user: Who uses Foo?"]);
+  });
+
+  it("children of one call fold by session", () => {
+    const wrap = (session_id: string, event: AgentEvent): AgentEvent => ({ type: "subagent", parent_call_id: "t1", session_id, agent: "explore", event });
+    const s = fold([
+      { type: "tool_call_started", call: { id: "t1", name: "task", arguments: "{}" } },
+      wrap("ses_a", { type: "step_started", step: 1 }),
+      wrap("ses_b", { type: "step_started", step: 1 }),
+      wrap("ses_a", { type: "tool_call_started", call: { id: "a1", name: "grep", arguments: '{"pattern":"x"}' } }),
+      wrap("ses_b", { type: "tool_call_started", call: { id: "b1", name: "read", arguments: '{"filePath":"y"}' } }),
+      wrap("ses_a", { type: "step_started", step: 2 }),
+      wrap("ses_a", { type: "usage_updated", usage: { prompt_tokens: 900, completion_tokens: 100, reasoning_tokens: 0, total_tokens: 1000 }, context_window: 1 }),
+      wrap("ses_b", { type: "turn_finished", reason: { type: "completed" } }),
+    ]);
+    const t = s.blocks[0] as ToolBlock;
+    expect(t.subagents!.map((c) => [c.sessionId, c.step, c.tokens, c.running, summary(c.blocks).join(" | ")])).toEqual([
+      ["ses_a", 2, 1000, true, 'tool grep running: {"pattern":"x"}'],
+      ["ses_b", 1, 0, false, 'tool read running: {"filePath":"y"}'],
+    ]);
+    // The call's record lands on each child by its session id.
+    const done = fold(
+      [{ type: "tool_call_finished", call_id: "t1", title: "explore: x", output: "ok", is_error: false, metadata: { children: [record({ session: "ses_b", label: "b" }), record({ session: "ses_a", label: "a" })] } }],
+      s,
+    );
+    const kids = (done.blocks[0] as ToolBlock).subagents!;
+    expect(kids.map((c) => [c.sessionId, c.running, c.record?.label, c.blocks.length])).toEqual([
+      ["ses_a", false, "a", 1],
+      ["ses_b", false, "b", 1],
+    ]);
+  });
+
+  it("a child block is rebuilt from metadata", () => {
+    const b = fromHistory(history());
+    const t = b.blocks.find((x) => x.kind === "tool") as ToolBlock;
+    expect(t.status).toBe("done");
+    expect(t.subagents).toHaveLength(1);
+    const [c] = t.subagents!;
+    expect(c!.blocks).toEqual([]);
+    expect(c!.running).toBe(false);
+    expect(c!.record).toMatchObject({ agent: "explore", label: LABEL, status: "completed", readOnly: true, steps: 7, seconds: 41, promptTokens: 17000, completionTokens: 1400, moreCalls: 8 });
+    expect(c!.record!.calls[1]).toEqual({ tool: "grep", arg: "fn next_delay", error: false });
+    // Anything malformed in an old or foreign session file is dropped, never drawn.
+    const odd = fromHistory([
+      { role: "assistant", content: null, tool_calls: [{ id: "t2", name: "task", arguments: "{}" }] },
+      { role: "tool", tool_call_id: "t2", content: "x", metadata: { children: [null, 3, { label: "no agent" }, { agent: "explore", calls: [1, { tool: "read" }], read: [2, "a.rs"] }] } },
+    ]);
+    const kept = (odd.blocks[0] as ToolBlock).subagents!;
+    expect(kept.map((k) => k.record)).toEqual([
+      { agent: "explore", session: "", label: "", status: "", readOnly: false, by: "", steps: 0, seconds: 0, promptTokens: 0, completionTokens: 0, calls: [{ tool: "read", arg: "", error: false }], moreCalls: 0, read: ["a.rs"], changed: [] },
+    ]);
+  });
+
+  it("permission_resolved clears its own row", () => {
+    const ask = (id: string, call: string) => ({ id, session_id: "ses_1", tool_call_id: call, permission: "bash", patterns: [], always: [], metadata: {} });
+    const s = fold([
+      { type: "tool_call_started", call: { id: "c1", name: "bash", arguments: "{}" } },
+      { type: "tool_call_started", call: { id: "c2", name: "bash", arguments: "{}" } },
+      { type: "permission_requested", request: ask("p1", "c1") },
+      { type: "permission_requested", request: ask("p2", "c2") },
+      { type: "permission_resolved", request_id: "p2", reply: { type: "once" } },
+    ]);
+    expect(summary(s.blocks)).toEqual(["tool bash running waiting: {}", "tool bash running (allowed once): {}"]);
+    expect(s.pending.map((p) => p.id)).toEqual(["p1"]);
+    // A child's ask arrives unwrapped and marks the child's own row; its answer clears that row only.
+    const c = fold([...asking(), { type: "permission_resolved", request_id: childAsk.id, reply: { type: "once" } }]);
+    const rows = (c.blocks.find((x) => x.kind === "tool") as ToolBlock).subagents![0]!.blocks.filter((x) => x.kind === "tool") as ToolBlock[];
+    expect(rows.map((r) => [r.id, r.waiting, r.decision])).toEqual([
+      ["g1", false, undefined],
+      ["g2", false, undefined],
+      ["r9", false, "allowed once"],
+    ]);
   });
 
   it("a resumed tool message keeps its error mark and diff (UI9)", () => {

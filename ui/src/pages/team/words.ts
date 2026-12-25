@@ -35,10 +35,8 @@ export const W = {
   unsupported: {
     title: (host: string) => `Teams do not work on ${host}`,
     body: (host: string) => `Teams work on GitHub and on your own Gitea. This repository is on ${host}.`,
-    gitea: (host: string) => `If ${host} is a Gitea, it needs an entry in your config first (`,
-    giteaLink: "On your own Gitea",
-    giteaEnd: ").",
-    docs: "https://github.com/rpribau/Haecceity/blob/main/docs/TEAM.md#on-your-own-gitea",
+    gitea: (host: string) => `If ${host} is your own Gitea, add it to your forges first, then open Team again.`,
+    giteaAdd: "Add your own Gitea",
   },
   enterprise: { title: "GitHub Enterprise is not supported for teams", body: (host: string) => `This repository is on ${host}. Teams on GitHub Enterprise are not supported in 0.3.1; github.com and your own Gitea are.` },
 

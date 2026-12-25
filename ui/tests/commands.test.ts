@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MOCK_COMMANDS } from "../e2e/mock-wire";
-import { allowedWhileBusy, classify, enterOnRow, parseSlash, slashRows } from "../src/commands";
+import { AGENTS } from "../e2e/subagent-fixtures";
+import { allowedWhileBusy, atFile, atRows, classify, enterOnRow, parseSlash, slashRows } from "../src/commands";
 
 const catalog = MOCK_COMMANDS.concat({ ...MOCK_COMMANDS[0]!, name: "context", aliases: ["ctx"], run: "engine" });
 
@@ -65,5 +66,30 @@ describe("the slash popup", () => {
     const review = catalog.find((c) => c.name === "review")!;
     expect(enterOnRow(review, "/re", catalog)).toEqual({ text: "/review ", send: false });
     expect(enterOnRow(help, "/status", catalog)).toEqual({ text: "/status", send: true });
+  });
+});
+
+describe("the @ list (SA7a Q-C)", () => {
+  it("offers the subagents while only a name is typed, a file of that name last, never the chat's own agent", () => {
+    const names = (draft: string, agent?: string) => atRows(AGENTS, draft, agent).map((a) => a.name);
+    expect(names("@")).toEqual(["docs", "explore"]);
+    expect(names("  @EX")).toEqual(["explore"]);
+    expect(names("@", "docs")).toEqual(["explore"]);
+    for (const draft of ["", "ex", "look @ex", "@explore ", "/task @ex", "@x"]) expect(names(draft)).toEqual([]);
+    expect(atRows([{ ...AGENTS[0]!, file: true }, AGENTS[1]!], "@").map((a) => a.name)).toEqual(["explore", "docs"]);
+    expect(atRows([{ ...AGENTS[0]!, name: "two words" }], "@")).toEqual([]);
+  });
+
+  it("knows when the named subagent is a file here", () => {
+    const here = [{ ...AGENTS[1]!, file: true }];
+    expect(atFile(here, "@explore which tests?")?.name).toBe("explore");
+    expect(atFile(here, "@explore")).toBeUndefined(); // still the list
+    expect(atFile(here, "look @explore x")).toBeUndefined();
+    expect(atFile(AGENTS, "@explore which tests?")).toBeUndefined();
+  });
+
+  it("a typed @agent line is a plain prompt, and /task the engine's command: the page builds neither", () => {
+    expect(classify("@explore where is it?", catalog)).toEqual({ kind: "prompt", text: "@explore where is it?" });
+    expect(classify("/task @explore where is it?", catalog)).toEqual({ kind: "op", op: { type: "run_command", name: "task", arguments: "@explore where is it?" }, echo: true });
   });
 });

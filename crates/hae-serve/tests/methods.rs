@@ -292,6 +292,17 @@ async fn every_method_over_stdio() {
             .iter()
             .any(|a| a["name"] == "build")
     );
+    // SA7c: the page's `@` list; `file` follows the engine's rule for a typed `@name` (§8.2).
+    let list = agents["result"]["subagents"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["name"], "explore");
+    assert_eq!(list[0]["built_in"], true);
+    assert_eq!(list[0]["read_only"], true);
+    assert_eq!(list[0]["file"], false);
+    assert!(!list[0]["description"].as_str().unwrap().is_empty());
+    std::fs::create_dir(env._dir.path().join("project/explore")).unwrap();
+    let agents = c.call("agents/list", json!({})).await;
+    assert_eq!(agents["result"]["subagents"][0]["file"], true);
     let trust = c.call("trust/list", json!({"slot": slot})).await;
     assert_eq!(trust["result"]["items"], json!([]));
 

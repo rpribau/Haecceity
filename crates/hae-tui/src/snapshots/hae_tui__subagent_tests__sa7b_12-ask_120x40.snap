@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Where is the wait before an upload retry decided, and what calls it?                           1
+
+  ? explore  retry wait and its callers                                            read-only · 31s
+             step 9 · waits for you
+
+  ? read     waits for you
+    from     subagent explore · "retry wait and its callers"
+    file     ┃ ~/.cargo/registry/src/index.crates.io-6f17d22bba15001f/reqwest-0.12.9/src/retry.rs
+    for      ┃ ~/.cargo/registry/src/index.crates.io-6f17d22bba15001f/reqwest-0.12.9/src/retry.rs
+    always   would allow, until this subagent ends:
+             ┃ ~/.cargo/registry/*
+
+▌ o allow once   a always   r don't allow   f don't, say why
+  manual · 1 subagent 31s · nemotron-3-ultra · high                                                      1 waits   hae

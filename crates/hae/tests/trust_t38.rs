@@ -514,7 +514,7 @@ async fn t38_resume_and_subagents_do_not_skip_the_ask() {
         calls(&[(
             "t",
             "task",
-            json!({"description": "d", "prompt": "p", "subagent_type": "helper"}),
+            json!({"description": "d", "prompt": "p in this project.", "subagent_type": "helper"}),
         )]),
         answer("child done"),
         answer("two"),
@@ -648,9 +648,7 @@ impl Tui {
                 sink.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        std::thread::sleep(Duration::from_millis(300));
-        writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
-        writer.flush().unwrap();
+        tui_ready(&mut writer, &raw, size);
         Self {
             writer,
             raw,

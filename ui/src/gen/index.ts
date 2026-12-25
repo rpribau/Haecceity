@@ -144,6 +144,7 @@ export type * from "./SkillInstallPlan";
 export type * from "./SkillInstallResult";
 export type * from "./SlotParams";
 export type * from "./Snapshot";
+export type * from "./SubagentInfo";
 export type * from "./Todo";
 export type * from "./TodoPriority";
 export type * from "./TodoStatus";

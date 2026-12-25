@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use hae_protocol::WEBFETCH_UNSEEN;
 use hae_protocol::{
-    AgentEvent, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,
+    AgentEvent, ChildRef, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,
     PermissionRule, Ruleset, keys,
 };
 use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
@@ -1296,6 +1296,8 @@ pub struct PermissionManager {
     events: mpsc::Sender<AgentEvent>,
     /// The session's permission mode; `None` (the trust manager) decides as `auto`.
     mode: Option<ModeCell>,
+    /// SUBAGENTS SA4 (§7.2, S9): the subagent whose asks these are; on every request it sends.
+    child: Option<ChildRef>,
     /// T54-016: the files this session's edit tools wrote with no ask, and when.
     unasked_edits: Mutex<Vec<(PathBuf, std::time::SystemTime)>>,
 }
@@ -1316,6 +1318,7 @@ impl PermissionManager {
             pending: Mutex::default(),
             events,
             mode: None,
+            child: None,
             unasked_edits: Mutex::default(),
         }
     }
@@ -1415,6 +1418,19 @@ impl PermissionManager {
             mode: Some(mode),
             ..self
         }
+    }
+
+    /// The manager of a subagent: only the harness sets it, no tool or metadata can.
+    pub(crate) fn with_child(self, child: ChildRef) -> Self {
+        Self {
+            child: Some(child),
+            ..self
+        }
+    }
+
+    /// An ask waits for the person's reply (SUBAGENTS SA3 `[B10]`: a child's clock stops).
+    pub(crate) fn waiting(&self) -> bool {
+        !lock(&self.pending).is_empty()
     }
 
     pub(crate) fn mode(&self) -> PermissionMode {
@@ -1686,7 +1702,7 @@ impl PermissionManager {
             patterns: patterns.clone(),
             always: Vec::new(),
             metadata: ask.metadata.clone(),
-            child: None,
+            child: self.child.clone(),
         };
         if is_trust(&ask.permission) {
             let key = trust_key(&request);

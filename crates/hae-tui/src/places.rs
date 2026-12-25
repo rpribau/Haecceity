@@ -184,8 +184,17 @@ impl AppState {
             .saturating_sub(2 + keys.len())
             .max(1);
         let shown = window(rows.len(), selected, room);
+        // SUBAGENTS SA6 (SA7a `task-typed`): `/task` alone in the list shows its arguments and
+        // what it does with them
+        let task = rows.len() == 1
+            && self
+                .builtin(&rows[0].name)
+                .is_some_and(|d| d.name == "task");
         let name = |c: &crate::CommandInfo| {
-            let hint = if c.takes_args {
+            let hint = if task {
+                self.builtin(&c.name)
+                    .map_or(String::new(), |d| format!(" {}", d.args))
+            } else if c.takes_args {
                 format!(" {}", theme::glyph(theme::ELLIPSIS))
             } else {
                 String::new()
@@ -221,6 +230,15 @@ impl AppState {
                 vec![styled(group, Role::Quiet)]
             };
             out.push(lr(left, right, g.w));
+        }
+        if task {
+            out.push(Line::default());
+            for piece in chrome::exact(TASK_NOTE, g.inner()) {
+                out.push(Line::from(vec![
+                    pad(MARGIN),
+                    styled(piece.trim_end().to_owned(), Role::Ink),
+                ]));
+            }
         }
         out.push(Line::default());
         out.extend(keys);
@@ -699,6 +717,10 @@ impl AppState {
     }
 }
 
+/// What `/task` does, under its row when it is the palette's only one (SA7a `task-typed`).
+const TASK_NOTE: &str = "Runs in explore, the read-only search subagent, unless you name another \
+                         with @. Its report goes to the model, which answers you.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,7 +857,9 @@ mod tests {
         assert_eq!(s.help.as_ref().unwrap().filter, "thin");
         assert_eq!(s.handle_key(key(KeyCode::Esc)), None);
         assert!(s.help.is_none());
-        assert!(draw(&mut s, 80, 24).contains("▌ Ask · / commands · @ files · ? keys"));
+        assert!(
+            draw(&mut s, 80, 24).contains("▌ Ask · / commands · @ files or subagents · ? keys")
+        );
         s.set_builtins(vec![hae_protocol::commands::CommandDef {
             name: "help",
             ..hae_protocol::commands::CommandDef::DEFAULT

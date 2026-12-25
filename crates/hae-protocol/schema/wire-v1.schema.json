@@ -1044,6 +1044,13 @@
           "items": {
             "$ref": "#/$defs/AgentInfo"
           }
+        },
+        "subagents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubagentInfo"
+          },
+          "description": "SA7c: the subagents the person can name (`/task @name`, `@name`); none on older hosts."
         }
       },
       "required": [
@@ -2083,6 +2090,13 @@
         "settings": {
           "type": "boolean",
           "description": "0.3.2 (SETTINGS-UI.md §8.1): the host answers `settings/*`. Absent or false: the page\nkeeps the `/config set` path (an older host, or one whose verbs are still stubs)."
+        },
+        "weakenings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingsLogEntry"
+          },
+          "description": "0.3.2 ST3a (SETTINGS-UI.md §6.5, Q6): the weakenings logged since this page last kept\nthem (`settings/seen`), oldest first, said once at the start. Absent: none, or stdio."
         }
       },
       "required": [
@@ -5676,6 +5690,45 @@
         "todos"
       ],
       "description": "Everything a client needs to draw a slot without replay (WIRE §5, §5.1)."
+    },
+    "SubagentInfo": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model it pins, if any."
+        },
+        "built_in": {
+          "type": "boolean",
+          "description": "One of the harness's own agents (`explore`), not the person's or a project's.",
+          "default": false
+        },
+        "read_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "file": {
+          "type": "boolean",
+          "description": "The project folder has a file or folder of this name: a typed `@name` refers to it and only\n`/task @name` runs the subagent (SUBAGENTS §8.2).",
+          "default": false
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A subagent the person can start with `/task @name` or `@name` (SA7c, the `@` list)."
     },
     "Todo": {
       "type": "object",

@@ -42,9 +42,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use hae_config::settings::{self as table, Guard, Kind, MAPS, MapDef, NOT_IN_PAGE, ROWS, Row};
-use hae_config::settings_log::{self as log, Viewer};
+use hae_config::settings_log::{self as log, Viewer, url_shown};
 use hae_config::write::{self, ABSENT, Change, Snapshot, WriteError};
-use hae_config::{ConfigError, ConfigOrigin, LoadOptions, LoadedConfig};
+use hae_config::{ConfigError, ConfigOrigin, LoadOptions, LoadedConfig, mcp_write};
 use hae_protocol::visible;
 use hae_protocol::wire::{
     Empty, RpcError, SettingClass, SettingMap, SettingOrigin, SettingRow, SettingsChangedParams,
@@ -81,9 +81,9 @@ const GITHUB: &str =
 /// An existing server's address or program (the invariant).
 const SERVER_TARGET: &str =
     "A server's address or program is not changed in place: remove it and add it again.";
-/// A server that a command or the registry added lives in the server list (`mcp.json`).
-const MCP_LIST: &str =
-    "This server was added from the registry or by a command; it is changed in Connections.";
+/// ST6m: a server both the settings file and the server list (`mcp.json`) define.
+const MCP_TWICE: &str =
+    "This server is defined twice on this computer, so Connections does not change it.";
 /// The invariant's sentence for anything that reads a file or a variable into a value.
 const READS: &str = "A value written here never names a file or a variable.";
 
@@ -280,6 +280,11 @@ struct Ctx {
     state: Option<PathBuf>,
     data: PathBuf,
     secrets: Vec<String>,
+    /// ST6m: the servers of the person's server list (`mcp.json`); `None` when it cannot be read
+    /// (a link, loose, not plain JSON): then nothing is routed there.
+    listed: Option<BTreeSet<String>>,
+    /// Servers both the settings file and the server list define: changed by neither here.
+    doubled: BTreeSet<String>,
 }
 
 impl Ctx {
@@ -297,6 +302,17 @@ impl Ctx {
         secrets.extend(hae_core::commands::sign_in_secrets(host.data_dir()));
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         secrets.dedup();
+        let listed = (user_dir.as_deref())
+            .map(mcp_write::read_user_servers)
+            .and_then(Result::ok)
+            .map(|m| m.keys().cloned().collect::<BTreeSet<_>>());
+        let doubled = match (&listed, user_dir.as_deref().map(write::snapshot)) {
+            (Some(listed), Some(Ok(snap))) => (listed.iter())
+                .filter(|n| snap.get(&["mcp", n.as_str()]).is_some())
+                .cloned()
+                .collect(),
+            _ => BTreeSet::new(),
+        };
         Self {
             options,
             loaded,
@@ -305,6 +321,8 @@ impl Ctx {
             state: host.state_dir().map(Path::to_path_buf),
             data: host.data_dir().to_path_buf(),
             secrets,
+            listed,
+            doubled,
         }
     }
 
@@ -332,7 +350,134 @@ impl Ctx {
 
 fn snapshot(ctx: &Ctx) -> Result<Snapshot, RpcError> {
     let (user, _, _) = ctx.writable()?;
-    write::snapshot(user).map_err(|e| write_error(&e))
+    doc_snapshot(user).map_err(|e| write_error(&e))
+}
+
+// ---- The server list (ST6m) -------------------------------------------------------------------
+
+/// The person's settings files with the servers of their server list (`mcp.json`) laid over them,
+/// whole entries, as the loader reads that file after them (SETTINGS-UI §7.1): every `h`, `mine`
+/// and undo of a server path reads the file that holds it. `rev` covers all three files, so a
+/// hand edit of the server list ends a confirmation drawn before it.
+fn doc_snapshot(dir: &Path) -> Result<Snapshot, WriteError> {
+    use sha2::Digest;
+    let mut snap = write::snapshot(dir)?;
+    let list = mcp_write::read_user_servers(dir);
+    let text = match &list {
+        Ok(m) => Value::Object(m.clone()).to_string(),
+        Err(_) => "unreadable".to_owned(),
+    };
+    if let Ok(list) = list
+        && !list.is_empty()
+    {
+        if !snap.value.is_object() {
+            snap.value = json!({});
+        }
+        let root = snap.value.as_object_mut().expect("an object");
+        let mcp = root.entry("mcp").or_insert_with(|| json!({}));
+        if !mcp.is_object() {
+            *mcp = json!({});
+        }
+        let mcp = mcp.as_object_mut().expect("an object");
+        mcp.extend(list);
+    }
+    let both = format!("{}\0{text}", snap.rev);
+    snap.rev = sha2::Sha256::digest(both.as_bytes())[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(snap)
+}
+
+/// The server a change writes in the server list: one it holds, or a new whole entry (a server
+/// added from this page goes there, §7.1). Anything else is the settings file's.
+fn list_name<'a>(ctx: &Ctx, snap: &Snapshot, req: &'a Req) -> Option<&'a String> {
+    let listed = ctx.listed.as_ref()?;
+    let name = (req.path[0] == "mcp").then(|| req.path.get(1)).flatten()?;
+    let new = req.path.len() == 2 && req.value.is_some() && snap.get(&req.path).is_none();
+    (listed.contains(name) || new).then_some(name)
+}
+
+/// What a plan writes in the server list: one server's whole entry.
+#[derive(Debug, Clone)]
+struct ListWrite {
+    name: String,
+    /// The entry after (`None`: removed).
+    entry: Option<Value>,
+    /// [`write::h`] of the entry the plan was decided on (`absent` for a new one).
+    expect: String,
+    /// The value each change's path held before, for the log.
+    old: Vec<Option<Value>>,
+}
+
+/// The settings files and the server list a candidate value stands for: the servers of `names`
+/// go to the list, the rest stays.
+fn split(value: &Value, names: &BTreeSet<String>) -> (Value, Value) {
+    let mut settings = value.clone();
+    let mut list = serde_json::Map::new();
+    if let Some(mcp) = settings.get_mut("mcp").and_then(Value::as_object_mut) {
+        for name in names {
+            if let Some(entry) = mcp.remove(name) {
+                list.insert(name.clone(), entry);
+            }
+        }
+    }
+    (settings, json!({ "mcp": list }))
+}
+
+/// A refusal of the server list's writer, in the page's words: never a value of the file.
+fn list_error(path: &[String], e: &mcp_write::McpFileError) -> RpcError {
+    use mcp_write::McpFileError as E;
+    match e {
+        E::Stale(_) => refusal(
+            SettingsRefusal::Stale,
+            "this was changed outside this page a moment ago",
+            Some(&table::shown_key(path)),
+        ),
+        E::BadName(_) => bad_value(path, "a name of letters, digits, _ and -"),
+        E::Defined(_) | E::InFile { .. } => bad_value(path, "a name no other server uses"),
+        E::Literal(_) => bad_value(
+            path,
+            "values with no password or token in them (a server's secret is not typed here yet)",
+        ),
+        E::Invalid(_) => bad_value(path, "a server Haecceity can start"),
+        _ => file_refused("your list of servers cannot be written now"),
+    }
+}
+
+/// After a write of the server list (T54B): a server the person added through a confirmation is
+/// approved by it, as the registry's add is; a server they changed keeps its approval only when
+/// it had one; a removed server's registry line goes.
+fn after_list(slots: &Slots, ctx: &Ctx, l: &ListWrite, confirmed: bool) {
+    let (Some(dir), Some(state)) = (ctx.user_dir.as_deref(), ctx.state.as_deref()) else {
+        return;
+    };
+    if l.entry.is_none() {
+        crate::catalog::forget_line(&ctx.data, dir, &l.name);
+        return;
+    }
+    let file = hae_config::mcp_file(dir);
+    let fresh = Ctx::new(slots);
+    let Some(server) = fresh.loaded.config.mcp.get(&l.name) else {
+        return;
+    };
+    let mut store = hae_core::TrustStore::user(Some(state));
+    let approve = if l.expect == ABSENT {
+        // A new entry is always confirmed (the map's add is): the confirm is the approval.
+        confirmed
+    } else {
+        (ctx.loaded.config.mcp.get(&l.name)).is_some_and(|before| {
+            store.approves(
+                &hae_core::TrustContext::new(&ctx.loaded).user_mcp(&l.name, before, &file),
+            )
+        })
+    };
+    if approve {
+        let item = hae_core::TrustContext::new(&fresh.loaded).user_mcp(&l.name, server, &file);
+        if let Err(e) = store.remember(&item) {
+            tracing::warn!(error = %e, "settings: the server's approval was not remembered");
+        }
+    }
 }
 
 // ---- Values: effective, default, as shown -----------------------------------------------------
@@ -386,26 +531,8 @@ fn replace_all(value: &Value, f: &impl Fn(&str) -> String) -> Value {
     }
 }
 
-/// `scheme://host[:port]`, and `/…` when the address had more (a path or a query can carry a
-/// token, S1's rule for servers).
-fn url_shown(s: &str) -> String {
-    let Some(i) = s.find("://") else {
-        return "…".into();
-    };
-    let rest = &s[i + 3..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    let more = if end < rest.len() && &rest[end..] != "/" {
-        "/…"
-    } else {
-        ""
-    };
-    format!("{}://{host}{more}", &s[..i])
-}
-
 fn is_url(row: &Row) -> bool {
-    row.pattern.ends_with("url")
+    row.pattern.ends_with("url") || row.pattern.ends_with("repository")
 }
 
 /// The value of a row as it may leave the host (R6): a secret map as its names, a key as
@@ -609,11 +736,30 @@ fn key_held(
         || (id == hae_config::DEFAULT_PROVIDER && c.provider.env_file.is_some())
 }
 
-/// `[A11]`: a host Haecceity holds a sign-in for: a stored one, or a set token variable.
-fn signed_in(ctx: &Ctx, configs: &[&Value], host: &str) -> bool {
+/// The spellings of `host` the `[A11]` guard treats as that host (T69-001): itself in lower
+/// case, without a trailing dot, without a port.
+fn spellings(host: &str) -> Vec<String> {
     let host = host.to_ascii_lowercase();
-    let stored = std::fs::read_dir(ctx.data.join(hae_forge::auth::AUTH_DIR).join(&host))
-        .is_ok_and(|mut d| d.next().is_some());
+    let bare = |h: &str| h.trim_end_matches('.').to_owned();
+    let mut all = vec![host.clone(), bare(&host)];
+    if let Some((name, port)) = host.rsplit_once(':')
+        && !name.ends_with(':')
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        all.extend([name.to_owned(), bare(name)]);
+    }
+    all.dedup();
+    all
+}
+
+/// `[A11]`: a host Haecceity holds a sign-in for: a stored one (under any of its spellings), or
+/// a set token variable.
+fn signed_in(ctx: &Ctx, configs: &[&Value], host: &str) -> bool {
+    let stored = spellings(host).iter().any(|h| {
+        std::fs::read_dir(ctx.data.join(hae_forge::auth::AUTH_DIR).join(h))
+            .is_ok_and(|mut d| d.next().is_some())
+    });
+    let host = host.to_ascii_lowercase();
     let token = configs.iter().any(|c| {
         at(c, &["forge", host.as_str(), "token_env"])
             .as_str()
@@ -624,7 +770,7 @@ fn signed_in(ctx: &Ctx, configs: &[&Value], host: &str) -> bool {
 
 /// `[A11]`: `github.com`, or a host whose kind is GitHub on either side of the change.
 fn github(configs: &[&Value], host: &str) -> bool {
-    host.eq_ignore_ascii_case("github.com")
+    spellings(host).iter().any(|h| h == "github.com")
         || configs.iter().any(|c| {
             at(c, &["forge", host, "kind"])
                 .as_str()
@@ -652,6 +798,8 @@ struct Plan {
     title: String,
     lines: Vec<SettingsConfirmLine>,
     keys: Vec<String>,
+    /// ST6m: written in the server list, not the settings file.
+    list: Option<ListWrite>,
 }
 
 /// What a path names: one row, or a whole entry of a map.
@@ -662,6 +810,14 @@ enum Target {
 }
 
 /// An id of a map's kind (`SettingIdKind`): a name, a host name, a model reference.
+/// T68-003: a forge host is decided as the loader and `hae-forge` name it (`to_ascii_lowercase`), so a
+/// second spelling is never written past the guards of the first.
+fn fold_host(path: &mut [String]) {
+    if path.len() >= 2 && path[0] == "forge" {
+        path[1] = path[1].to_ascii_lowercase();
+    }
+}
+
 fn id_ok(map: &MapDef, id: &str) -> bool {
     use hae_protocol::wire::SettingIdKind as K;
     let printable = !id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace());
@@ -673,10 +829,14 @@ fn id_ok(map: &MapDef, id: &str) -> bool {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             }
+            // T68-003: in lower case, as the loader names forge hosts, so no second spelling of
+            // a host waits in the file past its guard.
             K::Host => {
                 id.len() <= 253
                     && id.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
                     })
             }
             K::Model => id.len() <= 200 && !id.contains(['{', '}', '"']),
@@ -766,14 +926,10 @@ fn target(ctx: &Ctx, req: &Req) -> Result<Target, RpcError> {
     {
         return Err(bad_value(path, "a name of letters, digits, _ and -"));
     }
-    // A server the server list holds (the registry's, `hae mcp add`'s) is that file's.
-    if path[0] == "mcp" && path.len() >= 2 {
-        let name = &path[1];
-        let listed = ctx.loaded.tool_mcp_servers.contains(name)
-            || origin(&ctx.loaded, &path[..2]).0 == SettingOrigin::McpList;
-        if listed {
-            return Err(never(path, MCP_LIST));
-        }
+    // ST6m: a server of the server list is written there (`list_name`); one defined in both files
+    // by hand is neither's to change here.
+    if path[0] == "mcp" && path.len() >= 2 && ctx.doubled.contains(&path[1]) {
+        return Err(never(path, MCP_TWICE));
     }
     match target {
         Target::Row(row) => {
@@ -871,6 +1027,7 @@ fn load_candidate(
     user_dir: &Path,
     state: &Path,
     value: &Value,
+    list: Option<&Value>,
 ) -> Result<LoadedConfig, ConfigError> {
     use std::os::unix::fs::OpenOptionsExt;
     let io = |e: std::io::Error| ConfigError::Io {
@@ -888,10 +1045,15 @@ fn load_candidate(
         f.write_all(bytes)
     };
     write("hae.json", value.to_string().as_bytes()).map_err(io)?;
-    let list = user_dir.join("mcp.json");
-    if std::fs::symlink_metadata(&list).is_ok_and(|m| m.is_file()) {
-        let bytes = std::fs::read(&list).map_err(io)?;
-        write("mcp.json", &bytes).map_err(io)?;
+    // ST6m: the server list as the plan would leave it, or (when it cannot be read) as it is.
+    let file = user_dir.join("mcp.json");
+    match list {
+        Some(list) => write("mcp.json", list.to_string().as_bytes()).map_err(io)?,
+        None if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) => {
+            let bytes = std::fs::read(&file).map_err(io)?;
+            write("mcp.json", &bytes).map_err(io)?;
+        }
+        None => {}
     }
     let mut options = options.clone();
     options.global_dir = Some(dir.0.clone());
@@ -910,6 +1072,73 @@ fn load_problem(e: &ConfigError) -> String {
 
 /// Decides a change set: steps 1 to 4 of the module's comment. `served`: the paths
 /// `settings/get` served this connection (P6; an undo has none to check).
+/// ST6d: every `forge.<host>.ca_file` value the changes write (as a field, or in a whole entry)
+/// and whether it names a copy of [`hae_config::forge_ca`] for that host. A page never points the
+/// key at a file it did not choose here: a copy is named for its bytes, so a new certificate is a
+/// new value and the `[A11]` guard of [`classify`] and [`invariant`] sees it.
+fn certificates_of(
+    user_dir: &Path,
+    reqs: &[Req],
+) -> Vec<(
+    Vec<String>,
+    Result<hae_config::forge_ca::Checked, hae_config::forge_ca::CaError>,
+)> {
+    let mut found = Vec::new();
+    for r in reqs
+        .iter()
+        .filter(|r| r.path[0] == "forge" && r.path.len() >= 2)
+    {
+        let value = match (r.path.len(), r.value.as_ref()) {
+            (3, Some(v)) if r.path[2] == "ca_file" => v,
+            (2, Some(v)) => match v.get("ca_file") {
+                Some(v) if !v.is_null() => v,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let checked = value
+            .as_str()
+            .map_or(Err(hae_config::forge_ca::CaError::NotACopy), |p| {
+                hae_config::forge_ca::verify(user_dir, &r.path[1], Path::new(p))
+            });
+        found.push((r.path.clone(), checked));
+    }
+    found
+}
+
+/// ST6d: a `forge.<host>.ca_file` value that is a certificate's text (the file the person chose,
+/// read by the browser) becomes the path of the host's copy (`hae_config::forge_ca`), after the
+/// `[A11]` guard: no copy is made for a GitHub host or one Haecceity holds a sign-in for.
+fn certificates(ctx: &Ctx, snap: &Snapshot, reqs: Vec<Req>) -> Result<Vec<Req>, RpcError> {
+    let (user_dir, _, _) = ctx.writable()?;
+    reqs.into_iter()
+        .map(|mut r| {
+            let is_ca = r.path.len() == 3 && r.path[0] == "forge" && r.path[2] == "ca_file";
+            let Some(pem) = r.value.as_ref().and_then(Value::as_str).filter(|_| is_ca) else {
+                return Ok(r);
+            };
+            if !pem.trim_start().starts_with("-----BEGIN") {
+                return Ok(r);
+            }
+            let host = r.path[1].clone();
+            let configs = [&snap.value, &config_json(&ctx.loaded.config)];
+            if github(&configs, &host) {
+                return Err(never(&r.path, GITHUB));
+            }
+            if signed_in(ctx, &configs, &host) {
+                return Err(never(
+                    &r.path,
+                    &format!("Sign out of {} first.", visible(&host)),
+                ));
+            }
+            let (copy, _) = hae_config::forge_ca::store(user_dir, &host, pem.as_bytes())
+                .map_err(|e| bad_value(&r.path, &e.to_string()))?;
+            r.value = Some(Value::String(copy.display().to_string()));
+            Ok(r)
+        })
+        .collect()
+}
+
 fn plan(
     ctx: &Ctx,
     snap: &Snapshot,
@@ -924,11 +1153,48 @@ fn plan(
     for req in reqs {
         targets.push(target(ctx, req)?);
     }
+    for (path, checked) in certificates_of(user_dir, reqs) {
+        if let Err(e) = checked {
+            return Err(bad_value(&path, &e.to_string()));
+        }
+    }
     for (i, a) in reqs.iter().enumerate() {
         for b in &reqs[i + 1..] {
             let n = a.path.len().min(b.path.len());
             if a.path[..n] == b.path[..n] {
                 return Err(bad_value(&b.path, "one change per setting"));
+            }
+        }
+    }
+    // ST6m: a change set writes one file: the server list's for one server, or the settings file.
+    let listed: Vec<Option<&String>> = reqs.iter().map(|r| list_name(ctx, snap, r)).collect();
+    let list: Option<String> = listed.first().copied().flatten().cloned();
+    if let Some(i) = listed
+        .iter()
+        .position(|n| n.map(String::as_str) != list.as_deref())
+    {
+        return Err(bad_value(
+            &reqs[i].path,
+            "one server at a time, with nothing else",
+        ));
+    }
+    if let Some(name) = &list
+        && !ctx.listed.as_ref().is_some_and(|l| l.contains(name))
+        && ctx
+            .loaded
+            .config
+            .mcp
+            .keys()
+            .any(|k| gate::names_clash(k, name))
+    {
+        return Err(bad_value(&reqs[0].path, "a name no other server uses"));
+    }
+    if list.is_some() {
+        for req in reqs {
+            if req.h != snap.h(&req.path) {
+                return Err(write_error(&WriteError::Stale {
+                    key: table::shown_key(&req.path),
+                }));
             }
         }
     }
@@ -981,12 +1247,65 @@ fn plan(
         edit(&mut after_value, &c.path, c.value.as_ref())
             .map_err(|()| bad_value(&c.path, "a place your settings file can hold"))?;
     }
-    let before = load_candidate(options, user_dir, state, &snap.value).ok();
-    let after = load_candidate(options, user_dir, state, &after_value)
-        .map_err(|e| bad_value(&reqs[0].path, &load_problem(&e)))?;
-    let (class, weakening, means) = classify(ctx, snap, before.as_ref(), &after, reqs, &targets)?;
+    let names: BTreeSet<String> = (ctx.listed.iter().flatten())
+        .chain(&list)
+        .cloned()
+        .collect();
+    let candidate = |value: &Value| match ctx.listed {
+        Some(_) => {
+            let (settings, list) = split(value, &names);
+            load_candidate(options, user_dir, state, &settings, Some(&list))
+        }
+        None => load_candidate(options, user_dir, state, value, None),
+    };
+    let before = candidate(&snap.value).ok();
+    let after = candidate(&after_value).map_err(|e| bad_value(&reqs[0].path, &load_problem(&e)))?;
+    let list = match list {
+        Some(name) => {
+            let entry_path = ["mcp".to_owned(), name.clone()];
+            let entry = at(&after_value, &entry_path);
+            let entry = (!entry.is_null()).then_some(entry);
+            if let Some(entry) = &entry {
+                mcp_write::check_user_entry(&name, entry)
+                    .map_err(|e| list_error(&entry_path, &e))?;
+            }
+            Some(ListWrite {
+                expect: snap.h(&entry_path),
+                old: changes.iter().map(|c| snap.get(&c.path).cloned()).collect(),
+                name,
+                entry,
+            })
+        }
+        None => None,
+    };
+    let (class, weakening, mut means) =
+        classify(ctx, snap, before.as_ref(), &after, reqs, &targets)?;
     invariant(ctx, before.as_ref().unwrap_or(&ctx.loaded), &after)?;
-    let (title, lines) = view(ctx, snap, reqs);
+    let (title, mut lines) = view(ctx, snap, reqs);
+    // ST6d: what a person compares before trusting a certificate (§9.6).
+    for (_, checked) in certificates_of(user_dir, reqs) {
+        let Ok(checked) = checked else { continue };
+        let n = checked.fingerprints.len();
+        lines.push(SettingsConfirmLine {
+            label: "Certificates in the file".into(),
+            before: None,
+            after: format!("{n} certificate{}", if n == 1 { "" } else { "s" }),
+            mono: false,
+        });
+        for fp in checked.fingerprints {
+            lines.push(SettingsConfirmLine {
+                label: "The certificate's fingerprint (SHA-256)".into(),
+                before: None,
+                after: fp,
+                mono: true,
+            });
+        }
+        means.push(
+            "Compare the fingerprint with the one your administrator gave you. If they differ, \
+             do not confirm."
+                .into(),
+        );
+    }
     Ok(Plan {
         changes,
         class,
@@ -995,6 +1314,7 @@ fn plan(
         title,
         lines,
         keys: reqs.iter().map(|r| table::shown_key(&r.path)).collect(),
+        list,
     })
 }
 
@@ -1071,6 +1391,14 @@ fn classify(
                     }
                     (false, true) => {
                         added_entries.insert(entry.to_vec());
+                        // ST6a: a field of a new entry that no change names and that loads empty
+                        // (`options: {}`) is the entry's default, not something asked for.
+                        let empty = new.is_null()
+                            || new.as_object().is_some_and(serde_json::Map::is_empty)
+                            || new.as_array().is_some_and(Vec::is_empty);
+                        if empty && !reqs.iter().any(|r| path.starts_with(&r.path)) {
+                            continue;
+                        }
                     }
                     _ => {}
                 }
@@ -1274,6 +1602,18 @@ fn invariant(ctx: &Ctx, before: &LoadedConfig, after: &LoadedConfig) -> Result<(
             }
         }
     }
+    // T68-001: a relative program runs from the server's folder, so the folder is part of it.
+    for path in expand("mcp.*.command", &[&b]) {
+        let entry = &path[..path.len() - 1];
+        let cwd = [entry, &["cwd".to_owned()][..]].concat();
+        let relative = at(&b, &path)
+            .get(0)
+            .and_then(Value::as_str)
+            .is_some_and(|c| !std::path::Path::new(c).is_absolute());
+        if relative && exists(&a, entry) && at(&b, &cwd) != at(&a, &cwd) {
+            return Err(never(&cwd, SERVER_TARGET));
+        }
+    }
     // `[A2]`, R12: nothing new is read from a variable or a file.
     let files = |l: &LoadedConfig| -> BTreeSet<String> {
         (l.substitutions.iter())
@@ -1328,6 +1668,21 @@ fn view(ctx: &Ctx, snap: &Snapshot, reqs: &[Req]) -> (String, Vec<SettingsConfir
         .iter()
         .find(|r| r.path[0] == "forge" && r.path.len() >= 2 && snap.get(&r.path[..2]).is_none())
         .map(|r| r.path[1].clone());
+    // ST6m: a new server, by what it is.
+    let new_server = reqs.iter().find(|r| {
+        r.path.len() == 2 && r.path[0] == "mcp" && r.value.is_some() && snap.get(&r.path).is_none()
+    });
+    if let Some(r) = new_server {
+        let name = visible(&r.path[1]);
+        let program = r.value.as_ref().and_then(|v| v.get("type")) == Some(&json!("local"));
+        lines.retain(|l| l.label != label(&["mcp".into(), r.path[1].clone(), "type".into()]));
+        let title = if program {
+            format!("Add a program as the server {name}?")
+        } else {
+            format!("Add the server {name}?")
+        };
+        return (title, lines);
+    }
     let title = match (new_forge, lines.as_slice()) {
         (Some(host), _) => format!("Add your own Gitea at {}?", visible(&host)),
         (None, [one]) => format!("Change “{}”?", one.label),
@@ -1566,7 +1921,7 @@ pub async fn get(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcE
     let _: SettingsGetParams = parse(params)?;
     let ctx = Ctx::new(slots);
     let snap = match ctx.user_dir.as_deref() {
-        Some(dir) => write::snapshot(dir),
+        Some(dir) => doc_snapshot(dir),
         None => Err(WriteError::NotAFile(PathBuf::new())),
     };
     let file = file_state(&ctx, &snap);
@@ -1619,7 +1974,8 @@ pub async fn set(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcE
     let memory = slots.host().settings();
     let (paths, maps) = memory.with(conn, |s| (s.paths.clone(), s.maps.clone()));
     let reqs: Vec<Req> = (p.changes.into_iter())
-        .map(|c| {
+        .map(|mut c| {
+            fold_host(&mut c.path);
             // A whole entry is checked against what this connection was served of it.
             let entry = table::row_for(&c.path).is_none() && table::map_for(&c.path).is_some();
             let h = match paths.get(&c.path) {
@@ -1633,6 +1989,7 @@ pub async fn set(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcE
             }
         })
         .collect();
+    let reqs = certificates(&ctx, &snap, reqs)?;
     let plan = plan(&ctx, &snap, &reqs, Some((&paths, &maps)))?;
     decide(
         slots,
@@ -1729,7 +2086,21 @@ fn write_plan(
     let (user_dir, state, _) = ctx.writable()?;
     // Every write is recorded: a log that cannot be written refuses the write first.
     log::read(state).map_err(|_| file_refused("the record of changes cannot be written"))?;
-    let applied = write::apply(user_dir, &plan.changes).map_err(|e| write_error(&e))?;
+    let old = match &plan.list {
+        Some(l) => {
+            let entry_path = ["mcp".to_owned(), l.name.clone()];
+            mcp_write::replace_user_server(user_dir, &l.name, l.entry.as_ref(), &l.expect)
+                .map_err(|e| list_error(&entry_path, &e))?;
+            after_list(slots, ctx, l, plan.class == SettingClass::Confirmed);
+            l.old.clone()
+        }
+        None => {
+            write::apply(user_dir, &plan.changes)
+                .map_err(|e| write_error(&e))?
+                .old
+        }
+    };
+    let rev = doc_snapshot(user_dir).map(|s| s.rev).unwrap_or_default();
     let class = match plan.class {
         SettingClass::Confirmed => log::Class::Confirmed,
         _ => log::Class::Direct,
@@ -1740,7 +2111,7 @@ fn write_plan(
             surface: log::Surface::Web,
             class,
             weakening: plan.weakening,
-            changes: (plan.changes.iter().zip(&applied.old))
+            changes: (plan.changes.iter().zip(&old))
                 .map(|(c, old)| log::Written {
                     path: c.path.clone(),
                     old: old.clone(),
@@ -1756,7 +2127,7 @@ fn write_plan(
         0
     });
     let fresh = Ctx::new(slots);
-    let snap = write::snapshot(user_dir).ok();
+    let snap = doc_snapshot(user_dir).ok();
     let paths: Vec<Vec<String>> = plan.changes.iter().map(|c| c.path.clone()).collect();
     let rows = rows(&fresh, snap.as_ref(), Some(&paths));
     slots.host().settings().with(conn, |s| {
@@ -1771,7 +2142,7 @@ fn write_plan(
     slots.settings_changed(
         conn,
         SettingsChangedParams {
-            rev: applied.rev.clone(),
+            rev: rev.clone(),
             entry: (entry > 0).then_some(entry),
             keys: plan.keys.clone(),
         },
@@ -1779,11 +2150,7 @@ fn write_plan(
     if plan.class == SettingClass::Confirmed {
         slots.host().settings().say(terminal_line(plan));
     }
-    Ok(SettingsSaved {
-        entry,
-        rev: applied.rev,
-        rows,
-    })
+    Ok(SettingsSaved { entry, rev, rows })
 }
 
 /// The line in the terminal of `hae serve` (§6.5): what changed, from where, when. Built from
@@ -1892,7 +2259,7 @@ pub async fn confirm(slots: &Slots, conn: &str, params: Value) -> Result<Value, 
         Pend::Private => {
             make_private(&ctx)?;
             let (user_dir, _, _) = ctx.writable()?;
-            let rev = write::snapshot(user_dir).map(|s| s.rev).unwrap_or_default();
+            let rev = doc_snapshot(user_dir).map(|s| s.rev).unwrap_or_default();
             slots.host().settings().say(
                 "settings: your settings file was made private to you, confirmed on the web page"
                     .to_owned(),
@@ -1938,10 +2305,13 @@ pub async fn undo(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
     }
     let reqs: Vec<Req> = undo
         .into_iter()
-        .map(|u| Req {
-            h: snap.h(&u.path),
-            path: u.path,
-            value: u.put,
+        .map(|mut u| {
+            fold_host(&mut u.path);
+            Req {
+                h: snap.h(&u.path),
+                path: u.path,
+                value: u.put,
+            }
         })
         .collect();
     let plan = plan(&ctx, &snap, &reqs, None)?;
@@ -1993,6 +2363,7 @@ pub async fn file(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
     let rev = loose_rev(user_dir);
     let plan = Plan {
         changes: Vec::new(),
+        list: None,
         class: SettingClass::Confirmed,
         weakening: false,
         means: vec![

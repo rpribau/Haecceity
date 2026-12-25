@@ -147,15 +147,26 @@ impl Env {
 
 /// `project_config` is written as the project's `hae.jsonc` when given.
 pub fn env_with(replies: Vec<Reply>, project_config: Option<&str>, config: SlotsConfig) -> Env {
+    env_global(
+        replies,
+        project_config,
+        config,
+        r#"{"learn": {"ledger": false}}"#,
+    )
+}
+
+/// `env_with`, with `global` as the person's own `hae.jsonc`.
+pub fn env_global(
+    replies: Vec<Reply>,
+    project_config: Option<&str>,
+    config: SlotsConfig,
+    global: &str,
+) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join(".git")).unwrap();
     std::fs::create_dir_all(dir.path().join("global")).unwrap();
-    std::fs::write(
-        dir.path().join("global/hae.jsonc"),
-        r#"{"learn": {"ledger": false}}"#,
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("global/hae.jsonc"), global).unwrap();
     if let Some(text) = project_config {
         std::fs::write(project.join("hae.jsonc"), text).unwrap();
     }
@@ -284,13 +295,14 @@ pub struct Recorded {
     pub files: std::collections::HashMap<u64, Vec<hae_protocol::Message>>,
 }
 
-pub const SCENARIOS: [&str; 6] = [
+pub const SCENARIOS: [&str; 7] = [
     "two_text_turns",
     "reasoning",
     "tool_call",
     "permission_ask",
     "queued_prompt",
     "mode_and_todos",
+    "subagent",
 ];
 
 /// Runs scenario `name` through a slot and records it.
@@ -300,6 +312,9 @@ pub async fn record(name: &str) -> Recorded {
     let read_ok = serde_json::json!({"filePath": "notes.txt"}).to_string();
     let todos = serde_json::json!({"todos": [{"content": "check", "status": "pending", "priority": "high"}]})
         .to_string();
+    let task = serde_json::json!({"description": "find hello", "prompt": "Find the word hello in this project and report where it is."})
+        .to_string();
+    let grep = serde_json::json!({"pattern": "hello"}).to_string();
     let (mut replies, prompts): (Vec<Reply>, Vec<&str>) = match name {
         "two_text_turns" => (
             vec![
@@ -331,6 +346,16 @@ pub async fn record(name: &str) -> Recorded {
             vec![calls(&[("c1", "todowrite", &todos)]), text(&["Planned."])],
             vec!["plan it"],
         ),
+        // SA7c: the model hands a search to the built-in `explore`; the child searches once and reports.
+        "subagent" => (
+            vec![
+                calls(&[("t1", "task", &task)]),
+                calls(&[("g1", "grep", &grep)]),
+                text(&["notes.txt:1 hello"]),
+                text(&["It says hello."]),
+            ],
+            vec!["find hello"],
+        ),
         other => panic!("unknown scenario {other}"),
     };
     // queued_prompt: the first answer waits at this gate, so the second prompt arrives while its turn is busy.
@@ -338,7 +363,17 @@ pub async fn record(name: &str) -> Recorded {
     if name == "queued_prompt" {
         replies[0].gate = Some(gate.clone());
     }
-    let env = env(replies);
+    // `explore` is not offered on the default Nemotron profile ([Q2]): the person's own config turns it on.
+    let env = if name == "subagent" {
+        env_global(
+            replies,
+            None,
+            SlotsConfig::default(),
+            r#"{"learn": {"ledger": false}, "subagents": {"explore": "on"}}"#,
+        )
+    } else {
+        env(replies)
+    };
     std::fs::write(env.project().join("notes.txt"), "hello\n").unwrap();
     let client = connect(&env.slots, browser());
     let (open, _opener) = open(&env.slots, &client, new_session()).await;

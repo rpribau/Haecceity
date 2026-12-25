@@ -32,6 +32,14 @@ const IDLE_CHECK: Duration = Duration::from_secs(30);
 /// Runs the server; the exit code (2: the port could not be bound).
 pub async fn run(host: Host, opts: RunOptions) -> u8 {
     let root = host.project_root().to_path_buf();
+    // ST3a (§6.5, Q6): a weakening since the last start, said once in the banner (web only: a
+    // stdio client is a program, not the person).
+    let weakenings = match host.state_dir() {
+        Some(state) if !opts.stdio => {
+            hae_host::start_notice::say_once(state, hae_config::settings_log::Viewer::Serve)
+        }
+        _ => Vec::new(),
+    };
     let project = ProjectInfo {
         root: root.display().to_string(),
         name: root.file_name().map_or_else(
@@ -96,6 +104,9 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         "Press p then Enter for a new link. Ctrl+C stops the server and saves every session."
     );
     if let Some(line) = &isolation {
+        eprintln!("{line}");
+    }
+    for line in &weakenings {
         eprintln!("{line}");
     }
     if opts.open {

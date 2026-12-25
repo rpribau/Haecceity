@@ -9,7 +9,7 @@ import { visible } from "../text/visible";
 import { mapKeyOf } from "../pages/knowledge/links";
 import { Diff, diffCounts } from "./Diff";
 import { Lines } from "./Lines";
-import { Subagent } from "./Subagent";
+import { ChildLine, childAsk, QueuedLine, TaskBody, taskLabel, taskState } from "./Subagent";
 import { refused, verb, whoDecided } from "./turns";
 
 /** What the transcript knows beyond the blocks: the open asks, whether the connection is down, and which calls this
@@ -49,18 +49,25 @@ function facts(block: ToolBlock): string | null {
   return null;
 }
 
-export const ToolRow = memo(function ToolRow({ block, open = false }: { block: ToolBlock; open?: boolean }) {
-  const { byYou } = useContext(AsksContext);
-  const waiting = block.status === "running" && block.waiting;
+/** `queued`: a `task` call waiting for a place in the gate ("first": the first such row of its turn, which says why);
+ * `person`: the person started it (`/task`, `@agent`). */
+export const ToolRow = memo(function ToolRow({ block, open = false, queued, person = false }: { block: ToolBlock; open?: boolean; queued?: "first" | "next"; person?: boolean }) {
+  const { byYou, pending } = useContext(AsksContext);
+  const task = block.name === "task";
+  const asks = task && block.status === "running" ? (block.subagents ?? []).map((c) => childAsk(block.id, c, pending)) : [];
+  const childAsking = asks.some(Boolean) || (task && block.status === "running" && pending.some((r) => r.child?.call_id === block.id));
+  const waiting = block.status === "running" && (block.waiting || childAsking);
   const no = refused(block);
   const { word, named } = verb(block);
   const diff = diffOf(block);
   const counts = diff ? diffCounts(diff) : null;
-  const title = visible(toolTitle(block)).slice(0, 200);
+  const title = visible(task ? taskLabel(block) : toolTitle(block)).slice(0, 200);
   const who = whoDecided(block, byYou(block.id));
-  const state = waiting ? "waits for you" : block.status === "running" ? "running" : block.status === "error" && !no ? "failed" : null;
+  const hand = task && !no ? taskState(block, !!queued, waiting, person) : null;
+  const state = hand ? hand.word : waiting ? "waits for you" : block.status === "running" ? "running" : block.status === "error" && !no ? "failed" : null;
   const result = [state, facts(block), who].filter(Boolean).join(" · ");
-  const tone = waiting ? " tool-waiting" : no || block.status === "error" ? " tool-failed" : "";
+  const tone = hand ? hand.tone : waiting ? " tool-waiting" : no || block.status === "error" ? " tool-failed" : "";
+  const spin = hand ? hand.spin : block.status === "running" && !waiting;
   return (
     <div className={`tool-row tool-${block.status}${tone}`}>
       <details open={open}>
@@ -72,7 +79,7 @@ export const ToolRow = memo(function ToolRow({ block, open = false }: { block: T
             {title}
           </span>
           <span className="res">
-            {block.status === "running" && !waiting && <Icon name="loader-circle" className="icon-sm spin" />}
+            {spin && <Icon name="loader-circle" className="icon-sm spin" />}
             {counts && (
               <span className="tool-counts">
                 <span className="add">+{counts.added}</span> <span className="del">−{counts.removed}</span>
@@ -82,6 +89,11 @@ export const ToolRow = memo(function ToolRow({ block, open = false }: { block: T
             <span className="tool-state">{result}</span>
           </span>
         </summary>
+        {task && !no ? (
+          <div className="tool-body">
+            <TaskBody block={block} />
+          </div>
+        ) : (
         <div className="tool-body">
           {diff && <Diff diff={diff} path={title.split("/").pop() || title} note={who ?? undefined} mapKey={mapKeyOf(block)} />}
           {/* an edit's "edited" says what the diff shows */}
@@ -90,8 +102,10 @@ export const ToolRow = memo(function ToolRow({ block, open = false }: { block: T
           )}
           {block.output === undefined && !diff && <p className="quiet">no output yet</p>}
         </div>
+        )}
       </details>
-      {block.subagent && <Subagent sub={block.subagent} />}
+      {block.subagents?.map((c, i) => <ChildLine key={c.sessionId} c={c} ask={asks[i]} />)}
+      {queued && !block.subagents?.length && <QueuedLine block={block} first={queued === "first"} />}
     </div>
   );
 });

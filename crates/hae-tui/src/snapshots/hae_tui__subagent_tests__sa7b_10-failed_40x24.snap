@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/subagent_tests.rs
+expression: "frame(&mut s, w, h, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+  Where is the wait before an        1
+  upload retry decided, and what
+  calls it?
+
+  ✗ explore  retry wait and its
+             callers
+                      6s · 1.4k tokens
+             failed
+             1 call · read nothing
+             Subagent explore failed:…
+
+▌ enter queues a message     esc stops
+  manual · working 6s              hae

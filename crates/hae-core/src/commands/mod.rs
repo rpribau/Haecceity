@@ -50,6 +50,7 @@ mod security_review;
 mod skill;
 pub(crate) mod skills;
 mod status;
+pub(crate) mod task;
 mod team;
 mod tools;
 mod trace;
@@ -96,6 +97,7 @@ const BUILTINS: &[Builtin] = &[
     skill::COMMAND,
     skills::COMMAND,
     status::COMMAND,
+    task::COMMAND,
     team::COMMAND,
     tools::COMMAND,
     trace::COMMAND,
@@ -527,6 +529,14 @@ pub(crate) fn drop_reserved(
                 hae_protocol::visible(&name)
             )
         });
+    }
+    // SUBAGENTS `[B19]`: the person's own `task` command takes `/task`; said once at start.
+    if loaded.config.command.contains_key(task::NAME) {
+        warnings.push(
+            "command task of your config runs instead of the built-in /task; rename it to use \
+             /task"
+                .to_owned(),
+        );
     }
 }
 

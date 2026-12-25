@@ -508,6 +508,13 @@ fn read_lines(data: &Path, config_dir: &Path) -> BTreeMap<String, Line> {
     }
 }
 
+/// ST6m: a server removed from Settings no longer has a registry line (a warning when it stays).
+pub(crate) fn forget_line(data: &Path, config_dir: &Path, local_name: &str) {
+    if let Err(e) = record_line(data, config_dir, local_name, None) {
+        tracing::warn!(error = %e, "the provenance line of a removed server stays");
+    }
+}
+
 /// Sets (`Some`) or removes (`None`) the line of `local_name`.
 fn record_line(
     data: &Path,

@@ -519,7 +519,9 @@ async fn an_alternation_gets_the_map_answer_for_its_names() {
 /// A subagent's task gets A through the same path; B stays off in a subagent.
 #[tokio::test]
 async fn a_subagent_gets_the_block_but_no_search_note() {
-    let task = json!({"subagent_type": "review", "prompt": "Look at FrameEncoder."}).to_string();
+    let task =
+        json!({"subagent_type": "review", "prompt": "Look at FrameEncoder in this project."})
+            .to_string();
     let script = vec![
         calls(&[("t", "task", &task)]),
         calls(&[("g", "grep", r#"{"pattern":"launchAgent"}"#)]),
@@ -532,7 +534,7 @@ async fn a_subagent_gets_the_block_but_no_search_note() {
     let requests = h.provider.requests();
     let child = last_user(&requests[1]);
     assert!(
-        child.starts_with("Look at FrameEncoder.\n\n<project_knowledge>\n"),
+        child.starts_with("Look at FrameEncoder in this project.\n\n<project_knowledge>\n"),
         "{child}"
     );
     let (_, grep) = tool_results(&requests[2]).pop().unwrap();

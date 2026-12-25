@@ -708,7 +708,8 @@ async fn markdown_agent_cannot_loosen_a_global_deny() {
 }
 
 fn task_call() -> Reply {
-    let args = json!({"description": "x", "subagent_type": "review", "prompt": "do it"});
+    let args =
+        json!({"description": "x", "subagent_type": "review", "prompt": "do it in this project."});
     calls(&[("t", "task", &args.to_string())])
 }
 

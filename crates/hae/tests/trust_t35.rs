@@ -163,7 +163,6 @@ fn tui(
     let mut reader = pair.master.try_clone_reader().unwrap();
     let mut writer = pair.master.take_writer().unwrap();
     let sink = raw.clone();
-    let start = Instant::now();
     std::thread::spawn(move || {
         std::thread::sleep(read_from);
         let mut buf = [0u8; 4096];
@@ -177,6 +176,7 @@ fn tui(
     let on_screen = || screen_text(&raw.lock().unwrap(), (40, 120));
     let ready_shown = until(Duration::from_secs(30), || on_screen().contains(ready));
     if ready_shown {
+        let start = Instant::now();
         for (delay, text) in keys {
             std::thread::sleep(*delay);
             send_keys(&mut writer, &raw, (40, 120), text);

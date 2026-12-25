@@ -1,5 +1,5 @@
 //! Subagents (design §B3): the `task` tool, the child engine, inherited restrictions, wrapped
-//! events, reply routing, interrupts, one child at a time, and usage.
+//! events, reply routing, interrupts, which children run at the same time, and usage.
 
 mod common;
 
@@ -201,7 +201,11 @@ async fn task_tool_lists_both_agents() {
 #[tokio::test]
 async fn delegation_returns_the_child_answer_wrapped() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Review src/parser.rs.")]),
+        calls_owned(&[task(
+            "call_1",
+            "review",
+            "Review src/parser.rs in this project.",
+        )]),
         calls(&[("c1", "echo", r#"{"text": "looked"}"#)]),
         text("parser.rs:3 off by one"),
         text("done"),
@@ -260,7 +264,7 @@ async fn delegation_returns_the_child_answer_wrapped() {
     match &child_request.messages[..] {
         [Message::System { content }, Message::User { content: user }] => {
             assert!(content.starts_with("You review code."), "{content}");
-            assert_eq!(user, "Review src/parser.rs.");
+            assert_eq!(user, "Review src/parser.rs in this project.");
         }
         other => panic!("{other:?}"),
     }
@@ -283,7 +287,7 @@ async fn delegation_returns_the_child_answer_wrapped() {
 #[tokio::test]
 async fn a_child_whose_last_run_failed_is_tagged_failing_and_the_parent_gets_a_gap() {
     let script = vec![
-        calls_owned(&[task("t", "scout", "Fix it.")]),
+        calls_owned(&[task("t", "scout", "Fix it in this project.")]),
         calls(&[("w", "write", r#"{"filePath":"a.txt","content":"x"}"#)]),
         // The time a model takes; the write lands in this call's tree delta, not the next one's.
         calls(&[("s", "bash", r#"{"command":"sleep 0.3"}"#)]),
@@ -325,7 +329,7 @@ async fn a_child_whose_last_run_failed_is_tagged_failing_and_the_parent_gets_a_g
 #[tokio::test]
 async fn no_evidence_attribute_with_verify_report_off() {
     let script = vec![
-        calls_owned(&[task("t", "review", "Look.")]),
+        calls_owned(&[task("t", "review", "Look in this project.")]),
         text("nothing"),
         text("done"),
     ];
@@ -343,7 +347,7 @@ async fn no_evidence_attribute_with_verify_report_off() {
 #[tokio::test]
 async fn plan_caller_denies_child_edits() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Fix it.")]),
+        calls_owned(&[task("call_1", "review", "Fix it in this project.")]),
         calls(&[("c1", "write", r#"{"filePath": "a.txt", "content": "x"}"#)]),
         text("could not write"),
         text("done"),
@@ -373,8 +377,8 @@ async fn plan_caller_denies_child_edits() {
 #[tokio::test]
 async fn child_cannot_call_task() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Delegate.")]),
-        calls_owned(&[task("c1", "scout", "Nested.")]),
+        calls_owned(&[task("call_1", "review", "Delegate in this project.")]),
+        calls_owned(&[task("c1", "scout", "Nested in this project.")]),
         text("no nesting"),
         text("stopping"),
         text("done"),
@@ -403,7 +407,7 @@ async fn child_cannot_call_task() {
 #[tokio::test]
 async fn child_ask_is_unwrapped_and_its_reply_resolves() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Ask.")]),
+        calls_owned(&[task("call_1", "review", "Ask in this project.")]),
         calls(&[("c1", "ask", r#"{"pattern": "x"}"#)]),
         text("asked"),
         text("done"),
@@ -442,7 +446,7 @@ async fn child_ask_is_unwrapped_and_its_reply_resolves() {
 #[tokio::test]
 async fn interrupt_during_the_child_cancels_the_task() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Wait.")]),
+        calls_owned(&[task("call_1", "review", "Wait in this project.")]),
         calls(&[("c1", "wait", "{}")]),
     ];
     let mut h = Harness::start(script, tools(), config()).await;
@@ -462,43 +466,90 @@ async fn interrupt_during_the_child_cancels_the_task() {
     assert_eq!(output, "[Tool execution was interrupted]");
 }
 
-#[tokio::test]
-async fn parallel_tasks_run_one_after_the_other() {
-    let script = vec![
-        calls_owned(&[
-            task("call_1", "review", "First."),
-            task("call_2", "scout", "Second."),
-        ]),
-        text("one"),
-        text("two"),
-        text("done"),
-    ];
-    let mut h = Harness::start(script, tools(), config()).await;
-    let events = h.turn("go").await;
-    let order: Vec<(String, &str)> = events
-        .iter()
+/// `(call id, "started" or "finished")` of every child, in order.
+fn child_order(events: &[AgentEvent]) -> Vec<(&str, &str)> {
+    (events.iter())
         .filter_map(|e| match e {
             AgentEvent::Subagent {
                 parent_call_id,
                 event,
                 ..
             } => match **event {
-                AgentEvent::TurnStarted => Some((parent_call_id.clone(), "started")),
-                AgentEvent::TurnFinished { .. } => Some((parent_call_id.clone(), "finished")),
+                AgentEvent::TurnStarted => Some((parent_call_id.as_str(), "started")),
+                AgentEvent::TurnFinished { .. } => Some((parent_call_id.as_str(), "finished")),
                 _ => None,
             },
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// SUBAGENTS SA4 (§6): two agents that may write, on a provider that takes several children.
+#[tokio::test]
+async fn parallel_tasks_run_one_after_the_other() {
+    let script = vec![
+        calls_owned(&[
+            task("call_1", "review", "First in this project."),
+            task("call_2", "scout", "Second in this project."),
+        ]),
+        text("one"),
+        text("two"),
+        text("done"),
+    ];
+    let mut config = config();
+    config["model"] = "openai/gpt-x".into();
+    let mut h = Harness::start(script, tools(), config).await;
+    let events = h.turn("go").await;
     assert_eq!(
-        order,
-        vec![
-            ("call_1".to_owned(), "started"),
-            ("call_1".to_owned(), "finished"),
-            ("call_2".to_owned(), "started"),
-            ("call_2".to_owned(), "finished"),
+        child_order(&events),
+        [
+            ("call_1", "started"),
+            ("call_1", "finished"),
+            ("call_2", "started"),
+            ("call_2", "finished"),
         ]
     );
+    assert!(finished(&events, "call_1").0.contains("\none\n"));
+    assert!(finished(&events, "call_2").0.contains("\ntwo\n"));
+}
+
+/// SUBAGENTS SA4 (§6): the same step with two read-only agents: both start before one ends, and
+/// each result is its own call's.
+#[tokio::test]
+async fn read_only_parallel_tasks_overlap() {
+    let mut config = config();
+    config["model"] = "openai/gpt-x".into();
+    for agent in ["review", "scout"] {
+        config["agent"][agent]["permission"] = json!({"edit": "deny", "bash": "deny"});
+    }
+    let provider = ScriptedProvider::new(vec![
+        calls_owned(&[
+            task("call_1", "review", "First in this project."),
+            task("call_2", "scout", "Second in this project."),
+        ]),
+        text("done"),
+    ]);
+    let meets = |report| {
+        vec![
+            calls(&[("m", "meet", r#"{"n": 2, "ms": 10000}"#)]),
+            text(report),
+        ]
+    };
+    let mut registry = tools();
+    registry.register(Arc::new(MeetTool::default())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut deps = deps(dir.path(), provider.clone(), registry, config);
+    deps.provider = Arc::new(Routed {
+        parent: provider.clone(),
+        children: vec![
+            ("First", ScriptedProvider::new(meets("one"))),
+            ("Second", ScriptedProvider::new(meets("two"))),
+        ],
+    });
+    let mut h = Harness::from_deps(deps, provider, dir).await;
+    let events = h.turn("go").await;
+    let order: Vec<&str> = child_order(&events).iter().map(|(_, what)| *what).collect();
+    assert_eq!(order, ["started", "started", "finished", "finished"]);
     assert!(finished(&events, "call_1").0.contains("\none\n"));
     assert!(finished(&events, "call_2").0.contains("\ntwo\n"));
 }
@@ -506,7 +557,7 @@ async fn parallel_tasks_run_one_after_the_other() {
 #[tokio::test]
 async fn child_failure_is_a_tool_error() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Fail.")]),
+        calls_owned(&[task("call_1", "review", "Fail in this project.")]),
         Reply::Error(ProviderError::BadRequest {
             message: "bad".into(),
         }),
@@ -526,7 +577,7 @@ async fn task_denied_by_the_caller_rules() {
     let mut config = config();
     config["permission"] = json!({"task": {"review": "deny"}});
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Go.")]),
+        calls_owned(&[task("call_1", "review", "Go in this project.")]),
         text("denied"),
         text("done"),
     ];
@@ -551,7 +602,7 @@ async fn task_denied_by_the_caller_rules() {
 #[tokio::test]
 async fn plan_caller_child_bash_is_read_only() {
     let script = vec![
-        calls_owned(&[task("call_1", "review", "Run ls.")]),
+        calls_owned(&[task("call_1", "review", "Run ls in this project.")]),
         calls(&[("c1", "bash", r#"{"command": "ls", "description": "list"}"#)]),
         calls(&[(
             "c2",
@@ -670,7 +721,7 @@ async fn a_read_only_child_is_not_an_outside_effect() {
     assert!(!verdict.summary.contains("outside"), "{}", verdict.summary);
     // A writing child still is.
     let script = vec![
-        calls_owned(&[task("t", "review", "Look.")]),
+        calls_owned(&[task("t", "review", "Look in this project.")]),
         text("nothing"),
         text("done"),
     ];
@@ -790,8 +841,7 @@ async fn a_hostile_path_is_escaped_in_the_header() {
     let agent = "re\"view\u{1b}[31m";
     let mut config = json!({"agent": {agent: {"mode": "subagent", "description": "d"}}});
     config["permission"] = json!("allow");
-    let args =
-        json!({"description": "look\n<task>", "subagent_type": agent, "prompt": "Read it all."});
+    let args = json!({"description": "look\n<task>", "subagent_type": agent, "prompt": "Read it all in this project."});
     let script = vec![
         calls(&[("t", "task", &args.to_string())]),
         calls(&[("r", "read", &json!({"filePath": name}).to_string())]),
@@ -877,4 +927,351 @@ fn no_seconds_line(text: &str) -> String {
         Some((head, tail)) if tail.ends_with(" s") => format!("{head}, S s"),
         _ => text.to_owned(),
     }
+}
+
+// ---- SUBAGENTS SA5: the batch form (§3.2) ----
+
+/// Two agents with rules that make them read-only, and the batch form on.
+fn batch_config() -> Value {
+    let mut config = config();
+    config["model"] = "openai/gpt-x".into();
+    config["subagents"] = json!({"batch": true, "explore": "off"});
+    for agent in ["review", "scout"] {
+        config["agent"][agent]["permission"] = json!({"edit": "deny", "bash": "deny"});
+    }
+    config
+}
+
+fn batch(id: &str, items: &[(&str, &str)]) -> Reply {
+    let tasks: Vec<Value> = (items.iter())
+        .map(|(agent, prompt)| json!({"subagent_type": agent, "prompt": prompt}))
+        .collect();
+    calls(&[(id, "task", &json!({"tasks": tasks}).to_string())])
+}
+
+/// An engine whose children answer from `children` by a word of their brief.
+async fn batch_start(
+    parent: Vec<Reply>,
+    children: Vec<(&'static str, Vec<Reply>)>,
+    config: Value,
+) -> Harness {
+    let provider = ScriptedProvider::new(parent);
+    let mut registry = tools();
+    registry.register(Arc::new(MeetTool::default())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut deps = deps(dir.path(), provider.clone(), registry, config);
+    let children = (children.into_iter())
+        .map(|(key, script)| (key, ScriptedProvider::new(script)))
+        .collect();
+    deps.provider = Arc::new(Routed {
+        parent: provider.clone(),
+        children,
+    });
+    Harness::from_deps(deps, provider, dir).await
+}
+
+/// Each item is a child of its own: they overlap, each has its ask, its block in the list's
+/// order (its report in half a report's room), its record and its place in the turn's count.
+#[tokio::test]
+async fn a_batch_runs_each_item_as_its_own_child() {
+    let meets = |report: String| {
+        vec![
+            calls(&[("m", "meet", r#"{"n": 2, "ms": 10000}"#)]),
+            text(&report),
+        ]
+    };
+    let mut config = batch_config();
+    config["permission"] = json!({"task": "ask"});
+    config["subagents"]["per_turn"] = 2.into();
+    config["subagents"]["result_bytes"] = 2048.into();
+    let mut h = batch_start(
+        vec![
+            batch(
+                "b",
+                &[
+                    ("review", "First in this project."),
+                    ("scout", "Second in this project."),
+                ],
+            ),
+            batch("c", &[("scout", "Third in this project.")]),
+            text("done"),
+            text("done"),
+        ],
+        vec![
+            ("First", meets("one".into())),
+            ("Second", meets("line two\n".repeat(200))),
+        ],
+        config,
+    )
+    .await;
+    let mut asked = Vec::new();
+    let events = h
+        .turn_with("go", |event| match event {
+            AgentEvent::PermissionRequested { request } => {
+                asked.push((
+                    request.patterns.clone(),
+                    request.metadata["brief"].as_str().unwrap().to_owned(),
+                ));
+                vec![Op::PermissionReply {
+                    request_id: request.id.clone(),
+                    reply: PermissionReply::Once,
+                }]
+            }
+            _ => Vec::new(),
+        })
+        .await;
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(
+        asked[0],
+        (vec!["review".into()], "First in this project.".into())
+    );
+    assert_eq!(
+        asked[1],
+        (vec!["scout".into()], "Second in this project.".into())
+    );
+    assert_eq!(most_at_once(&events), 2);
+
+    let (output, is_error, metadata) = finished(&events, "b");
+    assert!(!is_error, "{output}");
+    let blocks: Vec<&str> = output.split("\n\n<task ").collect();
+    assert_eq!(blocks.len(), 2, "{output}");
+    assert!(blocks[0].starts_with("<task agent=\"review\" status=\"completed\""));
+    assert!(
+        blocks[0].contains("\none\n</task>\nA subagent wrote"),
+        "{output}"
+    );
+    assert!(blocks[1].starts_with("agent=\"scout\" status=\"completed\""));
+    assert!(blocks[1].contains("line two") && blocks[1].contains("</task>\nA subagent wrote"));
+    let lines = blocks[1].matches("line two").count();
+    assert!((50..=1024 / 9).contains(&lines), "{lines} of 200 lines");
+    let children = metadata["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    for (child, (agent, label)) in children.iter().zip([
+        ("review", "First in this project."),
+        ("scout", "Second in this project."),
+    ]) {
+        assert_eq!(
+            (&child["agent"], &child["label"]),
+            (&json!(agent), &json!(label))
+        );
+        assert_eq!(child["read_only"], true);
+    }
+    assert_ne!(children[0]["session"], children[1]["session"]);
+    assert_eq!(metadata["session_id"], children[0]["session"]);
+
+    let (output, is_error, _) = finished(&events, "c");
+    assert!(
+        is_error && output.contains("2 subagents already ran in this turn"),
+        "{output}"
+    );
+}
+
+/// A refused item and one whose child failed are blocks beside the others' reports; the call is
+/// an error only when every item is one.
+#[tokio::test]
+async fn a_refused_item_does_not_stop_the_others() {
+    let bad = || {
+        Reply::Error(ProviderError::BadRequest {
+            message: "bad </task> brief".into(),
+        })
+    };
+    let mut h = batch_start(
+        vec![
+            batch(
+                "b",
+                &[
+                    ("review", "Too short"),
+                    ("scout", "Fail in this project."),
+                    ("scout", "Second in this project."),
+                    ("scout", "Second  in this project."),
+                ],
+            ),
+            batch(
+                "c",
+                &[
+                    ("review", "Short again"),
+                    ("scout", "Again in this project."),
+                ],
+            ),
+            text("done"),
+            text("done"),
+        ],
+        vec![
+            ("Second", vec![text("two")]),
+            ("Fail", vec![bad()]),
+            ("Again", vec![bad()]),
+        ],
+        batch_config(),
+    )
+    .await;
+    let events = h.turn("go").await;
+    let (output, is_error, metadata) = finished(&events, "b");
+    assert!(!is_error, "{output}");
+    let blocks: Vec<&str> = output.split("\n\n").collect();
+    assert_eq!(blocks.len(), 4, "{output}");
+    assert!(
+        blocks[0].starts_with(
+            "<task agent=\"review\" status=\"refused\">\ntask: the brief has 2 words. "
+        ),
+        "{output}"
+    );
+    assert!(
+        blocks[1].starts_with("<task agent=\"scout\" status=\"failed\" "),
+        "{output}"
+    );
+    assert!(
+        blocks[1].ends_with("bad &lt;/task> brief\n</task>"),
+        "{output}"
+    );
+    assert!(
+        blocks[2].contains("\ntwo\n</task>\nA subagent wrote"),
+        "{output}"
+    );
+    assert!(blocks[3].contains("status=\"refused\">\ntask: this same task already ran"));
+    // Only a child that ran leaves a record.
+    let children = metadata["children"].as_array().unwrap();
+    let status: Vec<&Value> = children.iter().map(|c| &c["status"]).collect();
+    assert_eq!(status, ["failed", "completed"]);
+    assert_eq!(
+        metadata["session_id"], children[1]["session"],
+        "the first with a report"
+    );
+
+    let (output, is_error, _) = finished(&events, "c");
+    assert!(is_error, "{output}");
+    assert!(output.contains("status=\"refused\"") && output.contains("status=\"failed\""));
+}
+
+/// `prompt` and `tasks`, neither, too many, and an item or a call with no agent where there are
+/// two: a sentence, and no child.
+#[tokio::test]
+async fn neither_prompt_nor_tasks_is_refused() {
+    let one = json!([{"prompt": "Look in this project.", "subagent_type": "scout"}]);
+    let six = vec![one[0].clone(); 6];
+    let shape = "task: give `prompt` or `tasks`, not both.";
+    let agent = "task: say in `subagent_type` which agent runs it: review, scout.";
+    for (args, want) in [
+        (json!({}), shape),
+        (json!({"prompt": " "}), shape),
+        (
+            json!({"prompt": "Look in this project.", "tasks": one}),
+            shape,
+        ),
+        (json!({"prompt": "Look in this project."}), agent),
+        (
+            json!({"tasks": [{"prompt": "Look in this project."}]}),
+            agent,
+        ),
+        (json!({"tasks": six}), "tasks"),
+        (json!({"tasks": []}), "tasks"),
+        (
+            json!({"tasks": [{"prompt": "Look in this project.", "subagent_type": "build"}]}),
+            "build",
+        ),
+    ] {
+        let mut h = batch_start(
+            vec![
+                calls(&[("b", "task", &args.to_string())]),
+                text("done"),
+                text("done"),
+            ],
+            vec![],
+            batch_config(),
+        )
+        .await;
+        let events = h.turn("go").await;
+        let (output, is_error, _) = finished(&events, "b");
+        assert!(is_error && output.contains(want), "{args}: {output}");
+        assert!(child_order(&events).is_empty(), "{args}");
+    }
+    // An empty `prompt` beside the list is no second task.
+    let args = json!({"prompt": "", "tasks": one});
+    let mut h = batch_start(
+        vec![calls(&[("b", "task", &args.to_string())]), text("done")],
+        vec![("Look", vec![text("one")])],
+        batch_config(),
+    )
+    .await;
+    let events = h.turn("go").await;
+    assert!(!finished(&events, "b").1);
+}
+
+/// Off, as it ships: no `tasks` in the definition, and a call that carries it anyway runs its
+/// `prompt` alone. On, `tasks` is there and nothing is required.
+#[tokio::test]
+async fn the_batch_form_is_absent_while_the_setting_is_off() {
+    let args = json!({
+        "prompt": "Look in this project.",
+        "subagent_type": "scout",
+        "tasks": [{"prompt": "Second in this project.", "subagent_type": "scout"}],
+    });
+    for on in [false, true] {
+        let mut config = batch_config();
+        config["subagents"]["batch"] = on.into();
+        let mut h = batch_start(
+            vec![
+                calls(&[("b", "task", &args.to_string())]),
+                text("done"),
+                text("done"),
+            ],
+            vec![("Look", vec![text("one")])],
+            config,
+        )
+        .await;
+        let events = h.turn("go").await;
+        let request = &h.provider.requests()[0];
+        let task = request.tools.iter().find(|t| t.name == "task").unwrap();
+        let properties = &task.parameters["properties"];
+        assert_eq!(properties["tasks"].is_object(), on);
+        let required = &task.parameters["required"];
+        if on {
+            assert_eq!(*required, json!([]));
+            assert_eq!(properties["tasks"]["maxItems"], 4);
+        } else {
+            assert_eq!(*required, json!(["prompt", "subagent_type"]));
+            assert_eq!(child_order(&events).len(), 2, "one child");
+            assert!(finished(&events, "b").0.contains("\none\n"));
+        }
+        let tokens = serde_json::to_string(task).unwrap().len() / 4;
+        assert!(tokens <= 300, "{tokens}");
+    }
+}
+
+/// Esc ends every child of the list, and the call is interrupted as a whole.
+#[tokio::test]
+async fn interrupt_drops_every_child_of_a_batch() {
+    let waits = || vec![calls(&[("w", "wait", "{}")])];
+    let mut h = batch_start(
+        vec![batch(
+            "b",
+            &[
+                ("review", "First in this project."),
+                ("scout", "Second in this project."),
+            ],
+        )],
+        vec![("First", waits()), ("Second", waits())],
+        batch_config(),
+    )
+    .await;
+    let mut waiting = 0;
+    let events = h
+        .turn_with("go", |event| {
+            if let AgentEvent::Subagent { event, .. } = event
+                && matches!(**event, AgentEvent::ToolCallStarted { .. })
+            {
+                waiting += 1;
+                if waiting == 2 {
+                    return vec![Op::Interrupt];
+                }
+            }
+            Vec::new()
+        })
+        .await;
+    assert_eq!(finish_reason(&events), TurnEnd::Interrupted);
+    assert_eq!(finished(&events, "b").0, "[Tool execution was interrupted]");
+    let ended = child_order(&events)
+        .iter()
+        .filter(|(_, w)| *w == "finished")
+        .count();
+    assert_eq!(ended, 2, "each child ended before the call did");
 }
