@@ -1069,6 +1069,9 @@ impl PermissionGate for CallGate {
             // AG3: the memory folder is written only through `/memory approve`, and (KC4) the
             // knowledge store only by Haecceity itself; anything else asks first, in every mode
             // (a forced ask, kept in yolo, no "always").
+            // T87-005: the paths of this edit a store folder's own forced ask named and the person
+            // approved.
+            let mut store_answered: Vec<String> = Vec::new();
             type Ask = fn(&Path, Vec<String>) -> PermissionAsk;
             let folders: [(&Option<(PathBuf, PathBuf)>, Ask); 3] = [
                 (&self.memory, crate::memory::write_ask),
@@ -1094,7 +1097,7 @@ impl PermissionGate for CallGate {
                 if !named.is_empty() {
                     self.manager.denied(&request)?;
                     // T44-001: the forced ask shows what runs: the command or the diff behind it.
-                    let mut ask = write_ask(dir, named);
+                    let mut ask = write_ask(dir, named.clone());
                     for key in ["command", "diff"] {
                         if let Some(value) = request.metadata.get(key) {
                             ask.metadata[key] = value.clone();
@@ -1103,6 +1106,9 @@ impl PermissionGate for CallGate {
                     self.manager
                         .ask_for(Some(self.call_id.clone()), ask)
                         .await?;
+                    if request.permission == keys::EDIT {
+                        store_answered.extend(named);
+                    }
                 }
             }
             if request.permission == keys::BASH {
@@ -1144,9 +1150,15 @@ impl PermissionGate for CallGate {
                     a git config, hook, attributes or modules file): a later command or session runs what it holds"
                     .into();
             }
-            self.manager
-                .ask_for(Some(self.call_id.clone()), request)
-                .await?;
+            // T87-005: a store folder's forced ask, which showed the diff, was this write's one ask
+            // when it named every path the edit writes; its "no" was final, its "yes" stands.
+            let answered = !store_answered.is_empty()
+                && written.iter().all(|path| store_answered.contains(path));
+            if !answered {
+                self.manager
+                    .ask_for(Some(self.call_id.clone()), request)
+                    .await?;
+            }
             if unasked {
                 self.manager.note_unasked_edits(&written);
             }

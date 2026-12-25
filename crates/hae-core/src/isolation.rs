@@ -273,14 +273,11 @@ pub fn outside_warnings(
         return Vec::new();
     }
     let mcp = config.mcp.iter().filter_map(|(name, server)| match server {
-        McpServerConfig::Local { command, .. } => Some(("mcp", name, command.first()?)),
+        McpServerConfig::Local { command, .. } => Some(("mcp", name, command.as_slice())),
         McpServerConfig::Remote { .. } => None,
     });
-    let lsp = config
-        .lsp
-        .servers
-        .iter()
-        .filter_map(|(id, server)| Some(("lsp", id, server.command.as_ref()?.first()?)));
+    let lsp = (config.lsp.servers.iter())
+        .filter_map(|(id, server)| Some(("lsp", id, server.command.as_deref()?)));
     let mut said = Vec::new();
     // T84-003: a listed hook starts with `PATH` set to the system folders.
     for (id, hook) in &config.hooks {
@@ -298,7 +295,10 @@ pub fn outside_warnings(
             ));
         }
     }
-    for (kind, name, program) in mcp.chain(lsp) {
+    for (kind, name, command) in mcp.chain(lsp) {
+        let Some(program) = command.first() else {
+            continue;
+        };
         let project = if kind == "mcp" {
             project_mcp
         } else {
@@ -316,20 +316,55 @@ pub fn outside_warnings(
                 "isolation.outside: {kind}:{name} starts inside the isolation: {why}. Name its \
                  program by an absolute path in a folder your own commands cannot write"
             ));
+        } else if let Some(word) = launched_unfound(command) {
+            // T87-004: `env <name>` or `sh -c "<name> …"` starts a program by name.
+            said.push(format!(
+                "isolation.outside: {kind}:{name} runs `{word}` with PATH={} and it is not there. \
+                 Name it by an absolute path in a folder your own commands cannot write",
+                hae_config::child::OUTSIDE_PATH
+            ));
         }
     }
     said
 }
 
-/// The first word of a hook's shell line, when it is a bare program name the outside `PATH` does
-/// not have.
-// shortcut: the first word only; a later program of the line fails as "not found" when it runs.
+/// T87-004: the program a server started through `env` or a shell starts by name, when the
+/// outside `PATH` does not have it: `env`'s first word that is not an option or a variable, or the
+/// line of a shell's `-c`, read as a hook's.
+fn launched_unfound(command: &[String]) -> Option<&str> {
+    let program = Path::new(command.first()?).file_name()?.to_str()?;
+    let args = &command[1..];
+    match program {
+        "env" => unfound_word(
+            args.iter()
+                .find(|a| !a.starts_with('-') && !a.contains('='))?,
+        ),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" => {
+            let at = (args.iter()).position(|a| a.starts_with('-') && a.contains('c'))?;
+            unfound_program(args.get(at + 1)?)
+        }
+        _ => None,
+    }
+}
+
+/// The first bare program name of a hook's shell line that the outside `PATH` does not have: the
+/// first word of each command of the line (T87-004: after `&&`, `||`, `;`, `|`, a newline or a
+/// parenthesis, past `VAR=value` words).
+// shortcut: words, not a shell parse: a program behind `$(…)`, quotes or a keyword's body is read
+// as a first word or not at all, and fails as "not found" when it runs.
 fn unfound_program(command: &str) -> Option<&str> {
+    (command.split(['&', '|', ';', '\n', '(', ')']))
+        .filter_map(|part| part.split_whitespace().find(|w| !w.contains('=')))
+        .find_map(unfound_word)
+}
+
+/// `word`, when it is a bare program name the outside `PATH` does not have.
+fn unfound_word(word: &str) -> Option<&str> {
     const SHELL: &[&str] = &[
         "cd", "if", "for", "while", "case", "set", "exec", "export", "eval", "command", "read",
         "test", "echo", "printf", "true", "false", "exit", "trap", "unset", "umask", "wait",
+        "then", "do", "else", "elif", "fi", "done", "esac", "time",
     ];
-    let word = command.split_whitespace().next()?;
     let bare = word
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
@@ -646,6 +681,36 @@ mod tests {
             "",
         ] {
             assert_eq!(unfound_program(ok), None, "{ok}");
+        }
+    }
+
+    /// T87-004: a later command of a hook's line, and the program a server starts through `env`
+    /// or a shell, are named too.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_started_by_name_through_env_a_shell_or_a_later_word_is_named() {
+        for (line, word) in [
+            ("true && t87-fmt", "t87-fmt"),
+            ("cd web; t87-lint .", "t87-lint"),
+            ("ls | t87-x", "t87-x"),
+        ] {
+            assert_eq!(unfound_program(line), Some(word), "{line}");
+        }
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            launched_unfound(&words(&["/usr/bin/env", "-i", "A=1", "t87-srv"])),
+            Some("t87-srv")
+        );
+        assert_eq!(
+            launched_unfound(&words(&["/bin/sh", "-c", "cd x && t87-uvx run"])),
+            Some("t87-uvx")
+        );
+        for ok in [
+            &["/usr/bin/env", "ls"][..],
+            &["/bin/sh", "-c", "ls"],
+            &["/opt/x/srv", "t87-srv"],
+        ] {
+            assert_eq!(launched_unfound(&words(ok)), None, "{ok:?}");
         }
     }
 

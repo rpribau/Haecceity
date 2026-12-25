@@ -5,6 +5,49 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed (fix-T85, settings security round 3)
+
+- A setting of a layer above your own files (`HAE_CONFIG`, `HAE_CONFIG_CONTENT`, a project's file, the command line) no
+  longer hides a change from its confirmation or from what the page never does (T85-001).
+- An address is always shown with its host (T85-002).
+- A local server with no folder whose words could name a file of the open folder (`node server.js`, `npx <package>`) is
+  approved per project: you are asked once in each, also for servers approved before (T85-003).
+- A double click confirms once (T85-004); a token written as `NAME=value` or a header is refused (T85-005); a broken file
+  keeps a list's good items and a server's kind (T85-006); a field saves only what you typed, and Reset resets (T85-007).
+- A project's server is not listed as yours; sentences, hints and labels of the page say what happens and name no key of
+  a file; hidden characters in names are written out (T85-008 to T85-012).
+
+### Security round T87 (test-RET2: the retest of T82 and T84; open findings)
+
+- The fixes of rounds T82 and T84 had an independent retest (`docs/bugs/T87-round.md`): T84-001, T84-003, T82-001 to
+  T82-006 hold at the root by new shapes; T84-002 holds for every spelling by path and on every front end (`hae run`,
+  the terminal, ACP, `hae serve`, subagents, batch items), with three holes, and T82-007 only for the reported quotes.
+  22 tests: `crates/hae/tests/t87.rs`, `crates/hae-core/tests/t87_round.rs`, `crates/hae-host/tests/settings_t87.rs`,
+  `crates/hae-tui/src/subagent_tests/t87.rs`, `ui/tests/t87.test.tsx`; findings ignored with their numbers.
+- Found: on macOS the `write` and `read` tools reach the engine's open files in its data and state folders (the trace,
+  the log, the knowledge store) by `/dev/fd/<n>`, with no ask (T87-001, high); a link swapped while an ordinary ask is
+  open sends the approved write into Haecceity's folders (T87-002, high); a missing `~/Library/LaunchAgents` written by a
+  folded spelling (`LaunchAgentſ`) with no ask (T87-003, medium); and seven low ones: outside servers through `env`
+  and hooks' later programs not named at start (T87-004), a memory or team write asked twice or four times (T87-005,
+  T87-009), a protected file asked at every write (T87-006), one protected write ending a `--auto` run (T87-007), an
+  editor not told why a protected place asks (T87-008), a subagent's label closing its quotes with a look-alike (T87-010).
+
+### Fixed (fix-T87, the findings of T87)
+
+- The `write`, `edit` and `read` tools decide on the file a path opens, not on its name, and write through what they
+  opened: `/dev/fd/<n>` is judged as the file it duplicates (T87-001), a link changed while an ask is open changes
+  nothing, a new file being made below the very folder that was asked about (T87-002), and a missing protected folder
+  named with a letter the volume folds (`LaunchAgentſ`) is recognised by the volume itself (T87-003). The tools no longer
+  write a device, pipe or socket, nor follow a link that points at a missing folder.
+- A write into the memory or team folder is asked once (T87-005), and a memory file no longer raises the knowledge
+  store's and the team folder's asks (T87-009). A file of your own in the config folder (a command, an agent, a plugin's
+  file) can be allowed "always" for the chat, for exactly that file; config files, the trust store and the data and
+  state folders still ask at every write (T87-006). `hae run --auto` refuses a write to Haecceity's folders with a
+  reason and goes on (T87-007). An editor is told why an ask is asked (T87-008). A subagent's label replaces every
+  quotation mark, prime and ditto mark, in the terminal and the page (T87-010).
+- The start-up lines name an outside server started through `env` or a shell, and a hook's later program, that the
+  system folders' `PATH` does not have (T87-004).
+
 ### Changed (sync-PRE4: 0.3.1-prerelease-4 merged into the 0.3.2 line)
 
 - Web page: two calls with the same id no longer mix the parent's asks and rows with a subagent's (T82-006), and a
@@ -46,6 +89,17 @@ All notable changes to Haecceity are recorded here. The format follows
 - `/task` no longer calls an agent `(built in)` when a file rewrote its words (T82-005).
 - Terminal: two calls with the same id no longer mix the parent's asks and rows with a subagent's (T82-006).
 - Terminal: a subagent's label cannot close its own quotes in an ask (T82-007).
+
+### Security round T85 (the settings page and its host; open findings)
+
+- The settings had a third independent round (`docs/bugs/T85-round.md`): the fixes of T81 by other shapes, the page's gestures,
+  sheets and words, and the string test's list. Tests: 19 in `crates/hae-host/tests/settings_t85.rs` (9 ignored findings),
+  11 in `ui/tests/settings-t85.test.tsx` (7 expected failures), 7 in `ui/e2e/settings-t85.spec.ts` (4 expected failures).
+  Open: a layer above your settings file (`HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the command line, or a project's own web
+  limits) hides a write from the confirmation and from the rule that a held server never moves (T85-001, high); an
+  address with an `@` after its host is confirmed as `https://…` (T85-002); `node server.js` with no folder is approved
+  for every project (T85-003); a double click on a confirmation saves and then says nothing was changed (T85-004);
+  eight low ones (T85-005 to T85-012).
 
 ### Security round T84 (the isolation of the agent's commands; open findings)
 

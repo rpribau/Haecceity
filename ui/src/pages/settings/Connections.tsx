@@ -20,7 +20,7 @@ import type { McpRow } from "./data";
 import { removeAdded } from "./catalog/Catalog";
 import { OriginChip } from "./Row";
 import { notes } from "./save";
-import { EMPTY_DRAFT, hostServers, openServers, serverView } from "./tools/servers";
+import { EMPTY_DRAFT, hostServers, openServers, ownServer, serverOrigin, serverView } from "./tools/servers";
 import { settingsData } from "./data";
 
 const CAUSE: Record<McpFailure, string> = {
@@ -210,7 +210,7 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
         {byPage.map((n) => (
           <li key={n} className="server2">
             <div>
-              <NameLink name={n} /> <span className="st">Starts in your next chat</span> <OriginChip origin="mcp_list" />
+              <NameLink name={n} /> <span className="st">{ownServer(host, n) ? "Starts in your next chat" : "Waits for you in Review"}</span> <OriginChip origin={serverOrigin(host, n) ?? "mcp_list"} />
               {said[`mcp.${n}`] && (
                 <p className={said[`mcp.${n}`]!.kind === "saved" ? "save-note" : "save-note swarn"} role="status">
                   {visible(said[`mcp.${n}`]!.text)}

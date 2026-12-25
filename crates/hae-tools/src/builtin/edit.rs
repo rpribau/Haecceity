@@ -126,27 +126,32 @@ impl Tool for EditTool {
             args.old_string.clone_from(&edits[0].old_string);
             let path = super::resolve(&ctx, &args.file_path);
             let rel = super::relative(&ctx, &path);
-            super::check_external(&ctx, &path, false).await?;
             let _guard = super::lock_file(&path).await;
 
-            let exists = path.exists();
-            if !args.old_string.is_empty() && !exists {
-                return Err(ToolError::Failed(format!(
-                    "File {} not found{}",
-                    path.display(),
-                    super::did_you_mean(&ctx, &args.file_path, &path).await
-                )));
-            }
             if path.is_dir() {
                 return Err(ToolError::Failed(format!(
                     "Path is a directory, not a file: {}",
                     path.display()
                 )));
             }
+            // T87-001/002: judged on what the path names now, and written through what was opened.
+            let opened = match super::opened::Opened::open_for_write(&path).await {
+                Err(_) if !args.old_string.is_empty() && !path.exists() => None,
+                opened => Some(opened?),
+            };
+            let Some(opened) = opened.filter(|o| o.exists() || args.old_string.is_empty()) else {
+                return Err(ToolError::Failed(format!(
+                    "File {} not found{}",
+                    path.display(),
+                    super::did_you_mean(&ctx, &args.file_path, &path).await
+                )));
+            };
+            super::check_external(&ctx, &opened.real, false).await?;
+            let exists = opened.exists();
 
             let file = if exists {
-                let bytes = tokio::fs::read(&path)
-                    .await
+                let bytes = opened
+                    .read(u64::MAX)
                     .map_err(|e| super::io_error(&path, e))?;
                 let raw = String::from_utf8(bytes).map_err(|_| {
                     ToolError::Failed(format!("Cannot edit non-UTF-8 file: {}", path.display()))
@@ -181,20 +186,15 @@ impl Tool for EditTool {
             super::ask(
                 &ctx,
                 keys::EDIT,
-                super::file_patterns(&ctx, &path),
+                super::opened_patterns(&ctx, &path, &opened.real),
                 vec!["*".into()],
                 json!({ "filepath": path, "diff": diff }),
             )
             .await?;
 
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| super::io_error(parent, e))?;
-            }
-            tokio::fs::write(&path, file.encode(&new_text))
-                .await
-                .map_err(|e| super::io_error(&path, e))?;
+            opened
+                .write_async(&path, file.encode(&new_text).into_bytes())
+                .await?;
 
             let (mut additions, mut deletions) = (0, 0);
             for change in similar::TextDiff::from_lines(&file.text, &new_text).iter_all_changes() {

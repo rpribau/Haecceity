@@ -18,6 +18,8 @@ use crate::theme::{self, Depth, Look, Motion, Theme};
 
 /// Security round B (T82).
 mod round_b;
+/// The retest of T82 (T87).
+mod t87;
 
 const SIZES: [(u16, u16); 6] = [
     (120, 40),

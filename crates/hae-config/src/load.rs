@@ -31,6 +31,18 @@ impl LoadOptions {
             ..Self::default()
         }
     }
+
+    /// T85-001: these options without the layers above the person's own files (every
+    /// [`ConfigOrigin`] whose [`ConfigOrigin::is_the_persons_files`] is false). `no_project`: an
+    /// empty folder with a `.git` in it, so no project file is found.
+    pub fn persons_files_only(&self, no_project: PathBuf) -> Self {
+        let mut alone = self.clone();
+        alone.cwd = no_project;
+        alone.env.remove("HAE_CONFIG");
+        alone.env.remove("HAE_CONFIG_CONTENT");
+        alone.cli_overrides = None;
+        alone
+    }
 }
 
 /// Where a layer came from.
@@ -44,6 +56,18 @@ pub enum ConfigOrigin {
     /// Inline JSON in `HAE_CONFIG_CONTENT`.
     EnvContent,
     Cli,
+}
+
+impl ConfigOrigin {
+    /// Whether the layer is one of the person's own files (the settings page writes them); the
+    /// others lie above them and can hide a write. A new origin must be decided here, and left out
+    /// in [`LoadOptions::persons_files_only`].
+    pub fn is_the_persons_files(self) -> bool {
+        match self {
+            Self::Global => true,
+            Self::EnvFile | Self::Project | Self::EnvContent | Self::Cli => false,
+        }
+    }
 }
 
 /// One applied layer, lowest precedence first in [`LoadedConfig::layers`].

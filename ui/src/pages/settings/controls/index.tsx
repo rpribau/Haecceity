@@ -3,7 +3,7 @@
 // agent, a list. A kind the page does not edit yet (a map, names with secret values, a program, rules, a nested value)
 // shows its value in words; its own sheet comes with the section's package. Each control reports a change with the
 // event that caused it; `save.ts` checks that the event is a person's. Every value from the host is shown as text.
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentInfo, JsonValue, ModelChoice, SettingKind, SettingRow } from "../../../gen";
 import { findModel, modelName, nameOf, providerName } from "../../../state/models";
 import { visible } from "../../../text/visible";
@@ -39,6 +39,23 @@ function arrows(e: KeyboardEvent<HTMLButtonElement>) {
   const at = all.indexOf(e.currentTarget);
   const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : all.length - 1;
   all[(at + step) % all.length]?.focus();
+}
+
+/** A field saves when the person leaves it only if the person changed it (T85-007, P4: the blur a script causes is a
+ * trusted event). Leaving for the row's own Reset saves nothing: Reset writes. */
+function useLeave(restore: () => void, onRefuse: (text: string) => void) {
+  const typed = useRef(false);
+  return {
+    changed: (e: { nativeEvent: { isTrusted: boolean } }) => (typed.current = e.nativeEvent.isTrusted),
+    leave(e: FocusEvent<HTMLElement>, unchanged: boolean, commit: (e: { isTrusted: boolean }) => void) {
+      if (unchanged) return;
+      const to = e.relatedTarget as HTMLElement | null;
+      if (to?.dataset.reset !== undefined && to.closest("[data-row]") === e.target.closest("[data-row]")) return restore();
+      if (typed.current) return commit(e.nativeEvent);
+      restore();
+      onRefuse("Not saved: only a click or a key of yours changes a setting.");
+    },
+  };
 }
 
 function Switch({ row, def, blocked, onChange }: ControlProps) {
@@ -116,6 +133,7 @@ function NumberControl({ row, def, blocked, onChange, onRefuse }: ControlProps) 
     }
     onChange(int ? Math.round(x * scale) : x, e);
   };
+  const { changed, leave } = useLeave(() => setText(shown), onRefuse);
   const field = (
     <input
       className="field st-num"
@@ -129,8 +147,8 @@ function NumberControl({ row, def, blocked, onChange, onRefuse }: ControlProps) 
       disabled={!!blocked || isZero}
       title={blocked ?? undefined}
       aria-label={`${def.label}${unit ? `, in ${unit}` : ""}`}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={(e) => commit(e.nativeEvent)}
+      onChange={(e) => (changed(e), setText(e.target.value))}
+      onBlur={(e) => leave(e, text.trim() === shown, commit)}
       onKeyDown={(e) => e.key === "Enter" && commit(e.nativeEvent)}
     />
   );
@@ -153,7 +171,7 @@ function NumberControl({ row, def, blocked, onChange, onRefuse }: ControlProps) 
   );
 }
 
-function TextControl({ row, def, blocked, onChange }: ControlProps) {
+function TextControl({ row, def, blocked, onChange, onRefuse }: ControlProps) {
   const long = row.kind.kind === "long_text";
   const shown = typeof row.value === "string" ? row.value : "";
   const [text, setText] = useState(shown);
@@ -167,6 +185,7 @@ function TextControl({ row, def, blocked, onChange }: ControlProps) {
     const v = long ? text : text.trim();
     if (v !== shown) onChange(v === "" ? undefined : v, e);
   };
+  const { changed, leave } = useLeave(() => setText(shown), onRefuse);
   if (long) {
     return (
       <div className="st-stack">
@@ -188,8 +207,8 @@ function TextControl({ row, def, blocked, onChange }: ControlProps) {
       disabled={!!blocked}
       title={blocked ?? undefined}
       aria-label={def.label}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={(e) => commit(e.nativeEvent)}
+      onChange={(e) => (changed(e), setText(e.target.value))}
+      onBlur={(e) => leave(e, text.trim() === shown, commit)}
       onKeyDown={(e) => e.key === "Enter" && commit(e.nativeEvent)}
     />
   );

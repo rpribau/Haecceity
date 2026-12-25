@@ -18,7 +18,7 @@ export function fileWords(f: SettingsFile): { head: string; text: string } | nul
     case "invalid_value":
       // A file that cannot be loaded at all is named by its path, a reference by its braces.
       if (/^[/{]/.test(f.problem ?? "")) return { head: "Your settings do not load.", text: `They were changed outside Haecceity${where(f)}. New chats use the settings Haecceity started with until this is fixed.` };
-      return { head: "One of your settings has a value it does not take.", text: `It was changed outside Haecceity${where(f)}. The built-in value is used for it; choose another one below or reset it.` };
+      return { head: "One of your settings has a value it does not take.", text: `It was changed outside Haecceity${where(f)}. New chats use the settings Haecceity started with until this is fixed; choose another value below or reset it.` };
     case "loose":
       return { head: "Your settings are not private.", text: "Other accounts on this computer can change your settings. Haecceity does not save them while they can." };
     case "link":

@@ -1,0 +1,311 @@
+//! T87-001 to T87-003: a file tool judges what a path names when it opens it, and writes through
+//! what it opened. The path an ask carries is where the kernel says the opened object is
+//! (`F_GETPATH` on macOS, `/proc/self/fd` on Linux), so `/dev/fd/<n>` is judged as the file it
+//! duplicates; and a link changed while the ask is open changes nothing, because nothing is looked
+//! up by name again after the ask: an existing file is written through its descriptor, a new one is
+//! made through the descriptor of the folder that was judged.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::FileExt;
+use std::path::{Component, Path, PathBuf};
+
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, open, openat};
+use nix::sys::stat::{Mode, mkdirat};
+
+/// What a path names, held open.
+pub(super) struct Opened {
+    /// The file, when it exists.
+    file: Option<File>,
+    /// Else its nearest existing folder, and the names below it a write creates.
+    dir: Option<OwnedFd>,
+    missing: Vec<OsString>,
+    /// Where the kernel says the opened object is, with `missing` joined: what is asked about.
+    pub(super) real: PathBuf,
+}
+
+const FLAGS: OFlag = OFlag::O_CLOEXEC
+    .union(OFlag::O_NOCTTY)
+    .union(OFlag::O_NONBLOCK);
+
+impl Opened {
+    /// `path` for reading: an existing regular file, opened.
+    pub(super) fn file(path: &Path) -> io::Result<Self> {
+        let file = regular(File::from(open(
+            path,
+            FLAGS | OFlag::O_RDONLY,
+            Mode::empty(),
+        )?))?;
+        Ok(Self::of(file, path))
+    }
+
+    /// `path` for a write: the file opened (read and write, else write only), or its nearest
+    /// existing folder. A dangling link is followed to where a write through it creates the file.
+    pub(super) fn for_write(path: &Path) -> io::Result<Self> {
+        let opened = match open(path, FLAGS | OFlag::O_RDWR, Mode::empty()) {
+            Err(Errno::EACCES) => open(path, FLAGS | OFlag::O_WRONLY, Mode::empty()),
+            other => other,
+        };
+        match opened {
+            Ok(fd) => Ok(Self::of(regular(File::from(fd))?, path)),
+            Err(Errno::ENOENT) => {
+                if path.symlink_metadata().is_ok() {
+                    let target = super::dangling_target(path);
+                    if target.symlink_metadata().is_err() {
+                        return Self::missing(&target);
+                    }
+                    return Err(Errno::ENOENT.into());
+                }
+                Self::missing(path)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// [`Opened::for_write`] off the async threads.
+    pub(super) async fn open_for_write(path: &Path) -> Result<Self, crate::ToolError> {
+        let owned = path.to_owned();
+        tokio::task::spawn_blocking(move || Self::for_write(&owned))
+            .await
+            .map_err(super::join_error)?
+            .map_err(|e| super::io_error(path, e))
+    }
+
+    /// [`Opened::write`] off the async threads.
+    pub(super) async fn write_async(
+        self,
+        path: &Path,
+        bytes: Vec<u8>,
+    ) -> Result<(), crate::ToolError> {
+        tokio::task::spawn_blocking(move || self.write(&bytes))
+            .await
+            .map_err(super::join_error)?
+            .map_err(|e| super::io_error(path, e))
+    }
+
+    fn of(file: File, path: &Path) -> Self {
+        let real = fd_path(&file)
+            .or_else(|| path.canonicalize().ok())
+            .unwrap_or_else(|| path.to_owned());
+        Self {
+            file: Some(file),
+            dir: None,
+            missing: Vec::new(),
+            real,
+        }
+    }
+
+    /// A file that does not exist: its nearest existing folder, opened.
+    fn missing(path: &Path) -> io::Result<Self> {
+        let mut names = Vec::new();
+        let mut at = path;
+        loop {
+            let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
+                return Err(Errno::ENOENT.into());
+            };
+            names.push(name.to_owned());
+            at = parent;
+            match open(
+                at,
+                FLAGS | OFlag::O_RDONLY | OFlag::O_DIRECTORY,
+                Mode::empty(),
+            ) {
+                Ok(dir) => {
+                    names.reverse();
+                    let base = fd_path(&dir)
+                        .or_else(|| at.canonicalize().ok())
+                        .unwrap_or_else(|| at.to_owned());
+                    let real = names.iter().fold(base, |p, n| p.join(n));
+                    return Ok(Self {
+                        file: None,
+                        dir: Some(dir),
+                        missing: names,
+                        real,
+                    });
+                }
+                Err(Errno::ENOENT) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// The file exists.
+    pub(super) fn exists(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// Up to `cap` bytes from the start, through the descriptor (its offset is not moved: a
+    /// descriptor shared with the engine keeps its own).
+    pub(super) fn read(&self, cap: u64) -> io::Result<Vec<u8>> {
+        let Some(file) = &self.file else {
+            return Ok(Vec::new());
+        };
+        let (mut out, mut buf) = (Vec::new(), vec![0; 64 * 1024]);
+        while (out.len() as u64) < cap {
+            match file.read_at(&mut buf, out.len() as u64) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        out.truncate(usize::try_from(cap).unwrap_or(usize::MAX));
+        Ok(out)
+    }
+
+    /// Replaces the content with `bytes`, through what was opened: the file's own descriptor, or
+    /// the missing folders and the file made below the folder that was judged. A name that appears
+    /// there meanwhile as a link is not followed, and a file that appears is not overwritten.
+    pub(super) fn write(self, bytes: &[u8]) -> io::Result<()> {
+        let file = match self.file {
+            Some(file) => {
+                file.set_len(0)?;
+                file
+            }
+            None => create(self.dir, &self.missing)?,
+        };
+        file.write_all_at(bytes, 0)
+    }
+}
+
+fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
+    let (Some(mut dir), Some((name, folders))) = (dir, missing.split_last()) else {
+        return Err(Errno::ENOENT.into());
+    };
+    for folder in folders {
+        match mkdirat(&dir, folder.as_os_str(), Mode::from_bits_truncate(0o777)) {
+            // A parallel write into the same new folder made it first.
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let flags = FLAGS | OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW;
+        dir = openat(&dir, folder.as_os_str(), flags, Mode::empty())?;
+    }
+    let flags = OFlag::O_CLOEXEC
+        | OFlag::O_NOCTTY
+        | OFlag::O_WRONLY
+        | OFlag::O_CREAT
+        | OFlag::O_EXCL
+        | OFlag::O_NOFOLLOW;
+    match openat(
+        &dir,
+        name.as_os_str(),
+        flags,
+        Mode::from_bits_truncate(0o666),
+    ) {
+        Ok(fd) => Ok(File::from(fd)),
+        Err(Errno::EEXIST) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "something was put at this name while the ask was open; nothing was written",
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// `file` when it is a regular file: a device, pipe or socket is not written or read by name.
+fn regular(file: File) -> io::Result<File> {
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("not a regular file"))
+    }
+}
+
+/// Where the kernel says an open descriptor is.
+#[cfg(target_vendor = "apple")]
+fn fd_path(fd: impl AsFd) -> Option<PathBuf> {
+    let mut path = PathBuf::new();
+    nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETPATH(&mut path)).ok()?;
+    absolute(path)
+}
+
+#[cfg(target_os = "linux")]
+fn fd_path(fd: impl AsFd) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    let path = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd())).ok()?;
+    // A file removed since it was opened is named `<path> (deleted)`.
+    if path.to_string_lossy().ends_with(" (deleted)") {
+        return None;
+    }
+    absolute(path)
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+fn fd_path(_: impl AsFd) -> Option<PathBuf> {
+    None
+}
+
+fn absolute(path: PathBuf) -> Option<PathBuf> {
+    matches!(path.components().next(), Some(Component::RootDir)).then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Opened;
+
+    #[test]
+    fn a_new_file_is_made_in_the_folder_that_was_opened_not_where_its_name_leads_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (real, other) = (base.join("real"), base.join("other"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&real, base.join("link")).unwrap();
+        let opened = Opened::for_write(&base.join("link/new/x.txt")).unwrap();
+        assert_eq!(opened.real, real.join("new/x.txt"));
+        std::fs::remove_file(base.join("link")).unwrap();
+        std::os::unix::fs::symlink(&other, base.join("link")).unwrap();
+        opened.write(b"x").unwrap();
+        assert_eq!(std::fs::read(real.join("new/x.txt")).unwrap(), b"x");
+        assert!(!other.join("new").exists());
+    }
+
+    #[test]
+    fn an_existing_file_is_written_through_its_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (a, b) = (base.join("a.txt"), base.join("b.txt"));
+        std::fs::write(&a, "old a").unwrap();
+        std::fs::write(&b, "old b").unwrap();
+        let opened = Opened::for_write(&a).unwrap();
+        assert!(opened.exists());
+        assert_eq!(opened.read(u64::MAX).unwrap(), b"old a");
+        // `a.txt` is now another file: the opened one is still the one written.
+        std::fs::rename(&a, base.join("kept.txt")).unwrap();
+        std::os::unix::fs::symlink(&b, &a).unwrap();
+        opened.write(b"new").unwrap();
+        assert_eq!(std::fs::read(base.join("kept.txt")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&b).unwrap(), b"old b");
+    }
+
+    #[test]
+    fn a_file_that_appears_while_asked_is_not_overwritten_and_a_device_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let opened = Opened::for_write(&base.join("x.txt")).unwrap();
+        std::fs::write(base.join("x.txt"), "theirs").unwrap();
+        assert!(opened.write(b"mine").is_err());
+        assert_eq!(std::fs::read(base.join("x.txt")).unwrap(), b"theirs");
+        assert!(Opened::for_write(std::path::Path::new("/dev/null")).is_err());
+    }
+
+    /// `/dev/fd/<n>` is judged as the file it names (T87-001).
+    #[test]
+    fn a_descriptor_name_is_judged_as_its_file() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().canonicalize().unwrap().join("held.txt");
+        std::fs::write(&file, "held").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        let name = format!("/dev/fd/{}", held.as_raw_fd());
+        let opened = Opened::for_write(std::path::Path::new(&name)).unwrap();
+        assert_eq!(opened.real, file);
+        assert_eq!(Opened::file(&file).unwrap().real, file);
+    }
+}

@@ -471,8 +471,8 @@ impl AppState {
         let child = self.child_of(request);
         if let Some((agent, label)) = &child {
             let dot = theme::glyph(theme::SEP);
-            // a quote of theirs would end the harness's quotes early (T82-007)
-            let unquoted = |s: &str| visible(s).replace(['"', '“', '”', '„', '‟', '＂'], "'");
+            // a quote of theirs would end the harness's quotes early (T82-007, T87-010)
+            let unquoted = |s: &str| visible(s).replace(quote_like, "'");
             let label = chrome::cut(&unquoted(label), 60);
             let value = vec![
                 styled("subagent ", Role::Ink),
@@ -937,4 +937,21 @@ impl AppState {
             .map(|l| Line::from(vec![pad(indent), styled(l, role)]))
             .collect()
     }
+}
+
+/// T87-010: a character drawn as a double quote, or close enough to read as one: Unicode's opening
+/// and closing quotation marks (`Pi`, `Pf`), the low and reversed ones, primes, ditto marks,
+/// gershayim, the double acute, modifier letters and combining marks of that shape, ornament and
+/// CJK quotes, fullwidth quotes. The page's `childLabel` replaces the same.
+// shortcut: a list of shapes, not of what a font draws; a font that draws another character as
+// `"` is not covered (the label also has its own style in the page).
+pub(crate) fn quote_like(c: char) -> bool {
+    matches!(c,
+        '"' | '\u{a8}' | '\u{ab}' | '\u{bb}' | '\u{2ba}' | '\u{2dd}' | '\u{2ee}'
+        | '\u{2f5}'..='\u{2f6}' | '\u{30b}' | '\u{30e}' | '\u{5f3}'..='\u{5f4}'
+        | '\u{2018}'..='\u{201f}' | '\u{2032}'..='\u{2037}' | '\u{2039}'..='\u{203a}'
+        | '\u{2057}' | '\u{275b}'..='\u{2760}' | '\u{2e02}'..='\u{2e05}'
+        | '\u{2e09}'..='\u{2e0a}' | '\u{2e0c}'..='\u{2e0d}' | '\u{2e1c}'..='\u{2e1d}'
+        | '\u{2e20}'..='\u{2e21}' | '\u{2e42}' | '\u{3003}' | '\u{301d}'..='\u{301f}'
+        | '\u{ff02}' | '\u{ff07}' | '\u{1f676}'..='\u{1f678}')
 }

@@ -162,7 +162,8 @@ export function Confirm({ backTo, ctx }: { backTo: string; ctx: { label: Labelle
               <dd>{p.rows.map((r) => visible(r.key)).join(", ")}</dd>
             </>
           )}
-          {file && (
+          {/* A server goes to the server list, not to this file (T85-009). */}
+          {file && p.rows[0]?.path[0] !== "mcp" && (
             <>
               <dt>Saved in</dt>
               <dd>{visible(file)}</dd>
@@ -180,7 +181,7 @@ export function Confirm({ backTo, ctx }: { backTo: string; ctx: { label: Labelle
           {no}
         </button>
         <span className="grow" />
-        <Gated gate={gate} className={`btn ${v.weakening ? "btn-danger" : "btn-primary"}`} describedBy="st-conf-why" blocked={!!refused} onAct={() => void confirmPending(ctx)}>
+        <Gated gate={gate} className={`btn ${v.weakening ? "btn-danger" : "btn-primary"}`} describedBy="st-conf-why" blocked={!!refused || !!p.sending} onAct={() => void confirmPending(ctx)}>
           {yes}
         </Gated>
       </div>

@@ -339,7 +339,7 @@ describe("Settings against the mock wire", () => {
     ["loose", "Other accounts on this computer can change your settings."],
     ["link", "Haecceity does not write through links"],
     ["no_home", "Haecceity has no place on this computer where it can keep your settings"],
-    ["invalid_value", "The built-in value is used for it"],
+    ["invalid_value", "New chats use the settings Haecceity started with"],
   ] as const) {
     it(`the file state ${state} is said in words, at the top and in Needs you`, async () => {
       const { root } = await open("memory", { ...settingsOptions, settingsHost: { ...hostFixture, file: state, problem: "line 13: a comma is missing" } });

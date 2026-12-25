@@ -598,13 +598,22 @@ impl TrustContext {
     /// in it, so one approval holds in every project. Files its command names are bound wherever
     /// they are; it runs where it always did (no `cwd_resolved`); `env_reads` are the `{env:}`
     /// names it reads (what the ask shows: a header that carries a model key says so).
+    ///
+    /// T85-003: but a program with no folder that [`reads_open_folder`] is bound to this project:
+    /// its files are looked for in the root, it starts there, and another project asks.
     pub fn user_mcp(&self, name: &str, server: &McpServerConfig, source: &Path) -> TrustItem {
+        let bound = matches!(server, McpServerConfig::Local { cwd: None, command, environment, .. }
+            if reads_open_folder(command, environment));
         let anywhere = TrustContext {
-            root: PathBuf::from("/"),
+            root: if bound {
+                self.root.clone()
+            } else {
+                PathBuf::from("/")
+            },
             ..TrustContext::default()
         };
         let mut item = anywhere.mcp(name, server);
-        if matches!(server, McpServerConfig::Local { cwd: None, .. }) {
+        if !bound && matches!(server, McpServerConfig::Local { cwd: None, .. }) {
             item.cwd_resolved = None;
         }
         item.sources = vec![source.display().to_string()];
@@ -997,6 +1006,60 @@ pub struct StoredApproval {
     /// One line shown in the list.
     pub summary: String,
     pub fields: ApprovalFields,
+    /// T85-003, user store only: the hash of a server's definition without its folder and files,
+    /// for an approval that is bound to a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+    /// T85-003: hashes of the same `definition` approved in other projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
+}
+
+/// The most projects one server of the person's list keeps its approval in.
+const MAX_ELSEWHERE: usize = 32;
+
+impl StoredApproval {
+    /// Whether this approval is for an item of `hash`.
+    pub fn holds(&self, hash: &str) -> bool {
+        self.hash == hash || self.elsewhere.iter().any(|h| h == hash)
+    }
+}
+
+/// T85-003: whether a program started with no folder could read a file of the open project.
+/// A file cannot be told from a word, so every word after the program counts, unless it is a
+/// flag, a number, a full path or an address. A word with blanks (a shell's script) and an
+/// environment value count only where they look like a path. No list of interpreters.
+fn reads_open_folder(command: &[String], environment: &BTreeMap<String, String>) -> bool {
+    // A full path or an address is the same in every folder.
+    let fixed = |w: &str| Path::new(w).is_absolute() || w.contains("://");
+    let path_shaped = |w: &str| {
+        let w = w.trim_matches(['"', '\'', ';', '(', ')']);
+        let w = w.split_once('=').map_or(w, |(_, v)| v);
+        !fixed(w)
+            && (w.contains('/')
+                || w.starts_with('.')
+                || w.rsplit_once('.').is_some_and(|(stem, ext)| {
+                    !stem.is_empty()
+                        && (1..=5).contains(&ext.len())
+                        && ext.chars().all(|c| c.is_ascii_alphabetic())
+                }))
+    };
+    let Some((program, args)) = command.split_first() else {
+        return false;
+    };
+    (program.contains('/') && !Path::new(program).is_absolute())
+        || args.iter().any(|w| {
+            if w.contains(char::is_whitespace) {
+                return w.split_whitespace().any(path_shaped);
+            }
+            let w = match w.split_once('=') {
+                Some((_, value)) => value,
+                None if w.starts_with('-') => return path_shaped(w),
+                None => w,
+            };
+            !(w.is_empty() || fixed(w) || w.chars().all(|c| c.is_ascii_digit()))
+        })
+        || environment.values().any(|v| path_shaped(v))
 }
 
 /// `<state_dir>/trust`: the directory the protected-edit rule covers.
@@ -1182,7 +1245,10 @@ impl TrustStore {
                 approval.project
             ));
         }
-        if !is_hex_hash(&approval.hash) {
+        if !std::iter::once(&approval.hash)
+            .chain(&approval.elsewhere)
+            .all(|h| is_hex_hash(h))
+        {
             return Err("malformed hash".into());
         }
         if (approval.kind == TrustKind::TeamKey) != self.is_team() {
@@ -1221,7 +1287,7 @@ impl TrustStore {
     /// `item` as it is now has a remembered approval: same kind, id and hash.
     pub fn approves(&self, item: &TrustItem) -> bool {
         self.get(item.kind(), &item.id)
-            .is_some_and(|a| a.hash == item_hash(item))
+            .is_some_and(|a| a.holds(&item_hash(item)))
     }
 
     /// "Approve and remember": write `item`'s approval (tmp + rename, 0600) and honour it in
@@ -1248,12 +1314,34 @@ impl TrustStore {
                 "the user store remembers MCP servers only",
             ));
         }
+        let hash = item_hash(item);
+        let definition = (self.is_user() && item.cwd_resolved.is_some()).then(|| {
+            item_hash(&TrustItem {
+                cwd_resolved: None,
+                files: BTreeMap::new(),
+                ..item.clone()
+            })
+        });
+        let mut elsewhere = Vec::new();
+        if let Some(old) = self.get(item.kind(), &item.id)
+            && definition.is_some()
+            && old.definition == definition
+        {
+            elsewhere = (old.elsewhere.iter())
+                .chain([&old.hash])
+                .filter(|h| **h != hash)
+                .cloned()
+                .collect();
+            elsewhere.drain(..elsewhere.len().saturating_sub(MAX_ELSEWHERE));
+        }
         let approval = StoredApproval {
+            definition,
+            elsewhere,
             v: TRUST_STORE_VERSION,
             project: self.project.clone(),
             kind: item.kind(),
             id: item.id.clone(),
-            hash: item_hash(item),
+            hash,
             approved_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()

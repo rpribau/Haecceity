@@ -558,7 +558,7 @@ impl TrustState {
         let mut shown = self.shown(candidate, None);
         let stored = lock(self.store_of(key.0, &key.1))
             .get(key.0, &key.1)
-            .is_some_and(|a| a.hash == hash);
+            .is_some_and(|a| a.holds(&hash));
         {
             let mut entries = lock(&self.entries);
             let next = entries.len() as u64;

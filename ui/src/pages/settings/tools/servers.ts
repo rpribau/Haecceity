@@ -59,8 +59,13 @@ export function entryRow(data: SettingsData, name: string): SettingRow {
   } as SettingRow;
 }
 
+/** Who a server comes from: the origin of its `type` row. */
+export function serverOrigin(data: SettingsData, name: string) {
+  return (fieldRow(data, name, "type") ?? data.host?.rows.find((r) => r.path[0] === "mcp" && r.path[1] === name))?.origin;
+}
+
 /** The person's own server (theirs to change here): in their settings file or their server list. */
 export function ownServer(data: SettingsData, name: string): boolean {
-  const o = (fieldRow(data, name, "type") ?? data.host?.rows.find((r) => r.path[0] === "mcp" && r.path[1] === name))?.origin;
+  const o = serverOrigin(data, name);
   return o === "user" || o === "mcp_list";
 }

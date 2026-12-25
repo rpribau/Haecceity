@@ -578,13 +578,17 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
 /// the running binary, macOS's launch agents), so the in-engine `write` tool in yolo cannot write
 /// what a child cannot.
 pub(crate) fn guarded_edit(pattern: &str) -> bool {
+    guarded_config(pattern) || no_write_place(pattern, &crate::isolation::no_write_rows())
+}
+
+/// The trust store, or a file that shapes future sessions ([`hae_config::CONFIG_FILES`]).
+fn guarded_config(pattern: &str) -> bool {
     let lower = pattern.to_ascii_lowercase();
     in_store(pattern)
         || user_config_file(pattern).is_some()
         || hae_config::CONFIG_FILES
             .iter()
             .any(|c| wildcard_match(&lower, c))
-        || no_write_place(pattern, &crate::isolation::no_write_rows())
 }
 
 /// `pattern` (absolute) is at or under one of `rows`, judged by the file it names and not only by
@@ -611,8 +615,53 @@ fn no_write_place(pattern: &str, rows: &[PathBuf]) -> bool {
             path.strip_prefix(a)
                 .is_ok_and(|rest| names(rest).starts_with(&below))
                 && same_file(a, base)
-        })
+        }) || folds_to(&path, base, row)
     })
+}
+
+/// T87-003: a row not made yet, named below its nearest folder `base` with a letter the volume
+/// folds (`LaunchAgentſ` on APFS). Lowercasing is not the volume's folding, so the volume is asked:
+/// when the path's own nearest folder is `base`, the missing names are made in a scratch folder
+/// there and the row's names looked up beside them. Only then: a write there would make them too.
+fn folds_to(path: &Path, base: &Path, row: &Path) -> bool {
+    let Some(existing) = path.ancestors().find(|a| a.exists()) else {
+        return false;
+    };
+    let (Ok(rest), Ok(below)) = (path.strip_prefix(existing), row.strip_prefix(base)) else {
+        return false;
+    };
+    let normal = |p: &Path| -> Option<Vec<std::ffi::OsString>> {
+        p.components()
+            .map(|c| match c {
+                std::path::Component::Normal(n) => Some(n.to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (Some(rest), Some(below)) = (normal(rest), normal(below)) else {
+        return false;
+    };
+    if below.is_empty() || rest.len() < below.len() || !same_file(existing, base) {
+        return false;
+    }
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let probe = existing.join(format!(
+        ".hae-fold-{}-{}",
+        std::process::id(),
+        PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if std::fs::create_dir(&probe).is_err() {
+        return false;
+    }
+    let mut at = probe.clone();
+    let same = rest.iter().zip(&below).all(|(name, row_name)| {
+        let made = std::fs::create_dir(at.join(name)).is_ok();
+        let found = made && at.join(row_name).symlink_metadata().is_ok();
+        at.push(name);
+        found
+    });
+    let _ = std::fs::remove_dir_all(&probe);
+    same
 }
 
 /// `[SA7]` (T84-002): an `edit` naming a place under a `no_write` row, a forced ask: no rule,
@@ -624,6 +673,21 @@ fn protected_edit(permission: &str, patterns: &[String], metadata: &serde_json::
         let rows = crate::isolation::no_write_rows();
         patterns.iter().any(|p| no_write_place(p, &rows))
     }
+}
+
+/// T87-006: a [`protected_edit`] may be allowed "always" by exactly its patterns when each is a
+/// person's own file in the config folder (a command, an agent, a plugin's file): not a config file
+/// or the trust store ([`guarded_config`]), nothing in the data or state folder, the running binary
+/// or the launch agents, and no wildcard (an approval of a file named `*` would cover its folder).
+fn exact_always(patterns: &[String]) -> bool {
+    let Some(config) = hae_config::config_dir().map(|c| crate::isolation::resolve(&c)) else {
+        return false;
+    };
+    let rows = [config];
+    !patterns.is_empty()
+        && patterns
+            .iter()
+            .all(|p| !p.contains(['*', '?']) && !guarded_config(p) && no_write_place(p, &rows))
 }
 
 /// What the dialog of a [`protected_edit`] says.
@@ -695,8 +759,18 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
     // The trust store and config files (a `bash` command naming one asks this too, run.rs).
     (
         keys::EDIT,
-        Some(|p| p.iter().any(|p| guarded_edit(p))),
+        Some(|p| p.iter().any(|p| guarded_config(p))),
         Unattended::Refuse,
+    ),
+    // T87-007: the other places no command may write (`[SA7]`): this call is refused, the turn
+    // goes on.
+    (
+        keys::EDIT,
+        Some(|p| p.iter().any(|p| guarded_edit(p))),
+        Unattended::Feedback(
+            "refused unattended: commands and the agent may not write Haecceity's config, data or \
+             state folder, its running program or macOS's launch agents",
+        ),
     ),
     // A `.env` read (a `bash` command naming one asks this too, run.rs).
     (
@@ -1706,7 +1780,20 @@ impl PermissionManager {
         // A bash command the check cannot parse, or code fed to an interpreter, may run anything:
         // no allow rule (`* allow` included) vouches for it, so it asks. `exit_plan` always asks.
         // A deny above still denies.
-        if is_marked(permission, patterns) || protected_edit(permission, patterns, metadata) {
+        // T87-006: a protected file the person allowed "always" in this chat, by exactly its patterns.
+        let exactly_approved = mode != PermissionMode::Plan
+            && exact_always(patterns)
+            && patterns.iter().all(|pattern| {
+                let spelled = resolved_spelling(pattern).unwrap_or_else(|| pattern.clone());
+                (approved.0.iter()).any(|r| {
+                    r.permission == permission
+                        && r.pattern == spelled
+                        && r.action == PermissionAction::Allow
+                })
+            });
+        if is_marked(permission, patterns)
+            || (protected_edit(permission, patterns, metadata) && !exactly_approved)
+        {
             all_allowed = false;
         }
         if mode == PermissionMode::Yolo && !yolo_keeps(permission, patterns) {
@@ -1849,11 +1936,16 @@ impl PermissionManager {
         if protected {
             request.metadata["because"] = PROTECTED_BECAUSE.into();
         }
-        let always = if protected
-            || is_marked(&ask.permission, &patterns)
-            || self.mode() == PermissionMode::Plan
+        let always = if is_marked(&ask.permission, &patterns) || self.mode() == PermissionMode::Plan
         {
             Vec::new()
+        } else if protected {
+            // T87-006: "always" for exactly this file, this chat; never for the trust store.
+            if exact_always(&patterns) {
+                patterns.clone()
+            } else {
+                Vec::new()
+            }
         } else if ask.always.iter().any(|a| a == "*") && self.narrow_ask(&ask.permission, &patterns)
         {
             // "Always" covers no more than what asked: `edit *` would cancel every config-file
@@ -3544,7 +3636,8 @@ mod mode_tests {
 
     /// `[SA7]` (T84-002): every `no_write` row asks in every mode, under the person's own allow
     /// rule, after an `edit *` "always", named absolute or relative to a root that holds it; the
-    /// ask offers no "always" and `--auto` refuses it.
+    /// ask offers "always" for exactly that file (T87-006) and `--auto` refuses it, with a reason
+    /// (T87-007).
     #[tokio::test]
     async fn permission_matrix_protected_edit_asks_in_every_mode() {
         let rows = crate::isolation::no_write_rows();
@@ -3568,9 +3661,12 @@ mod mode_tests {
             let (m, _, _) = manager(Yolo, &allow, &[]);
             *lock(&m.root) = parent.to_owned();
             assert_eq!(action(&m, "edit", &[relative]), Ask, "relative {relative}");
-            assert_eq!(
-                unattended("edit", &m.decided(&ask("edit", &[relative])).unwrap().0),
-                Unattended::Refuse,
+            // T87-007: refused with a reason, and the turn goes on.
+            assert!(
+                matches!(
+                    unattended("edit", &m.decided(&ask("edit", &[relative])).unwrap().0),
+                    Unattended::Feedback(_)
+                ),
                 "{relative}"
             );
         }
@@ -3583,10 +3679,28 @@ mod mode_tests {
         let (m, _, mut rx) = manager(Manual, &[], &[]);
         let (_, result) = asked(&m, &mut rx, ask("edit", &["a.rs"]), PermissionReply::Always).await;
         assert!(result.is_ok());
+        // `edit *` "always" lifts no protected place, and a file of the data folder offers none.
+        assert_eq!(action(&m, "edit", &[&file]), Ask, "after edit *");
         let (request, _) = asked(&m, &mut rx, ask("edit", &[&file]), PermissionReply::Always).await;
         assert!(request.always.is_empty(), "{request:?}");
         assert_eq!(request.metadata["because"], PROTECTED_BECAUSE);
         assert_eq!(action(&m, "edit", &[&file]), Ask, "asked again");
+        // T87-006: a person's own file in the config folder: "always" for exactly it, this chat.
+        let own = format!("{}/commands/t87.md", rows[0].display());
+        let (request, _) = asked(&m, &mut rx, ask("edit", &[&own]), PermissionReply::Always).await;
+        assert_eq!(request.always, vec![own.clone()], "{request:?}");
+        assert_eq!(action(&m, "edit", &[&own]), Allow, "this file, this chat");
+        let other = format!("{}/commands/other.md", rows[0].display());
+        assert_eq!(action(&m, "edit", &[&other]), Ask, "another file");
+        // Never a wildcard name, nor a config file.
+        for never in [
+            format!("{}/commands/*", rows[0].display()),
+            format!("{}/hae.jsonc", rows[0].display()),
+        ] {
+            let (request, _) =
+                asked(&m, &mut rx, ask("edit", &[&never]), PermissionReply::Once).await;
+            assert!(request.always.is_empty(), "{request:?}");
+        }
     }
 
     /// The same file by any name: a link, `..` behind a link, another case, `/private`, a hard
@@ -3629,6 +3743,25 @@ mod mode_tests {
                 assert!(at(p), "{p}");
             }
         }
+    }
+
+    /// T87-003: a row not made yet, named with a letter the volume folds and lowercasing does not
+    /// (`ſ` for `s` on APFS), is met; the scratch folder the volume is asked in is left nowhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_row_is_met_by_the_volumes_own_folding() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let rows = vec![top.join("Library/LaunchAgents")];
+        let at = |p: &str| no_write_place(&format!("{}/{p}", top.display()), &rows);
+        std::fs::create_dir(top.join("fold-s")).unwrap();
+        let folds = top.join("fold-ſ").exists();
+        assert_eq!(at("Library/LaunchAgentſ/t87.plist"), folds);
+        std::fs::create_dir(top.join("Library")).unwrap();
+        assert_eq!(at("Library/LaunchAgentſ/t87.plist"), folds);
+        assert!(!at("Library/LaunchAgentz/t87.plist"));
+        let left: Vec<_> = std::fs::read_dir(top.join("Library")).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// T54-001, T54-002: `hae mcp add|import|remove` in `bash` and an edit of the user's `mcp.json` or

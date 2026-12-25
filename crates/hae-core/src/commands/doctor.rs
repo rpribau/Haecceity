@@ -58,7 +58,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
         ));
     }
     for warning in &ctx.loaded.warnings {
-        let fix = "edit the file or key it names; /config lists the layers";
+        let fix = "/config lists the layers";
         checks.push(check(Warn, "config", warning.clone(), Some(fix)));
     }
 

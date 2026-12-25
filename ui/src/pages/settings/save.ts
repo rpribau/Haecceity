@@ -41,6 +41,8 @@ export interface Pending {
   undo?: number;
   /** A refusal of the confirm itself (`expired`, `changed`, `too_soon`). */
   refused?: SettingsRefusal;
+  /** Its confirm is on the way: a second one is not sent (T85-004). */
+  sending?: boolean;
   /** When the page received it (`performance.now()`): 120 s later it is expired here too. */
   at: number;
 }
@@ -118,6 +120,9 @@ export function applyWords(before: SettingRow, after: SettingRow | undefined, wo
   return { text: `${back}Saved. New chats use it.${keeps ? ` This chat keeps ${worder(row, row.this_chat ?? undefined)}.` : ""}${also}`, newChat: keeps };
 }
 
+/** The rows with a write on its way: they take no second one (T85-004, a double click). */
+const sending = new Set<string>();
+
 /** One change set: refused with nothing sent unless `gesture` is a person's own pointer or key (P4). A confirmed one
  * opens the sheet and resolves "confirm"; the row's note says the rest. */
 export async function change(changes: Change[], gesture: { isTrusted: boolean }, ctx: { from: SettingsTab; label: Labeller; words: Worder; reset?: boolean }): Promise<"saved" | "confirm" | "refused"> {
@@ -126,6 +131,8 @@ export async function change(changes: Change[], gesture: { isTrusted: boolean },
   if (!trustedOk(gesture)) return refuse("Not saved: only a click or a key of yours changes a setting.");
   const c = controller?.client;
   if (!c) return refuse("Not saved: this page is not connected to Haecceity.");
+  if (changes.some((x) => sending.has(x.row.key))) return "refused"; // the first one's answer says what happened
+  for (const x of changes) sending.add(x.row.key);
   try {
     const res = await settingsSet(c, { changes: changes.map((x) => ({ path: x.row.path, h: x.row.h, ...(x.value === undefined ? {} : { value: x.value }) })) });
     return settled(res, changes.map((x) => x.row), { ...ctx, changes });
@@ -133,6 +140,8 @@ export async function change(changes: Change[], gesture: { isTrusted: boolean },
     const r = refusalOf(e);
     if (r.reason === "stale" || r.reason === "get_required" || r.reason === "changed") void (controller && reloadHost(controller));
     return refuse(refusalWords(r.reason, ctx.label(changes[0]!.row), r));
+  } finally {
+    for (const x of changes) sending.delete(x.row.key);
   }
 }
 
@@ -158,16 +167,20 @@ function settled(res: SettingsSetResult, rows: SettingRow[], ctx: { from: Settin
 export async function confirmPending(ctx: { label: Labeller; words: Worder }): Promise<void> {
   const p = pending.getState().current;
   const c = controller?.client;
-  if (!p || !c) return;
+  if (!p || !c || p.sending) return;
+  setPending({ ...p, sending: true });
+  // An answer closes, or redraws, only the sheet it was for (T85-004).
+  const open = () => pending.getState().current?.view.id === p.view.id;
   try {
     const res = await settingsConfirm(c, { id: p.view.id, hash: p.view.hash });
-    setPending(null);
+    if (open()) setPending(null);
     settled(res, p.rows, { from: p.from, changes: p.changes, undo: p.undo, confirmed: true, ...ctx });
   } catch (e) {
     const r = refusalOf(e);
-    if (r.reason === "expired" || r.reason === "changed" || r.reason === "too_soon") setPending({ ...p, refused: r.reason });
-    else {
-      setPending(null);
+    if (r.reason === "expired" || r.reason === "changed" || r.reason === "too_soon") {
+      if (open()) setPending({ ...p, refused: r.reason });
+    } else {
+      if (open()) setPending(null);
       const row = p.rows[0];
       if (!row) toast(refusalWords(r.reason, "This", r), "error"); // "Make it private to me" has no row to note on
       else notes.setState((n) => ({ ...n, [row.key]: { kind: "refused", text: refusalWords(r.reason, ctx.label(row), r) } }));

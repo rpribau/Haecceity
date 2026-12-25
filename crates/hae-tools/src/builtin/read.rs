@@ -6,7 +6,6 @@ use hae_protocol::{ToolDefinition, keys};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::AsyncReadExt;
 
 use crate::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -76,24 +75,32 @@ impl Tool for ReadTool {
             let path = super::resolve(&ctx, &args.file_path);
             let rel = super::relative(&ctx, &path);
             let metadata = tokio::fs::metadata(&path).await;
-            let is_dir = metadata.as_ref().is_ok_and(|m| m.is_dir());
+            // T87-001: a regular file is judged on what it is once opened (`/dev/fd/<n>` is the
+            // file it duplicates) and read through that descriptor.
+            let opened = if metadata.as_ref().is_ok_and(|m| m.is_file()) {
+                let owned = path.clone();
+                tokio::task::spawn_blocking(move || super::opened::Opened::file(&owned))
+                    .await
+                    .map_err(super::join_error)?
+                    .ok()
+            } else {
+                None
+            };
+            let real = opened.as_ref().map_or(path.as_path(), |o| o.real.as_path());
+            let is_dir = metadata.as_ref().is_ok_and(|m| m.is_dir()) && opened.is_none();
             let reads_images = ctx.permissions.reads_images();
             // T76-001: a read that cannot succeed fails before anyone is asked. Regular files
             // only (a pipe or device would block), and nothing of the content is returned.
-            if metadata.as_ref().is_ok_and(|m| m.is_file())
-                && let Ok(file) = tokio::fs::File::open(&path).await
+            if let Some(opened) = &opened
+                && let Ok(bytes) = opened.read(MAX_IMAGE_BYTES as u64 + 1)
             {
-                let mut bytes = Vec::new();
-                let cap = MAX_IMAGE_BYTES as u64 + 1;
-                if file.take(cap).read_to_end(&mut bytes).await.is_ok() {
-                    image_or_text(&path, &bytes, reads_images)?;
-                }
+                image_or_text(&path, &bytes, reads_images)?;
             }
-            super::check_external(&ctx, &path, is_dir).await?;
+            super::check_external(&ctx, real, is_dir).await?;
             super::ask(
                 &ctx,
                 keys::READ,
-                super::file_patterns(&ctx, &path),
+                super::opened_patterns(&ctx, &path, real),
                 vec!["*".into()],
                 json!({}),
             )
@@ -114,9 +121,11 @@ impl Tool for ReadTool {
             let output = if is_dir {
                 read_dir(&path, offset, limit).await?
             } else {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .map_err(|e| super::io_error(&path, e))?;
+                let bytes = match &opened {
+                    Some(opened) => opened.read(u64::MAX),
+                    None => tokio::fs::read(&path).await,
+                }
+                .map_err(|e| super::io_error(&path, e))?;
                 match image_or_text(&path, &bytes, reads_images)? {
                     Some(image) => {
                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);

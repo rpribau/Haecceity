@@ -298,39 +298,40 @@ pub fn redact<S: AsRef<str>>(
 /// `scheme://host[:port]`, and `/…` when the address had more (a path or a query can carry a
 /// token, S1's rule for servers).
 pub fn url_shown(s: &str) -> String {
-    // T81-005: read by the parser that later connects, never split by hand.
-    let Ok(url) = url::Url::parse(s) else {
-        return "…".into();
-    };
-    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
+    let Some((url, origin, host_only)) = url_parts(s) else {
         return "…".into();
     };
     let rest = &url[url::Position::BeforePath..];
-    // An `@` after the host: a password with `/` or `#` in it, read as a path.
+    // T85-002: an `@` further on may be a password with `/` or `#` in it typed unencoded, whose
+    // digits then read as a port: the host is shown, the port is not.
     if rest.contains('@') {
-        return format!("{}://…", url.scheme());
+        return format!("{host_only}/…");
     }
-    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
     let more = if rest.is_empty() || rest == "/" {
         ""
     } else {
         "/…"
     };
-    format!("{}://{host}{port}{more}", url.scheme())
+    format!("{origin}{more}")
+}
+
+/// T81-005: the address as the parser that later connects reads it, never split by hand: the URL,
+/// `scheme://host[:port]` and `scheme://host`. `None`: no host.
+fn url_parts(s: &str) -> Option<(url::Url, String, String)> {
+    let url = url::Url::parse(s).ok()?;
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    let host_only = format!("{}://{host}", url.scheme());
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let origin = format!("{host_only}{port}");
+    Some((url, origin, host_only))
 }
 
 /// T81-009: [`url_shown`] with the path kept, and whether a query or a fragment was left out.
 /// Only for the confirmation of an address its own connection has just sent.
 pub fn url_with_path(s: &str) -> (String, bool) {
-    let short = url_shown(s);
-    let Ok(url) = url::Url::parse(s) else {
-        return (short, false);
+    let Some((url, origin, _)) = url_parts(s) else {
+        return ("…".into(), false);
     };
-    // `…` alone: no host, or an `@` after it (a password with `/` or `#` in it).
-    if short == "…" || short.ends_with("://…") {
-        return (short, false);
-    }
-    let origin = short.strip_suffix("/…").unwrap_or(&short);
     let path = if url.path() == "/" { "" } else { url.path() };
     let more = url.query().is_some() || url.fragment().is_some();
     (format!("{origin}{path}"), more)
@@ -372,13 +373,9 @@ fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bo
             // T81-006: what the server list's rule calls a secret of a program's words.
             if path.last().is_some_and(|k| k == "command") {
                 let words: Vec<&str> = a.iter().map(|v| v.as_str().unwrap_or("")).collect();
-                for (at, flag, inline) in crate::mcp_write::secret_words(&words) {
+                for (at, _, shown) in crate::mcp_write::secret_words(&words) {
                     *hidden = true;
-                    out[at] = Value::String(if inline {
-                        format!("--{flag}={HIDDEN}")
-                    } else {
-                        HIDDEN.to_owned()
-                    });
+                    out[at] = Value::String(shown);
                 }
             }
             Value::Array(out)

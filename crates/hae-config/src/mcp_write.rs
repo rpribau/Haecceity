@@ -151,30 +151,75 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
     found.extend(
         secret_words(&words)
             .into_iter()
-            .map(|(_, flag, _)| format!("argument --{flag}")),
+            .map(|(_, name, _)| format!("argument {name}")),
     );
     found
 }
 
-/// The words of a program that are secrets by its flags (`--token <value>`, `--api-key=<value>`):
-/// the word's index, the flag, and whether the value is in the flag's own word.
-pub(crate) fn secret_words<'a>(words: &[&'a str]) -> Vec<(usize, &'a str, bool)> {
+/// The words of a program that are secrets: by a flag (`--token <value>`, `--api-key=<value>`),
+/// as a variable given to it (`NAME=<value>`, `-e NAME=<value>`, `env NAME=<value>`: the rule of
+/// `environment`) or as a header (`--header "Name: <value>"`, the rule of `headers`). Each as the
+/// word's index, what to call it, and the word with the value hidden (T85-005).
+pub(crate) fn secret_words(words: &[&str]) -> Vec<(usize, String, String)> {
+    const HIDDEN: &str = crate::settings_log::HIDDEN;
+    // `NAME=value` with a secretish name.
+    let pair = |word: &str| -> Option<String> {
+        let (name, value) = word.split_once('=')?;
+        let variable = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        (variable && secretish(name) && !value.is_empty() && !is_ref(value))
+            .then(|| name.to_owned())
+    };
+    // `Name: value`; a `host:port` is none.
+    let header = |word: &str| -> Option<String> {
+        let (name, value) = word.split_once(':')?;
+        let value = value.trim();
+        let named = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        (named && !value.is_empty() && !value.chars().all(|c| c.is_ascii_digit()) && !is_ref(value))
+            .then(|| name.to_owned())
+    };
+    let is_header_flag = |f: &str| f == "header" || f == "H";
     let mut found = Vec::new();
-    for (i, word) in words.iter().enumerate().skip(1) {
+    for (i, word) in words.iter().enumerate() {
         let Some(flag) = word.strip_prefix('-').map(|f| f.trim_start_matches('-')) else {
+            if let Some(name) = pair(word) {
+                found.push((i, name.clone(), format!("{name}={HIDDEN}")));
+            }
             continue;
         };
+        let dashes = &word[..word.len() - flag.len()];
         match flag.split_once('=') {
-            Some((name, value)) if secretish(name) && !is_ref(value) => found.push((i, name, true)),
-            None if secretish(flag) => {
-                if let Some(value) = words.get(i + 1)
-                    && !value.starts_with('-')
-                    && !is_ref(value)
+            Some((name, value)) if secretish(name) && !is_ref(value) => {
+                found.push((i, format!("--{name}"), format!("--{name}={HIDDEN}")));
+            }
+            Some((name, value)) => {
+                if let Some(inner) = pair(value) {
+                    let shown = format!("{dashes}{name}={inner}={HIDDEN}");
+                    found.push((i, inner, shown));
+                } else if is_header_flag(name)
+                    && let Some(inner) = header(value)
                 {
-                    found.push((i + 1, flag, false));
+                    let shown = format!("{dashes}{name}={inner}: {HIDDEN}");
+                    found.push((i, format!("--header {inner}"), shown));
                 }
             }
-            _ => {}
+            None => {
+                let Some(value) = words.get(i + 1).filter(|v| !v.starts_with('-')) else {
+                    continue;
+                };
+                if secretish(flag) && !is_ref(value) {
+                    found.push((i + 1, format!("--{flag}"), HIDDEN.to_owned()));
+                } else if is_header_flag(flag)
+                    && let Some(name) = header(value)
+                {
+                    let shown = format!("{name}: {HIDDEN}");
+                    found.push((i + 1, format!("--header {name}"), shown));
+                }
+            }
         }
     }
     found

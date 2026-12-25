@@ -12,10 +12,10 @@ import { controller } from "../../../start";
 import { visible } from "../../../text/visible";
 import { liveStatus, mcpWords } from "../Connections";
 import { loadSettings, settingsData, type McpRow, type SettingsData } from "../data";
-import { Row, wordsFor, type ControlEnv } from "../Row";
+import { ORIGIN_WORDS, Row, wordsFor, type ControlEnv } from "../Row";
 import { change, notes } from "../save";
 import type { RowDef } from "../sections";
-import { entryRow, fieldRow, openServers, ownServer, serverView } from "./servers";
+import { entryRow, fieldRow, openServers, ownServer, serverOrigin, serverView } from "./servers";
 
 const listOf = (v: JsonValue | undefined): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
@@ -129,6 +129,7 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
     return <Row key={def.id} id={`set-connections-${def.id}`} section="connections" row={def} host={host} env={env} blocked={blocked} value={ro} />;
   };
   const needs = fieldRow(data, name, program ? "environment" : "headers");
+  const from = ORIGIN_WORDS[serverOrigin(data, name) ?? "project"];
   const remove = (e: { isTrusted: boolean }) => {
     setAsked(true);
     void change([{ row: entryRow(data, name) }], e, { from: "connections", ...wordsFor(env) });
@@ -143,7 +144,7 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
       </h2>
       <p className="lede">
         {word} · {program ? "a program on this computer" : "a server at an address"}
-        {!own && " · set by this project, so it is not changed here"}
+        {!own && ` · ${from.charAt(0).toLowerCase()}${from.slice(1)}, so it is not changed here`}
       </p>
       <Row id="set-connections-srv-what" section="connections" row={facts[0]!} env={env} blocked={blocked} value={<code className="sval">{visible(what)}</code>} />
       {signIn && (
@@ -164,7 +165,7 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
           row={{ id: "srv-tools", label: "Tools it offers", meaning: listed?.tools.length ? `${listed.tools.length} ${listed.tools.length === 1 ? "tool" : "tools"}.` : "" }}
           env={env}
           blocked={blocked}
-          value={own ? <ToolsOffered data={data} name={name} tools={listed?.tools ?? []} env={env} blocked={blocked} /> : <span className="sval">{listOf(fieldRow(data, name, "include")?.value).join(", ") || "All"}</span>}
+          value={own ? <ToolsOffered data={data} name={name} tools={listed?.tools ?? []} env={env} blocked={blocked} /> : <span className="sval">{listOf(fieldRow(data, name, "include")?.value).map(visible).join(", ") || "All"}</span>}
         />
       )}
       {ROWS.filter((r) => !r.def.more).map(rowFor)}

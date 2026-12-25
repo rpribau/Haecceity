@@ -56,11 +56,12 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
     };
     let mut rows = vec![row(SetupCheckLevel::Ok, "config", found, None)];
     rows.extend(loaded.warnings.iter().map(|w| {
-        // A shadowed skill names no key: the person has two folders with one name.
+        // The warning names its key; no words here send anyone to a file for it (T85-010). A
+        // shadowed skill names no key: the person has two folders with one name.
         let fix = if w.contains(": skill '") && w.contains("' is shadowed by ") {
             "remove or rename one of the two"
         } else {
-            "edit the key it names"
+            "/config shows where each value comes from"
         };
         row(SetupCheckLevel::Warn, "config", w.clone(), Some(fix.into()))
     }));

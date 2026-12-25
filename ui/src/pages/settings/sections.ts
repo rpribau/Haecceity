@@ -7,6 +7,7 @@ import type { ComponentType } from "react";
 import type { SettingRow } from "../../gen";
 import type { SettingsTab } from "../../state/dialogs";
 import type { ControlEnv } from "./controls";
+import { visible } from "../../text/visible";
 import { ROW_FILES } from "./rows";
 
 /** What a row's own control receives (a later package's sheet or picker: the model sheet, a server's sheet). It writes
@@ -88,7 +89,7 @@ export function labelOf(pattern: string, key: string): string {
   for (const s of SECTIONS) {
     for (const r of s.rows) if (r.covers?.some((c) => covers(c, pattern))) return r.label;
   }
-  return key.split(".").pop() ?? key;
+  return visible(key.split(".").pop() ?? key); // a key of a file (T85-012)
 }
 
 /** Whether a `covers` pattern (`hooks.*`, `models.*`, `permission`) stands for a table pattern. */

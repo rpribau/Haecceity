@@ -448,8 +448,8 @@ fn list_error(path: &[String], e: &mcp_write::McpFileError) -> RpcError {
 /// T81-008: whether a local server would run a file of whatever folder Haecceity is in: a
 /// program (or a `./` argument) by a relative path with no full folder, or a relative folder. Its
 /// approval holds in every project.
-// shortcut: an argument that names a file with no `./` (`node server.js`) is not told from a word;
-// bind the approval to the project when this matters.
+// T85-003: an argument with no `./` (`node server.js`) is not refused here: it is not told from a
+// word, so `TrustContext::user_mcp` binds such an approval to the project it was given in.
 fn from_any_folder(entry: &Value) -> bool {
     let full = |s: &str| Path::new(s).is_absolute();
     if let Some(cwd) = entry["cwd"].as_str() {
@@ -637,6 +637,7 @@ fn word(text: String) -> String {
 }
 
 const SERVER_URL: &str = "mcp.*.url";
+const MORE_NOT_SHOWN: &str = " (and a part that is not shown)";
 /// The longest address a confirmation draws (the row's own limit).
 const MAX_ADDRESS: usize = 2048;
 
@@ -652,7 +653,7 @@ fn address_to_confirm(ctx: &Ctx, address: &str) -> String {
         text = format!("{}… (cut)", &text[..at]);
     }
     if more {
-        text.push_str(" (and a part that is not shown)");
+        text.push_str(MORE_NOT_SHOWN);
     }
     visible(&text)
 }
@@ -677,6 +678,19 @@ fn label(path: &[String]) -> String {
         "mcp.*.cwd" => "The folder it starts in",
         "mcp.*.url" => "The address",
         "mcp.*.enabled" => "On",
+        "mcp.*.required" => "Stop the chat when it cannot start",
+        "mcp.*.startup_timeout_ms" => "Wait to start",
+        "mcp.*.tool_timeout_ms" => "Wait for a tool",
+        "mcp.*.timeout_ms" => "Wait for the server",
+        "mcp.*.include" => "Tools it offers",
+        "mcp.*.exclude" => "Tools it does not offer",
+        "mcp.*.max_output_chars" => "Longest answer of one of its tools",
+        "mcp.*.headers" => "Headers it sends",
+        "mcp.*.environment" => "Variables it gets",
+        "mcp.*.oauth.client_id" => "Sign-in: its client id",
+        "mcp.*.oauth.client_metadata_url" => "Sign-in: its client document",
+        "mcp.*.oauth.callback_port" => "Sign-in: the port it listens on",
+        "mcp.*.oauth.scope" => "Sign-in: what it asks for",
         "forge.*.kind" => "Kind",
         "forge.*.allow_private" => "It is on my own network",
         "forge.*.ca_file" => "Its certificate",
@@ -1329,33 +1343,54 @@ fn plan(
         .chain(&list)
         .cloned()
         .collect();
-    let candidate = |value: &Value| match ctx.listed {
+    let candidate = |options: &LoadOptions, value: &Value| match ctx.listed {
         Some(_) => {
             let (settings, list) = split(value, &names);
             load_candidate(options, user_dir, state, &settings, Some(&list))
         }
         None => load_candidate(options, user_dir, state, value, None),
     };
-    let after = candidate(&after_value).map_err(|e| bad_value(&reqs[0].path, &load_problem(&e)))?;
+    // The two loads a write is decided on, and whether "before" had to lose values to load.
     // T81-002: "before" is what the files hold now, never the config of the start: with a file that
     // does not load, the files without the values that stop it.
-    let mut loadable = snap.value.clone();
-    let mut broken = false;
-    let before = loop {
-        match candidate(&loadable) {
-            Ok(loaded) => break loaded,
-            Err(e) if strip(&mut loadable, &e, |v| candidate(v).is_ok()) => broken = true,
-            Err(_) => {
-                return Err(refuse(
-                    SettingsRefusal::FileInvalid,
-                    "your settings file does not load; put it right by hand",
-                ));
+    let loads = |options: &LoadOptions| -> Result<(LoadedConfig, LoadedConfig, bool), RpcError> {
+        let after = candidate(options, &after_value)
+            .map_err(|e| bad_value(&reqs[0].path, &load_problem(&e)))?;
+        let mut loadable = snap.value.clone();
+        let mut broken = false;
+        let before = loop {
+            match candidate(options, &loadable) {
+                Ok(loaded) => break loaded,
+                Err(e) if strip(&mut loadable, &e, |v| candidate(options, v).is_ok()) => {
+                    broken = true
+                }
+                Err(_) => {
+                    return Err(refuse(
+                        SettingsRefusal::FileInvalid,
+                        "your settings file does not load; put it right by hand",
+                    ));
+                }
             }
+        };
+        if broken {
+            keeps_written_servers(&snap.value, &after_value)?;
         }
+        Ok((before, after, broken))
     };
-    if broken {
-        keeps_written_servers(&snap.value, &after_value)?;
-    }
+    let (before, after, _) = loads(options)?;
+    // T85-001: a layer above the person's files can set the very key a write changes, and both
+    // loads then read alike. So the write is decided a second time without those layers, and the
+    // stricter answer stands.
+    let masked = (before.layers.iter().chain(&after.layers))
+        .any(|layer| !layer.origin.is_the_persons_files());
+    let alone = if masked {
+        let no_project = CheckDir::new(state)
+            .and_then(|d| std::fs::create_dir(d.0.join(".git")).map(|()| d))
+            .map_err(|_| file_refused("your settings file cannot be checked now"))?;
+        Some(loads(&options.persons_files_only(no_project.0.clone()))?)
+    } else {
+        None
+    };
     // T81-004: a field of a server nothing defines is an add, and an add is the whole entry, with
     // the server list's checks. So is an add while that list cannot be read.
     for req in reqs
@@ -1400,8 +1435,21 @@ fn plan(
         }
         None => None,
     };
-    let (class, weakening, mut means) = classify(ctx, snap, &before, &after, reqs)?;
+    let (mut class, mut weakening, mut means) = classify(ctx, snap, &before, &after, reqs)?;
     invariant(ctx, &before, &after)?;
+    if let Some((before, after, _)) = &alone {
+        let (other, weak, why) = classify(ctx, snap, before, after, reqs)?;
+        invariant(ctx, before, after)?;
+        if other == SettingClass::Confirmed {
+            class = other;
+        }
+        weakening |= weak;
+        for why in why {
+            if !means.contains(&why) {
+                means.push(why);
+            }
+        }
+    }
     let (title, mut lines) = view(ctx, snap, reqs);
     // ST6d: what a person compares before trusting a certificate (§9.6).
     for (_, checked) in certificates_of(user_dir, reqs) {
@@ -1475,6 +1523,17 @@ fn strip(value: &mut Value, error: &ConfigError, loads: impl Fn(&Value) -> bool)
             let Some(path) = at_key(value, at) else {
                 return false;
             };
+            // T85-006: a list loses its wrong items alone, so "before" still holds the good ones.
+            if let Some(items) = path
+                .iter()
+                .try_fold(&*value, |v, k| v.get(k))
+                .and_then(Value::as_array)
+            {
+                let good: Vec<Value> = (items.iter().filter(|i| i.is_string()).cloned()).collect();
+                if !good.is_empty() && good.len() < items.len() {
+                    return edit(value, &path, Some(&Value::Array(good))).is_ok();
+                }
+            }
             // The loader may name a whole entry (a server), or a good field of it, for one bad
             // field: take out one field alone wherever on the path that is enough, so the rest of
             // the entry stays an existing one.
@@ -1502,8 +1561,8 @@ fn strip(value: &mut Value, error: &ConfigError, loads: impl Fn(&Value) -> bool)
 }
 
 /// T81-002: a file that does not load may lose a whole server to [`strip`], so every server it
-/// writes is also held to its own text: the address, the program and (of a relative program) the
-/// folder of an entry that stays are those written.
+/// writes is also held to its own text: its kind, the address, the program and (of a relative
+/// program) the folder of an entry that stays are those written.
 fn keeps_written_servers(before: &Value, after: &Value) -> Result<(), RpcError> {
     let Some(servers) = before.get("mcp").and_then(Value::as_object) else {
         return Ok(());
@@ -1516,7 +1575,7 @@ fn keeps_written_servers(before: &Value, after: &Value) -> Result<(), RpcError> 
         let relative = old["command"][0]
             .as_str()
             .is_some_and(|c| !Path::new(c).is_absolute());
-        for field in ["url", "command", "cwd"] {
+        for field in ["type", "url", "command", "cwd"] {
             let held = !old[field].is_null() || (field == "cwd" && relative);
             if held && old[field] != new[field] {
                 let path = ["mcp", name, field].map(str::to_owned);
@@ -2418,7 +2477,8 @@ fn terminal_line(plan: &Plan) -> String {
         .map(|l| {
             // T81-009: the path is for the confirmation only.
             let after = if l.label == server_address {
-                url_shown(&l.after)
+                // T85-002: without the sentence the sheet adds, which is no part of an address.
+                url_shown(l.after.split(MORE_NOT_SHOWN).next().unwrap_or_default())
             } else {
                 l.after.clone()
             };

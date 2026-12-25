@@ -20,7 +20,7 @@ import { valueWords } from "./words";
 export type { ControlEnv } from "./controls";
 
 /** §10.1, with the mock's words: the chip's word for each origin (none for the default). */
-const ORIGIN_WORDS: Record<Origin, string> = {
+export const ORIGIN_WORDS: Record<Origin, string> = {
   default: "Default",
   user: "Yours",
   mcp_list: "Yours",
@@ -147,7 +147,7 @@ export function Row({ section, row, host, legacy, env, blocked, value, extra, im
           {row.pageOrigin ? <OriginChip origin={row.pageOrigin} /> : origin && origin !== "default" ? <OriginChip origin={origin} narrowed={host?.origin === "project" && host.project === "restrict"} /> : null}
           {host && host.applies !== "next_chat" && !later && <span>{APPLIES_WORDS[host.applies]}</span>}
           {host && host.mine !== undefined && host.mine !== null && !later && !never && !readOnly && (
-            <button type="button" className="btn btn-ghost btn-sm st-quiet" disabled={!!blocked} title={blocked ?? undefined} onClick={(e) => set(undefined, e.nativeEvent, true)}>
+            <button type="button" className="btn btn-ghost btn-sm st-quiet" data-reset="" disabled={!!blocked} title={blocked ?? undefined} onClick={(e) => set(undefined, e.nativeEvent, true)}>
               Reset
             </button>
           )}
