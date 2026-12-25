@@ -12,6 +12,21 @@ one (`HAE_VERSION=0.3.1-prerelease-5`). It is a security release: it replaces ev
 
 ### New in this one
 
+- **A security fix for what goes with your message.** A file you name with `@` in your message (or that a command
+  names) is now read through the same decision as the `read` tool, and the files read at start (`AGENTS.md`, learned
+  notes, project agents and commands, the project config) are judged on the file actually opened. So a file swapped
+  for a link can no longer send a protected file, such as your stored keys, to the model. Earlier 0.3.1 pre-releases
+  and 0.3.0 could.
+- **A config file with a key written in it is closed to the model.** A provider `api_key`, or a server header or
+  environment secret, written in the file closes it to the model's tools and commands. `hae` says so at start and in
+  `hae doctor`, and tells you to move the key with `hae key set` or `{env:NAME}`. With the isolation off a command can
+  still reach it.
+- Editors connected with `hae acp` are shown diffs and tool output with hidden characters made visible.
+- **Programs that start outside the isolation changed** (listed hooks, MCP and language servers, a browser you name in
+  `BROWSER`). They get your `PATH` without its relative and empty entries, the open projects, their git worktrees and
+  the temporary folders. A program your account can write (`npx`, `uvx` or `node` from Homebrew, anything in
+  `~/.local/bin` or cargo's folder) now starts **inside** the isolation, and a line at start names it and says why.
+  Only a program your account cannot write starts outside.
 - **The file tools decide on the file they actually opened.** In automatic and yolo modes the engine's own open files,
   and a differently-cased or look-alike spelling of a start-up folder that does not exist yet, are now asked about
   (automatic mode refuses them), and a link swapped while a question is open no longer moves the write: it goes where
@@ -69,18 +84,32 @@ Everything else is as in 0.3.1-prerelease-4, repeated here.
 - MCP tools and commands in one step now run one at a time, so their questions come one after another.
 - On macOS, stopping an idle stdio MCP server can leave processes it started running.
 - The new file checks were not tried on Linux beyond the automatic tests.
-- `grep`, `glob` and `list` still walk a folder by name: one replaced during the walk could show file names, though
-  `grep` does not return the lines of a file outside the folder it was asked about.
-- Programs that start outside the isolation (listed hooks, MCP and language servers, and a browser you name in
-  `BROWSER`) are found through your `PATH`. A command the agent runs can write into the project, temporary folders and
-  any `PATH` folder your account can write (Homebrew, `~/.local/bin`, cargo, nvm), so it could place or replace a
-  program that a hook or server then runs with no isolation. Until a later release narrows this, name those programs by
-  full path in a folder only an administrator can write, or review what the agent ran.
+- `grep`, `glob` and `list` still walk a folder by name: `glob` and `list` can still show the names (not the content)
+  of files in a protected folder, and `grep` does not return the lines of a file outside the folder it was asked about.
+- What a program already running outside the isolation starts by name itself is not checked: the line of a server's
+  `sh -c`, a name in quotes or after `xargs` in a hook's line, the programs a script runs. A command the agent runs
+  may be able to replace such a program. The new isolation tests for the rule on outside programs are skipped on Linux.
 
 <!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
 
 ### Security
 
+- T90-001 (high): `@file` in a message, and a command's `@path`, were read by name with no credential check, so a
+  project file replaced by a link sent the stored model key to the provider (in `hae run --auto`, with no question).
+  Both are now read through the `read` tool's decision on the opened file.
+- T90-002 (medium): the readers of a session's start and of a prompt (`AGENTS.md`, `.hae/learned.md`, project agents
+  and commands, the project config and its `{file:}`, other tools' MCP files) checked a name and then read it by name;
+  a racing link sent a planted value. Each file is now opened once and judged where the system says it is.
+- T90-003 (medium): a key written in `hae.jsonc` or `mcp.json` was readable by the model. Such a file is closed to
+  the model's tools and commands, and values held as secrets are also replaced by `***` in tool results (best effort,
+  not a boundary).
+- T90-004 (medium): `hae acp` sent the invisible characters of a diff or a tool's output as themselves. They are now
+  escaped.
+- T84-003 (medium): a program listed in `isolation.outside`, or named by `BROWSER`, could be replaced by a command the
+  agent ran and then ran with no isolation. It now runs outside only when it is installed where your account cannot
+  write, whether named by full path or bare name; otherwise it starts inside and is named at start. What starts
+  outside gets your `PATH` without the entries listed above (T87-004: a program named through a shell or a later word
+  is named too).
 - T87-001 (high): `write` and `read` reached the engine's open files through `/dev/fd/<n>` on macOS with no ask. The
   tools now open first and judge the path the kernel reports for the handle.
 - T87-002 (high): a link swapped while an ask was open sent the approved write into a protected folder. The tools now

@@ -30,12 +30,15 @@ pub(crate) fn extract_memory_entries(
     let learned = learned.map(|p| (".hae/learned.md".to_owned(), p.to_path_buf()));
     for (name, path) in files.into_iter().chain(learned) {
         let evidence_path = path.to_string_lossy().into_owned();
+        // T90-002: no link is followed (a link was never read), and the file is read through
+        // what was opened: `.hae/learned.md` swapped for a link after the check is not read.
         let meta = std::fs::symlink_metadata(&path);
         let Some(bytes) = meta
             .as_ref()
             .ok()
             .filter(|m| m.is_file() && m.len() <= MAX_BYTES)
-            .and_then(|_| std::fs::read(&path).ok())
+            .and_then(|_| hae_config::opened::read_no_link(&path).ok())
+            .filter(|b| b.len() as u64 <= MAX_BYTES)
         else {
             batch.gone_files.push(evidence_path);
             continue;

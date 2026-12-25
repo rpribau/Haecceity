@@ -14,6 +14,7 @@ pub mod keys;
 pub mod legacy;
 mod load;
 pub mod mcp_write;
+pub mod opened;
 mod paths;
 mod plugins;
 mod providers;

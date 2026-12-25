@@ -191,16 +191,26 @@ included; it was approved on the trust screen as any other. A name applies only 
 defined in your own layers: a project that defines one of the same name does not get it (it starts inside, with a
 warning). The agent cannot ask to run one command outside in this release.
 
-**Name the program by its absolute path, in a folder the agent's commands cannot write** (`/usr/bin`, not
-`~/.local/bin`, not Homebrew's prefix, not the project; `/Applications` only if your account cannot write it).
-Haecceity starts a listed server or LSP server by its resolved absolute path and only if that file, the interpreter on
-its first line, and every folder above them are places your own commands cannot write; a hook's shell is always
-`/bin/sh`. A bare name is looked up in `/usr/bin:/bin:/usr/sbin:/sbin` only, never on your `PATH`. Anything else (a
-relative path, a name only your `PATH` has, a script under your home folder, a script that starts with
-`#!/usr/bin/env …`) starts **inside** the isolation, and Haecceity says why at start (`isolation.outside: mcp:<name>
-starts inside the isolation: …`). What the program then reads is not checked: a server started by `npx`, `uvx` or
+**A listed program runs outside only when it is installed where your account cannot write** (`/usr/bin`; not
+`~/.local/bin`, not Homebrew's folder, not the project; `/Applications` only if your account cannot write it). You may
+name it by its full path or by a bare name (`npx`, `prettier`, `rust-analyzer`), which Haecceity looks up on your `PATH`.
+Either way it checks the file, the interpreter on its first line, and every folder and link on the way to them. If your
+own commands can write one of these, a command the agent runs could replace the program, so it starts **inside** the
+isolation: it runs, but not outside. Haecceity names each such item at start and says why (`isolation.outside:
+mcp:<name> starts inside the isolation: …`). So `npx`, `uvx` and `node` from Homebrew, and everything in `~/.local/bin`,
+cargo's or nvm's folder, run inside. To run one outside, install it where your account cannot write, or name such a copy.
+A relative path, `env`, and a script that starts with `#!/usr/bin/env …` always start inside.
+
+A hook's line is run by `/bin/sh`. The programs it names are checked the same way, and one that does not pass puts the
+whole hook inside; so does a line that starts with anything but a plain name or path, or that sets `PATH` itself.
+
+What starts outside gets your `PATH` without its relative and empty entries, and without every folder that is in, or leads
+by a link into, an open project, a git worktree of it or a temporary folder. (A server's own `environment` may set
+`PATH`: the server then gets that one as you wrote it, yours to keep safe.)
+
+What the program then reads is not checked: a server started by `npx`, `uvx` or
 `node server.js`, or a hook that runs a script of the project, runs what the agent can edit, with your rights and your
-keys. Do not list those.
+keys when it is outside. Do not list those.
 
 **Cost.** About 7 to 9 ms more per command, and about 20 ms once at each start for the check.
 
@@ -213,6 +223,11 @@ keys. Do not list those.
   Docker, `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed;
   zellij, abduco, dtach, kitty's and WezTerm's remote control are not).
   It can also leave a file you run later (a shell profile, a git setting, a program on your `PATH`).
+- What a program listed in `isolation.outside` starts by name itself is not checked: the line of a server started as
+  `sh -c "…"`, a name in quotes or after `xargs` in a hook's line, the programs a script runs. It is found on your `PATH`
+  as above, and where your account can write there (Homebrew's folder, `~/.local/bin`) a command the agent runs can
+  replace it; it then runs outside, with your keys. Name such programs by the full path of a copy your account cannot
+  write.
 - A command can still unmount a volume that holds your data folder (`umount -f`): Haecceity then stops (its files
   vanish). It cannot mount that volume elsewhere (`diskutil` is closed) to read it. A disk image's own file is a file
   like any other: a command can attach a copy of it.

@@ -312,6 +312,156 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
             "the model key folder",
         ),
     ]
+    .into_iter()
+    // T90-003: a config file that holds a key written in it is a place of the same table.
+    .chain(lock(&SECRET_FILES).iter().map(|file| {
+        let path = file.display().to_string();
+        Credential {
+            name: path.clone(),
+            label: SECRET_FILE,
+            patterns: std::iter::once(path)
+                .chain(file.canonicalize().ok().map(|r| r.display().to_string()))
+                .collect(),
+        }
+    }))
+    .collect()
+}
+
+/// The label of a [`credentials_in`] row for a config file that holds a key (T90-003).
+pub(crate) const SECRET_FILE: &str = "a config file that holds a key written in it";
+
+/// T90-003: the config files that hold a secret value written in them, now.
+static SECRET_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The shortest value counted as a secret written in a config file: a shorter one is too likely to
+/// be any word of the file. shortcut: by length, not by the key's own shape.
+const SECRET_MIN: usize = 8;
+
+/// T90-003: the files of `loaded` (every layer's file and `<config>/mcp.json`) that hold a secret
+/// value written in them (a literal `api_key`, a provider's or a server's header, a server's
+/// environment value: [`crate::commands::secrets_of`] less what a `{env:}`, `{file:}` or the key
+/// file put in). They become no-read rows of the model's tools and commands, here and (while the
+/// isolation is on) in every later child's kernel profile ([`note_secret_files`]); a file with
+/// none stays readable.
+pub fn secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
+    let c = &loaded.config;
+    let mut secrets: Vec<String> = Vec::new();
+    let providers = (c.provider_ids().into_iter()).filter_map(|id| c.provider_config(&id));
+    for p in std::iter::once(c.provider.clone()).chain(providers) {
+        secrets.extend(p.api_key);
+        secrets.extend(p.headers.into_values());
+    }
+    for server in c.mcp.values() {
+        match server {
+            hae_config::McpServerConfig::Local { environment, .. } => secrets.extend(
+                (environment.iter())
+                    .filter(|(name, _)| credential_name(name))
+                    .map(|(_, v)| v.clone()),
+            ),
+            hae_config::McpServerConfig::Remote { headers, .. } => {
+                secrets.extend(headers.values().cloned());
+            }
+        }
+    }
+    let substituted: Vec<&str> = (loaded.substitutions.iter())
+        .map(|(value, _)| value.as_str())
+        .collect();
+    let written: Vec<&String> = (secrets.iter())
+        .filter(|s| s.trim().len() >= SECRET_MIN && !substituted.contains(&s.as_str()))
+        .collect();
+    let mut candidates: Vec<PathBuf> = (loaded.layers.iter())
+        .filter_map(|layer| layer.path.clone())
+        .collect();
+    candidates.extend(loaded.user_dir.as_deref().map(hae_config::mcp_file));
+    let mut files: Vec<PathBuf> = Vec::new();
+    for file in candidates {
+        // The loader's own read of the person's files, never sent anywhere.
+        let holds = !written.is_empty()
+            && std::fs::read_to_string(&file)
+                .is_ok_and(|text| written.iter().any(|s| text.contains(s.as_str())));
+        if holds && !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files
+}
+
+/// T90-003, layer two: `text` with each value of `secrets` (the engine's own list, at least
+/// [`SECRET_MIN`] long) replaced by `***`. A best-effort filter for what reaches the model and the
+/// front ends, not a boundary: a value a command encodes, reverses or splits passes it.
+pub(crate) fn hide_held(text: &str, secrets: &[String]) -> String {
+    let mut text = text.to_owned();
+    for secret in secrets.iter().filter(|s| s.len() >= SECRET_MIN) {
+        if text.contains(secret.as_str()) {
+            text = text.replace(secret.as_str(), "***");
+        }
+    }
+    text
+}
+
+/// [`hide_held`] in every string of `value`.
+pub(crate) fn hide_held_json(value: serde_json::Value, secrets: &[String]) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(hide_held(&s, secrets)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| hide_held_json(v, secrets))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, hide_held_json(v, secrets)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// [`secret_files`] made the rows of this process now: at each load (the start, each session,
+/// each settings change). Returns the files.
+pub fn note_secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
+    let files = secret_files(loaded);
+    lock(&SECRET_FILES).clone_from(&files);
+    hae_config::child::set_secret_files(files.clone());
+    files
+}
+
+/// A server's environment name that holds a credential (`API_KEY`, `GITHUB_TOKEN`, …).
+/// shortcut: by name; an environment value under another name does not close the file (the
+/// filter of tool results still hides it).
+fn credential_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "AUTH",
+        "CREDENTIAL",
+        "PAT",
+    ]
+    .iter()
+    .any(|w| {
+        upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part == *w)
+            || upper.contains(&format!("{w}_"))
+            || upper.ends_with(&format!("_{w}"))
+    })
+}
+
+/// The start-up and `hae doctor` line for a config file that holds a key (T90-003): what it costs
+/// the person and the two ways out.
+pub fn secret_file_warning(file: &Path) -> String {
+    format!(
+        "{}: a key is written in this file, so the model can no longer read or change it. Move \
+         the key out with `hae key set <provider>` (the key file), or write \"{{env:NAME}}\" in \
+         its place and set NAME in the environment.",
+        hae_protocol::visible(&file.display().to_string())
+    )
 }
 
 /// T54-002: the files of the user's folders that start servers or say where they came from:
@@ -2099,6 +2249,33 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// T90-003: which server environment names close a config file, and the filter of results.
+    #[test]
+    fn credential_names_and_the_filter_of_held_values() {
+        for name in [
+            "API_KEY",
+            "GITHUB_TOKEN",
+            "client_secret",
+            "DB_PASSWORD",
+            "GH_PAT",
+        ] {
+            assert!(credential_name(name), "{name}");
+        }
+        for name in ["NODE_ENV", "PATH", "KEYBOARD", "PATTERN", "LOG_LEVEL"] {
+            assert!(!credential_name(name), "{name}");
+        }
+        let held = vec!["sk-held-value-1234".to_owned(), "short".to_owned()];
+        assert_eq!(
+            hide_held("a sk-held-value-1234 b short", &held),
+            "a *** b short"
+        );
+        let json = serde_json::json!({"diff": ["+sk-held-value-1234"], "n": 1});
+        assert_eq!(
+            hide_held_json(json, &held),
+            serde_json::json!({"diff": ["+***"], "n": 1})
+        );
+    }
 
     /// T28-001: a key denied for `*` but allowed or asked for a narrower pattern afterwards is
     /// not denied everywhere; a narrower allow before the `*` deny does not count.

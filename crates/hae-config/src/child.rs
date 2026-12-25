@@ -15,9 +15,10 @@
 //! decides once ([`set_isolation`]); a child started before that, or with the argument missing,
 //! is refused by the launcher (exit 126), never started open.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The launcher's first argument (a hidden subcommand of `hae`).
 pub const LAUNCH_ARG: &str = "__session";
@@ -158,6 +159,20 @@ struct Decided {
     mode: Mode,
     model: String,
     engine_git: String,
+    /// The two policies as decided, when on: [`set_secret_files`] adds rows to them later.
+    policies: Option<(Policy, Policy)>,
+}
+
+/// T90-003: config files that hold a secret, a `no_read` row of every later child of both
+/// classes while the isolation is on (the start's rows hold them too; this covers a key written
+/// after the start). Not probed: the rows are the same kind as the start's `File` rows.
+static SECRET_FILES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// T90-003: the config files that hold a secret now (replaces the last list).
+pub fn set_secret_files(files: Vec<PathBuf>) {
+    *SECRET_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = files;
 }
 
 static ISOLATION: OnceLock<Decided> = OnceLock::new();
@@ -171,17 +186,20 @@ pub fn set_isolation(mode: Mode, model: Policy, engine_git: Policy) {
             mode,
             model: OFF.into(),
             engine_git: OFF.into(),
+            policies: None,
         },
         on => match (encode(&model), encode(&engine_git)) {
-            (Some(model), Some(engine_git)) => Decided {
+            (Some(model_arg), Some(git_arg)) => Decided {
                 mode: on,
-                model,
-                engine_git,
+                model: model_arg,
+                engine_git: git_arg,
+                policies: Some((model, engine_git)),
             },
             _ => Decided {
                 mode: Mode::Off(Reason::ProbeFailed("a folder name is not UTF-8".into())),
                 model: OFF.into(),
                 engine_git: OFF.into(),
+                policies: None,
             },
         },
     };
@@ -225,6 +243,31 @@ fn iso_arg(class: Class) -> Option<String> {
         Class::EngineGit => &decided.engine_git,
         Class::Outside => OFF,
     };
+    // T90-003: a policy with rows (not the empty one of `ProcessOnly`) also hides the config
+    // files that hold a secret now.
+    let secret = SECRET_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let (Some((model, git)), false) = (&decided.policies, secret.is_empty()) {
+        let policy = match class {
+            Class::Model => Some(model),
+            Class::EngineGit => Some(git),
+            Class::Outside => None,
+        };
+        if let Some(policy) = policy.filter(|p| !p.no_read.is_empty()) {
+            let mut policy = policy.clone();
+            for file in secret {
+                let place = Place::File(file.canonicalize().unwrap_or(file));
+                if !policy.no_read.contains(&place) {
+                    policy.no_read.push(place);
+                }
+            }
+            if let Some(arg) = encode(&policy) {
+                return Some(format!("{ISO_ARG}{arg}"));
+            }
+        }
+    }
     Some(format!("{ISO_ARG}{value}"))
 }
 
@@ -235,10 +278,10 @@ fn launched(
     program: &OsStr,
     class: Class,
     cwd: Option<&Path>,
-) -> Option<(&'static PathBuf, Vec<OsString>)> {
+) -> Option<(&'static PathBuf, Vec<OsString>, bool)> {
     let launcher = LAUNCHER.get()?;
-    // T60-002: a program that starts with no policy is never one a child can replace; one that
-    // is, starts inside (the engine says so at start, `outside_problem`).
+    // T60-002, T84-003: a program [`outside_program`] refuses starts inside (the engine says so
+    // at start, `isolation::outside_warnings`).
     let (class, outside) = match (class, ISOLATION.get().map(|d| &d.mode)) {
         (Class::Outside, Some(Mode::Full | Mode::ProcessOnly(_))) => match outside_program(program)
         {
@@ -249,53 +292,203 @@ fn launched(
     };
     let mut args = vec![OsString::from(LAUNCH_ARG)];
     args.extend(iso_arg(class).map(OsString::from));
+    let starts_outside = outside.is_some();
     args.push(
         outside.unwrap_or_else(|| found(program, cwd, None).unwrap_or_else(|| program.to_owned())),
     );
-    Some((launcher, args))
+    Some((launcher, args, starts_outside))
 }
 
-/// Where a program that starts with no policy is looked up when it has no `/`: system folders
-/// only, never the engine's own `PATH` (T60-002).
-const OUTSIDE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// The system folders: the `PATH` of a child outside when nothing of the person's is left.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// T60-002: the file an outside item's `program` is, by its resolved absolute path; or why it
-/// cannot start with no policy. The program (a name with no `/` is looked up in
-/// [`OUTSIDE_PATH`] only; a relative path is refused), the interpreter of a script and every
-/// folder above them must be places the person's own commands cannot write (`access(2)`, links
-/// followed): otherwise a command writes there and the next start runs it with no policy. A
-/// script whose interpreter is `env` is refused (`env` looks the interpreter up on the child's
-/// `PATH`).
+/// Every project this process loaded, with the worktrees seen of it. One seen once stays: a
+/// command can delete git's record of a worktree.
+static PROJECTS: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> = Mutex::new(BTreeMap::new());
+
+/// A folder a model's commands work in, and what it is now (`None`: missing).
+type Workplace = (Option<FileId>, PathBuf);
+
+/// The folders a model's commands work in, whose programs are never run outside (T84-003): each
+/// project of this process (`loaded` is a new one, from [`crate::load`]), its worktrees and the
+/// temporary folders.
+pub(crate) fn workplaces(loaded: Option<&Path>) -> Vec<Workplace> {
+    let mut known = PROJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(root) = loaded {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.into());
+        known.entry(root).or_default();
+    }
+    for (root, trees) in known.iter_mut() {
+        trees.extend(worktrees(root));
+    }
+    let temp = [
+        std::env::temp_dir(),
+        "/tmp".into(),
+        "/var/tmp".into(),
+        "/dev/shm".into(),
+        // macOS: each account's own, also when `TMPDIR` names another.
+        "/var/folders".into(),
+    ];
+    let temp = temp.into_iter().filter(|dir| dir.is_absolute());
+    let known = (known.iter()).flat_map(|(root, trees)| std::iter::once(root).chain(trees));
+    let places = known.cloned().chain(temp);
+    places.map(|p| (file_id(&p), p)).collect()
+}
+
+/// The other working trees of `root`'s repository, as its git files say now. Those files are a
+/// command's to write: a false one only takes more folders off the `PATH` of a child outside.
+fn worktrees(root: &Path) -> Vec<PathBuf> {
+    let line = |file: PathBuf| -> Option<String> {
+        use std::io::Read;
+        // Not a pipe a command left there, whose open would never return.
+        std::fs::metadata(&file).ok().filter(|m| m.is_file())?;
+        let mut text = String::new();
+        let file = std::fs::File::open(file).ok()?;
+        file.take(8192).read_to_string(&mut text).ok()?;
+        Some(text.trim().to_owned())
+    };
+    let dot = root.join(".git");
+    // A linked worktree's `.git` is a file: `gitdir: <common>/worktrees/<name>`.
+    let git = line(dot.clone())
+        .and_then(|text| Some(root.join(text.strip_prefix("gitdir:")?.trim())))
+        .unwrap_or(dot);
+    let common = line(git.join("commondir")).map_or(git.clone(), |text| git.join(text));
+    let main = std::fs::canonicalize(&common)
+        .ok()
+        .filter(|common| common.ends_with(".git"));
+    let linked = std::fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|tree| Some(tree.path().join(line(tree.path().join("gitdir"))?)));
+    main.into_iter()
+        .chain(linked)
+        .filter_map(|dot| resolved(dot.parent()?))
+        .collect()
+}
+
+/// `path` with its links followed, a dangling one too, and what does not exist kept as named.
+/// `None`: a loop of links, or `..` after a missing folder.
+// shortcut: 99 links and missing folders; a longer path is `None` too, which every caller refuses.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let (mut at, mut rest) = (path.to_owned(), PathBuf::new());
+    for _ in 0..99 {
+        if let Ok(real) = std::fs::canonicalize(&at) {
+            return Some(real.join(rest));
+        }
+        let target = std::fs::read_link(&at);
+        if target.is_err() {
+            rest = Path::new(at.file_name()?).join(rest);
+        }
+        at.pop();
+        at.extend(target);
+    }
+    None
+}
+
+/// Whether the absolute `path` leads into one of `places`; a missing one is judged by its nearest
+/// existing folder.
+fn leads_into(path: &Path, places: &[Workplace]) -> bool {
+    let Some(real) = resolved(path) else {
+        return true;
+    };
+    real.ancestors().any(|at| {
+        let id = file_id(at);
+        (places.iter()).any(|(place_id, place)| place == at || (id.is_some() && id == *place_id))
+    })
+}
+
+/// What a path names whatever its spelling: another case, or macOS's `/System/Volumes/Data/…`.
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<FileId> {
+    std::fs::canonicalize(path).ok()
+}
+
+/// The `PATH` of a child that starts with no policy, and where its program is looked up when it
+/// has no `/` (T84-003): the engine's, without its relative and empty entries and without every
+/// entry that leads into one of the [`workplaces`], judged now. A caller that sets `PATH` itself
+/// afterwards (the person's `environment` of a server) keeps its own.
+///
+/// A folder that stays may be one the person's account can write (Homebrew's, `~/.local/bin`).
+/// [`outside_program`] refuses a program there; what a child outside then starts by name (a shell
+/// from its `-c` line) it finds there itself: T84-003's known limit.
+pub fn outside_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    kept_path(&path, &workplaces(None))
+}
+
+fn kept_path(path: &OsStr, places: &[Workplace]) -> OsString {
+    let kept =
+        std::env::split_paths(path).filter(|dir| dir.is_absolute() && !leads_into(dir, places));
+    // Never an empty `PATH`: a shell reads it as the folder it is in.
+    match std::env::join_paths(kept) {
+        Ok(kept) if !kept.is_empty() => kept,
+        _ => SYSTEM_PATH.into(),
+    }
+}
+
+/// The file the bare name `program` is on [`outside_path`].
+pub fn on_outside_path(program: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(&outside_path())
+        .map(|dir| dir.join(program))
+        .find(|p| is_executable(p))
+}
+
+/// The absolute path an outside item's `program` starts by, or why it cannot start with no policy
+/// (T60-002, T84-003). One rule for both spellings: a bare name is looked up once, here, on
+/// [`outside_path`] (`sh`, a hook's shell, is always the system's), a path must be absolute, and
+/// then the program, the interpreter of a script, and every folder and link on the way to them
+/// must be [`out_of_reach`] of the person's own commands: otherwise a command writes there and the
+/// next start runs it with no policy. `env` is refused, as the program and as a script's
+/// interpreter: it looks what it starts up on the child's `PATH`.
+///
+/// The path is as named, not a link's target: no link on it can change, and some programs read the
+/// name they are started by.
 // shortcut: only the first interpreter of a chain is read (not a script's interpreter's own
 // interpreter), and a file is judged by what its permissions say now.
 pub fn outside_program(program: &OsStr) -> Result<PathBuf, String> {
-    let path = Path::new(program);
-    let named = if program.to_string_lossy().contains('/') {
-        if !path.is_absolute() {
-            return Err("it is not an absolute path (name the program by its full path)".into());
-        }
-        path.to_owned()
+    let named = if program == "sh" {
+        PathBuf::from("/bin/sh")
+    } else if program.to_string_lossy().contains('/') {
+        PathBuf::from(program)
     } else {
-        std::env::split_paths(OUTSIDE_PATH)
-            .map(|dir| dir.join(path))
-            .find(|p| is_executable(p))
-            .ok_or_else(|| format!("it is not in {OUTSIDE_PATH}"))?
+        on_outside_path(program).ok_or_else(|| {
+            format!(
+                "{} is in no folder of your PATH outside your projects and temporary folders",
+                program.display()
+            )
+        })?
     };
-    let real = std::fs::canonicalize(&named).map_err(|e| format!("{}: {e}", named.display()))?;
-    out_of_reach(&real)?;
-    if let Some(head) = script_head(&real) {
+    out_of_reach(&named)?;
+    if named.ends_with("env") {
+        return Err(format!(
+            "{} looks up by name what it starts, and the agent could put another program there",
+            named.display()
+        ));
+    }
+    if let Some(head) = script_head(&named) {
         let interpreter = head.split_whitespace().next().unwrap_or_default();
         if interpreter.rsplit('/').next() == Some("env") {
             return Err(format!(
                 "{} starts with #!{head}, and env finds its program on PATH",
-                real.display()
+                named.display()
             ));
         }
-        let interpreter = std::fs::canonicalize(interpreter)
-            .map_err(|e| format!("the interpreter of {}: {e}", real.display()))?;
-        out_of_reach(&interpreter)?;
+        out_of_reach(Path::new(interpreter))
+            .map_err(|why| format!("{} starts with #!{head}, and {why}", named.display()))?;
     }
-    Ok(real)
+    Ok(named)
 }
 
 /// The line after `#!` of a file that starts with it.
@@ -308,20 +501,48 @@ fn script_head(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(line).trim().to_owned())
 }
 
-/// `real` and every folder above it: not writable by this person's commands.
-fn out_of_reach(real: &Path) -> Result<(), String> {
+/// `path` is an absolute path to something, and neither that, nor a folder or link on the way to
+/// it, is the person's commands' to replace.
+fn out_of_reach(path: &Path) -> Result<(), String> {
+    let named = path.display();
+    if !path.is_absolute() {
+        return Err(format!(
+            "{named} is not an absolute path (name the program by its full path)"
+        ));
+    }
+    // Missing, or a loop of links.
+    std::fs::canonicalize(path).map_err(|e| format!("{named}: {e}"))?;
     #[cfg(unix)]
-    for p in real.ancestors() {
-        if nix::unistd::access(p, nix::unistd::AccessFlags::W_OK).is_ok() {
+    {
+        if let Some(at) = path.ancestors().find(|at| replaceable(at)) {
+            let what = if at == path {
+                &"it" as &dyn std::fmt::Display
+            } else {
+                &named
+            };
             return Err(format!(
-                "{} can be written by your own commands, so the agent could replace it",
-                p.display()
+                "{} can be written by your own commands, so the agent could replace {what}",
+                at.display()
             ));
         }
+        // None of these links can change now, so what each says is where the way goes on.
+        for link in path.ancestors() {
+            if let (Some(dir), Ok(target)) = (link.parent(), std::fs::read_link(link)) {
+                out_of_reach(&dir.join(target))
+                    .map_err(|why| format!("{} is a link, and {why}", link.display()))?;
+            }
+        }
     }
-    #[cfg(not(unix))]
-    let _ = real;
     Ok(())
+}
+
+/// Whether the person's commands can write `path`, now or after a `chmod` of what is theirs.
+#[cfg(unix)]
+fn replaceable(path: &Path) -> bool {
+    use nix::unistd::{AccessFlags, access, geteuid};
+    use std::os::unix::fs::MetadataExt;
+    access(path, AccessFlags::W_OK).is_ok()
+        || std::fs::metadata(path).is_ok_and(|m| m.uid() == geteuid().as_raw())
 }
 
 /// `program` as a child the engine starts, of class [`Class::Model`]. Through the launcher
@@ -353,9 +574,12 @@ pub fn command_in_as(
 ) -> tokio::process::Command {
     let program = program.as_ref();
     match launched(program, class, cwd) {
-        Some((launcher, args)) => {
+        Some((launcher, args, outside)) => {
             let mut cmd = tokio::process::Command::new(launcher);
             cmd.args(args);
+            if outside {
+                cmd.env("PATH", outside_path());
+            }
             cmd
         }
         None => tokio::process::Command::new(program),
@@ -373,9 +597,12 @@ pub fn std_command(program: impl AsRef<OsStr>) -> std::process::Command {
 pub fn std_command_as(program: impl AsRef<OsStr>, class: Class) -> std::process::Command {
     let program = program.as_ref();
     match launched(program, class, None) {
-        Some((launcher, args)) => {
+        Some((launcher, args, outside)) => {
             let mut cmd = std::process::Command::new(launcher);
             cmd.args(args);
+            if outside {
+                cmd.env("PATH", outside_path());
+            }
             cmd
         }
         None => std::process::Command::new(program),
@@ -531,13 +758,93 @@ mod tests {
         assert!(findable(server.as_os_str(), None, None));
     }
 
+    /// T84-003: which entries stay on the `PATH` of a child outside. The project is the only place
+    /// judged here, so no entry goes for being under a temporary folder too.
+    #[cfg(unix)]
+    #[test]
+    fn the_outside_path_loses_every_entry_that_leads_into_a_project() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (project, own) = (root.join("Project"), root.join("own"));
+        std::fs::create_dir_all(project.join("bin")).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        symlink(project.join("bin"), own.join("linked")).unwrap();
+        symlink("../Project/later", own.join("dangling")).unwrap();
+        symlink("loop", own.join("loop")).unwrap();
+        let places = [(file_id(&project), project.clone())];
+        let kept = |entries: &[PathBuf]| {
+            let kept = kept_path(&std::env::join_paths(entries).unwrap(), &places);
+            std::env::split_paths(&kept).collect::<Vec<_>>()
+        };
+        let system: Vec<PathBuf> = std::env::split_paths(SYSTEM_PATH).collect();
+        let mut gone = vec![
+            project.clone(),
+            project.join("bin"),
+            project.join("not/yet"),
+            own.join("linked"),
+            own.join("dangling"),
+            own.join("dangling/bin"),
+            own.join("../Project/bin"),
+            own.join("missing/../../Project"),
+            own.join("loop"),
+            "bin".into(),
+            ".".into(),
+            "".into(),
+        ];
+        if cfg!(target_os = "macos") {
+            gone.push(root.join("PROJECT/BIN"));
+            let data = Path::new("/System/Volumes/Data");
+            gone.push(data.join(project.strip_prefix("/").unwrap()).join("bin"));
+        }
+        for entry in &gone {
+            // Alone it leaves nothing, and a child never gets an empty `PATH`.
+            assert_eq!(kept(std::slice::from_ref(entry)), system, "{entry:?}");
+        }
+        // What stays, in its order and as it is spelled.
+        let stay = [own.join("missing"), "/usr/bin".into(), own.clone()];
+        assert_eq!(kept(&[&gone[..], &stay[..]].concat()), stay);
+    }
+
+    /// T84-003: a project's worktrees are its workplaces from both sides, and one seen once stays
+    /// one after a command deleted git's record of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_worktrees_are_workplaces_and_stay_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (main, tree) = (root.join("main"), root.join("tree"));
+        let record = main.join(".git/worktrees/tree");
+        std::fs::create_dir_all(&record).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        let dot = tree.join(".git");
+        std::fs::write(&dot, format!("gitdir: {}\n", record.display())).unwrap();
+        std::fs::write(record.join("commondir"), "../..\n").unwrap();
+        // As git writes it, and with `worktree.useRelativePaths`.
+        for gitdir in [dot.display().to_string(), "../../../../tree/.git".into()] {
+            std::fs::write(record.join("gitdir"), gitdir + "\n").unwrap();
+            for side in [&main, &tree] {
+                let seen = worktrees(side);
+                assert!(seen.contains(&main) && seen.contains(&tree), "{seen:?}");
+            }
+        }
+        let known = |loaded| workplaces(loaded).iter().any(|(_, place)| *place == tree);
+        assert!(known(Some(&main)));
+        std::fs::remove_dir_all(&record).unwrap();
+        assert!(known(None));
+        // A pipe where git keeps a file: read as nothing, never waited for.
+        std::fs::remove_file(&dot).unwrap();
+        nix::unistd::mkfifo(&dot, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        assert!(!worktrees(&tree).contains(&main));
+    }
+
     /// T60-002: what may start with no policy.
     #[cfg(unix)]
     #[test]
     fn an_outside_program_is_a_resolved_system_file_nobody_can_write() {
         use std::os::unix::fs::PermissionsExt;
-        // A bare name is looked up in the system folders only, never on this process's `PATH`.
-        let sh = std::fs::canonicalize("/bin/sh").unwrap();
+        // `sh` is the system's; any other bare name is looked up on `outside_path` (T84-003).
+        let sh = PathBuf::from("/bin/sh");
         assert_eq!(outside_program("sh".as_ref()), Ok(sh.clone()));
         assert_eq!(outside_program("/bin/sh".as_ref()), Ok(sh));
         assert!(outside_program("/usr/bin/true".as_ref()).is_ok());
@@ -546,11 +853,13 @@ mod tests {
             "bin/true",
             "no-such-program-t60",
             "/no/such/program",
+            "env",
+            "/usr/bin/env",
         ] {
             assert!(outside_program(bad.as_ref()).is_err(), "{bad}");
         }
-        // A file the person's commands own, or one under a folder they own, is refused, a link
-        // from there to a system file is not (the link is not what runs).
+        // A file the person's commands own, or one under a folder they own, is refused, and so is a
+        // link there to a system file: a command can point it at `/bin/sh` (T84-003).
         let tmp = tempfile::tempdir().unwrap();
         let mine = tmp.path().join("srv");
         std::fs::write(&mine, "#!/bin/sh\n").unwrap();
@@ -562,10 +871,15 @@ mod tests {
         );
         let link = tmp.path().join("true");
         std::os::unix::fs::symlink("/usr/bin/true", &link).unwrap();
-        assert_eq!(
-            outside_program(link.as_os_str()),
-            Ok(std::fs::canonicalize("/usr/bin/true").unwrap())
+        assert!(
+            outside_program(link.as_os_str())
+                .unwrap_err()
+                .contains("can be written")
         );
+        // Closed by its mode, but the person's: a command can `chmod` it back.
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(replaceable(&mine) && !replaceable(Path::new("/usr/bin/true")));
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
         // The interpreter line is read; `env` is refused, as is a writable interpreter.
         std::fs::write(&mine, "#!/usr/bin/env node\nx\n").unwrap();
         assert_eq!(script_head(&mine).as_deref(), Some("/usr/bin/env node"));

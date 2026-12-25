@@ -136,17 +136,21 @@ On macOS a local server runs, like every command the agent runs, inside the isol
 the trust store. The server's program is looked up on Haecceity's own `PATH` (only the check that it exists uses the
 server's `PATH` and `cwd`), and it starts inside the isolation however it is found. Remote servers and `hae mcp
 login` are not affected: the sign-in runs in Haecceity itself. The browser is opened by `/usr/bin/open` outside the
-isolation, or, with `$BROWSER` set, by the program it names when that is an absolute path (or a name in
-`/usr/bin:/bin:/usr/sbin:/sbin`) whose file and folders your own commands cannot write; any other `$BROWSER` is
-started inside the isolation.
+isolation, or, with `$BROWSER` set, by the program it names, when its file and folders are ones your own commands cannot
+write; any other `$BROWSER` is started inside the isolation.
 
 A local server that must sign in through a browser by itself, or keep a token in a folder of Haecceity's, fails
-inside. Name it in `isolation.outside` in your own config (`"isolation": {"outside": ["mcp:<name>"]}`) and it
-starts with no policy, reading and writing as you; a project server of the same name does not get this. Give its
-`command` as an absolute path to a program in a folder the agent's commands cannot write (`/usr/bin/…`): a
-program found on your `PATH`, a relative path, a script in your home folder or the project, or one that starts with
-`#!/usr/bin/env` starts inside, and Haecceity says so at start. `npx`, `uvx` and `node server.js` act on files the
-agent can edit: they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
+inside. Name it in `isolation.outside` in your settings file, by hand (`"isolation": {"outside": ["mcp:<name>"]}`) and it
+starts with no policy, reading and writing as you; a project server of the same name does not get this. **It runs outside
+only when its program is installed where your account cannot write** (`/usr/bin/…`), whether `command` names it by its
+full path or by a bare name. One that your account can write (`npx`, `uvx` or `node` from Homebrew, anything in
+`~/.local/bin`) still starts, inside the isolation, because a command the agent runs could replace it, and Haecceity says
+so at start: install it where your account cannot write, or name such a copy, to run it outside. A relative path, `env`,
+and a script that starts with `#!/usr/bin/env` start inside too. A server outside gets your `PATH` without its relative
+and empty entries, the open projects, their worktrees and the temporary folders, unless its own `environment` sets one;
+what it starts by name itself is not checked ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands), Known
+limits). Wherever they are installed, `npx`, `uvx` and `node server.js` act on files the
+agent can edit: outside, they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
 that session with `HAE_ISOLATION=off`. On Linux and Windows there is no isolation in this release: servers run as
 they did.
 

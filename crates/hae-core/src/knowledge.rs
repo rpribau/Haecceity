@@ -206,7 +206,9 @@ pub fn show_lines(
             "{rel}: not shown (the map does not read it: hidden, ignored, excluded, a link or too large)"
         ));
     }
-    let bytes = std::fs::read(&real).map_err(|e| format!("{rel}: {e}"))?;
+    // T90-002: read through what was opened, never out of the project.
+    let (_, bytes) =
+        hae_config::opened::read_in(&root, &real).map_err(|e| format!("{rel}: {e}"))?;
     let text = String::from_utf8(bytes)
         .ok()
         .filter(|t| !t.contains('\0'))

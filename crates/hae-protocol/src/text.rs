@@ -41,6 +41,49 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// One line of a diff with nothing hidden and its layout kept (T90-004, the terminal's and the
+/// editor's one rule): the `+`/`-`/` ` mark, then the indentation as written, then each
+/// tab-separated piece through [`visible`]; a trailing `\r` is dropped.
+pub fn visible_diff_line(line: &str) -> String {
+    let (mark, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
+    let body = rest.trim_start_matches([' ', '\t']);
+    let indent = &rest[..rest.len() - body.len()];
+    let body = body.strip_suffix('\r').unwrap_or(body);
+    let body: Vec<String> = body.split('\t').map(visible).collect();
+    format!("{}{indent}{}", visible(mark), body.join("\t"))
+}
+
+/// Text with every hidden character escaped (`\u{200b}`) and its layout kept: newlines, tabs and
+/// spaces stay as they are (the page's `revealHidden`). For streamed text, whose lines arrive in
+/// pieces.
+pub fn reveal_hidden(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\n' | '\t' | ' ') || shown(c) {
+            out.push(c);
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        }
+    }
+    out
+}
+
+/// Multi-line text with nothing hidden and its layout kept (the page's `visibleLines`): per line,
+/// the indentation as written, then each tab-separated piece through [`visible`]; a trailing `\r`
+/// is dropped.
+pub fn visible_lines(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            let body = line.trim_start_matches([' ', '\t']);
+            let indent = &line[..line.len() - body.len()];
+            let body = body.strip_suffix('\r').unwrap_or(body);
+            let body: Vec<String> = body.split('\t').map(visible).collect();
+            format!("{indent}{}", body.join("\t"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The allow rule: the plain space, or a letter, mark, number, punctuation or symbol that is not
 /// default-ignorable (drawn as nothing by terminals: variation selectors, Hangul fillers, …) and
 /// not drawn as a blank.

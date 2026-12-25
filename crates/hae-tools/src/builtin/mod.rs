@@ -31,7 +31,7 @@ pub use glob::{GlobArgs, GlobTool};
 pub use grep::{GrepArgs, GrepTool};
 pub use list::{ListArgs, ListTool};
 pub use opened::read_opened;
-pub use read::{ReadArgs, ReadTool};
+pub use read::{ReadArgs, ReadTool, read_judged};
 pub use todo::{TodoWriteArgs, TodoWriteTool};
 pub use web_search::{WebCategory, WebRecency, WebSearchArgs, WebSearchTool};
 pub use webfetch::{WebFetchArgs, WebFetchFormat, WebFetchTool};

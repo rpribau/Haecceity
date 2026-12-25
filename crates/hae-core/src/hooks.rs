@@ -221,12 +221,18 @@ impl Hooks {
             duration_ms: started.elapsed().as_millis() as u64,
             stdout,
         };
+        let (class, line) = match class {
+            // T84-003: a line whose program a command could replace starts inside, as a server does.
+            Class::Outside => crate::isolation::outside_line(&hook.command)
+                .map_or((Class::Model, None), |line| (class, Some(line))),
+            _ => (class, None),
+        };
         // shortcut: POSIX `sh` only, as `command.rs::run_shell`; add `cmd /C` with Windows.
         let mut cmd = CommandWrap::from(hae_config::child::command_as("sh", class));
         {
             let c = cmd.command_mut();
             c.arg("-c")
-                .arg(&hook.command)
+                .arg(line.as_ref().unwrap_or(&hook.command))
                 .current_dir(&self.dir)
                 .env("HAE_PROJECT_DIR", &self.dir)
                 .env("HAE_SESSION_ID", self.session_id())

@@ -25,7 +25,7 @@ process-wrap.workspace = true
 
 # T60-002: `access(2)` to see what the person's own commands could replace
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["fs"] }
+nix = { version = "0.31", features = ["fs", "user"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -623,7 +623,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         cli.agent.as_deref(),
         check,
     )?;
-    // SB0: the isolation of every child, decided before the first one starts.
+    // SB0: the isolation of every child, decided before the first one starts; T90-003: with the
+    // config files that hold a key among its rows.
+    hae_core::note_secret_files(&loaded);
     hae_core::isolation::set_for_process(Some(&loaded.config.isolation));
     if let Some(remote) = loaded.config.team.repository.as_deref() {
         team_askpass(remote, &loaded.config);

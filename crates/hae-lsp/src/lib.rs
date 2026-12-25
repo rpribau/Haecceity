@@ -462,7 +462,14 @@ impl Server {
         cancel: &CancellationToken,
     ) -> Option<Vec<Value>> {
         let uri = path_to_uri(path)?;
-        let text = tokio::fs::read_to_string(path).await.ok()?;
+        // T90-002: the file the engine wrote, opened once with no link at its name followed: a
+        // link put there since is not read to the server.
+        let owned = path.to_owned();
+        let bytes = tokio::task::spawn_blocking(move || hae_config::opened::read_no_link(&owned))
+            .await
+            .ok()?
+            .ok()?;
+        let text = String::from_utf8(bytes).ok()?;
         let mut documents = self.documents.lock().await;
         let mut published = self.published.subscribe();
         let deadline = tokio::time::Instant::now() + wait;

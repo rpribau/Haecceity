@@ -169,14 +169,22 @@ pub(crate) struct MarkdownLayer {
 }
 
 /// Read `file` into a layer. `Err` is the whole warning (`<shown>: …; file ignored`); field
-/// warnings are pushed to `warnings`.
+/// warnings are pushed to `warnings`. T90-002: opened once and read through what was opened; a
+/// project's file (`project_root`) whose opened object is outside the project is not read.
 pub(crate) fn markdown_layer(
     file: &MarkdownFile,
+    project_root: Option<&Path>,
     shown: &str,
     warnings: &mut Vec<String>,
 ) -> Result<MarkdownLayer, String> {
     let skip = |message: String| format!("{shown}: {message}; file ignored");
-    let text = std::fs::read_to_string(&file.path).map_err(|e| skip(e.to_string()))?;
+    let read = match project_root {
+        Some(root) => crate::opened::read_text_in(root, &file.path).map(|(_, text)| text),
+        None => crate::opened::open_regular(&file.path)
+            .and_then(|(f, _)| crate::opened::read_at_most(&f, u64::MAX))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+    };
+    let text = read.map_err(|e| skip(e.to_string()))?;
     let (front, body) = crate::frontmatter::parse(&text).map_err(|e| skip(e.to_string()))?;
     let name = match front.get("name") {
         Some(Value::String(name)) => name.clone(),

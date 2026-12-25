@@ -25,21 +25,13 @@ pub const ANSWER_IN_CHAT: &str = "The user will answer in the next message.";
 /// What "keep planning" tells the model.
 pub const KEEP_PLANNING: &str = "keep planning";
 
-/// Multi-line text (answers, tool output, diffs, plans) as an editor gets it: newlines and tabs
-/// stay, every other control character and the bidirectional overrides are escaped (`\u{202e}`),
-/// so what an approval shows is what the bytes say. Single-line names go through [`visible`].
+/// Multi-line text (answers, plans, questions) as an editor gets it: newlines, tabs and spaces
+/// stay, every other hidden character (controls, bidirectional and format characters, tag
+/// characters, zero-width and default-ignorable ones, separators) is escaped (`\u{202e}`), so
+/// what an approval shows is what the bytes say (T90-004: the page's and the terminal's rule,
+/// `hae_protocol::text`). A carriage return is dropped. Single-line names go through [`visible`].
 pub fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let bidi = matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        match c {
-            '\n' | '\t' => out.push(c),
-            '\r' => {}
-            c if c.is_control() || bidi => out.push_str(&c.escape_unicode().to_string()),
-            c => out.push(c),
-        }
-    }
-    out
+    hae_protocol::text::reveal_hidden(&text.replace('\r', ""))
 }
 
 pub fn text_block(text: impl Into<String>) -> acp::ContentBlock {
@@ -340,7 +332,13 @@ pub fn tool_started(call: &ToolCall) -> acp::ToolCall {
 /// which the engine does not keep); no line of the file can close it (T45-027).
 fn diff_block(metadata: &serde_json::Value) -> Option<String> {
     let diff = metadata.get("diff")?.as_str()?;
-    (!diff.is_empty()).then(|| fenced("diff", &clean(diff)))
+    // T90-004: the terminal's rule per line (`visible_diff_line`): every hidden character
+    // escaped, the lines and their indentation kept.
+    let shown: Vec<String> = diff
+        .split('\n')
+        .map(hae_protocol::text::visible_diff_line)
+        .collect();
+    (!diff.is_empty()).then(|| fenced("diff", &shown.join("\n")))
 }
 
 /// `tool_call_update` for `ToolCallFinished`.
@@ -356,7 +354,7 @@ pub fn tool_finished(
         items.push(content(diff));
     }
     if !output.is_empty() {
-        items.push(content(clean(output)));
+        items.push(content(hae_protocol::text::visible_lines(output)));
     }
     let status = if is_error {
         acp::ToolCallStatus::Failed

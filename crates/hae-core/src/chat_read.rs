@@ -254,7 +254,11 @@ pub fn fill_made(
     let current = path.as_deref().and_then(|p| {
         crate::chat_prov::blob_paths(project_root, &[p.to_owned()], max_file_bytes)
             .first()
-            .and_then(|_| std::fs::read_to_string(project_root.join(p)).ok())
+            // T90-002: read through what was opened, never out of the project.
+            .and_then(|_| {
+                hae_config::opened::read_text_in(project_root, &project_root.join(p)).ok()
+            })
+            .map(|(_, text)| text)
     });
     let deadline = Instant::now() + STILL_THERE_BUDGET;
     let mut last_blob: Option<String> = None;

@@ -672,12 +672,7 @@ pub(crate) fn tokens(n: u64) -> String {
 /// One diff line with nothing hidden but its layout kept (the web UI's `visibleLines`, T45-013): the `+`/`-`/` `
 /// column and the indentation as they are, the rest through [`visible`] between tabs.
 pub(crate) fn diff_visible(line: &str) -> String {
-    let (mark, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
-    let body = rest.trim_start_matches([' ', '\t']);
-    let indent = &rest[..rest.len() - body.len()];
-    let body = body.strip_suffix('\r').unwrap_or(body);
-    let body: Vec<String> = body.split('\t').map(visible).collect();
-    format!("{}{indent}{}", visible(mark), body.join("\t"))
+    hae_protocol::text::visible_diff_line(line)
 }
 
 /// What a trust ask approves, from its metadata (T28-003): the kind and item (`hook <id>

@@ -64,6 +64,15 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
         };
         row(SetupCheckLevel::Warn, "config", w.clone(), Some(fix.into()))
     }));
+    // T90-003: a key written in a config file closes the file to the model.
+    rows.extend(hae_core::secret_files(loaded).iter().map(|file| {
+        row(
+            SetupCheckLevel::Warn,
+            "key in a config file",
+            hae_core::secret_file_warning(file),
+            Some("hae key set <provider>, or \"{env:NAME}\" in its place".into()),
+        )
+    }));
     rows.extend(crate::catalog::url_problem(loaded).map(|why| {
         row(
             SetupCheckLevel::Warn,

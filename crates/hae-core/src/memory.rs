@@ -217,7 +217,10 @@ impl Change {
 }
 
 fn read_entries(dir: &Path, target: Target) -> Vec<String> {
-    entries(&std::fs::read_to_string(dir.join(target.file())).unwrap_or_default())
+    // T90-002: no link at the file's name is followed (a command with the isolation off could
+    // put one there).
+    let bytes = hae_config::opened::read_no_link(&dir.join(target.file())).unwrap_or_default();
+    entries(&String::from_utf8_lossy(&bytes))
 }
 
 /// The staged changes, numbered from 1 in order; an item that does not parse is skipped.
@@ -319,7 +322,7 @@ pub(crate) fn snapshot(dir: Option<&Path>, secrets: &[String]) -> (String, Vec<S
     let mut out = String::new();
     let mut warnings = Vec::new();
     let soul_path = dir.join(SOUL_FILE);
-    if let Ok(bytes) = std::fs::read(&soul_path) {
+    if let Ok(bytes) = hae_config::opened::read_no_link(&soul_path) {
         let mut soul = String::from_utf8_lossy(&bytes[..bytes.len().min(SOUL_CAP)]).into_owned();
         if bytes.len() > SOUL_CAP {
             // A cut inside a character leaves U+FFFD; drop it.

@@ -50,7 +50,7 @@ use crate::verdict;
 use crate::{
     AgentProfile, CoreError, EngineDeps, EnvInfo, Ledger, MAX_STEPS_PROMPT, PermissionManager,
     Session, SessionStore, TurnRecord, backoff_delay, build_system_prompt, default_ruleset,
-    evaluate, expand_command, is_overflow, load_instructions, prune, resolve_agents,
+    evaluate, is_overflow, load_instructions, prune, resolve_agents,
 };
 use hae_config::{CommandConfig, InstalledSkill};
 use hae_protocol::{TrustDecision, TrustKind};
@@ -508,6 +508,17 @@ fn skill_paths(script: &str, root: &Path, dirs: &[&Path]) -> Vec<PathBuf> {
 /// that names one (by its name, or a path that resolves into it) is refused.
 // shortcut: no shell evaluation, like the memory guard: a path a command builds at run time is
 // not seen; the askpass nonce (T48-016) and the hidden variables keep the tokens off that path.
+/// T90-002: `real` (where the kernel says an opened file is) is a place of the credential gate.
+pub(crate) fn no_read_place(real: &Path, root: &Path) -> bool {
+    let ask = PermissionAsk {
+        permission: keys::READ.to_owned(),
+        patterns: vec![real.to_string_lossy().into_owned()],
+        always: Vec::new(),
+        metadata: serde_json::Value::Null,
+    };
+    credentials(&ask, root, None).is_err()
+}
+
 fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Result<(), ToolError> {
     let mut places = crate::permission::credentials();
     // The engine's own data folder, when it is not the person's (a test, `--profile`).
@@ -595,6 +606,9 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
                 .find_map(|real| hit(&real.to_string_lossy()))
         };
         if let Some(place) = named.or_else(resolved).or_else(globbed).or_else(expanded) {
+            if place.label == crate::permission::SECRET_FILE {
+                return Err(secret_file_refusal(&place.name));
+            }
             return Err(ToolError::Failed(format!(
                 "refused: the command names {} (sign-in tokens, keys, and the knowledge and \
                  session stores are never read by a command; the knowledge and session tools \
@@ -624,7 +638,10 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         .map(|p| root.join(p).to_string_lossy().into_owned())
         .collect();
     for path in absolute.iter().chain(&real_paths(&paths, root)) {
-        if hit(path).is_some() {
+        if let Some(place) = hit(path) {
+            if place.label == crate::permission::SECRET_FILE {
+                return Err(secret_file_refusal(path));
+            }
             return Err(ToolError::PermissionDenied {
                 permission: request.permission.clone(),
                 pattern: path.clone(),
@@ -632,6 +649,14 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         }
     }
     Ok(())
+}
+
+/// T90-003: what the model is told when it reaches a config file that holds a key.
+fn secret_file_refusal(path: &str) -> ToolError {
+    ToolError::Failed(format!(
+        "refused: {}",
+        crate::permission::secret_file_warning(Path::new(path))
+    ))
 }
 
 /// The folders a command's words are read from: `root`, and each folder a `cd`/`pushd` leads to,
@@ -1634,12 +1659,17 @@ impl Engine {
         }
         let (agents, mut startup_warnings) = resolve_agents(&config)?;
         startup_warnings.splice(0..0, deps.config.warnings);
+        // T90-003: a config file with a key written in it is closed to the model, and said.
+        let secret_files = crate::permission::note_secret_files(&command_config);
+        startup_warnings
+            .extend((secret_files.iter()).map(|f| crate::permission::secret_file_warning(f)));
         startup_warnings.extend(reserved);
         // T60-002: a listed server whose program a command could replace starts inside.
         startup_warnings.extend(crate::isolation::outside_warnings(
             &config,
             &deps.config.project_mcp_servers,
             &deps.config.project_lsp_servers,
+            &deps.config.project_hooks,
         ));
         // WE9 (§1.5): the web engine's warnings and its first-use notice, once per process.
         if let Some(web) = &deps.web {
@@ -1710,12 +1740,15 @@ impl Engine {
             ));
             session.agent = default_agent;
         }
-        let instructions = load_instructions(
+        let instructions: Vec<(PathBuf, String)> = load_instructions(
             &deps.config.project_root,
             &deps.cwd,
             &config,
             &mut startup_warnings,
-        );
+        )
+        .into_iter()
+        .map(|(path, text)| (path, crate::permission::hide_held(&text, &secrets)))
+        .collect();
         let mut trust_rules = default_ruleset();
         trust_rules
             .0
@@ -2162,24 +2195,59 @@ impl Engine {
 
     /// Whether an `@path` file may be inlined: inside the project, or allowed by the
     /// `external_directory` ask for its directory, as the read tool asks (T42-006).
-    async fn outside_allowed(&self, path: &Path, cancel: &CancellationToken) -> bool {
-        // `within` compares real paths (a link inside the project can point outside)
-        if hae_config::within(&self.project_root, path) {
-            return true;
-        }
-        let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let dir = real.parent().unwrap_or(&real);
-        let pattern = format!("{}/*", dir.to_string_lossy().trim_end_matches('/'));
-        let ask = PermissionAsk {
-            permission: keys::EXTERNAL_DIRECTORY.to_owned(),
-            patterns: vec![pattern.clone()],
-            always: vec![pattern],
-            metadata: serde_json::json!({ "filepath": real, "parentDir": dir }),
+    /// The gate a tool call asks through: the rules, the credential gate and the store folders'
+    /// forced asks.
+    fn call_gate(&self, call_id: String) -> Arc<CallGate> {
+        Arc::new(CallGate {
+            manager: self.permissions.clone(),
+            call_id,
+            trust: self.trust_state.clone(),
+            root: self.project_root.clone(),
+            mcp: self.mcp.clone(),
+            lsp: self.lsp.clone(),
+            events: self.events.clone(),
+            bash_patterns: Mutex::default(),
+            installed: self.installed.clone(),
+            memory: crate::memory::dir(&self.store).map(|dir| (dir, self.cwd.clone())),
+            knowledge: (self.store.dir.parent())
+                .map(|data| (hae_knowledge::knowledge_dir(data), self.cwd.clone())),
+            team: (self.store.dir.parent())
+                .map(|data| (hae_team::team_root(data), self.cwd.clone())),
+            images: self.profile(&self.effective_model()).images,
+        })
+    }
+
+    /// T90-001: a file the person's message or command names (`@path`, from `cwd`), read through
+    /// the `read` tool's decision on the opened object; `None` when nothing is there.
+    async fn person_read(
+        &self,
+        path: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ToolError> {
+        let ctx = ToolContext {
+            session_id: self.session.id.clone(),
+            call_id: String::new(),
+            project_root: self.project_root.clone(),
+            cwd: self.cwd.clone(),
+            cancel: cancel.child_token(),
+            permissions: self.call_gate(String::new()),
+            todos: self.todos.clone(),
+            limits: OutputLimits {
+                max_lines: self.config.tool_output.max_lines,
+                max_bytes: self.config.tool_output.max_bytes,
+            },
+            spill_dir: self.spill_dir.clone(),
         };
-        tokio::select! {
-            r = PermissionGate::ask(&*self.permissions, ask) => r.is_ok(),
-            _ = cancel.cancelled() => false,
-        }
+        let full = self.cwd.join(path);
+        let read = hae_tools::builtin::read_judged(&ctx, &full);
+        let bytes = tokio::select! {
+            r = read => r?,
+            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+        };
+        Ok(
+            bytes
+                .map(|b| crate::permission::hide_held(&String::from_utf8_lossy(&b), &self.secrets)),
+        )
     }
 
     fn spill_rule(&self) -> PermissionRule {
@@ -2935,14 +3003,22 @@ impl Engine {
                 if let Some(web) = &self.web {
                     web.web.note_typed(&self.session.id, &text);
                 }
-                let mut refused = Vec::new();
+                // T90-001: each `@file` read through the `read` tool's decision; one refused is said.
+                let mut files: Vec<(String, String)> = Vec::new();
                 for (_, _, path) in crate::command::file_refs(&text) {
-                    let full = self.cwd.join(&path);
-                    if full.is_file() && !self.outside_allowed(&full, cancel).await {
-                        refused.push(path);
+                    if files.iter().any(|(p, _)| *p == path) {
+                        continue;
+                    }
+                    match self.person_read(&path, cancel).await {
+                        Ok(Some(content)) => files.push((path, content)),
+                        Ok(None) => {}
+                        Err(e) => {
+                            let shown = hae_protocol::visible(&path);
+                            self.error(format!("@{shown} was not read: {e}")).await;
+                        }
                     }
                 }
-                let text = expand_user_input(&text, &self.cwd, &refused);
+                let text = expand_user_input(&text, &files);
                 self.retrieve_next = true;
                 self.turn(text, None, None, cancel).await;
             }
@@ -3010,17 +3086,6 @@ impl Engine {
                         .await;
                     return true;
                 }
-                // T42-006: a user's command reads a file outside the project only after the
-                // `external_directory` ask the read tool would raise.
-                for path in &outside {
-                    let full = self.project_root.join(path);
-                    if full.is_file() && !self.outside_allowed(&full, cancel).await {
-                        let message = format!("/{name}: reading {path} was not allowed");
-                        self.refuse_command(message.clone(), TurnEnd::PermissionRejected)
-                            .await;
-                        return true;
-                    }
-                }
                 // The template is the item (§4.6): approved once, it runs with any arguments;
                 // pending, nothing runs and no turn reaches the model.
                 if project
@@ -3034,7 +3099,39 @@ impl Engine {
                     .await;
                     return true;
                 }
-                match expand_command(&command, &arguments, &self.project_root).await {
+                // T42-006, T90-001: each `@path` is read through the `read` tool's decision (the
+                // outside ask, the credential gate, the rules), after the trust check above.
+                let mut files = std::collections::HashMap::new();
+                for path in crate::command::refs(&command, &arguments) {
+                    match self.person_read(&path, cancel).await {
+                        Ok(Some(content)) => {
+                            files.insert(path, content);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let rejected = matches!(e, ToolError::Rejected { .. });
+                            let shown = hae_protocol::visible(&path);
+                            let message = if rejected {
+                                format!("/{name}: reading {shown} was not allowed")
+                            } else {
+                                format!("/{name}: {shown} was not read: {e}")
+                            };
+                            let end = if rejected {
+                                TurnEnd::PermissionRejected
+                            } else {
+                                TurnEnd::Failed {
+                                    message: message.clone(),
+                                }
+                            };
+                            self.refuse_command(message, end).await;
+                            return true;
+                        }
+                    }
+                }
+                let read = |path: &str| files.get(path).cloned();
+                match crate::command::expand_with(&command, &arguments, &self.project_root, &read)
+                    .await
+                {
                     Ok(text) => {
                         let agent = command.agent.filter(|a| self.agents.contains_key(a));
                         self.turn(text, agent, command.model, cancel).await;
@@ -4530,23 +4627,7 @@ impl Engine {
             .contains(&permission_key(&call.name));
         let scan_since = scan_since.or_else(|| planning.then(SystemTime::now));
         tracing::debug!(tool = %call.name, call_id = %call.id, "tool call started");
-        let gate = Arc::new(CallGate {
-            manager: self.permissions.clone(),
-            call_id: call.id.clone(),
-            trust: self.trust_state.clone(),
-            root: self.project_root.clone(),
-            mcp: self.mcp.clone(),
-            lsp: self.lsp.clone(),
-            events: self.events.clone(),
-            bash_patterns: Mutex::default(),
-            installed: self.installed.clone(),
-            memory: crate::memory::dir(&self.store).map(|dir| (dir, self.cwd.clone())),
-            knowledge: (self.store.dir.parent())
-                .map(|data| (hae_knowledge::knowledge_dir(data), self.cwd.clone())),
-            team: (self.store.dir.parent())
-                .map(|data| (hae_team::team_root(data), self.cwd.clone())),
-            images: self.profile(&self.effective_model()).images,
-        });
+        let gate = self.call_gate(call.id.clone());
         let tool_cancel = cancel.child_token();
         let limits = OutputLimits {
             max_lines: self.config.tool_output.max_lines,
@@ -4640,6 +4721,11 @@ impl Engine {
                     metadata,
                 },
             )) => {
+                // T90-003: a value the engine holds as a secret never leaves in a result. A
+                // best-effort filter, not a boundary: a transformed value passes.
+                let output = crate::permission::hide_held(&output, &self.secrets);
+                let title = crate::permission::hide_held(&title, &self.secrets);
+                let metadata = crate::permission::hide_held_json(metadata, &self.secrets);
                 let output = if mcp_names.contains(&name) {
                     truncate_output(&output, &limits, TruncateDirection::Head, &self.spill_dir)
                         .unwrap_or(output)

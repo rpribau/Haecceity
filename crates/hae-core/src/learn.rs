@@ -86,12 +86,20 @@ fn summary(turns: &[TurnRecord]) -> String {
 /// content and a warning when it resolves outside the project (T25-001).
 pub fn read_learned(project_root: &Path) -> Option<(PathBuf, String, Option<String>)> {
     let path = hae_config::legacy::project_path(project_root, LEARNED_FILE);
-    // A project file symlinked out of the project is not read (T25-001).
-    if hae_config::escapes_root(project_root, &path) {
-        let warning = format!("{LEARNED_FILE} resolves outside the project; ignored");
-        return Some((path, String::new(), Some(warning)));
-    }
-    let mut content = std::fs::read_to_string(&path).ok()?;
+    // A project file symlinked out of the project is not read (T25-001); T90-002: judged on what
+    // was opened, and read through it.
+    let mut content = match hae_config::opened::read_text_in(project_root, &path) {
+        Ok((real, _)) if crate::run::no_read_place(&real, project_root) => {
+            let warning = format!("{LEARNED_FILE} is a file the model may not read; ignored");
+            return Some((path, String::new(), Some(warning)));
+        }
+        Ok((_, content)) => content,
+        Err(e) if e.to_string() == hae_config::opened::OUTSIDE => {
+            let warning = format!("{LEARNED_FILE} resolves outside the project; ignored");
+            return Some((path, String::new(), Some(warning)));
+        }
+        Err(_) => return None,
+    };
     if content.len() <= LEARNED_CAP {
         return Some((path, content, None));
     }

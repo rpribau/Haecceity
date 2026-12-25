@@ -8,10 +8,11 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use hae_config::opened::fd_path;
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open, openat};
 use nix::sys::stat::{Mode, mkdirat};
@@ -263,15 +264,11 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
 /// fix-T89: a regular file read once, through what was opened, with where the kernel says it is:
 /// a reader outside this crate (a project skill) judges that path, never the name again.
 pub fn read_opened(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
-    let opened = Opened::object(path)?;
-    if opened.handle().is_none() {
-        return Err(io::Error::other(NOT_REGULAR));
-    }
-    let bytes = opened.read(u64::MAX)?;
-    Ok((opened.real, bytes))
+    let (file, real) = hae_config::opened::open_regular(path)?;
+    Ok((real, hae_config::opened::read_at_most(&file, u64::MAX)?))
 }
 
-pub(super) const NOT_REGULAR: &str = "not a regular file";
+pub(super) const NOT_REGULAR: &str = hae_config::opened::NOT_REGULAR;
 
 /// `file` when it is a regular file: a device, pipe or socket is not written or read by name.
 fn regular(file: File) -> io::Result<File> {
@@ -280,34 +277,6 @@ fn regular(file: File) -> io::Result<File> {
     } else {
         Err(io::Error::other(NOT_REGULAR))
     }
-}
-
-/// Where the kernel says an open descriptor is.
-#[cfg(target_vendor = "apple")]
-fn fd_path(fd: impl AsFd) -> Option<PathBuf> {
-    let mut path = PathBuf::new();
-    nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETPATH(&mut path)).ok()?;
-    absolute(path)
-}
-
-#[cfg(target_os = "linux")]
-fn fd_path(fd: impl AsFd) -> Option<PathBuf> {
-    use std::os::fd::AsRawFd;
-    let path = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd())).ok()?;
-    // A file removed since it was opened is named `<path> (deleted)`.
-    if path.to_string_lossy().ends_with(" (deleted)") {
-        return None;
-    }
-    absolute(path)
-}
-
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-fn fd_path(_: impl AsFd) -> Option<PathBuf> {
-    None
-}
-
-fn absolute(path: PathBuf) -> Option<PathBuf> {
-    matches!(path.components().next(), Some(Component::RootDir)).then_some(path)
 }
 
 #[cfg(test)]

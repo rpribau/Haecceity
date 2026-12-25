@@ -122,11 +122,20 @@ pub struct Report {
 /// Read the servers of `path` (JSON or JSONC; `.toml` as Codex; `.yaml`/`.yml` as Hermes),
 /// refusing a file above `max_bytes`.
 pub fn read(path: &Path, max_bytes: u64, ctx: &Context) -> Result<Report, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > max_bytes {
+    // T90-002: opened once and read through what was opened; a project file (`workspace`) that
+    // is, as opened, outside the project is not read.
+    let (file, real) = crate::opened::open_regular(path).map_err(|e| e.to_string())?;
+    if let Some(root) = &ctx.workspace
+        && crate::load::lexical(path).starts_with(root)
+        && !(real.starts_with(root) || root.canonicalize().is_ok_and(|r| real.starts_with(r)))
+    {
+        return Err(crate::opened::OUTSIDE.to_owned());
+    }
+    let bytes = crate::opened::read_at_most(&file, max_bytes + 1).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max_bytes {
         return Err(format!("larger than {max_bytes} bytes; not read"));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let root = match ext {
         "toml" => parse_toml(&text)?,

@@ -59,7 +59,8 @@ The code in this repository, as released:
 - Anything that needs an attacker who already controls your account, your machine, or your global config.
 - Commands you approved yourself, or that ran in a mode you chose (`--auto`, `--yolo`), when they did what the
   approval or the mode says.
-- The routes the isolation's known limits name (a program outside it acting on request, a file you run later, a
+- The routes the isolation's known limits name (a program outside it acting on request, what a program you listed in
+  `isolation.outside` starts by name itself, a file you run later, a
   key in `hae`'s own environment, a paired browser's token, the clipboard), and any system or session where
   Haecceity says the isolation is off (Linux and Windows in this release, `HAE_ISOLATION=off`, root).
 - The eval suite (`eval/`) and the sandbox scripts (`sandbox/`): they are development tools, not shipped.

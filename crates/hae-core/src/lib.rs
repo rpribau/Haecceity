@@ -65,7 +65,8 @@ pub use learn::{LEARNED_CAP, LEARNED_FILE, read_learned};
 pub use ledger::{LEDGER_VERSION, Ledger, ModelReport, Report, TurnRecord, rotated, summarize};
 pub use lsp::lsp_statuses;
 pub use permission::{
-    PERSON_VERBS, PermissionManager, default_ruleset, evaluate, person_verb, wildcard_match,
+    PERSON_VERBS, PermissionManager, default_ruleset, evaluate, note_secret_files, person_verb,
+    secret_file_warning, secret_files, wildcard_match,
 };
 pub use prompt::{EnvInfo, MAX_STEPS_PROMPT, build_system_prompt, load_instructions};
 pub use responder::Responder;

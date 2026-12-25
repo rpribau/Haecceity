@@ -153,6 +153,34 @@ impl Tool for ReadTool {
     }
 }
 
+/// fix-T90 (T90-001): a file the engine reads to send to the model for the person (`@file` in a
+/// message, a command's `@path`), decided as [`ReadTool`] decides: opened once, the opened object
+/// judged (the outside ask, then the `read` ask the credential gate and the rules see), and read
+/// through what was opened. `None` when nothing is there or it is a folder (the text stays as typed).
+pub async fn read_judged(ctx: &ToolContext, path: &Path) -> Result<Option<Vec<u8>>, ToolError> {
+    let opened = match super::opened::Opened::open_object(path).await? {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(not_opened(path, &e)),
+    };
+    if opened.is_dir() {
+        return Ok(None);
+    }
+    super::check_external(ctx, &opened.real, false).await?;
+    super::ask(
+        ctx,
+        keys::READ,
+        super::opened_patterns(ctx, path, &opened.real),
+        vec!["*".into()],
+        json!({}),
+    )
+    .await?;
+    opened
+        .read(u64::MAX)
+        .map(Some)
+        .map_err(|e| super::io_error(path, e))
+}
+
 fn read_file(path: &Path, text: &str, offset: usize, limit: usize) -> Result<String, ToolError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.lines().collect();

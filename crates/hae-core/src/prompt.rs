@@ -283,15 +283,19 @@ fn push_new(
     if out.iter().any(|(p, _)| *p == file) {
         return;
     }
-    if hae_config::escapes_root(project_root, &file) {
-        warnings.push(format!(
+    // T90-002: opened once; a project file whose opened object is outside the project, or is a
+    // place the model may not read, is not read, and the warning says so.
+    match hae_config::opened::read_text_in(project_root, &file) {
+        Ok((real, _)) if crate::run::no_read_place(&real, project_root) => warnings.push(format!(
+            "{}: instruction file is a file the model may not read; ignored",
+            file.display()
+        )),
+        Ok((_, content)) => out.push((file, content)),
+        Err(e) if e.to_string() == hae_config::opened::OUTSIDE => warnings.push(format!(
             "{}: instruction file resolves outside the project; ignored",
             file.display()
-        ));
-        return;
-    }
-    if let Ok(content) = std::fs::read_to_string(&file) {
-        out.push((file, content));
+        )),
+        Err(_) => {}
     }
 }
 

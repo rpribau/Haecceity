@@ -90,9 +90,14 @@ pub(crate) fn note(
     {
         let name = label(path);
         let size = std::fs::metadata(path).map_or(0, |m| m.len());
-        let body = std::fs::read(path)
+        // T90-002: read through what was opened; a link out of the project, or to a place the
+        // model may not read, is not shown.
+        let body = hae_config::opened::read_in(root, path)
             .ok()
-            .map(|b| String::from_utf8_lossy(&b[..b.len().min(MAX_READ as usize)]).into_owned());
+            .filter(|(real, _)| !crate::run::no_read_place(real, root))
+            .map(|(_, b)| {
+                String::from_utf8_lossy(&b[..b.len().min(MAX_READ as usize)]).into_owned()
+            });
         let mut head = String::new();
         let show = shown && budget > 0;
         if show {

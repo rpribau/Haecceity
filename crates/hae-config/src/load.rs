@@ -241,6 +241,10 @@ pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     INSERTED.with(|i| i.borrow_mut().clear());
     WRITTEN.with(|w| w.borrow_mut().clear());
     let mut result = load_layers(options);
+    if let Ok(loaded) = &result {
+        // T84-003: nothing of a project this process works in starts outside the isolation by name.
+        crate::child::workplaces(Some(&loaded.project_root));
+    }
     let mut hidden = INSERTED.with(|i| std::mem::take(&mut *i.borrow_mut()));
     // FR5: the stored keys join the record of inserted secrets, so no warning or error of the
     // loader can show one; the loaded config keeps where and when each was saved, no value.
@@ -539,8 +543,20 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 key_names: &key_names,
                 warnings: &mut substitution_warnings,
             };
+            // T90-002: a project config that is, as opened, outside the project is not read.
             let value =
-                read_project_layer(&path, &options.env, &mut limit, &mut project_env_reads)?;
+                match read_project_layer(&path, &options.env, &mut limit, &mut project_env_reads) {
+                    Err(ConfigError::Io { source, .. })
+                        if source.to_string() == crate::opened::OUTSIDE =>
+                    {
+                        warnings.push(format!(
+                            "{}: links outside the project; not read",
+                            shown(&path)
+                        ));
+                        continue;
+                    }
+                    other => other?,
+                };
             steps.push(Step::Layer(ConfigOrigin::Project, Some(path), value));
         }
         steps.push(Step::Markdown(ConfigOrigin::Project, dir));
@@ -1721,7 +1737,7 @@ fn markdown_layers(
             continue;
         }
         let here = shown(&file.path);
-        let layer = match markdown_layer(&file, &here, warnings) {
+        let layer = match markdown_layer(&file, project_root, &here, warnings) {
             Ok(layer) => layer,
             Err(warning) => {
                 warnings.push(warning);
@@ -1901,7 +1917,7 @@ fn read_project_layer(
     limit: &mut Limit,
     env_reads: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> Result<serde_json::Value, ConfigError> {
-    let mut value = parse_file(path)?;
+    let mut value = parse_file_in(path, Some(limit.root))?;
     record_env_reads(&value, env_reads);
     let base_dir = path.parent().unwrap_or(Path::new("."));
     substitute_within(&mut value, env, base_dir, Some(limit))?;
@@ -2087,7 +2103,17 @@ fn env_names(value: &serde_json::Value, out: &mut BTreeSet<String>) {
 }
 
 fn parse_file(path: &Path) -> Result<serde_json::Value, ConfigError> {
-    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+    parse_file_in(path, None)
+}
+
+/// [`parse_file`] of a file opened once (T90-002); with `root`, a file inside it as written must
+/// be inside it as opened (a link swapped after the check is not followed out).
+fn parse_file_in(path: &Path, root: Option<&Path>) -> Result<serde_json::Value, ConfigError> {
+    let read = match root {
+        Some(root) => crate::opened::read_text_in(root, path).map(|(_, text)| text),
+        None => std::fs::read_to_string(path),
+    };
+    let text = read.map_err(|source| ConfigError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -2101,7 +2127,7 @@ pub fn escapes_root(root: &Path, path: &Path) -> bool {
 }
 
 /// `path` with `.` and `..` resolved without touching the file system.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut lexical = PathBuf::new();
     for component in path.components() {
@@ -2440,11 +2466,39 @@ fn substitute_str(
                 rest = &tail[end + 1..];
                 continue;
             }
-            let content =
-                std::fs::read_to_string(&path).map_err(|err| ConfigError::Substitution {
-                    placeholder: placeholder.to_owned(),
-                    message: format!("{}: {err}", path.display()),
-                })?;
+            // T90-002: opened once; a project's `{file:}` whose opened file is outside the
+            // project (a link swapped after the check above) is not read.
+            let read = match limit.as_ref() {
+                Some(limit) => crate::opened::read_text_in(limit.root, &path),
+                None => crate::opened::open_regular(&path)
+                    .and_then(|(f, real)| Ok((real, crate::opened::read_at_most(&f, u64::MAX)?)))
+                    .map(|(real, b)| (real, String::from_utf8_lossy(&b).into_owned())),
+            };
+            let content = match read {
+                Ok((_, text)) => text,
+                Err(err) if err.to_string() == crate::opened::OUTSIDE => {
+                    if let Some(limit) = limit.as_mut() {
+                        limit.warnings.push(format!(
+                            "{}: substitution {placeholder} is outside the project; replaced by \
+                             nothing",
+                            base_dir.display()
+                        ));
+                    }
+                    pieces.push(Piece::File {
+                        path: file.to_owned(),
+                        read: None,
+                        value: String::new(),
+                    });
+                    rest = &tail[end + 1..];
+                    continue;
+                }
+                Err(err) => {
+                    return Err(ConfigError::Substitution {
+                        placeholder: placeholder.to_owned(),
+                        message: format!("{}: {err}", path.display()),
+                    });
+                }
+            };
             let content = content.trim_end_matches(['\n', '\r']);
             INSERTED.with(|i| {
                 i.borrow_mut()

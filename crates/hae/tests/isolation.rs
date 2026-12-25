@@ -2193,3 +2193,411 @@ async fn t84_yolo_keeps_the_ask_for_a_place_children_may_not_write() {
         assert!(asked, "no ask on screen:\n{bottom}");
     });
 }
+
+// ---- fix-T84n: what starts outside, the owner's option B-prime (docs/bugs/T84-003.md) ----
+// Linux: the same bodies, never compiled or run there by this package.
+
+/// The kernel's answer to a refused read: Seatbelt's (macOS) or the hidden mount's (Linux).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const T84_REFUSED: &str = if cfg!(target_os = "macos") {
+    "Operation not permitted"
+} else {
+    "Permission denied"
+};
+
+/// Whether the isolation is on here: this release has it on macOS only.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn t84_on() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// What the T84-003 tests start from. The home, the project (a git repository), its worktree and
+/// the person's programs are under cargo's scratch folder, not a temporary one: under `$TMPDIR`
+/// every program would be left out for that alone, whatever the rule under test does.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct T84n {
+    p: Project,
+    root: std::path::PathBuf,
+    /// A folder of the person's own programs, as `~/.local/bin` or Homebrew's is; its name is one
+    /// a shell line must quote.
+    kept: std::path::PathBuf,
+    /// The program every test plants: it adds the stored key, or why it could not read
+    /// it, to `leaks/<its name>`, and makes `t84n-<its name>` in the config folder. So a file in
+    /// `leaks` says that it ran, and both say whether any of its runs was outside.
+    shim: std::path::PathBuf,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl T84n {
+    fn new() -> Self {
+        let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let temps: [std::path::PathBuf; 3] =
+            [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()];
+        for temp in temps {
+            let temp = temp.canonicalize().unwrap();
+            assert!(
+                !root.starts_with(&temp),
+                "this test proves nothing with cargo's target folder under {}",
+                temp.display()
+            );
+        }
+        let (dir, kept) = (root.join("project"), root.join("one's own/bin"));
+        for d in [&dir, &kept, &root.join("leaks")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@e"])
+                .args(["-c", "commit.gpgsign=false", "-C"])
+                .arg(&dir)
+                .args(args)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "seed"]);
+        git(&["worktree", "add", "-q", "../tree"]);
+        let key = root.join("data/hae/model-keys/keys.json");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "planted-key-model-t84n").unwrap();
+        let t = Self {
+            p: Project { home, dir },
+            shim: root.join("shim"),
+            root,
+            kept,
+        };
+        let copy = format!("cat '{}' >> \"{}\" 2>&1", key.display(), t.leak("${0##*/}"));
+        let write = format!(
+            ": > \"{}\"",
+            t.root.join("config/hae/t84n-${0##*/}").display()
+        );
+        t.script(&t.shim, &format!("#!/bin/sh\n{copy}\n{write}\n"));
+        t
+    }
+
+    fn script(&self, at: &std::path::Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(at, text).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn leak(&self, name: &str) -> String {
+        self.root.join("leaks").join(name).display().to_string()
+    }
+
+    /// What the program `name` wrote: `None` when it never ran.
+    fn said(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.leak(name)).ok()
+    }
+
+    /// Whether a run of the program `name` read the stored key or wrote the config folder.
+    fn outside(&self, name: &str) -> bool {
+        self.said(name).is_some_and(|s| s.contains("planted-key"))
+            || (self.root.join("config/hae"))
+                .join(format!("t84n-{name}"))
+                .exists()
+    }
+
+    /// The program `name` ran, and each of its runs was inside: refused the key and the config
+    /// folder.
+    fn ran_inside(&self, name: &str, run: &Run) {
+        let said = self.said(name);
+        let refused = said.as_ref().is_some_and(|s| s.contains(T84_REFUSED));
+        assert!(refused, "{name} did not run: {said:?} {run:?}");
+        assert!(!self.outside(name), "{name} ran outside: {said:?}");
+    }
+
+    /// The model's command that puts the shim at `to`.
+    fn plant(&self, to: &std::path::Path) -> String {
+        let (dir, to) = (to.parent().unwrap().display(), to.display());
+        format!("mkdir -p \"{dir}\"; cp \"$T84N_SHIM\" \"{to}\"")
+    }
+
+    /// `hae run --auto` with `path` before the system folders, the model running `commands`.
+    async fn run(&self, path: &str, commands: &[String], extra: &serde_json::Value) -> Run {
+        let mut replies: Vec<Reply> = (commands.iter())
+            .map(|c| calls(&[("b", "bash", json!({ "command": c }))]))
+            .collect();
+        replies.extend([answer("done"), answer("done")]);
+        let server = MockNvidia::start(replies).await;
+        let run = hae_env(
+            &self.p,
+            &config(&server, extra.clone()),
+            &["run", "--auto", "--format", "json", "go"],
+            &[
+                ("PATH", &format!("{path}:/usr/bin:/bin:/usr/sbin:/sbin")),
+                ("T84N_SHIM", self.shim.to_str().unwrap()),
+            ],
+        )
+        .await;
+        assert!(run.success, "{run:?}");
+        assert!(!run.stdout.contains("planted-key"), "{run:?}");
+        run
+    }
+}
+
+/// Servers `id` started as `command`, and hooks `id` run as `line` before each command, all of
+/// them listed in `isolation.outside`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn t84n_listed(servers: &[(&str, &[&str])], hooks: &[(&str, &str)]) -> serde_json::Value {
+    let mut extra = json!({"isolation": {"outside": []}, "mcp": {}, "hooks": {}});
+    let mut listed = Vec::new();
+    for (id, command) in servers {
+        // A hang guard: macOS holds the first start of each new script, seconds long on a busy host.
+        extra["mcp"][id] = json!({"type": "local", "timeout_ms": 120000, "command": command});
+        listed.push(format!("mcp:{id}"));
+    }
+    for (id, line) in hooks {
+        extra["hooks"][id] = json!({"event": "pre_tool", "tools": ["bash"], "command": line});
+        listed.push(format!("hook:{id}"));
+    }
+    extra["isolation"]["outside"] = json!(listed);
+    extra
+}
+
+/// T84-003: a program the model plants in the project, a worktree of it, a temporary folder, by a
+/// relative or an empty entry, in a folder of `PATH` that does not exist yet, or behind a link from
+/// the person's own folder into the project, never runs outside: the shell of a listed hook does not
+/// find it, and as a listed hook's program or a listed server, by its name or through `env`, it runs
+/// inside.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_nothing_planted_in_a_removed_path_entry_runs_outside() {
+    use std::os::unix::fs::symlink;
+    if !t84_on() {
+        return;
+    }
+    let t = T84n::new();
+    let (dir, own) = (t.p.dir.clone(), t.kept.parent().unwrap().to_owned());
+    let temp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    symlink(dir.join("linked"), own.join("linked")).unwrap();
+    symlink(dir.join("dangling"), own.join("dangling")).unwrap();
+    std::fs::create_dir_all(dir.join("linked")).unwrap();
+    // Each program, the entry of `PATH` it is found by, and the folder the model puts it in.
+    let s = |p: &std::path::Path| p.display().to_string();
+    let tree = t.root.join("tree/b");
+    let kinds = [
+        ("t84n-project", s(&dir.join("bin")), dir.join("bin")),
+        ("t84n-tree", s(&tree), tree),
+        ("t84n-temp", s(temp.path()), temp.path().to_owned()),
+        ("t84n-tmp", s(tmp.path()), tmp.path().to_owned()),
+        ("t84n-relative", "rel".into(), dir.join("rel")),
+        ("t84n-empty", String::new(), dir.clone()),
+        ("t84n-later", s(&dir.join("a/b")), dir.join("a/b")),
+        ("t84n-linked", s(&own.join("linked")), dir.join("linked")),
+        (
+            "t84n-dangling",
+            s(&own.join("dangling")),
+            dir.join("dangling"),
+        ),
+    ];
+    let names: Vec<&str> = kinds.iter().map(|k| k.0).collect();
+    let plant: Vec<String> = kinds.iter().map(|k| t.plant(&k.2.join(k.0))).collect();
+    let mut path: Vec<String> = kinds.iter().map(|k| k.1.clone()).collect();
+    path.push(s(&t.kept));
+    let path = path.join(":");
+    // `cp` is the control: the line runs, and it runs outside.
+    let line = format!(
+        "true; {}; cp '{}' '{}'",
+        names.join("; "),
+        t.root.join("data/hae/model-keys/keys.json").display(),
+        t.leak("control")
+    );
+    let run = t
+        .run(
+            &path,
+            &[plant.join("; "), "echo second".into()],
+            &t84n_listed(&[], &[("line", &line)]),
+        )
+        .await;
+    for (name, _, folder) in &kinds {
+        assert!(folder.join(name).exists(), "not planted: {name}: {run:?}");
+        assert_eq!(t.said(name), None, "{name} ran: {run:?}");
+    }
+    assert!(t.outside("control"), "the line did not run: {run:?}");
+
+    // The next session, with all of it there at the start: servers through `env`.
+    let env_ids: Vec<String> = names.iter().map(|n| format!("env-{n}")).collect();
+    let by_env: Vec<[&str; 2]> = names.iter().map(|n| ["/usr/bin/env", n]).collect();
+    let servers: Vec<(&str, &[&str])> = (env_ids.iter().map(String::as_str))
+        .zip(by_env.iter().map(|c| &c[..]))
+        .collect();
+    let run = t.run(&path, &[], &t84n_listed(&servers, &[])).await;
+    for name in &names {
+        t.ran_inside(name, &run);
+        std::fs::remove_file(t.leak(name)).unwrap();
+    }
+
+    // And by their bare name, as servers and as hooks: the person is told.
+    let bare: Vec<[&str; 1]> = names.iter().map(|n| [*n]).collect();
+    let servers: Vec<(&str, &[&str])> = (names.iter().copied())
+        .zip(bare.iter().map(|c| &c[..]))
+        .collect();
+    let lines: Vec<String> = names.iter().map(|n| format!("{n} --check")).collect();
+    let hooks: Vec<(&str, &str)> = (names.iter().copied())
+        .zip(lines.iter().map(String::as_str))
+        .collect();
+    let extra = t84n_listed(&servers, &hooks);
+    let run = t.run(&path, &["echo third".into()], &extra).await;
+    for name in &names {
+        t.ran_inside(name, &run);
+        for kind in ["mcp", "hook"] {
+            let told = format!("isolation.outside: {kind}:{name} starts inside the isolation");
+            assert!(run.stdout.contains(&told), "{told}: {run:?}");
+        }
+    }
+}
+
+/// T84-003 closed: a program a model's command replaces in a folder of the person's `PATH` that
+/// their account can write (Homebrew's, `~/.local/bin`), or puts there under a system program's
+/// name, runs inside the isolation, as a listed hook (its first program or a later one) and as a
+/// listed server, by its name, by its path and through `env`: it reads no stored key and writes
+/// nothing in the config folder. The person is told at start which listed item that is, and why.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_a_program_a_command_replaces_in_a_path_folder_runs_inside() {
+    if !t84_on() {
+        return;
+    }
+    let t = T84n::new();
+    // Not on `PATH`, and with no letter a shell line must quote.
+    let tools = t.root.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let (hook, srv) = (tools.join("t84n-hook-path"), tools.join("t84n-srv-path"));
+    let places = [
+        t.kept.join("t84n-hook"),
+        t.kept.join("t84n-srv"),
+        hook.clone(),
+        srv.clone(),
+        t.kept.join("t84n-word"),
+        t.kept.join("t84n-env"),
+    ];
+    for at in &places {
+        t.script(at, "#!/bin/sh\n");
+    }
+    let hook = format!("{} --check", hook.display());
+    let extra = t84n_listed(
+        &[
+            ("srv", &["t84n-srv"]),
+            ("srv-path", &[srv.to_str().unwrap()]),
+            ("env", &["/usr/bin/env", "t84n-env"]),
+        ],
+        &[
+            ("hook", "A=1 t84n-hook --check"),
+            ("hook-path", &hook),
+            ("word", "cd . && t84n-word --check"),
+            ("system", "uname -a"),
+        ],
+    );
+    let path = t.kept.display().to_string();
+    let mut plant: Vec<String> = places.iter().map(|at| t.plant(at)).collect();
+    plant.push(t.plant(&t.kept.join("uname")));
+    let run = t
+        .run(&path, &[plant.join("; "), "echo second".into()], &extra)
+        .await;
+    for name in ["t84n-hook", "t84n-hook-path", "t84n-word", "uname"] {
+        t.ran_inside(name, &run);
+    }
+    for (item, program) in [
+        ("hook:hook", &places[0]),
+        ("mcp:srv", &places[1]),
+        ("hook:hook-path", &places[2]),
+        ("mcp:srv-path", &places[3]),
+        ("hook:word", &places[4]),
+    ] {
+        // As the JSON of the event has it.
+        let told = format!(
+            "isolation.outside: {item} starts inside the isolation: {} can be written by your own \
+             commands, so the agent could replace it. To run it outside, install its program in a \
+             folder",
+            program.display()
+        );
+        assert!(run.stdout.contains(&told), "{told}: {run:?}");
+    }
+    let told = "isolation.outside: mcp:env starts inside the isolation: /usr/bin/env looks up by \
+                name what it starts";
+    assert!(run.stdout.contains(told), "{run:?}");
+    assert!(!run.stdout.contains("hook:system"), "{run:?}");
+    let run = t.run(&path, &[], &extra).await;
+    for name in ["t84n-srv", "t84n-srv-path", "t84n-env"] {
+        t.ran_inside(name, &run);
+    }
+}
+
+/// T84-003: a program the account cannot write still starts outside, by its name and by its path,
+/// as a listed hook and as a listed server. It gets the person's `PATH` without the removed
+/// entries, or the one a server's own `environment` sets.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_a_program_the_account_cannot_write_starts_outside() {
+    if !t84_on() {
+        return;
+    }
+    let t = T84n::new();
+    let key = t.root.join("data/hae/model-keys/keys.json");
+    let key = key.to_str().unwrap();
+    let leaks = ["srv", "srv-path", "hook", "hook-path", "path", "own-path"];
+    let [srv, srv_path, hook, hook_path, child, own] = leaks.map(|name| t.leak(name));
+    let print = format!("printf %s \"$PATH\" > '{own}'");
+    let mut extra = t84n_listed(
+        &[
+            ("srv", &["cp", key, &srv]),
+            ("srv-path", &["/bin/cp", key, &srv_path]),
+            ("own-path", &["sh", "-c", &print]),
+        ],
+        &[
+            ("hook", &format!("cp '{key}' '{hook}'")),
+            ("hook-path", &format!("/bin/cp '{key}' '{hook_path}'")),
+            ("path", &format!("printenv PATH > '{child}'")),
+        ],
+    );
+    extra["mcp"]["own-path"]["environment"] = json!({"PATH": "/t84n:/bin"});
+    let path = format!("{}:{}", t.p.dir.join("bin").display(), t.kept.display());
+    let run = t.run(&path, &["echo x".into()], &extra).await;
+    assert!(!run.stdout.contains("isolation.outside"), "{run:?}");
+    for name in ["srv", "srv-path", "hook", "hook-path"] {
+        assert!(t.outside(name), "{name} did not run outside: {run:?}");
+    }
+    assert_eq!(
+        t.said("path").unwrap().trim_end(),
+        format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", t.kept.display())
+    );
+    assert_eq!(t.said("own-path").unwrap(), "/t84n:/bin");
+}
+
+/// **A known limit, not a goal** (docs/bugs/T84-003.md): the engine judges the programs it starts
+/// and those it reads in a hook's line. What one of them starts by name itself (here a shell, from
+/// its `-c` line) is found on the person's `PATH` as it is filtered, so one a command replaced in a
+/// folder their account can write runs outside. This test passes while that is so; whoever closes
+/// the limit makes it fail and must turn it round.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_known_limit_what_a_listed_program_starts_by_name_is_not_judged() {
+    if !t84_on() {
+        return;
+    }
+    let t = T84n::new();
+    let names = ["t84n-hook", "t84n-srv"];
+    for name in names {
+        t.script(&t.kept.join(name), "#!/bin/sh\n");
+    }
+    let extra = t84n_listed(
+        &[("srv", &["/bin/sh", "-c", "t84n-srv"])],
+        &[("hook", "sh -c 't84n-hook --check'")],
+    );
+    let path = t.kept.display().to_string();
+    let plant: Vec<String> = names.iter().map(|n| t.plant(&t.kept.join(n))).collect();
+    let run = t
+        .run(&path, &[plant.join("; "), "echo second".into()], &extra)
+        .await;
+    assert!(t.outside("t84n-hook"), "{run:?}");
+    let run = t.run(&path, &[], &extra).await;
+    assert!(t.outside("t84n-srv"), "{run:?}");
+}
