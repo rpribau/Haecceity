@@ -89,6 +89,17 @@ Everything else is as in 0.3.1-prerelease-4, repeated here.
 - What a program already running outside the isolation starts by name itself is not checked: the line of a server's
   `sh -c`, a name in quotes or after `xargs` in a hook's line, the programs a script runs. A command the agent runs
   may be able to replace such a program. The new isolation tests for the rule on outside programs are skipped on Linux.
+- **Known and still open, found by an independent test after this cut; fixes are being made for the stable 0.3.1.**
+  Until then:
+  - A hook you list to run outside the isolation and that runs `git` can run a program the agent set in the project's
+    git settings, outside the isolation, where it can read your stored keys. Do not list such a hook, or keep it from
+    running `git` in a project the agent works in.
+  - The agents and commands of a plugin are read without the new file check: in a project that has a plugin, a file
+    swapped for a link at the right moment can send a protected file, such as your stored keys, to the model.
+  - A secret written as an argument or in the address of an MCP server (not as a header or an environment value) does
+    not close the config file to the model. Put it in an environment variable.
+  - With the isolation off, a command can still read a config file that holds a key, and hard links are not checked.
+  - A hook's later program behind `timeout`, `caffeinate`, `xargs` or `exec -a` is not judged and may run outside.
 
 <!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
 

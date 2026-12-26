@@ -1,5 +1,7 @@
 <div align="center">
 
+<img alt="The Haecceity mark: a woman printed in black ink whose face is a mosaic of square tiles, and close behind her a second woman printed in red in large pixels." src="docs/assets/logo.png" width="300">
+
 # Haecceity
 
 **An agent harness for your terminal and your browser that learns your project.**<br>

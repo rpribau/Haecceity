@@ -1,7 +1,11 @@
 # Images of the README
 
-Every image in this folder is made from the product, by a command below. Nothing is drawn by hand and nothing is
-copied from a test baseline.
+Every image in this folder but the mark is made from the product, by a command below. Nothing is drawn by hand and
+nothing is copied from a test baseline.
+
+`logo.png` (720×589) is the project's mark and the one exception: two portraits drawn by a local image model, one
+given a mosaic mask and one pixelated, printed as two inks (black and `#C8371F`) on paper `#f6f6f6`. It has no light
+and dark pair: the paper is part of it.
 
 All web images show the real web UI (`crates/hae-serve/web/`, the bundle the binary embeds) running on the mock wire of
 the end-to-end suite (`ui/e2e/mock-wire.ts`) and its fixtures: the data is scripted, there is no model behind it. The

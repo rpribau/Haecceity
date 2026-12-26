@@ -749,20 +749,39 @@ mod tests {
 
     /// T84-003: a listed hook's line starts its first program by the path the engine judged; one
     /// whose first program cannot be read, or that names one a command could replace, starts inside.
+    /// The first executable `program` on this process's `PATH`, as a shell finds it, spelled as the
+    /// entry is (not canonical, as [`judged_line`] names it). Where it is depends on the machine:
+    /// `/bin/ls` on macOS, `/usr/bin/ls` on Ubuntu, where `/bin` is a link to `/usr/bin`.
+    #[cfg(unix)]
+    fn on_path(program: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(program))
+            .find(|p| {
+                std::fs::metadata(p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+            .unwrap_or_else(|| panic!("{program} is on no folder of PATH"))
+            .display()
+            .to_string()
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_listed_hooks_programs_are_judged_or_the_hook_starts_inside() {
+        let (ls, nice) = (on_path("ls"), on_path("nice"));
         for (line, runs) in [
-            ("/usr/bin/true --a b", "'/usr/bin/true' --a b"),
-            (" A=1 B= sh x.sh; y", " A=1 B= '/bin/sh' x.sh; y"),
-            ("sh<x", "'/bin/sh'<x"),
-            ("ls 2>&1 | /bin/cat", "'/bin/ls' 2>&1 | /bin/cat"),
+            ("/usr/bin/true --a b", "'/usr/bin/true' --a b".to_owned()),
+            (" A=1 B= sh x.sh; y", " A=1 B= '/bin/sh' x.sh; y".to_owned()),
+            ("sh<x", "'/bin/sh'<x".to_owned()),
+            ("ls 2>&1 | /bin/cat", format!("'{ls}' 2>&1 | /bin/cat")),
             (
                 "MY_PATH=/x nice -n 10 ls",
-                "MY_PATH=/x '/usr/bin/nice' -n 10 ls",
+                format!("MY_PATH=/x '{nice}' -n 10 ls"),
             ),
         ] {
-            assert_eq!(judged_line(line).as_deref(), Ok(runs), "{line}");
+            assert_eq!(judged_line(line).as_deref(), Ok(runs.as_str()), "{line}");
         }
         for own in ["cd web && y", "[ -f x ] && y", "{ y; }", "true; y", ". ./x"] {
             assert_eq!(judged_line(own).as_deref(), Ok(own));
