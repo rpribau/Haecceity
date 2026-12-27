@@ -22,7 +22,7 @@ mod card;
 mod config;
 mod context;
 mod diff;
-pub(crate) use diff::env_files_git_keeps;
+pub(crate) use diff::{env_files_git_keeps, is_blob};
 mod directive;
 mod doctor;
 mod effort;

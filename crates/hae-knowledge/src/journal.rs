@@ -70,6 +70,8 @@ pub enum Line {
         agent: String,
         task: String,
     },
+    /// The turn ended `failed` (T105-001). Only that: the error's text may name the account.
+    Failed { turn: u32 },
     /// The journal reached [`JOURNAL_MAX_BYTES`]: later facts of the chat are not recorded.
     Full,
 }
@@ -214,6 +216,7 @@ mod tests {
                 json!({"t": "child", "turn": 1, "seq": 4, "session": "ses_child",
                        "agent": "explore", "task": "find the parser"}),
             ),
+            (Line::Failed { turn: 1 }, json!({"t": "failed", "turn": 1})),
             (Line::Full, json!({"t": "full"})),
         ];
         for (line, want) in lines {

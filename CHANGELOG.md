@@ -5,13 +5,17 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
-- **Security: Linux now protects your keys and `.env` files as macOS does.** Every command, hook, MCP server and language
+- **Security: Linux now protects your keys and `.env` files as macOS does** (not yet run on a real Linux: to be confirmed
+  before the release). Every command, hook, MCP server and language
   server the agent starts is kept from Haecceity's stored keys, sign-ins and settings, and from `.env` files you did not
   allow, whatever the command's text. Before, `grep -r KEY .` in automatic mode showed them to the model with no question.
   Nothing to install or set: Linux 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9), x86_64 or aarch64, not as
   root. Elsewhere Haecceity says at start that the isolation is off, and `hae doctor` says why and what to do. Programs that
   mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside
   ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-on-linux)) (T104-001).
+- **Long chats on the newer Claude models go on again.** Compaction (automatic or `/compact`) asked for thinking off,
+  which those models refuse with a 400; a chat that got stuck there continues with `-c`. A turn that failed says so in
+  `hae knowledge show turn:<chat>/<n>` (T105-001).
 - **A finished web chat's work record is no longer lost when the next chat opens**, and `/team distrust`, a mute or a card
   answer saved by one `hae` is no longer undone by another one running beside it. Close older versions: they still do
   it (T102-001).
@@ -41,6 +45,16 @@ All notable changes to Haecceity are recorded here. The format follows
 - `/diff` and `/review` name the `.env` files they leave out. A question names the file as it is (`UP.ENV`, not `UP.env`;
   `.env`, not `HEAD:.env`), reading a file the agent wrote is no longer said to run it, and a headless run is not advised
   to ask nobody (T95-007 to T95-010).
+- **Security: more git commands ask before they print a `.env` file git keeps**: `git blame` through `xargs`, the old
+  `git merge-tree`, a content by its id, `git show -pa`, and an alias of any of them, also one from your own git config. A
+  git subcommand `hae` does not know asks too, only where the repository keeps such a file. `git show <commit>` no longer
+  asks (T95-011).
+- **A commit whose message says `.env` is made.** The word in a commit message, an `echo`, a `printf` or a `grep` pattern is
+  text, not a read of the file; a pattern is no longer shown as a path (T95-012, T95-016).
+- `C=$PWD; git -C "$C" show` is no longer refused as a read of your sign-ins (T95-013). When a changed `.env` file stops
+  `git diff`, the agent is told how to leave it out, and that runs with no question (T95-014).
+- A change of a `.env` file is headed with its number of lines, not `+0 −0` (T95-015).
+- macOS: the isolation stays on when your home folder is a volume mounted inside a folder of yours (T95-017).
 - **Privacy: a work record no longer carries the start of your prompt.** Its title was the chat's own, which is made of
   the first prompt; it is now the title of the card the chat is linked to, or empty. Files outside the project no longer
   leave an `<outside>` row. Records already published keep their old title: `/team withdraw <record>` (T98-005).

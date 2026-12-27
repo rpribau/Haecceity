@@ -254,6 +254,19 @@ pub(crate) fn env_files_git_keeps(dir: &Path) -> Vec<String> {
     kept
 }
 
+/// T95-011: whether `id` is a blob in the repository of `dir`: a file's content, which git prints as
+/// it is. A git that cannot say counts as yes; an id that names nothing is none.
+pub(crate) fn is_blob(dir: &Path, id: &str) -> bool {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let Some(top) = dir.ancestors().find(|a| a.join(".git").exists()) else {
+        return false;
+    };
+    match git(top, &["cat-file", "-t", id]) {
+        Ok(kind) => kind.trim() == "blob",
+        Err(e) => !e.contains("valid object name"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{ctx, reply};

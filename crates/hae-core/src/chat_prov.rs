@@ -53,8 +53,9 @@ pub fn hunks(diff: &str) -> Vec<Hunk> {
         let text = raw.strip_suffix('\r').unwrap_or(raw);
         if let Some(rest) = text.strip_prefix("@@ ") {
             flush(&mut added, &mut removed, start, line);
+            // T95-015: a `.env` file's header gives no place, and its lines are not the file's.
+            in_hunk = !rest.starts_with("a .env file");
             line = new_start(rest).unwrap_or(1);
-            in_hunk = true;
             continue;
         }
         if !in_hunk {

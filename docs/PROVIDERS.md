@@ -217,15 +217,20 @@ with its own `.env`. Two ways through:
 }
 ```
 
-A project's config cannot do this. git is affected where a `.env.*` file is tracked: a command cannot `git add` a changed
-one, nor switch to a branch where it differs, until you allow it. `/diff` and `/review` leave `.env` files out and name
+A project's config cannot do this. git is affected where a `.env.*` file is tracked. While one is changed, a plain
+`git diff` or `git add -A` of a command stops at it and shows nothing of the other files; leaving it out works without a
+question, and the agent is told how: `git diff -- ':(top)' ':(top,exclude,icase)*.env' ':(top,exclude,icase)*.env.*'`. A
+command cannot switch to a branch where it differs, nor remove a worktree that holds one, until you allow it. `/diff` and `/review` leave `.env` files out and name
 the ones that may have changes.
 
 **`.env` files that git keeps.** What was committed or stashed is in git's own store under no name, so the isolation cannot
 close it. Haecceity tells the git of every command that these files are binary: `git show`, `git log -p`, `git diff`,
-`git stash show -p` and `git grep` name them and show no line, on every system. A command that prints git's store as it is
-(`git show --text`, `git cat-file`, `git archive`, `git format-patch`, …) asks when the repository keeps such a file.
-**This is not a lock.** A program that decodes `.git/objects` itself, a script that starts one of those git commands, or a
+`git stash show -p` and `git grep` name them and show no line, on every system. Any other way git has to print a file asks
+when the repository keeps such a file: `git show --text`, `git cat-file`, `git archive`, `git format-patch`, the old
+`git merge-tree`, a content named by its id, `git blame` of a file the command does not spell out (`… | xargs git blame`),
+an external diff program the command sets, an alias of any of these, and a git subcommand Haecceity does not know.
+**This is not a lock.** A program that decodes `.git/objects` itself, a script or program that starts one of those git
+commands, git under another name (`G=git; $G …`), an external diff program your own git config sets (isolation off), or a
 `.gitattributes` in the repository that calls the file text can still show it. **A key that was ever committed is best
 replaced.** git older than 2.31 does not read this setting.
 
@@ -263,13 +268,14 @@ What the program then reads is not checked: a server started by `npx`, `uvx` or
 `node server.js`, or a hook that runs a script of the project, runs what the agent can edit, with your rights and your
 keys when it is outside. Do not list those.
 
-**Cost.** On macOS about 7 to 9 ms more per command, and about 20 ms once at each start for the check. On Linux a
-little more per command and for each file a program opens (the numbers come from this branch's first CI run).
+**Cost.** On macOS about 7 to 9 ms more per command, and about 20 ms once at each start for the check. On Linux
+more for each command and for each file a program opens; how much is not measured yet.
 
 <a id="the-isolation-on-linux"></a>
 **On Linux.** No setting, no other program to install and no rights beyond your own are needed. It works on **kernel 5.14 or
 later**, x86_64 and aarch64, as a normal user: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 (with Rocky and Alma), Amazon Linux
-2023 and what came after them. It is tested on Ubuntu 22.04 and 24.04.
+2023 and what came after them. **It has not been run on a real Linux yet**: these
+are the systems whose kernels have what it needs. `hae doctor` says what holds on yours.
 
 Each program the agent starts asks a small process of Haecceity's (`hae __session` in `ps`) for every file it opens, renames,
 links or removes. That process looks at the file itself, not at the name used, opens it for the program if the policy lets it,
@@ -377,7 +383,8 @@ Ollama, LM Studio, vLLM and llama.cpp are built in with their default ports and 
 `anthropic` speaks the Messages API (`POST {base_url}/messages`) with `x-api-key` and
 `anthropic-version: 2026-10-21` (a configured `anthropic-version` or `anthropic-beta` header wins). Thinking is
 `adaptive` when on, `disabled` when off, and `enabled` with `budget_tokens` only when `models.<id>.reasoning_budget`
-is set (older models). Thinking blocks with their signatures are sent back unchanged during a tool loop. Not verified
+is set (older models). A model that always thinks (Opus and Sonnet from 5.5, every Fable and Mythos) refuses
+`disabled`: for it off means no `thinking` field and `output_config.effort: "low"` (T105-001). Thinking blocks with their signatures are sent back unchanged during a tool loop. Not verified
 against a real server.
 
 Limits (`design/notes/PV5a.md`): `temperature`, `top_p` and `top_k` are never sent (that API version rejects them);
@@ -409,7 +416,8 @@ verbatim), `prompt_addendum`, `reasoning` (`none`, `nemotron`, `toggle`, `effort
 words are ignored) and `think_tags`.
 
 A field a server rejects with `400 … Unsupported parameter(s): \`x\`` is dropped and the request retried once, with
-one notice (`…; retrying without \`x\` (not sent to <model> again this session)`).
+one notice (`…; retrying without \`x\` (not sent to <model> again this session)`). A refused form of `thinking`
+(`disabled`, `enabled`, `adaptive`) is handled the same way: the request goes again once in the form the model takes.
 
 ## 8. Thinking levels
 
@@ -421,8 +429,8 @@ them its own way:
 | `nemotron` | Nemotron | `chat_template_kwargs.enable_thinking: false` | `reasoning_budget` 1024 / 4096 where measured | `enable_thinking: true` |
 | `toggle` | MiniMax M3.1 Flash, `enable_thinking` set | `enable_thinking: false` | not offered | `enable_thinking: true` |
 | `effort` | OpenAI reasoning models (models.dev) | nothing (the model's default) | `reasoning_effort: "low"` / `"medium"` | `"high"` |
-| `openrouter` | OpenRouter reasoning models | `reasoning: {"effort": "none"}` | `{"effort": "low"}` / `"medium"` | `"high"` |
-| `anthropic` | Claude (models.dev) | `thinking: {"type": "disabled"}` | not offered | `{"type": "adaptive"}` |
+| `openrouter` | OpenRouter reasoning models | `reasoning: {"effort": "none"}`; `"low"` for a model that must reason | `{"effort": "low"}` / `"medium"` | `"high"` |
+| `anthropic` | Claude (models.dev) | `thinking: {"type": "disabled"}`; the lowest effort where refused (§6) | not offered | `{"type": "adaptive"}` |
 | `none` | the other six measured NVIDIA models, unknown models | nothing | not offered | nothing |
 
 A model of kind `none` answers `/effort` with `<model> has no thinking levels`. Reasoning is read from
@@ -556,7 +564,7 @@ found, no answer in time), it prints the table above and a line `hae: built-in l
 
 `/effort` and the picker offer `off`, `low`, `medium`, `high`. On: `thinking: adaptive` (not on Haiku 4.5) and the
 effort (`output_config.effort` and `--effort`). Off: `thinking: disabled`, except on the models that refuse it
-(Fable, Opus 5.5, Sonnet 5.5, Haiku 5.5, Mythos), where the lowest effort is sent instead. Thinking is shown as
+(Fable, Mythos, Haiku 5.5, Opus and Sonnet from 5.5), where the lowest effort is sent instead. Thinking is shown as
 reasoning; signed thinking goes back unchanged during a tool loop.
 
 ### 15.4 What it costs against your plan

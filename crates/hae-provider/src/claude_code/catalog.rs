@@ -21,15 +21,6 @@ pub const CONTEXT_WINDOWS: &[(&str, u64)] = &[
 /// policy, never listed from this table.
 pub const ACCESS_GATED: &[&str] = &["claude-mythos-5-1", "claude-mythos-5-2"];
 
-/// Families that answer `thinking: {"type": "disabled"}` with a 400: the lowest effort stands in.
-pub const MANDATORY_THINKING: &[&str] = &[
-    "claude-fable",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "claude-mythos",
-];
-
 pub const ALIASES: &[(&str, &str)] = &[
     ("sonnet", "claude-sonnet-5-5"),
     ("haiku", "claude-haiku-5-5"),
@@ -195,9 +186,27 @@ pub fn names_foreign_model(model: &str) -> bool {
             && word[1..].chars().all(|c| c.is_ascii_digit()))
 }
 
-pub fn accepts_thinking_disable(model: &str) -> bool {
+/// Whether the Messages API answers `thinking: {"type": "disabled"}` with a 400 for `model`: Opus
+/// and Sonnet from 5.5 on, every Fable and Mythos (Anthropic's docs, thinking/reference/
+/// configuration, 2026-12-27). A rule on the version, not a list: the next model is in it
+/// (T105-001). A model it does not know is told by its own 400 (`ChatRequest::without_param`).
+pub fn always_thinks(model: &str) -> bool {
     let c = canonical(model);
-    !MANDATORY_THINKING.iter().any(|p| c.starts_with(p))
+    let mut parts = c.strip_prefix("claude-").unwrap_or(&c).split('-');
+    match parts.next() {
+        Some("fable" | "mythos") => true,
+        Some("opus" | "sonnet") => {
+            // Three digits or more are a snapshot date, not a version.
+            let mut version = parts.map_while(|p| p.parse::<u32>().ok().filter(|_| p.len() < 3));
+            (version.next().unwrap_or(0), version.next().unwrap_or(0)) >= (5, 5)
+        }
+        _ => false,
+    }
+}
+
+/// The same through Claude Code, whose docs (model-config) count Haiku 5.5 too.
+pub fn accepts_thinking_disable(model: &str) -> bool {
+    !always_thinks(model) && !canonical(model).starts_with("claude-haiku-5-5")
 }
 
 pub fn supports_adaptive_thinking(model: &str) -> bool {
@@ -342,6 +351,29 @@ mod tests {
         assert!(!accepts_thinking_disable("claude-fable-5-1"));
         assert!(accepts_thinking_disable("claude-opus-5"));
         assert!(accepts_thinking_disable("claude-haiku-4-5"));
+        assert!(!accepts_thinking_disable("haiku"));
+        // T105-001: by version, so a model newer than this table is in the rule.
+        for always in [
+            "claude-sonnet-5-6",
+            "claude-opus-5-6[1m]",
+            "anthropic/claude-sonnet-5.6",
+            "claude-opus-6",
+            "claude-sonnet-5-7-20270101",
+            "claude-fable-6",
+        ] {
+            assert!(always_thinks(always), "{always}");
+        }
+        for not in [
+            "claude-sonnet-5",
+            "claude-opus-5-20260401",
+            "claude-opus-4-8",
+            "claude-sonnet-4-5-20250929",
+            "claude-3-7-sonnet-20250219",
+            "claude-haiku-5-5",
+            "glm-5.3",
+        ] {
+            assert!(!always_thinks(not), "{not}");
+        }
         assert!(!supports_adaptive_thinking("claude-haiku-4-5"));
         assert!(supports_adaptive_thinking("sonnet"));
         assert_eq!(label("claude-opus-4-8"), "Opus 4.8");

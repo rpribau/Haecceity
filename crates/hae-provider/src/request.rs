@@ -54,6 +54,22 @@ impl ChatRequest {
             "chat_template_kwargs" => take(&mut self.reasoning.on),
             "reasoning_effort" | "reasoning" => take(&mut self.reasoning.effort),
             "thinking" => take(&mut self.reasoning.on) | take(&mut self.reasoning.budget),
+            // One form of Anthropic's `thinking` (T105-001). The model always thinks: off becomes
+            // the lowest effort; a request with thinking on stays as it is.
+            "thinking.type.disabled" => {
+                let r = &mut self.reasoning;
+                let off = r.on == Some(false) || r.effort == Some(Effort::None);
+                if off {
+                    (r.on, r.budget, r.effort) = (None, None, Some(Effort::Low));
+                }
+                off
+            }
+            // No fixed budget: `adaptive` is left.
+            "thinking.type.enabled" => take(&mut self.reasoning.budget),
+            // Only a fixed budget: the model's default (no thinking) is left.
+            "thinking.type.adaptive" => {
+                self.reasoning.on == Some(true) && take(&mut self.reasoning.on)
+            }
             _ => false,
         };
         // `extra` (`options`) is merged last and can carry the same name.
@@ -111,7 +127,7 @@ pub struct ReasoningRequest {
     pub kind: ReasoningKind,
     /// Thinking on or off (`enable_thinking`; Anthropic `adaptive`/`disabled`); `None` = default.
     pub on: Option<bool>,
-    /// `Effort` and `OpenRouter` kinds.
+    /// `Effort` and `OpenRouter` kinds; Anthropic's `output_config.effort` when set.
     pub effort: Option<Effort>,
     /// Nemotron's `reasoning_budget`; Anthropic's `budget_tokens`.
     pub budget: Option<u32>,

@@ -174,6 +174,9 @@ pub fn show_turn(
         lines.push("tools (outputs are not shown):".to_owned());
         lines.extend(calls.iter().map(|c| format!("  {}", v(c))));
     }
+    if journal.contains(&Line::Failed { turn: n }) {
+        lines.push("this turn failed: it ended with an error".to_owned());
+    }
     lines.push("answer:".to_owned());
     lines.extend(answer.lines().map(|l| format!("  {}", v(l))));
     let truncated = lines.len() > SHOW_TURN_LINES;

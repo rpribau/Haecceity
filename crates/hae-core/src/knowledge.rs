@@ -1629,6 +1629,11 @@ impl KnowledgeCore {
             )
         };
         let at = now_secs();
+        if end == "failed"
+            && let Some(journal) = self.journal(&session)
+        {
+            journal.append(&[Line::Failed { turn }]);
+        }
         let o = Observation::TurnFinished {
             session: session.clone(),
             turn,

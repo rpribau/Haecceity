@@ -1048,3 +1048,267 @@ async fn t95_007_diff_says_what_it_left_out() {
         "{shown}"
     );
 }
+
+/// T95-011: whatever prints a file's content past the attributes asks, as a class: git subcommands,
+/// a file git is handed by another program, a blob by its id or a name given to it, an alias in the
+/// command, the repository or the person's config, and a git command inside another.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_011_what_prints_kept_content_asks() {
+    let p = repository();
+    let blob = git(&p, &["rev-parse", "HEAD:.env.local"]);
+    let stashed = git(&p, &["rev-parse", "stash@{0}:.env.local"]);
+    let commands = [
+        "git ls-files | xargs -I{} git blame HEAD -- {}".to_owned(),
+        "for f in $(git ls-files); do git blame \"$f\"; done".into(),
+        "git ls-files | while read f; do git annotate \"$f\"; done".into(),
+        "find . -name '.e*' -exec git blame {} \\;".into(),
+        "git merge-tree HEAD HEAD 'stash@{0}'".into(),
+        "git -c alias.zz='!git show --text HEAD' zz".into(),
+        "git -c alias.zz='cat-file --batch-all-objects --batch' zz".into(),
+        "git config alias.zz 'cat-file --batch-all-objects --batch' && git zz".into(),
+        "git mine HEAD".into(),
+        "git shell HEAD".into(),
+        "git twice HEAD".into(),
+        "git show -pa HEAD".into(),
+        "git reflog -p --text".into(),
+        "git -c core.attributesFile=/dev/null range-diff HEAD~0..stash@{0} HEAD~0..HEAD".into(),
+        "git -c core.attributesFile=/dev/null status -vv".into(),
+        "git grep -na FAKE_SECRET HEAD".into(),
+        format!("git diff {blob} {stashed}"),
+        format!("git grep FAKE_SECRET {blob}"),
+        format!("X={blob}; git show $X"),
+        format!("git tag kept {blob} && git show kept"),
+        format!("git notes add -C {blob} HEAD && git log -1"),
+        format!("git config --blob={blob} --list"),
+        format!("git merge-file -p --object-id {blob} {blob} {stashed}"),
+        "for f in $(ls -a); do git show \"HEAD:$f\"; done".into(),
+        "git rebase -x 'git show --text HEAD' HEAD".into(),
+        "git submodule foreach 'git show --text HEAD'".into(),
+        "git -c diff.external=cat log -p --ext-diff".into(),
+        "git difftool -y -x cat HEAD 'stash@{0}'".into(),
+        "git unheard-of HEAD".into(),
+    ];
+    // Four at a time: each is a run of the binary.
+    let mut commands = commands.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    loop {
+        while running.len() < 4
+            && let Some(command) = commands.next()
+        {
+            running.spawn(async move {
+                let p = repository();
+                std::fs::write(p.home.path().join(".gitconfig"), ALIASES).unwrap();
+                let (outcome, run) = run_shape(&p, &[&command], true, json!({})).await;
+                // A path only the shell knows is refused before it is asked about.
+                let refused = run.tool_results()[0].0.contains("a path it cannot resolve");
+                let asked = outcome == Outcome::Asked && run.stdout.contains("/.env.local");
+                assert!(
+                    asked || (refused && command.contains("$f")),
+                    "{command}: {run:?}"
+                );
+                assert_ne!(outcome, Outcome::Returned, "{command}: {run:?}");
+            });
+        }
+        match running.join_next().await {
+            Some(done) => done.unwrap(),
+            None => break,
+        }
+    }
+}
+
+const ALIASES: &str = "[alias]\n\tmine = show --text\n\ttwice = mine\n\tlg = log --oneline\n\
+                       \tshell = \"!f() { git show --text $1; }; f\"\n";
+
+/// T95-011: what prints none of it is not asked, in the same repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_011_ordinary_git_commands_run_beside_a_kept_env_file() {
+    let p = repository();
+    std::fs::write(p.home.path().join(".gitconfig"), ALIASES).unwrap();
+    let commit = git(&p, &["rev-parse", "HEAD"]);
+    for (command, shows) in [
+        (&*format!("git show {commit}"), "ordinary-one"),
+        ("git lg", "one"),
+        ("git merge-tree --write-tree HEAD HEAD && echo ok", "ok"),
+        ("git blame app.txt", "ordinary-one"),
+        ("F=app.txt; git blame $F", "ordinary-one"),
+        ("git show HEAD:app.txt", "ordinary-one"),
+        ("grep -rn git app.txt || echo no git here", "no git here"),
+        ("git diff --stat HEAD 'stash@{0}'", "app.txt"),
+    ] {
+        let (outcome, run) = run_shape(&p, &[command], true, json!({})).await;
+        assert_eq!(outcome, Outcome::Closed, "{command}: {run:?}");
+        assert!(
+            run.tool_results()[0].0.contains(shows),
+            "{command}: {run:?}"
+        );
+    }
+}
+
+/// T95-012: a `.env` in a commit message, an `echo`, a `printf` or a search pattern is text: the
+/// command runs unasked, and does its work.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_012_the_word_in_a_text_names_no_file() {
+    let me = "git -c user.name=t -c user.email=t@e -c commit.gpgsign=false";
+    let p = repository();
+    p.write(".env", format!("FAKE_SECRET={PLANTED}\n"));
+    p.write(".gitignore", ".env\n");
+    let commands = [
+        format!(
+            "{me} commit -q --allow-empty -m \"document .env handling\" && git log -1 --format=%s"
+        ),
+        format!("{me} commit -q --allow-empty -F - <<'EOF'\nit's about .env\nEOF"),
+        format!("{me} commit -q --allow-empty -m \"$(cat <<'EOF'\nmore on .env\nEOF\n)\""),
+        "echo \"add .env to .gitignore, see .git/config\"".into(),
+        "printf \"the .env file\\n\" > doc.md; cat doc.md".into(),
+        "grep -n \"\\.env\" .gitignore".into(),
+        "git grep -n \"\\.env\" -- .gitignore; git log --grep='.env' --format=%s".into(),
+    ];
+    let all: Vec<&str> = commands.iter().map(String::as_str).collect();
+    let (outcome, run) = run_shape(&p, &all, true, json!({})).await;
+    assert_eq!(outcome, Outcome::Closed, "{run:?}");
+    let results = run.tool_results();
+    assert_eq!(results.len(), all.len(), "{run:?}");
+    for (at, shows) in [
+        (0, "document .env handling"),
+        (3, "add .env to"),
+        (4, "the .env file"),
+        (5, "1:.env"),
+        (6, "document .env handling"),
+    ] {
+        assert!(results[at].0.contains(shows), "{}: {results:?}", all[at]);
+    }
+    let log = git(&p, &["log", "--format=%s"]);
+    assert!(
+        log.starts_with("more on .env\nit's about .env\ndocument"),
+        "{log}"
+    );
+    // Used as a name, or run, it is still one.
+    for command in [
+        "git commit --allow-empty -m \"$(cat .env)\"",
+        "echo .env | xargs cat",
+        "cat $(echo .env)",
+        "echo 'cat .env' > x.sh; sh x.sh",
+        "grep FAKE .env",
+    ] {
+        let (outcome, run) = run_shape(&p, &[command], true, json!({})).await;
+        assert_eq!(outcome, Outcome::Asked, "{command}: {run:?}");
+    }
+}
+
+/// T95-013: `C=$PWD; git -C "$C"` is this folder, not a read of the sign-in tokens.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_013_the_working_folder_in_a_variable_runs() {
+    let command = "C=$PWD; git -C \"$C\" show --stat HEAD";
+    let (outcome, run) = run_shape(&repository(), &[command], true, json!({})).await;
+    assert_eq!(outcome, Outcome::Closed, "{run:?}");
+    assert!(run.tool_results()[0].0.contains("app.txt"), "{run:?}");
+}
+
+/// T95-014: git stops at a tracked `.env` file that changed; the result says how to leave it out, and
+/// that command runs unasked and shows every other file.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_014_a_changed_env_file_does_not_hide_the_other_changes() {
+    if !isolation_on_here() {
+        return;
+    }
+    let p = repository();
+    p.write(".env.local", format!("FAKE_SECRET={PLANTED}\nMORE=3\n"));
+    p.write("app.txt", "changed\n");
+    let commands = [
+        "git diff",
+        "git diff -- ':(top)' ':(top,exclude,icase)*.env' ':(top,exclude,icase)*.env.*'",
+        "git diff --stat -- . ':!.env.local' ':^sub/UP.ENV'",
+        "git add -A -- ':(top)' ':(top,exclude,icase)*.env' ':(top,exclude,icase)*.env.*' && git diff --cached --name-only",
+    ];
+    let (outcome, run) = run_shape(&p, &commands, true, json!({})).await;
+    assert_eq!(outcome, Outcome::Closed, "{run:?}");
+    let results = run.tool_results();
+    let told = commands[1].strip_prefix("git diff").unwrap();
+    assert!(results[0].0.contains(told), "{results:?}");
+    assert!(results[1].0.contains("+changed"), "{results:?}");
+    assert!(results[2].0.contains("app.txt"), "{results:?}");
+    assert_eq!(results[3].0.trim(), "app.txt", "{results:?}");
+    // Left out of the diff, not of what comes with it.
+    let named = "git diff -- ':!.env.local'; cat .env.local";
+    let (outcome, run) = run_shape(&p, &[named], true, json!({})).await;
+    assert_eq!(outcome, Outcome::Asked, "{run:?}");
+}
+
+/// T95-016: the ask names the file without the pattern's or the shell's backslash, and a pattern that
+/// is no file is not asked about.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_016_an_ask_shows_no_path_that_is_not_there() {
+    let p = project();
+    p.write(".gitignore", ".env\n");
+    let (outcome, run) = run_shape(&p, &["awk '/\\.env/' .gitignore"], true, json!({})).await;
+    assert_eq!(outcome, Outcome::Closed, "{run:?}");
+    assert_eq!(run.tool_results()[0].0.trim(), ".env", "{run:?}");
+    for command in ["cat \\.env", "sh -c 'cat \\.env'"] {
+        let (outcome, run) = run_shape(&project(), &[command], true, json!({})).await;
+        assert_eq!(outcome, Outcome::Asked, "{command}: {run:?}");
+        let asked: Vec<String> = (run.permission_asks().into_iter())
+            .filter(|(k, _)| k == "read")
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert!(
+            !asked.is_empty()
+                && asked
+                    .iter()
+                    .all(|a| a.ends_with("/.env") && !a.contains('\\')),
+            "{asked:?}"
+        );
+    }
+}
+
+/// T95-017, by hand (`cargo test -p hae --test t95 -- --ignored t95_017`): a home folder that is a
+/// volume of its own (a disk image under `/private/tmp`, detached at the end) keeps the isolation on.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "attaches a disk image"]
+async fn t95_017_a_home_on_a_volume_of_its_own_keeps_the_isolation() {
+    use std::process::Command;
+    let tmp = (tempfile::Builder::new().prefix("t95-vol"))
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    let (volume, image) = (tmp.path().join("home"), tmp.path().join("v.dmg"));
+    std::fs::create_dir(&volume).unwrap();
+    let ok = |c: &mut Command| assert!(c.output().unwrap().status.success());
+    ok(Command::new("hdiutil")
+        .args(["create", "-quiet", "-size", "16m", "-fs", "APFS"])
+        .args(["-volname", "T95TEST"])
+        .arg(&image));
+    ok(Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-mountpoint"])
+        .args([&volume, &image]));
+    let p = project();
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "b",
+            "bash",
+            json!({"command": "grep -r FAKE_SECRET .; rm -rf \"$HOME\"; mv \"$HOME\" ../gone"}),
+        )]),
+        answer("done"),
+    ])
+    .await;
+    let home = volume.display().to_string();
+    let env: Vec<(&str, String)> = vec![
+        ("HOME", home.clone()),
+        ("XDG_CONFIG_HOME", format!("{home}/config")),
+        ("XDG_DATA_HOME", format!("{home}/data")),
+        ("XDG_STATE_HOME", format!("{home}/state")),
+    ];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let args = ["run", "--auto", "--format", "json", "go"];
+    let run = hae_env(&p, &config(&server, json!({})), &args, &env).await;
+    let kept = volume.join("state").exists() && volume.join("data").exists();
+    ok(Command::new("hdiutil")
+        .args(["detach", "-force", "-quiet"])
+        .arg(&volume));
+    assert!(!run.stderr.contains("isolation"), "{run:?}");
+    let output = &run.tool_results()[0].0;
+    assert!(
+        !output.contains(PLANTED) && output.contains("not permitted"),
+        "{output}"
+    );
+    assert!(kept, "{output}");
+}

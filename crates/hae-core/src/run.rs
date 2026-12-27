@@ -1019,43 +1019,173 @@ fn recursive_over(
     })
 }
 
-/// T95-004: the `.env` files (paths in the work tree) whose kept content `script` can print past
-/// the attributes that make them binary to git: a command that writes objects or patches raw
-/// (`cat-file`, `archive`, `fast-export`, `format-patch`, …), an option that calls every file text
-/// (`--text`, `--binary`), a blob by its id, or other attributes. None when no repository it may run
-/// in ever kept one.
+/// T95-004, T95-011: the `.env` files (paths in the work tree) whose kept content `script` can print
+/// past the attributes that make them binary to git ([`raw_git`]). None when no repository it may
+/// run in ever kept one.
+fn kept_env_files(script: &str, root: &Path) -> Vec<String> {
+    let mut dirs = raw_git(script, root, 0);
+    dirs.sort();
+    dirs.dedup();
+    let mut kept: Vec<String> = dirs
+        .iter()
+        .flat_map(|dir| crate::commands::env_files_git_keeps(dir))
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept
+}
+
+/// The `git` subcommands that print no file's lines, or none of a file with the `-diff` attribute.
+/// Any other is judged by [`raw_git`], and one it does not know asks: an alias it cannot read, a
+/// program `git-<name>`, a subcommand git adds later.
+const GIT_HIDES: &[&str] = &[
+    "am",
+    "apply",
+    "branch",
+    "bundle",
+    "check-attr",
+    "check-ignore",
+    "check-mailmap",
+    "check-ref-format",
+    "cherry",
+    "cherry-pick",
+    "clean",
+    "clone",
+    "commit-graph",
+    "commit-tree",
+    "count-objects",
+    "credential",
+    "describe",
+    "fetch",
+    "filter-branch",
+    "for-each-ref",
+    "for-each-repo",
+    "fsck",
+    "gc",
+    "hash-object",
+    "help",
+    "hook",
+    "index-pack",
+    "init",
+    "interpret-trailers",
+    "lfs",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "maintenance",
+    "merge",
+    "merge-base",
+    "mv",
+    "name-rev",
+    "notes",
+    "pack-objects",
+    "pack-refs",
+    "patch-id",
+    "prune",
+    "pull",
+    "push",
+    "read-tree",
+    "rebase",
+    "remote",
+    "repack",
+    "request-pull",
+    "rev-list",
+    "revert",
+    "rm",
+    "shortlog",
+    "show-branch",
+    "show-ref",
+    "sparse-checkout",
+    "stripspace",
+    "submodule",
+    "subtree",
+    "switch",
+    "symbolic-ref",
+    "tag",
+    "unpack-objects",
+    "update-ref",
+    "var",
+    "verify-commit",
+    "verify-pack",
+    "verify-tag",
+    "version",
+    "worktree",
+    "write-tree",
+];
+
+/// Programs that run the command they are given, so a `git` after one is a command too.
+const RUNNERS: &[&str] = &[
+    "caffeinate",
+    "command",
+    "doas",
+    "env",
+    "exec",
+    "git",
+    "nice",
+    "nohup",
+    "parallel",
+    "setsid",
+    "stdbuf",
+    "sudo",
+    "time",
+    "timeout",
+    "watch",
+    "xargs",
+];
+
+/// A program's name without its folder.
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// The folders in which `script` runs a git that prints objects or patches as they are: `cat-file`,
+/// `archive`, `merge-tree` and the like; `blame` of a file it does not name; a blob by its id; an
+/// option that calls every file text (`--text`, `--binary`); other attributes, or an external diff;
+/// an alias of any of these, and a subcommand not known here.
 // shortcut: words, as `recursive_over`: git started by a script or a program is not seen; its
 // attributes still hold.
-fn kept_env_files(script: &str, root: &Path) -> Vec<String> {
-    let lists_ids = [
+fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
+    let lower = script.to_ascii_lowercase();
+    let holds = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let lists_ids = holds(&[
         "ls-tree",
         "ls-files",
-        "rev-list",
+        "--objects",
         "--raw",
         "--batch",
         "hash-object",
-    ]
-    .iter()
-    .any(|w| script.contains(w));
-    let attributes = script.contains("GIT_CONFIG")
-        || script.contains("GIT_ATTR")
-        || script.to_ascii_lowercase().contains("core.attributesfile")
-        || script.contains("attr.tree")
-        || script.contains("--attr-source")
-        || crate::gate_words::commands(script)
-            .iter()
-            .any(|c| c.iter().any(|w| w == "env") && c.iter().any(|w| w == "-i" || w == "-"));
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut commands = crate::gate_words::commands(script);
-    // `sh -c '…'` and `eval '…'` hold commands of their own.
+    ]);
+    let mut commands: Vec<(Vec<String>, bool)> = (crate::gate_words::commands(script).into_iter())
+        .map(|c| (c, true))
+        .collect();
+    let other_view = holds(&[
+        "git_config",
+        "git_attr",
+        "core.attributesfile",
+        "attr.tree",
+        "--attr-source",
+        "external_diff",
+        "diff.external",
+        "--ext-diff",
+    ]) || (commands.iter())
+        .any(|(c, _)| c.iter().any(|w| w == "env") && c.iter().any(|w| w == "-i" || w == "-"));
+    // A word that holds commands of its own: `sh -c '…'`, `eval '…'`, `rebase -x '…'`, `-c alias.a='!…'`.
     let inner: Vec<_> = (commands.iter())
-        .filter(|c| c.iter().any(|w| w == "eval" || w == "-c" || w == "-lc"))
-        .flat_map(|c| c.iter().filter(|w| w.contains("git ")))
-        .flat_map(|w| crate::gate_words::commands(w))
+        .flat_map(|(c, _)| {
+            let shell =
+                (c.iter()).any(|w| ["sh", "bash", "zsh", "dash", "eval"].contains(&base_name(w)));
+            (c.iter()).filter_map(move |w| Some((&w[w.find("git ")?..], shell)))
+        })
+        .flat_map(|(w, shell)| {
+            (crate::gate_words::commands(w).into_iter()).map(move |c| (c, shell))
+        })
         .collect();
     commands.extend(inner);
-    for words in commands {
-        for at in (0..words.len()).filter(|at| words[*at].rsplit('/').next() == Some("git")) {
+    let known = crate::gate_words::literals(script);
+    let bases = command_bases(script, root);
+    let mut dirs = Vec::new();
+    for (words, is_command) in &commands {
+        for at in (0..words.len()).filter(|at| base_name(&words[*at]) == "git") {
             let (mut args, mut into) = (&words[at + 1..], Vec::new());
             while let Some(flag) = args.first().filter(|a| a.starts_with('-')) {
                 let takes = ["-C", "-c", "--git-dir", "--work-tree", "--attr-source"];
@@ -1071,58 +1201,125 @@ fn kept_env_files(script: &str, root: &Path) -> Vec<String> {
             let Some((sub, args)) = args.split_first() else {
                 continue;
             };
-            let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
-            let prints = matches!(
-                sub.as_str(),
-                "show"
-                    | "log"
-                    | "diff"
-                    | "stash"
-                    | "grep"
-                    | "whatchanged"
-                    | "reflog"
-                    | "diff-tree"
-                    | "diff-index"
-                    | "diff-files"
-            );
-            let short_a = |a: &String| {
-                a.starts_with('-') && !a.starts_with("--") && a.contains('a') && sub == "grep"
+            let to = |base: &PathBuf| into.iter().fold(base.clone(), |dir, next| dir.join(next));
+            let here: Vec<PathBuf> = bases.iter().map(to).collect();
+            // Each argument with its variables filled in; `None` for one only the shell, `xargs` or
+            // `find -exec` knows.
+            let before = &words[..at];
+            let fed = before.iter().any(|w| w == "xargs" || w == "parallel");
+            let values = |a: &String| {
+                (!a.contains("{}"))
+                    .then(|| crate::gate_words::with_literals(a, &known))
+                    .flatten()
             };
-            let by_id = || {
-                args.iter().any(|a| {
-                    a.contains(['$', '`']) && lists_ids
-                        || a.len() >= 4 && a.bytes().all(|b| b.is_ascii_hexdigit())
-                }) || (lists_ids && words[..at].iter().any(|w| w == "xargs"))
+            let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
+            let unnamed = |a: &String| {
+                values(a).is_none_or(|v| v.iter().any(|v| hae_config::guarded_read(v)))
+            };
+            // `-pa`: the letters before one that takes a value.
+            let valued = if sub == "grep" {
+                "ABCOefm"
+            } else {
+                "BCGLMOSUXln"
+            };
+            let as_text = || {
+                has(&["--text", "--binary"])
+                    || args.iter().any(|a| {
+                        let short = a.strip_prefix('-').filter(|a| !a.starts_with('-'));
+                        (short.and_then(|a| a.split(|c| valued.contains(c)).next()))
+                            .is_some_and(|a| a.contains('a'))
+                    })
+            };
+            // `<commit>:<file>` prints the file as it is (`:!<file>`, `:(…)<file>` is a pathspec).
+            let unnamed_file = || {
+                (args.iter()).any(|a| {
+                    a.contains(':')
+                        && ![":(", ":!", ":^"].iter().any(|p| a.starts_with(p))
+                        && unnamed(a)
+                })
+            };
+            let unnamed_id = || {
+                lists_ids && (fed || has(&["--stdin"]) || args.iter().any(|a| values(a).is_none()))
             };
             let raw = match sub.as_str() {
                 "cat-file" => !has(&["-t", "-s", "-e"]),
-                "archive" | "fast-export" | "format-patch" | "checkout-index" | "unpack-file" => {
-                    true
+                "archive" | "checkout-index" | "difftool" | "fast-export" | "format-patch"
+                | "mergetool" | "mktree" | "send-email" | "unpack-file" | "upload-archive" => true,
+                "merge-file" => has(&["--object-id"]),
+                "merge-tree" => {
+                    !has(&["--write-tree"])
+                        && (args.iter()).filter(|a| !a.starts_with('-')).count() != 2
                 }
-                _ if prints => {
-                    attributes
-                        || has(&["--text", "-a", "--binary"])
-                        || args.iter().any(short_a)
-                        || by_id()
+                "update-index" => has(&["--cacheinfo", "--index-info"]),
+                "replace" => has(&["-e", "--edit"]),
+                "rerere" => has(&["diff"]),
+                "rev-parse" => unnamed_file(),
+                "stash" => has(&["show", "list"]) && (other_view || as_text()),
+                "config" => args.iter().any(|a| a.starts_with("--blob")),
+                // They ignore the attributes: a file it names asks by its name.
+                "blame" | "annotate" => fed || args.iter().any(unnamed),
+                "show" | "diff" | "grep" => {
+                    other_view || as_text() || unnamed_id() || (sub == "show" && unnamed_file())
                 }
-                _ => false,
+                "log" | "reflog" | "whatchanged" | "diff-tree" | "diff-index" | "diff-files"
+                | "range-diff" | "bisect" => other_view || as_text(),
+                // The changes they show with these heed the attributes too.
+                "status" | "commit" | "add" | "stage" | "checkout" | "reset" | "restore" => {
+                    other_view && has(&["-p", "--patch", "-v", "-vv", "--verbose"])
+                }
+                sub if GIT_HIDES.contains(&sub) => false,
+                sub => {
+                    let runs = before.iter().all(|w| w.contains('='))
+                        || RUNNERS.contains(&base_name(&before[0]))
+                        || before.iter().any(|w| w.starts_with("-exec") || w == "-ok")
+                        || ["do", "then", "else", "if", "while", "until", "!", "{"]
+                            .contains(&before[0].as_str());
+                    if !is_command || !runs {
+                        continue;
+                    }
+                    match here.iter().find_map(|dir| git_alias(dir, sub)) {
+                        Some(alias) if depth < 4 => {
+                            let line = match alias.strip_prefix('!') {
+                                Some(line) => format!("{line} {}", args.join(" ")),
+                                None => format!("git {alias} {}", args.join(" ")),
+                            };
+                            dirs.extend(here.iter().flat_map(|dir| raw_git(&line, dir, depth + 1)));
+                            false
+                        }
+                        _ => true,
+                    }
+                }
             };
-            if raw {
-                let bases = command_bases(script, root);
-                let to = |base: PathBuf| into.iter().fold(base, |dir, next| dir.join(next));
-                dirs.extend(bases.into_iter().map(to));
+            let by_id = || {
+                let ids: Vec<String> = args.iter().filter_map(values).flatten().collect();
+                let ids = (ids.iter()).flat_map(|a| a.split(|c: char| !c.is_ascii_alphanumeric()));
+                let mut ids: Vec<&str> = ids
+                    .filter(|a| a.len() >= 4 && a.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                (ids.iter()).any(|id| here.iter().any(|d| crate::commands::is_blob(d, id)))
+            };
+            if raw || by_id() {
+                dirs.extend(here);
             }
         }
     }
-    dirs.sort();
-    dirs.dedup();
-    let mut kept: Vec<String> = dirs
-        .iter()
-        .flat_map(|dir| crate::commands::env_files_git_keeps(dir))
-        .collect();
-    kept.sort();
-    kept.dedup();
-    kept
+    dirs
+}
+
+/// What the person's or the repository's git config calls `name`; `None` when it is no alias.
+fn git_alias(dir: &Path, name: &str) -> Option<String> {
+    use hae_config::child::Class;
+    let out = hae_config::child::std_command_as("git", Class::EngineGit)
+        .args(["config", "--get", &format!("alias.{name}")])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let value = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !value.is_empty()).then_some(value)
 }
 
 impl CallGate {
@@ -1135,7 +1332,15 @@ impl CallGate {
     async fn guarded_paths(&self, request: &PermissionAsk) -> Result<(), ToolError> {
         let writes = crate::permission::plan_read_only(&request.patterns).is_err();
         let mut words = request.patterns.clone();
-        words.extend(request.metadata["command"].as_str().map(str::to_owned));
+        // T95-012: what the command only says (a commit message, an `echo`, the pattern of a `grep`)
+        // names no file. The whole command says which that is, so its pieces do not count then.
+        if let Some(command) = request.metadata["command"].as_str() {
+            let named = hae_tools::builtin::without_text(command);
+            if named != command {
+                words.clear();
+            }
+            words.push(named);
+        }
         // The engine's working directory, which the memory guard carries; else the project root.
         let cwd = self
             .memory
@@ -1154,6 +1359,13 @@ impl CallGate {
                 Some((_, file)) if git && !path.exists() => cwd.join(file.trim_start_matches("./")),
                 _ => path,
             };
+            // T95-016: a backslash the shell or a pattern (`awk '/\.env/'`) takes out is no part of
+            // the name.
+            let escaped = cfg!(unix) && token.contains('\\') && !path.exists();
+            let path = match escaped {
+                true => PathBuf::from(path.to_string_lossy().replace('\\', "")),
+                false => path,
+            };
             let spelled = path.to_string_lossy().into_owned();
             if writes && crate::permission::guarded_edit(&spelled) && !edits.contains(&spelled) {
                 edits.push(spelled.clone());
@@ -1162,7 +1374,9 @@ impl CallGate {
             let below = (path.strip_prefix(&self.root))
                 .or_else(|_| path.strip_prefix(&real_root))
                 .unwrap_or(&path);
-            if crate::permission::guarded_read(&below.to_string_lossy()) {
+            if crate::permission::guarded_read(&below.to_string_lossy())
+                && !(escaped && !path.exists())
+            {
                 files.push(crate::isolation::resolve(&path));
                 // `named` gives the file's real name before the one the command uses: one line for
                 // both when they differ in case only (T95-010).
@@ -2791,9 +3005,13 @@ impl Engine {
                         _ => Effort::High,
                     })
                 } else {
-                    // OpenRouter documents `none`; elsewhere only where the profile says so.
-                    (kind == K::OpenRouter || profile.effort_none == Some(true))
-                        .then_some(Effort::None)
+                    // OpenRouter documents `none`, but not for a model that must reason;
+                    // elsewhere only where the profile says so.
+                    match (kind, profile.effort_none) {
+                        (_, Some(true)) | (K::OpenRouter, None) => Some(Effort::None),
+                        (K::OpenRouter, Some(false)) => Some(Effort::Low),
+                        _ => None,
+                    }
                 };
             }
             K::Anthropic => {
@@ -5361,6 +5579,8 @@ impl Engine {
     ) -> Result<(), StepError> {
         tracing::info!(auto, "compaction started");
         self.emit(AgentEvent::CompactionStarted { auto }).await;
+        // `/compact` can be the first thing a resumed chat does.
+        self.discover_model().await;
         let reference = self.effective_model();
         let (provider, model) = self.config.parse_model_ref(&reference);
         let request = ChatRequest {
@@ -7382,6 +7602,40 @@ mod t56_tests {
             "git -C \"$X\" grep planted",
             "GIT_WORK_TREE=$X git add -A",
             "git log $(ls -d ../..)",
+        ] {
+            assert!(check(command).is_err(), "{command}");
+        }
+    }
+
+    /// T95-013: `$PWD` is the folder the command is in, unless a `cd` left for one it does not say.
+    #[test]
+    fn t95_013_the_folder_it_is_in_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let root = data.join("work/orders");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        let check = |command: &str| credentials(&bash(command), &root, Some(&data));
+        for command in [
+            "C=$PWD; git -C \"$C\" show --stat HEAD",
+            "C=\"${PWD}/src\"; git -C $C log",
+            "git -C \"$PWD\" diff",
+            "cd src && C=$PWD && grep -r x $C",
+        ] {
+            assert!(check(command).is_ok(), "{command}: {:?}", check(command));
+        }
+        for command in [
+            "cd ../.. && C=$PWD; grep -r planted $C",
+            "cd ../..; git -C $PWD grep planted",
+            "C=$PWD/../..; grep -r planted $C",
+            "cd \"$X\"; C=$PWD; git -C \"$C\" grep planted",
+            "cd -; grep -r planted $PWD",
+            "popd; grep -r planted $PWD",
+            "PWD=$X; grep -r planted $PWD",
+            "read PWD; grep -r planted $PWD",
+            "C=$PWDX; grep -r planted $C",
+            "C=$OLDPWD; grep -r planted $C",
         ] {
             assert!(check(command).is_err(), "{command}");
         }

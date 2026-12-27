@@ -30,8 +30,12 @@ fn allowed(yes: bool) -> Res<()> {
     if yes { Ok(()) } else { Err(REFUSED) }
 }
 
+/// Debug builds only: opening this name is a fault in the supervisor, to test what a crash of it does.
+#[cfg(debug_assertions)]
+const PANIC_ON: &[u8] = b"hae-test-supervisor-panic";
+
 /// Answers calls until the process ends (`run.rs` ends it when no program is left).
-pub fn serve(server: &Arc<Server>) {
+pub fn serve(server: &Arc<Server>) -> ! {
     let listener = server.listener.as_raw_fd();
     loop {
         let call = match sys::receive(listener) {
@@ -42,7 +46,7 @@ pub fn serve(server: &Arc<Server>) {
                 std::thread::yield_now();
                 continue;
             }
-            Err(_) => return,
+            Err(_) => sys::exit(hae_config::child::NOT_DECIDED.into()),
         };
         let caller = Caller {
             id: call.id,
@@ -268,6 +272,8 @@ fn open(
     flags: i32,
     mode: u32,
 ) -> Res<Answer> {
+    #[cfg(debug_assertions)]
+    assert!(path != PANIC_ON, "asked for by a test");
     let has = |flag: i32| flags & flag == flag;
     let (make, only_new) = (has(libc::O_CREAT), has(libc::O_CREAT | libc::O_EXCL));
     // `O_NOCTTY`: this process leads a session, and a terminal must not become its own.

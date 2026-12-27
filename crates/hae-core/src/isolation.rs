@@ -622,7 +622,8 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
 /// `<under>/*/<name>`, `e` a `.env` file no child may open but every child may see (T95-001; on
 /// Linux every place no child may read is one of these), `m` an `n` of that kind, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
 /// folder with something in it that no child may remove (`rmdir` says "Operation not permitted"
-/// under the anchor, "Directory not empty" without it, and removes nothing either way). It
+/// under the anchor, "Directory not empty" without it, and removes nothing either way; T95-017: of
+/// a mount point the kernel says "Resource busy" first, to a removal and a rename by anyone). It
 /// prints the first place that does not hold and leaves nothing behind (`set -C`: an existing
 /// file is never truncated; what it made by mistake is removed).
 const PROBE: &str = r#"set -C
@@ -646,7 +647,7 @@ for a; do
   ok:*) [ -e "$p" ] || fail "unreadable: $p" ;;
   e:*) [ -e "$p" ] || fail "unreadable: $p"
        if (: < "$p") 2>/dev/null; then fail "readable: $p"; fi ;;
-  a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
+  a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*|*"Resource busy"*) ;; *) fail "removable: $p" ;; esac ;;
   esac
 done
 exit 0
@@ -764,6 +765,28 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T95-017: a mount point cannot be removed, by the policy or without it: `/dev` stands for a
+    /// home folder on a volume of its own. An ordinary folder still counts as a hole.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_probe_takes_a_mount_point_for_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        for (folder, said) in [
+            ("/dev".to_owned(), String::new()),
+            (
+                dir.path().display().to_string(),
+                format!("removable: {}\n", dir.path().display()),
+            ),
+        ] {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", PROBE, "sh", &format!("a:{folder}")])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), said);
+        }
+    }
 
     fn covered(policy: &Policy, path: &Path) -> bool {
         let path = resolve(path);

@@ -16,7 +16,7 @@ use crate::{Capture, Captured, Tool, ToolContext, ToolError, ToolOutput};
 mod permission;
 
 use permission::Analysis;
-pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words};
+pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words, without_text};
 
 /// The patterns the permission ask of `command` carries (one per simple command, then the
 /// [`UNPARSED`] / [`INTERPRETER_INPUT`] markers), for reading a stored call without running it
@@ -290,6 +290,11 @@ impl Tool for BashTool {
             }
             if under_policy && env_refused(&output) {
                 output.push_str(ENV_HINT);
+                // git's own words when it stops at a tracked `.env` file that changed.
+                if output.contains("fatal: cannot hash") || output.contains("unable to index file")
+                {
+                    output.push_str(ENV_GIT_HINT);
+                }
             }
             Ok(ToolOutput {
                 title: args.description.unwrap_or_else(|| args.command.clone()),
@@ -621,11 +626,16 @@ fn self_sandbox_hint(output: &str, under_policy: bool) -> Option<&'static str> {
 }
 
 /// T95-001: what a command that ran into a closed `.env` file tells the model. T95-008: in a run
-/// with nobody to ask, asking ends the turn, so it says that first.
+/// with nobody to ask, asking gains nothing, so it says that first.
 const ENV_HINT: &str = "\nCommands cannot read or change .env files here unless the person allows it. \
     Go on without it and say in your answer what you needed. Only if the person is here to answer: a \
-    command that names the file asks them; in an unattended run that is refused and ends the turn. Do \
-    not try to reach it another way.";
+    command that names the file asks them; in an unattended run that is refused. Do not try to reach it \
+    another way.";
+
+/// T95-014: git needs the lines of a changed file for its diff, and stops at the first it cannot read.
+const ENV_GIT_HINT: &str = "\ngit stopped at such a file and showed nothing of the others. Leave the \
+    .env files out: `git diff -- ':(top)' ':(top,exclude,icase)*.env' ':(top,exclude,icase)*.env.*'` \
+    (the same after `git add -A --`).";
 
 /// Whether a line of `output` says a `.env` file was refused, as the usual programs word it.
 fn env_refused(output: &str) -> bool {

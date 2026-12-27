@@ -750,25 +750,272 @@ print("ok")
         assert!(gone, "left behind: {:?}", h.supervisors());
     }
 
-    /// Without its supervisor a program opens nothing at all.
+    /// What `os.open` says: `open`, or the error's number.
+    const CAN: &str = r#"
+import ctypes, os, select, signal, sys, time
+def can(path):
+    try:
+        os.close(os.open(path, os.O_RDONLY))
+        return "open"
+    except OSError as e:
+        return str(e.errno)
+def both(): return can("notes.txt") + " " + can(".env")
+"#;
+
+    /// The supervisor is killed, crashes, or has a fault in one of its threads: from then on a
+    /// program that outlives it opens nothing at all, nor does one that it starts. (The program
+    /// the engine knows ends with its supervisor.)
     #[test]
-    fn a_killed_supervisor_opens_nothing() {
+    fn a_supervisor_that_is_gone_opens_nothing() {
+        if !mechanism() {
+            return;
+        }
+        let script = [
+            CAN,
+            r#"
+held = os.open("notes.txt", os.O_RDONLY)
+told = os.open("told.txt", os.O_CREAT | os.O_WRONLY)
+def say(*words): os.write(told, (" ".join(map(str, words)) + "\n").encode())
+supervisor = os.getppid()
+say("before", both())
+if os.fork():
+    while True: signal.pause()
+os.setsid()
+if sys.argv[1] == "panic": can("hae-test-supervisor-panic")
+else: os.kill(supervisor, int(sys.argv[1]))
+end = time.time() + 10
+while can("notes.txt") == "open" and time.time() < end: time.sleep(0.05)
+say("after", both())
+if os.fork() == 0:
+    say("a child", both())
+    os._exit(0)
+os.wait()
+if os.fork() == 0: os.execv("/bin/cat", ["cat", ".env"])
+say("cat worked", os.wait()[1] == 0)
+say("held", os.read(held, 11).decode())
+say("end")
+"#,
+        ]
+        .concat();
+        for how in ["9", "11", "panic"] {
+            let h = Place::new();
+            let out = h.python(&script, &[how]);
+            assert!(
+                out.status.signal() == Some(9) || out.status.code() == Some(126),
+                "{how}: {out:?}"
+            );
+            let told = || std::fs::read_to_string(h.project.join("told.txt")).unwrap_or_default();
+            within(Duration::from_secs(20), || told().ends_with("end\n"));
+            assert_eq!(
+                told(),
+                "before open 1\nafter 38 38\na child 38 38\ncat worked False\n\
+                 held FAKE_SECRET\nend\n",
+                "{how}"
+            );
+            assert!(!text(&out).contains(PLANTED), "{how}: {out:?}");
+        }
+    }
+
+    /// A supervisor that hangs: a call waits, and is answered as ever when it goes on.
+    #[test]
+    fn a_stopped_supervisor_makes_the_program_wait() {
+        if !mechanism() {
+            return;
+        }
+        let script = [
+            CAN,
+            r#"
+supervisor = os.getppid()
+answers, tell = os.pipe()
+go, start = os.pipe()
+if os.fork() == 0:
+    os.read(go, 1)
+    os.write(tell, both().encode())
+    os._exit(0)
+os.kill(supervisor, signal.SIGSTOP)
+os.write(start, b"g")
+early = select.select([answers], [], [], 1.5)[0]
+os.kill(supervisor, signal.SIGCONT)
+print("early", early, "then", os.read(answers, 100).decode())
+"#,
+        ]
+        .concat();
+        let out = Place::new().python(&script, &[]);
+        assert_eq!(text(&out), "early [] then open 1\n");
+    }
+
+    /// 250 processes that open at the same time, half a hundred more that wait at a named pipe:
+    /// each gets the right answer, whatever the others do.
+    #[test]
+    fn a_program_with_many_children_is_closed_out_in_each() {
+        if !mechanism() {
+            return;
+        }
+        let script = [
+            CAN,
+            r#"
+os.mkfifo("p")
+waiting = []
+for _ in range(50):
+    pid = os.fork()
+    if pid == 0:
+        os.open("p", os.O_RDONLY)
+        os._exit(0)
+    waiting.append(pid)
+answers, tell = os.pipe()
+for i in range(200):
+    if os.fork() == 0:
+        if i % 4 == 0: os.fork()
+        said = {both() + " " + can("sub/.env.local") for _ in range(20)}
+        os.write(tell, (",".join(sorted(said)) + "\n").encode())
+        os._exit(0)
+os.close(tell)
+lines = os.fdopen(answers).read().splitlines()
+print(len(lines), sorted(set(lines)))
+writer = os.open("p", os.O_WRONLY)
+print("woken", sum(os.waitpid(pid, 0)[1] == 0 for pid in waiting))
+"#,
+        ]
+        .concat();
+        let out = Place::new().python(&script, &[]);
+        assert_eq!(text(&out), "250 ['open 1 1']\nwoken 50\n");
+    }
+
+    /// A program without the system's C library loaded: what `LD_PRELOAD` would not reach.
+    #[test]
+    fn a_static_program_is_closed_out() {
         if !mechanism() {
             return;
         }
         let h = Place::new();
-        let script = "setsid sh -c 'exec > told.txt 2>&1; s=$(ps -o ppid= -p $1); \
-                      kill -9 $s; sleep 1; cat .env; echo end' sh $$ & sleep 30";
-        let out = h.sh(script);
-        // The program itself went with its supervisor.
-        assert!(
-            out.status.signal() == Some(9) || out.status.code() == Some(126),
-            "{out:?}"
+        put(
+            &h.root.join("reads.rs"),
+            r#"fn main() {
+                for path in ["notes.txt", ".env", "../data/hae/model-keys/keys.json"] {
+                    match std::fs::read_to_string(path) {
+                        Ok(text) => print!("{text}"),
+                        Err(e) => println!("{path}: {e}"),
+                    }
+                }
+            }"#,
         );
-        std::thread::sleep(Duration::from_secs(2));
-        let told = std::fs::read_to_string(h.project.join("told.txt")).unwrap();
-        assert!(!told.contains(PLANTED), "{told}");
-        assert!(!text(&out).contains(PLANTED), "{out:?}");
+        let cargo = std::env::var("CARGO").unwrap();
+        let built = Command::new(Path::new(&cargo).with_file_name("rustc"))
+            .args(["-C", "target-feature=+crt-static", "reads.rs"])
+            .current_dir(&h.root)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let program = h.root.join("reads");
+        assert!(!has_interpreter(&std::fs::read(&program).unwrap()));
+        let program = [program.to_str().unwrap()];
+        let run = |policy| text(&h.command(policy, &program).output().unwrap());
+        assert_eq!(run(None).matches(PLANTED).count(), 2);
+        let refused = "Operation not permitted (os error 1)";
+        assert_eq!(
+            run(Some(&h.model)),
+            format!(
+                "FAKE_SECRET is read elsewhere\n.env: {refused}\n\
+                 ../data/hae/model-keys/keys.json: {refused}\n"
+            )
+        );
+    }
+
+    /// Whether a 64-bit ELF file names a dynamic loader (a `PT_INTERP` program header).
+    fn has_interpreter(elf: &[u8]) -> bool {
+        let half = |at: usize| u16::from_le_bytes([elf[at], elf[at + 1]]) as usize;
+        let headers = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+        (0..half(56)).any(|n| elf[headers + n * half(54)..][..4] == [3, 0, 0, 0])
+    }
+
+    /// A program with a seccomp filter of its own: one that allows everything, or hands calls to a
+    /// debugger, opens nothing; one that refuses is obeyed; a second supervisor is refused.
+    /// `io_uring`, which opens files without a system call for each, is refused.
+    #[test]
+    fn a_programs_own_filter_and_io_uring_open_nothing() {
+        if !mechanism() {
+            return;
+        }
+        let script = [
+            CAN,
+            r#"
+libc = ctypes.CDLL(None, use_errno=True)
+x86 = os.uname().machine == "x86_64"
+seccomp, openat = (317, 257) if x86 else (277, 56)
+class Op(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte), ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+class Program(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("ops", ctypes.POINTER(Op))]
+def on_openat(action, flags):
+    ops = (Op * 4)(Op(0x20, 0, 0, 0), Op(0x15, 0, 1, openat), Op(6, 0, 0, action), Op(6, 0, 0, 0x7fff0000))
+    got = libc.syscall(seccomp, 1, flags, ctypes.byref(Program(4, ops)))
+    return "installed" if got == 0 else "errno %d" % ctypes.get_errno()
+for what, action, flags in [
+    ("allows", 0x7fff0000, 0),
+    ("traces", 0x7ff00000, 0),
+    ("refuses", 0x50063, 0),
+    ("listens", 0x7fc00000, 8),
+]:
+    sys.stdout.flush()
+    if os.fork() == 0:
+        print(what, on_openat(action, flags), both(), flush=True)
+        os._exit(0)
+    os.wait()
+params = ctypes.create_string_buffer(120)
+print("io_uring", libc.syscall(425, 8, params), ctypes.get_errno())
+"#,
+        ]
+        .concat();
+        let out = Place::new().python(&script, &[]);
+        assert_eq!(
+            text(&out),
+            "allows installed open 1\ntraces installed open 1\nrefuses installed 99 99\n\
+             listens errno 16 open 1\nio_uring -1 1\n"
+        );
+    }
+
+    /// The other entries of the processor: a 32-bit program, a 64-bit one that makes 32-bit calls
+    /// (`int 0x80`, whose numbers are others), and an x32 number. All of their calls "do not exist".
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_32_bit_call_opens_nothing() {
+        if !mechanism() {
+            return;
+        }
+        let h = Place::new();
+        put(
+            &h.root.join("cat.s"),
+            r#"
+.globl _start
+_start: mov $5, %eax; mov $path, %ebx; xor %ecx, %ecx; int $0x80
+        mov %eax, %ebx; mov $3, %eax; mov $buf, %ecx; mov $64, %edx; int $0x80
+        mov %eax, %edx; mov $4, %eax; mov $1, %ebx; mov $buf, %ecx; int $0x80
+        mov $1, %eax; xor %ebx, %ebx; int $0x80
+        hlt
+.data
+path:   .asciz ".env"
+.bss
+.lcomm buf, 64
+"#,
+        );
+        for (bits, format) in [("32", "elf_i386"), ("64", "elf_x86_64")] {
+            let build = format!("as --{bits} -o cat.o cat.s && ld -m {format} -o cat{bits} cat.o");
+            let mut sh = Command::new("/bin/sh");
+            let built = sh.args(["-c", &build]).current_dir(&h.root).output();
+            assert!(built.as_ref().unwrap().status.success(), "{built:?}");
+            let program = h.root.join(format!("cat{bits}"));
+            let program = [program.to_str().unwrap()];
+            // Without the isolation it reads the file, so the runner's kernel has this entry.
+            let off = h.command(None, &program).output().unwrap();
+            assert!(text(&off).contains(PLANTED), "{bits}: {off:?}");
+            let on = h.command(Some(&h.model), &program).output().unwrap();
+            assert_eq!(text(&on), "", "{bits}");
+            // Not even `exit` exists for it: it runs on into `hlt`.
+            assert_eq!(on.status.signal(), Some(11), "{bits}: {on:?}");
+        }
+        let script = "import ctypes; c = ctypes.CDLL(None, use_errno=True)\n\
+                      print(c.syscall(0x40000002, b'.env', 0), ctypes.get_errno())";
+        assert_eq!(text(&h.python(script, &[])), "-1 38\n");
     }
 
     /// A kernel or a container that refuses one of the calls the mechanism needs (here a filter of

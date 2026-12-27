@@ -1444,3 +1444,79 @@ async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
     }
     panic!("the live row never came");
 }
+
+/// T105-001: the page's `/compact` (op `compact` on the wire) on a Claude model that refuses
+/// thinking off.
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_over_the_wire_works_on_a_claude_model_that_always_thinks() {
+    let p = Project::new();
+    let env = fake_claude(&p);
+    let env = as_str(&env);
+    let server = claude_api(|body| match is_compaction(body) {
+        true => claude_answer("the summary", None, 5),
+        false => claude_answer("Hello.", None, 5),
+    })
+    .await;
+    let cfg = claude_config(&server, "claude-subscription/claude-sonnet-5-6");
+    let mut child = serve(&p, &cfg, &["--port", "0"], &env);
+    let (port, secret, _) = pairing_link(&mut child).await;
+    let token = pair(port, &secret).await;
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut slot = Value::Null;
+    for (id, method, params, end) in [
+        (
+            1,
+            "initialize",
+            json!({"wire": 1, "token": token, "client": {"name": "e2e", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}),
+            "",
+        ),
+        (2, "session/open", json!({}), ""),
+        (
+            3,
+            "session/op",
+            json!({"op": {"type": "user_input", "text": "hi"}}),
+            "turn_finished",
+        ),
+        (
+            4,
+            "session/op",
+            json!({"op": {"type": "compact"}}),
+            "compaction_finished",
+        ),
+    ] {
+        let mut params = params;
+        if method == "session/op" {
+            params["slot"] = slot.clone();
+        }
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        ws.send(Message::text(line.to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("no {method} {end} within 30 s"))
+                .unwrap()
+                .unwrap();
+            let Message::Text(t) = frame else { continue };
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            assert!(!t.contains("thinking.type.disabled"), "{v}");
+            match end.is_empty() {
+                true if v["id"] == id => {
+                    slot = v["result"]["slot"].clone();
+                    break;
+                }
+                false if event_type(&v) == end => break,
+                _ => {}
+            }
+        }
+    }
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 2, "{sent:#?}");
+    assert!(is_compaction(&sent[1]), "{sent:#?}");
+}

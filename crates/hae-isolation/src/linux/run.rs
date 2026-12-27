@@ -85,6 +85,9 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
     sys::setsid();
     sys::drop_stdio();
     sys::umask_none();
+    // A fault in any thread ends the whole supervisor, and with it every open of the program: a
+    // thread that ended alone would leave its caller waiting for ever.
+    std::panic::set_hook(Box::new(|_| sys::exit(NOT_DECIDED.into())));
     let _ = std::env::set_current_dir("/");
     let server = listener.and_then(|listener| Server::new(policy, listener).ok());
     let Some(server) = server.map(Arc::new) else {

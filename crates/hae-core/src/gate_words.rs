@@ -204,18 +204,38 @@ pub(crate) fn substitutions(word: &str) -> Vec<String> {
 
 /// The variables of `script` whose every value is written in it (`C=/a/b`, `for r in a b`), with
 /// those values (T103-006). Any other way to set one (`read C`, `C+=`, `${C:=…}`, a glob, a
-/// substitution, `eval`, a sourced file) leaves it out.
+/// substitution, `eval`, a sourced file) leaves it out. `$PWD` is `.` (T95-013), read from each
+/// folder a `cd` leads to, unless one leads to a folder the script does not say.
 pub(crate) fn literals(script: &str) -> BTreeMap<String, Vec<String>> {
-    let mut known: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let commands = commands_of(script);
+    let lost = commands.iter().any(|c| {
+        let to = c
+            .iter()
+            .position(|(w, _)| ["cd", "pushd", "popd"].contains(&w.as_str()));
+        to.is_some_and(|at| {
+            let mut to = c[at + 1..].iter();
+            c[at].0 == "popd" || to.any(|(w, _)| w.starts_with('-') || expand(w).unknown)
+        })
+    });
+    let here = if lost {
+        vec![]
+    } else {
+        vec![("PWD".to_owned(), vec![".".to_owned()])]
+    };
+    let mut known: BTreeMap<String, Vec<String>> = here.into_iter().collect();
+    let pwd = known.clone();
     let (mut unknown, mut bare) = (Vec::new(), Vec::new());
-    for command in commands_of(script) {
+    for command in commands {
         let mut words = command.iter().map(|(w, _)| w.as_str()).peekable();
         while words.next_if(|w| KEYWORDS.contains(w)).is_some() {}
         if ["eval", "source", "."].contains(words.peek().unwrap_or(&"")) {
             return BTreeMap::new();
         }
         let mut set = |name: &str, value: &str| {
-            let value = expand(value);
+            let value = match with_literals(value, &pwd).as_deref() {
+                Some([value]) => expand(value),
+                _ => expand(value),
+            };
             if value.unknown || value.text.contains(['*', '?', '[', '{']) {
                 unknown.push(name.to_owned());
             } else {

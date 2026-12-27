@@ -429,7 +429,7 @@ turn (WE14). Every test runs on `hae-fixture-web`; nothing in the tree contacts 
 
 **Compaction** (`Engine::compact`, `compaction.rs`): `is_overflow` is true when `last.total_tokens ≥ window −
 reserved`, `reserved = compaction.reserved_tokens` or `min(20 000, max_output)`, and only if `compaction.auto`. The
-summary is a no-tools request (thinking off) with `COMPACTION_PROMPT`/`SUMMARY_PROMPT`, stored as an assistant message;
+summary is a no-tools request (thinking off, or the lowest effort where the model refuses off, T105-001) with `COMPACTION_PROMPT`/`SUMMARY_PROMPT`, stored as an assistant message;
 `Session.summary_index` points at it, and an auto compaction adds `CONTINUE_PROMPT` as a User message. When there is
 a trace (V7), the stored summary ends with a harness-written `<trace-digest>` block (`compaction::trace_digest`: the
 session's last 8 changed paths and last 8 runs with their exit codes, the last declared check, the running turn's flags;
@@ -1327,7 +1327,9 @@ go through `external_directory` as usual.
   used to drop such a path, so a first `write` into a memory, knowledge or team folder not created yet asked only
   `external_directory` (T47-002). The same walker (`memory::named`) serves `CallGate::guarded_paths` (T47-001): a
   `bash` command naming the trust store or a config file (when not provably read-only) asks that path's `edit`, and
-  one naming a `.env` file its `read`, before the `bash` ask; both are forced asks `--auto` rejects. Once that `read` is
+  one naming a `.env` file its `read`, before the `bash` ask; both are forced asks `--auto` rejects. What is only text to
+  the command (a commit message, an `echo`, a `grep` pattern: `without_text` in hae-tools, from the syntax tree) names no
+  file (T95-012). Once that `read` is
   through, the files it named are the only `.env` files the command's policy lets it read (`PermissionGate::env_reads`,
   T95-001); a command that names none is held by the kernel, not by this check, and with the isolation off by nothing.
   `pending.md` is changed under `pending.lock` (`staging::locked`).
@@ -1372,7 +1374,8 @@ go through `external_directory` as usual.
   case, in the ask as in the kernel (`permission.rs::covers`, T95-002), and an `edit` of such a file asks unless `read` is
   allowed (T95-003). The same rules go to each child's git as attributes (`child::git_attributes`, one file per content in
   `<state_dir>/git-attributes/`, set through `GIT_CONFIG_COUNT`), so git prints no line of one it keeps; what prints
-  objects raw asks (`run.rs::kept_env_files`, T95-004). The engine's own readers of
+  objects raw asks (`run.rs::kept_env_files`, T95-004): `raw_git` knows the subcommands that hide it (`GIT_HIDES`), judges
+  the ones that may not, reads aliases from git's config, and asks for any other (T95-011). The engine's own readers of
   project files refuse one under any name (`opened::read_in`). The
   lexical gates (`run.rs::credentials`, `guarded_edit`, `PERSON_VERBS`) are kept and still apply under a full
   policy. User guide: `docs/PROVIDERS.md` §3, "The isolation of the agent's commands".

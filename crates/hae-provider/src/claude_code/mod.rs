@@ -145,7 +145,7 @@ fn api_error(
         Some(400) if message.to_lowercase().contains("prompt is too long") => {
             ProviderError::ContextOverflow { message }
         }
-        Some(400) => ProviderError::BadRequest { message },
+        Some(400) => crate::error::bad_request(message),
         Some(s @ 500..=599) => ProviderError::Server { status: s, message },
         Some(s) => ProviderError::BadRequest {
             message: format!("HTTP {s}: {message}"),

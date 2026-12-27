@@ -322,7 +322,8 @@ repository's.<br><br>
 - In the preview, on macOS and Linux, every command the agent runs is under a policy that keeps it from Haecceity's own
   stored keys, sign-ins and settings, and from `.env` files (it still reads and writes your other files). It is a layer beside the other
   checks, not a guarantee. On Linux it needs kernel 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9) and a
-  user that is not root; where it is off, Haecceity says so at start. Windows has no such isolation yet.
+  user that is not root, and **it has not been run on a real Linux yet**; where it is off, Haecceity says so at start.
+  Windows has no such isolation yet.
   [`docs/PROVIDERS.md`](docs/PROVIDERS.md#the-isolation-of-the-agents-commands).
 
 ## Status and limits

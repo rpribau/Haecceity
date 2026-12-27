@@ -31,7 +31,8 @@ pub struct ModelProfile {
     /// For the Nemotron and toggle kinds: `true` the model thinks and has levels; `false` it
     /// does not (Bolt), so the field is only sent to force thinking off.
     pub thinking_toggle: Option<bool>,
-    /// `reasoning_effort: "none"` is accepted (off is sent); else off sends nothing.
+    /// `reasoning_effort: "none"` is accepted (off is sent); else off sends nothing. On
+    /// OpenRouter `false` is a model that must reason: off sends `low` (T105-001).
     pub effort_none: Option<bool>,
     /// Reasoning arrives inside `<think>…</think>` in the text.
     pub think_tags: Option<bool>,

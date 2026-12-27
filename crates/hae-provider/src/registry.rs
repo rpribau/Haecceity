@@ -186,7 +186,7 @@ async fn discover(provider: &str, base: &str, model: &str) -> Option<ModelProfil
             }
         }
         // `GET /models`: `context_length`, `top_provider.max_completion_tokens`,
-        // `supported_parameters`.
+        // `supported_parameters`, `reasoning.mandatory` (the model refuses effort `none`).
         "openrouter" => {
             let v = get(format!("{base}/models")).await?;
             let row = v["data"].as_array()?.iter().find(|m| m["id"] == model)?;
@@ -198,6 +198,7 @@ async fn discover(provider: &str, base: &str, model: &str) -> Option<ModelProfil
                 tools: row["supported_parameters"]
                     .as_array()
                     .map(|p| p.iter().any(|x| x == "tools")),
+                effort_none: (row["reasoning"]["mandatory"] == true).then_some(false),
                 ..ModelProfile::default()
             }
         }

@@ -287,6 +287,289 @@ pub fn shell_words(
     Some((words, unchecked))
 }
 
+/// Commands beside which nothing is only text: they may take another command's output, or a file it
+/// wrote, as names or as code.
+const TAKES_TEXT: &[&str] = &[
+    "xargs",
+    "parallel",
+    "read",
+    "mapfile",
+    "readarray",
+    "exec",
+    "eval",
+    "source",
+    ".",
+];
+
+/// The only commands beside which text written to a file is still text: none of them runs the file.
+const RUNS_NO_FILE: &[&str] = &[
+    "echo", "printf", "cat", "git", "cd", "mkdir", "touch", "rm", "ls", "head", "tail", "wc",
+    "grep", "diff", "test", "[", "pwd", "date", "true", "false", ":",
+];
+
+/// T95-012: `script` with what is only text to its commands blanked out: the arguments of an `echo`
+/// or `printf` whose output goes to no pipe and no `$(…)`, a commit message (`-m`, or a heredoc to
+/// `-F -`), `git log --grep`, the pattern of a `grep`, and a heredoc a `cat` writes to a file. A
+/// substitution in it runs, so it stays. Any doubt leaves the script as it is: a syntax error, a
+/// command that may use the text (`xargs`, `read`, `eval`, …), `$_`.
+pub fn without_text(script: &str) -> String {
+    let mut out = script.as_bytes().to_vec();
+    for range in told(script).unwrap_or_default() {
+        for b in &mut out[range] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| script.to_owned())
+}
+
+/// The ranges [`without_text`] blanks; `None` when in doubt.
+fn told(script: &str) -> Option<Vec<Range<usize>>> {
+    if script.len() > MAX_INPUT || script.contains("$_") {
+        return None;
+    }
+    let prepared = prepare(script, true)?;
+    let root = prepared.tree.root_node();
+    if root.has_error() || misplaced(&prepared) {
+        return None;
+    }
+    let src = prepared.text.as_str();
+    let value = |n: Node<'_>| word(n, src, &[], None, true);
+    let mut commands = Vec::new();
+    visit(root, &mut |node| {
+        if node.kind() == "command" {
+            let name = node
+                .child_by_field_name("name")
+                .and_then(|n| n.named_child(0));
+            let mut cursor = node.walk();
+            // An argument with an expansion has no value here: "" is neither a flag nor a name.
+            let args: Vec<_> = (node.children_by_field_name("argument", &mut cursor))
+                .map(|n| (n, value(n).unwrap_or_default()))
+                .collect();
+            commands.push((node, name.and_then(value).map(|n| program(&n)), args));
+        }
+    });
+    let all_known = commands.iter().all(|(_, name, _)| name.is_some());
+    let names: Vec<&str> = (commands.iter())
+        .filter_map(|(_, name, _)| name.as_deref())
+        .collect();
+    if !all_known || names.iter().any(|n| TAKES_TEXT.contains(n)) {
+        return None;
+    }
+    let runs_no_file = names.iter().all(|n| RUNS_NO_FILE.contains(n));
+    let mut out = Vec::new();
+    for (node, name, args) in &commands {
+        let values: Vec<&str> = args.iter().map(|(_, v)| v.as_str()).collect();
+        let stays = || stays_text(*node, src, runs_no_file);
+        let (text, body) = match name.as_deref().unwrap_or_default() {
+            // `printf -v NAME` sets a variable.
+            "echo" | "printf" if !values.iter().any(|v| v.starts_with("-v")) && stays() => {
+                ((0..args.len()).collect(), false)
+            }
+            "cat" => (Vec::new(), args.is_empty() && stays()),
+            grep @ ("grep" | "egrep" | "fgrep" | "rg") => (grep_pattern(grep, &values), false),
+            "git" => git_text(&values),
+            _ => continue,
+        };
+        out.extend(text.into_iter().flat_map(|at| text_of(args[at].0, src)));
+        // One heredoc at most is understood (`prepare`): is it this command's?
+        if body
+            && let Some(redirected) = node.parent()
+            && redirected.kind() == "redirected_statement"
+            && (prepared.ops.iter()).any(|op| redirected.byte_range().contains(op))
+        {
+            out.extend(prepared.cut.iter().cloned());
+        }
+    }
+    Some(out)
+}
+
+/// Whether what `command` prints reaches the screen, or a file nothing here runs: no later command
+/// of a pipe, no substitution, no function called elsewhere.
+fn stays_text(command: Node<'_>, src: &str, runs_no_file: bool) -> bool {
+    let mut node = command;
+    while let Some(parent) = node.parent() {
+        let last = parent.named_child(parent.named_child_count().saturating_sub(1) as _);
+        let mut cursor = parent.walk();
+        let to_a_file = parent.kind() == "redirected_statement"
+            && parent.named_children(&mut cursor).any(|c| {
+                c.kind() == "file_redirect"
+                    && !(src[c.byte_range()].ends_with("/dev/null")
+                        || src[c.byte_range()].contains(">&"))
+            });
+        if matches!(
+            parent.kind(),
+            "command_substitution" | "process_substitution" | "function_definition"
+        ) || (parent.kind() == "pipeline" && last != Some(node))
+            || (to_a_file && !runs_no_file)
+        {
+            return false;
+        }
+        node = parent;
+    }
+    true
+}
+
+/// The ranges of `node`, an argument that is text, without the substitutions in it. A substitution
+/// the tree does not show (T10-002) keeps the whole argument.
+fn text_of(node: Node<'_>, src: &str) -> Vec<Range<usize>> {
+    let (mut out, mut messages, mut at) = (Vec::new(), Vec::new(), node.start_byte());
+    visit(node, &mut |n| {
+        if n.kind() == "command_substitution" && n.start_byte() >= at {
+            out.push(at..n.start_byte());
+            at = n.end_byte();
+            // The message as a heredoc (`-m "$(cat <<'EOF' … EOF)"`) is text whole.
+            if is_quoted_heredoc(&src[n.byte_range()]) {
+                messages.push(n.byte_range());
+            }
+        }
+    });
+    out.push(at..node.end_byte());
+    let hidden = |r: &Range<usize>| {
+        let text = src[r.clone()].replace("\\`", "").replace("\\$", "");
+        text.contains('`') || text.contains("$(")
+    };
+    if node.kind() != "raw_string" && out.iter().any(hidden) {
+        return Vec::new();
+    }
+    out.extend(messages);
+    out
+}
+
+/// `$(cat <<'NAME'`, its lines, `NAME`, `)`: nothing in it runs but the `cat`.
+fn is_quoted_heredoc(substitution: &str) -> bool {
+    substitution
+        .strip_prefix("$(cat <<'")
+        .and_then(|rest| rest.split_once("'\n"))
+        .is_some_and(|(name, body)| {
+            let end = format!("{name}\n");
+            let mut lines = body.split_inclusive('\n');
+            is_name(name)
+                && lines.by_ref().any(|l| l == end)
+                && lines.collect::<String>().trim() == ")"
+        })
+}
+
+/// The arguments of `git` that are text (a message, a pattern), and whether its stdin is (`-F -`).
+fn git_text(args: &[&str]) -> (Vec<usize>, bool) {
+    let mut at = 0;
+    while args.get(at).is_some_and(|a| a.starts_with('-')) {
+        at += 1 + usize::from(matches!(
+            args[at],
+            "-C" | "-c" | "--git-dir" | "--work-tree"
+        ));
+    }
+    let Some(sub) = args.get(at) else {
+        return (Vec::new(), false);
+    };
+    let from = at + 1;
+    let args = args.get(from..).unwrap_or_default();
+    let after = |flag: &str| {
+        let joined = format!("{flag}=");
+        (args.iter().enumerate())
+            .filter(|(_, a)| **a == flag || a.starts_with(&joined))
+            .map(|(i, a)| i + usize::from(*a == flag))
+            .collect::<Vec<_>>()
+    };
+    let mut text = match *sub {
+        "commit" | "tag" | "merge" | "stash" | "notes" => {
+            let mut text = after("--message");
+            // `-m x`, `-am x`, `-mx`: no letter before the `m` takes a value.
+            text.extend(args.iter().enumerate().filter_map(|(i, a)| {
+                let (flags, rest) = a.strip_prefix('-')?.split_once('m')?;
+                (flags.chars().all(|c| "aeinopqsv".contains(c)))
+                    .then_some(i + usize::from(rest.is_empty()))
+            }));
+            text
+        }
+        "log" | "shortlog" | "rev-list" => after("--grep"),
+        "grep" => grep_pattern("git grep", args),
+        _ => Vec::new(),
+    };
+    text.retain(|i| *i < args.len());
+    text.iter_mut().for_each(|i| *i += from);
+    let stdin = matches!(*sub, "commit" | "tag")
+        && (args.iter().any(|a| matches!(*a, "-F-" | "--file=-"))
+            || (args.windows(2)).any(|w| matches!(w, ["-F" | "--file", "-"])));
+    (text, stdin)
+}
+
+/// Which of `args` is the pattern `grep` looks for; none when an option here could make it a file.
+fn grep_pattern(grep: &str, args: &[&str]) -> Vec<usize> {
+    const LONG: &[&str] = &[
+        "--cached",
+        "--color",
+        "--count",
+        "--extended-regexp",
+        "--files-with-matches",
+        "--fixed-strings",
+        "--hidden",
+        "--ignore-case",
+        "--invert-match",
+        "--line-number",
+        "--no-ignore",
+        "--perl-regexp",
+        "--quiet",
+        "--recursive",
+        "--untracked",
+        "--word-regexp",
+    ];
+    let plain = |c: char| "acFhHiIlLnPqsuUvwxz".contains(c) || (grep != "rg" && "ErRG".contains(c));
+    let mut at = 0;
+    let found = loop {
+        let Some(arg) = args.get(at) else {
+            return Vec::new();
+        };
+        let Some(flags) = arg.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            break at;
+        };
+        if *arg == "--" {
+            break at + 1;
+        }
+        if flags.starts_with('-') {
+            if !LONG.contains(arg)
+                && !["--color=", "--include=", "--exclude", "--context="]
+                    .iter()
+                    .any(|l| arg.starts_with(l) && arg.contains('='))
+            {
+                return Vec::new();
+            }
+        } else {
+            let rest = flags.trim_start_matches(plain);
+            match rest.chars().next() {
+                None => {}
+                Some('e') => break at + usize::from(rest.len() == 1),
+                // `-A 3`, `-A3`
+                Some('A' | 'B' | 'C' | 'm') => {
+                    let joined = rest.len() > 1;
+                    at += usize::from(!joined);
+                    let count = if joined {
+                        &rest[1..]
+                    } else {
+                        args.get(at).unwrap_or(&"")
+                    };
+                    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+                        return Vec::new();
+                    }
+                }
+                Some(_) => return Vec::new(),
+            }
+        }
+        at += 1;
+    };
+    // `grep a -e b`: `a` is a file after all.
+    let another = (args.iter().skip(found + 1)).any(|a| {
+        a.starts_with("--reg") || a.starts_with("--file") || {
+            a.starts_with('-') && !a.starts_with("--") && a.contains(['e', 'f'])
+        }
+    });
+    if another || found >= args.len() {
+        return Vec::new();
+    }
+    vec![found]
+}
+
 /// Why the files of a script cannot all be known (T33-004), by construct; shown as
 /// "files not checked: <reason>".
 const UNCHECKED: [&str; 8] = [
@@ -769,7 +1052,7 @@ fn error_before(root: Node<'_>, at: usize) -> bool {
 }
 
 /// Every node, iteratively (no recursion on hostile nesting).
-fn visit(root: Node<'_>, f: &mut impl FnMut(Node<'_>)) {
+fn visit<'t>(root: Node<'t>, f: &mut impl FnMut(Node<'t>)) {
     let mut cursor = root.walk();
     loop {
         f(cursor.node());
@@ -1581,6 +1864,74 @@ mod tests {
                 always: false,
             } => patterns,
             other => panic!("{command:?}: {other:?}"),
+        }
+    }
+
+    /// T95-012: what is only text to its command is blanked; what runs, and anything that may be
+    /// used as a name or as code, stays.
+    #[test]
+    fn t95_012_text_is_told_from_names() {
+        for text in [
+            "git commit --allow-empty -m \"document .env handling\"",
+            "git commit -qam '.env: `x` it'",
+            "git add a.txt && git commit -m\"the .env\" --message='.env' --message .env",
+            "git -C . tag -a v1 -m .env",
+            "git commit -F - <<'EOF'\nit's about .env\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nabout .env\nEOF\n)\"",
+            "git log --grep .env --oneline; git log --grep='\\.env'",
+            "echo \"add .env to .gitignore\"",
+            "echo .env 2>&1 >/dev/null; ls | head -1",
+            "printf \"the .env file\\n\" > doc.md; cat doc.md",
+            "cat > doc.md <<'EOF'\nput it in .env\nEOF",
+            "grep -n \"\\.env\" .gitignore",
+            "grep -rn -A 3 --include='*.md' '.env' docs | head",
+            "grep -ne .env .gitignore; git grep -n -e .env; rg -i .env docs",
+        ] {
+            let left = without_text(text);
+            assert_eq!(left.len(), text.len());
+            assert!(!left.contains(".env"), "{text}: {left}");
+        }
+        for named in [
+            "cat .env",
+            "git commit -m \"$(cat .env)\"",
+            "git commit -m \"`cat .env`\"",
+            "git commit -m \"$(cat <<EOF\n$(cat .env)\nEOF\n)\"",
+            "git commit -m x .env",
+            "git commit -Fm .env",
+            "git commit -F .env",
+            "git commit -m \"$(cat <<'EOF'\nEOF\ncat .env)\"",
+            "git show -m .env",
+            "echo .env | xargs cat",
+            "echo .env | cat",
+            "cat $(echo .env)",
+            "cat <(echo .env)",
+            "f() { echo .env; }; cat $(f)",
+            "for f in 1; do echo .env; done | while read f; do cat $f; done",
+            "read f <<< .env; cat $f",
+            "printf -v f .env; cat \"$f\"",
+            "echo .env; cat $_",
+            "echo \"$(cat .env)\"",
+            "echo hi > .env",
+            "echo 'cat .env' > x.sh; sh x.sh",
+            "echo 'cat .env' > x.sh; ./x.sh",
+            "cat > x.sh <<'EOF'\ncat .env\nEOF\nbash x.sh",
+            "cat <<'EOF' | sh\ncat .env\nEOF",
+            "sh -c 'echo; cat .env'",
+            "grep KEY .env",
+            "grep -e KEY .env",
+            "grep .env -e KEY",
+            "grep -fx .env",
+            "grep -f x .env",
+            "grep --include .env -r KEY .",
+            "rg -g .env KEY",
+            "rg --files .env",
+            "rg -r x KEY .env",
+            "git grep KEY -- .env",
+            "cat $(grep -o .env .gitignore)",
+            "grep -o .env .gitignore | xargs cat",
+            "echo 'a; cat .env",
+        ] {
+            assert!(without_text(named).contains(".env"), "{named}");
         }
     }
 

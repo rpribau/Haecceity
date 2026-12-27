@@ -626,31 +626,14 @@ async fn hae_setup_not_on_a_terminal_exits_2() {
 
 /// T93-001: a fake `claude` (never a real one) that names a model the pinned table lacks.
 fn fake_claude_env(p: &Project) -> Vec<(&'static str, String)> {
-    use std::os::unix::fs::PermissionsExt;
-    let claude = p.home.path().join("claude");
-    let script = format!(
-        "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::write(
-        &claude,
-        format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    vec![
-        (
-            "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",
-            claude.display().to_string(),
-        ),
-        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake".to_owned()),
-        ("FAKE_INIT_DELAY", "1".to_owned()),
-        (
-            "FAKE_MODELS",
-            r#"[{"value": "opus", "resolvedModel": "claude-opus-9-9", "displayName": "Opus 9.9"}]"#
-                .to_owned(),
-        ),
-    ]
+    let mut env = fake_claude(p);
+    env.push(("FAKE_INIT_DELAY", "1".to_owned()));
+    env.push((
+        "FAKE_MODELS",
+        r#"[{"value": "opus", "resolvedModel": "claude-opus-9-9", "displayName": "Opus 9.9"}]"#
+            .to_owned(),
+    ));
+    env
 }
 
 /// T93-001: the TUI's picker offers the account's live model once the handshake answered,
@@ -680,4 +663,33 @@ async fn the_model_picker_offers_the_live_claude_list_once_it_answered() {
         t.send("\x04");
         t.wait_exit();
     });
+}
+
+/// T105-001: `/compact` typed in the terminal, in a resumed chat on a Claude model that refuses
+/// thinking off.
+#[tokio::test(flavor = "multi_thread")]
+async fn slash_compact_works_on_a_claude_model_that_always_thinks() {
+    let p = Project::new();
+    let env = fake_claude(&p);
+    let env = as_str(&env);
+    let server = claude_api(|body| match is_compaction(body) {
+        true => claude_answer("the summary", None, 5),
+        false => claude_answer("Hello.", None, 5),
+    })
+    .await;
+    let cfg = claude_config(&server, "claude-subscription/claude-sonnet-5-6");
+    let run = hae_env(&p, &cfg, &["run", "hi"], &env).await;
+    assert!(run.success, "{run:?}");
+    tokio::task::block_in_place(|| {
+        let mut t = Pty::start(&p, &cfg, &["-c"], &env);
+        t.wait_for("Hello.");
+        t.send("/compact");
+        t.send("\r");
+        t.wait_for("compacted");
+        t.send("\x04");
+        t.wait_exit();
+    });
+    let sent = bodies(&server).await;
+    assert!(is_compaction(sent.last().unwrap()), "{sent:#?}");
+    assert!(p.sessions()[0]["summary_index"].is_u64());
 }

@@ -24,7 +24,7 @@ use hae_protocol::{ToolDefinition, keys};
 
 pub use bash::{
     BashArgs, BashTool, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT, UNPARSED as BASH_UNPARSED,
-    command_patterns as bash_command_patterns, shell_words, stop_background_jobs,
+    command_patterns as bash_command_patterns, shell_words, stop_background_jobs, without_text,
 };
 pub use edit::{EditArgs, EditTool};
 pub use glob::{GlobArgs, GlobTool};
@@ -334,8 +334,11 @@ fn join_error(e: tokio::task::JoinError) -> ToolError {
 fn unified_diff(path: &str, patterns: &[String], old: &str, new: &str) -> String {
     if !old.is_empty() && patterns.iter().any(|p| hae_config::guarded_read(p)) {
         let (added, removed) = changed_lines(old, new);
+        // T95-015: one line for each, so whatever counts a diff's lines counts these.
         return format!(
-            "--- {path}\n+++ {path}\n@@ a .env file: its lines are not shown; {added} added, {removed} removed @@\n"
+            "--- {path}\n+++ {path}\n@@ a .env file: its lines are not shown; {added} added, {removed} removed @@\n{}{}",
+            "-[not shown]\n".repeat(removed),
+            "+[not shown]\n".repeat(added),
         );
     }
     similar::TextDiff::from_lines(old, new)
@@ -434,6 +437,22 @@ impl FileText {
 
 #[cfg(test)]
 mod tests {
+    /// T95-015: the lines of a `.env` file's diff are counted right by whatever counts lines.
+    #[test]
+    fn a_redacted_diff_counts_its_lines_and_shows_none() {
+        let names = [".env".to_owned()];
+        let diff = super::unified_diff(".env", &names, "A=1\nB=2\n", "A=1\nB=3\nC=4\n");
+        let count = |c: char| {
+            let body = diff.lines().skip_while(|l| !l.starts_with("@@"));
+            body.filter(|l| l.starts_with(c)).count()
+        };
+        assert_eq!((count('+'), count('-')), (2, 1), "{diff}");
+        assert!(
+            diff.contains("2 added, 1 removed") && !diff.contains('='),
+            "{diff}"
+        );
+    }
+
     /// T84-002: `write` and `edit` are the in-engine tools that change a file the model names, and
     /// both ask `edit` with it, which is where a protected place is judged (`hae-core`
     /// `permission::protected_edit`). A new tool here must be judged too, and tested in

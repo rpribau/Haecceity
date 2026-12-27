@@ -1049,3 +1049,45 @@ async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
         assert_eq!(run["body"]["output_config"], json!({"effort": word}));
     }
 }
+
+/// T105-001: thinking off reaches a model that always thinks as the lowest effort; `disabled` is
+/// sent where it is taken, and a model that refuses it names it, through the CLI's escaped error.
+#[tokio::test]
+async fn thinking_off_per_model_and_the_named_refusal() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let off = |model: &str| {
+        let mut req = request(vec![Message::User {
+            content: "summarise".into(),
+        }]);
+        req.model = model.into();
+        req.reasoning.effort = Some(hae_provider::Effort::None);
+        req
+    };
+    let fake = Fake::new();
+    let server = upstream(ok(text_reply("Hello"))).await;
+    let p = fake.provider(settings(&server));
+    for model in ["claude-sonnet-5-6", "claude-opus-5"] {
+        collect(&p, off(model)).await.unwrap();
+    }
+    let log = fake.log();
+    assert!(log[0]["body"].get("thinking").is_none(), "{}", log[0]);
+    assert_eq!(log[0]["body"]["output_config"], json!({"effort": "low"}));
+    assert_eq!(log[1]["body"]["thinking"], json!({"type": "disabled"}));
+
+    let said = "\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\".";
+    let server = upstream(ResponseTemplate::new(400).set_body_json(
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": said}}),
+    ))
+    .await;
+    let p = fake.provider(settings(&server));
+    let mut req = off("claude-nova-1");
+    let error = collect(&p, req.clone()).await.unwrap_err();
+    assert!(
+        matches!(&error, ProviderError::UnsupportedParam { names, .. } if names == &["thinking.type.disabled"]),
+        "{error:?}"
+    );
+    assert!(req.without_param("thinking.type.disabled"));
+    let body: Value = serde_json::from_str(&p.prepare(&req).unwrap().body).unwrap();
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["output_config"], json!({"effort": "low"}));
+}

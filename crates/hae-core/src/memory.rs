@@ -473,11 +473,28 @@ pub(crate) fn named(words: &[String], cwd: &Path) -> Vec<(String, Vec<PathBuf>)>
 }
 
 /// T95-006: the word at `i` says what the command leaves alone, so the command does not name it:
-/// `--exclude <it>`, `find … -not -path <it>`, and `find <folder> -path <it> -prune -o …`. Anything
+/// `--exclude <it>`, git's `':(exclude)<it>'` and `':!<it>'` (T95-014), `find … -not -path <it>`, and
+/// `find <folder> -path <it> -prune -o …`. Anything
 /// that could turn the test round (`-o`, a group, a second `-not`, a test before it) and it counts.
 fn left_out(text: &str, tokens: &[&str], i: usize) -> bool {
     let at = |n: usize| i.checked_sub(n).map_or("", |at| tokens[at]);
     let not = |word: &str| matches!(word, "-not" | "!" | "\\!");
+    let git = || {
+        tokens[..i]
+            .iter()
+            .any(|t| t.rsplit('/').next() == Some("git"))
+    };
+    let magic = |before: &str| {
+        let magic = before.strip_suffix(')').and_then(|b| b.rsplit_once(":("));
+        magic.is_some_and(|(_, words)| words.split(',').any(|w| w == "exclude"))
+    };
+    let start = tokens[i].as_ptr() as usize - text.as_ptr() as usize;
+    if (tokens[i].starts_with([':']) && tokens[i][1..].starts_with(['!', '^'])
+        || magic(&text[..start]))
+        && git()
+    {
+        return true;
+    }
     match at(1) {
         "--exclude" | "--exclude-dir" => true,
         "-path" | "-ipath" | "-wholename" | "-iwholename" | "-name" | "-iname" => {
