@@ -30,9 +30,15 @@ fn allowed(yes: bool) -> Res<()> {
     if yes { Ok(()) } else { Err(REFUSED) }
 }
 
-/// Debug builds only: opening this name is a fault in the supervisor, to test what a crash of it does.
+/// Debug builds only: opening one of these names is a fault in the supervisor, to test what follows.
 #[cfg(debug_assertions)]
-const PANIC_ON: &[u8] = b"hae-test-supervisor-panic";
+fn fault(path: &[u8]) {
+    match path {
+        b"hae-test-supervisor-panic" => panic!("asked for by a test"),
+        b"hae-test-supervisor-abort" => std::process::abort(),
+        _ => {}
+    }
+}
 
 /// Answers calls until the process ends (`run.rs` ends it when no program is left).
 pub fn serve(server: &Arc<Server>) -> ! {
@@ -275,7 +281,7 @@ fn open(
     mode: u32,
 ) -> Res<Answer> {
     #[cfg(debug_assertions)]
-    assert!(path != PANIC_ON, "asked for by a test");
+    fault(path);
     let has = |flag: i32| flags & flag == flag;
     let (make, only_new) = (has(libc::O_CREAT), has(libc::O_CREAT | libc::O_EXCL));
     // `O_NOCTTY`: this process leads a session, and a terminal must not become its own.

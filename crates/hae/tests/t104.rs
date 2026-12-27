@@ -446,12 +446,12 @@ mod linux {
     impl Place {
         fn sh(&self, script: &str) -> Output {
             let program = ["/bin/sh", "-c", script];
-            self.command(Some(&self.model), &program).output().unwrap()
+            finish(self.command(Some(&self.model), &program))
         }
 
         fn python(&self, script: &str, args: &[&str]) -> Output {
             let program = [&["python3", "-c", script][..], args].concat();
-            self.command(Some(&self.model), &program).output().unwrap()
+            finish(self.command(Some(&self.model), &program))
         }
 
         fn works(&self, script: &str) -> String {
@@ -471,6 +471,20 @@ mod linux {
                 })
                 .collect()
         }
+    }
+
+    /// The program's end and what it said; one that hangs fails the test, not the CI job's hours.
+    fn finish(mut program: Command) -> Output {
+        let child = program.spawn().unwrap();
+        let pid = Pid::from_raw(child.id() as i32);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(child.wait_with_output()));
+        let out = told.recv_timeout(Duration::from_secs(120));
+        out.unwrap_or_else(|_| {
+            let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
+            panic!("{program:?} hangs")
+        })
+        .unwrap()
     }
 
     fn within(limit: Duration, what: impl Fn() -> bool) -> bool {
@@ -837,7 +851,7 @@ def can(path):
 def both(): return can("notes.txt") + " " + can(".env")
 "#;
 
-    /// The supervisor is killed, crashes, or has a fault in one of its threads: from then on a
+    /// The supervisor is killed, crashes (`abort`), or has a fault in one of its threads: from then on a
     /// program that outlives it opens nothing at all, nor does one that it starts. (The program
     /// the engine knows ends with its supervisor.)
     #[test]
@@ -856,8 +870,8 @@ say("before", both())
 if os.fork():
     while True: signal.pause()
 os.setsid()
-if sys.argv[1] == "panic": can("hae-test-supervisor-panic")
-else: os.kill(supervisor, int(sys.argv[1]))
+if sys.argv[1] == "kill": os.kill(supervisor, signal.SIGKILL)
+else: can("hae-test-supervisor-" + sys.argv[1])
 end = time.time() + 10
 while can("notes.txt") == "open" and time.time() < end: time.sleep(0.05)
 say("after", both())
@@ -872,7 +886,7 @@ say("end")
 "#,
         ]
         .concat();
-        for how in ["9", "11", "panic"] {
+        for how in ["kill", "abort", "panic"] {
             let h = Place::new();
             let out = h.python(&script, &[how]);
             assert!(
@@ -984,7 +998,7 @@ print("woken", sum(os.waitpid(pid, 0)[1] == 0 for pid in waiting))
         let program = h.root.join("reads");
         assert!(!has_interpreter(&std::fs::read(&program).unwrap()));
         let program = [program.to_str().unwrap()];
-        let run = |policy| text(&h.command(policy, &program).output().unwrap());
+        let run = |policy| text(&finish(h.command(policy, &program)));
         assert_eq!(run(None).matches(PLANTED).count(), 2);
         let refused = "Operation not permitted (os error 1)";
         assert_eq!(
@@ -1081,9 +1095,9 @@ path:   .asciz ".env"
             let program = h.root.join(format!("cat{bits}"));
             let program = [program.to_str().unwrap()];
             // Without the isolation it reads the file, so the runner's kernel has this entry.
-            let off = h.command(None, &program).output().unwrap();
+            let off = finish(h.command(None, &program));
             assert!(text(&off).contains(PLANTED), "{bits}: {off:?}");
-            let on = h.command(Some(&h.model), &program).output().unwrap();
+            let on = finish(h.command(Some(&h.model), &program));
             assert_eq!(text(&on), "", "{bits}");
             // Not even `exit` exists for it: it runs on into `hlt`.
             assert_eq!(on.status.signal(), Some(11), "{bits}: {on:?}");
