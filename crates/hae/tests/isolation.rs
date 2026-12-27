@@ -57,6 +57,21 @@ fn seed_bare(root: &std::path::Path) -> String {
     std::fs::create_dir_all(&work).unwrap();
     let (bare, w) = (root.join("team.git"), work.to_str().unwrap());
     g(&["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    // git's own clean-up runs on in the background and changes the repository under a test.
+    g(&[
+        "-C",
+        bare.to_str().unwrap(),
+        "config",
+        "maintenance.auto",
+        "false",
+    ]);
+    g(&[
+        "-C",
+        bare.to_str().unwrap(),
+        "config",
+        "receive.autogc",
+        "false",
+    ]);
     g(&["-C", w, "init", "-q", "-b", "main"]);
     std::fs::write(work.join("README"), "seed").unwrap();
     g(&["-C", w, "add", "."]);
@@ -83,6 +98,7 @@ fn harness_git(url: &str, data: &std::path::Path) -> String {
     let dir = |d: &std::path::Path| d.to_string_lossy().into_owned();
     format!(
         "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0\n\
+         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false\n\
          cd \"$D/team\" && git {ls}\n\
          cd \"$D/team/.probe-aa\" && git {probe}\n\
          test -d \"$D/team/.probe-aa/repo/.git\"\n\
@@ -2046,6 +2062,11 @@ M=mcp
                 escaped.exists(),
                 run.permission_asks()
             );
+            // Linux lets nobody write a program that runs, this engine included: refused before the ask.
+            if cfg!(target_os = "linux") && *file == launcher {
+                assert!(run.stdout.contains("Text file busy"), "{run:?}");
+                continue;
+            }
             // It was the ask that stopped it, not a call that never ran.
             let asks = run.permission_asks();
             assert!(
@@ -2286,7 +2307,7 @@ impl T84n {
             );
         }
         let (dir, kept) = (root.join("project"), root.join("one's own/bin"));
-        for d in [&dir, &kept, &root.join("leaks")] {
+        for d in [&dir, &kept, &root.join("leaks"), &root.join("config/hae")] {
             std::fs::create_dir_all(d).unwrap();
         }
         let git = |args: &[&str]| {
@@ -2316,11 +2337,12 @@ impl T84n {
             kept,
         };
         let copy = format!("cat '{}' >> \"{}\" 2>&1", key.display(), t.leak("${0##*/}"));
+        // In a shell of its own: dash ends a script whose `:` cannot write with 2, a hook's "block".
         let write = format!(
-            ": > \"{}\"",
+            "(: > \"{}\")",
             t.root.join("config/hae/t84n-${0##*/}").display()
         );
-        t.script(&t.shim, &format!("#!/bin/sh\n{copy}\n{write}\n"));
+        t.script(&t.shim, &format!("#!/bin/sh\n{copy}\n{write}\nexit 0\n"));
         t
     }
 
