@@ -8,6 +8,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
@@ -30,7 +31,9 @@ pub fn open_object(path: &Path) -> io::Result<(File, PathBuf)> {
     Ok((file, real))
 }
 
-/// A regular file opened once ([`open_object`]); anything else is refused.
+/// A regular file opened once ([`open_object`]); anything else is refused. Not judged: for the
+/// `read` and `grep` tools only, whose ask the full credential gate judges on the opened object
+/// (T90-006's device and inode included); every other reader uses [`open_judged`].
 pub fn open_regular(path: &Path) -> io::Result<(File, PathBuf)> {
     let (file, real) = open_object(path)?;
     if !file.metadata()?.is_file() {
@@ -54,34 +57,148 @@ pub fn read_at_most(file: &File, cap: u64) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A file of the project `root` (or one the person named outside it), read for the model: opened
-/// once; when `path` is inside `root` as written, the opened file must be inside `root` too (a link
-/// out of the project is not followed, [`OUTSIDE`]), and a `.env` file is not read, whatever its
-/// name here ([`ENV_FILE`]: `AGENTS.md` as a link to `.env`, `{file:.env}` in a project's config).
-/// The kernel's path of it and its bytes.
-pub fn read_in(root: &Path, path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
-    let (file, real) = open_regular(path)?;
-    if crate::load::lexical(path).starts_with(root) && !inside(root, &real) {
-        return Err(io::Error::other(OUTSIDE));
+/// fix-T91r: what the engine says of an opened file (its kernel path and its metadata): `Some`
+/// with the place's label when it is a place no reader reads (a row of the credential table, which
+/// every `no_read` row of the isolation is, or another name, a hard link, of one of their files).
+pub type Judge = fn(&Path, &std::fs::Metadata) -> Option<String>;
+
+static JUDGE: OnceLock<Judge> = OnceLock::new();
+
+/// The engine's [`Judge`], set once at its start (`hae_core::install_door`); until then only the
+/// root and the file's kind are judged.
+pub fn set_judge(judge: Judge) {
+    let _ = JUDGE.set(judge);
+}
+
+/// The start of the error text of a file the [`Judge`] refused.
+pub const NO_READ: &str = "is a place Haecceity never reads for a model";
+
+/// THE DOOR (fix-T91r): every reader whose bytes go to a model, a provider, a child or a front end
+/// and whose path a model, a project, a plugin or a skill can steer opens through here. `path` is
+/// opened once (never blocking on a fifo; with `follow_last` false a link at its last part is
+/// refused); it must be a regular file; when `root` is given and `path` is inside it as written,
+/// the opened file must be inside it too ([`OUTSIDE`]); the opened object is judged by the engine's
+/// [`Judge`] on the kernel's path, its device and inode, in both isolation modes ([`NO_READ`]).
+/// The guard `crates/hae-config/tests/one_door.rs` keeps every other read in the reviewed table.
+pub fn open_judged(
+    root: Option<&Path>,
+    path: &Path,
+    follow_last: bool,
+) -> io::Result<(File, PathBuf)> {
+    open_door(root, path, follow_last, false)
+}
+
+/// The label of the [`Judge`]'s row for a settings file that holds a key written in it (T90-003).
+pub const SECRET_FILE: &str = "a config file that holds a key written in it";
+
+/// [`open_judged`] for the loader's own read of a config layer: a layer file is a row of the
+/// [`SECRET_FILE`] kind because of what the loader read in it, so that row alone does not refuse
+/// it (every other row does). The text is parsed as config, never sent as it is.
+pub fn read_layer(root: Option<&Path>, path: &Path) -> io::Result<String> {
+    let (file, _) = open_door(root, path, true, true)?;
+    Ok(String::from_utf8_lossy(&read_at_most(&file, u64::MAX)?).into_owned())
+}
+
+fn open_door(
+    root: Option<&Path>,
+    path: &Path,
+    follow_last: bool,
+    layer: bool,
+) -> io::Result<(File, PathBuf)> {
+    let (file, real) = if follow_last {
+        open_object(path)?
+    } else {
+        let flags = OFlag::O_CLOEXEC
+            | OFlag::O_NOCTTY
+            | OFlag::O_NONBLOCK
+            | OFlag::O_RDONLY
+            | OFlag::O_NOFOLLOW;
+        let file = File::from(open(path, flags, Mode::empty())?);
+        let real = fd_path(&file).unwrap_or_else(|| path.to_owned());
+        (file, real)
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other(NOT_REGULAR));
     }
+    within(root, path, &real)?;
+    match JUDGE.get().and_then(|judge| judge(&real, &meta)) {
+        Some(label) if !(layer && label.contains(SECRET_FILE)) => Err(refused(&label)),
+        _ => Ok((file, real)),
+    }
+}
+
+fn refused(label: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{NO_READ} ({label})"),
+    )
+}
+
+/// When `path` is inside `root` as written, `real` (where the kernel says its opened object is)
+/// must be inside it too.
+fn within(root: Option<&Path>, path: &Path, real: &Path) -> io::Result<()> {
+    match root {
+        Some(root) if crate::load::lexical(path).starts_with(root) && !inside(root, real) => {
+            Err(io::Error::other(OUTSIDE))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A folder opened by `path` whose names may reach the model (T91-003): the door's rules on the
+/// opened folder, `real` where the kernel says it is.
+pub fn judge_folder(root: Option<&Path>, path: &Path, real: &Path) -> io::Result<()> {
+    within(root, path, real)?;
+    judge(real, &std::fs::symlink_metadata(real)?)
+}
+
+/// The engine's [`Judge`] on an opened object, as an error.
+pub fn judge(real: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    match JUDGE.get().and_then(|judge| judge(real, meta)) {
+        Some(label) => Err(refused(&label)),
+        None => Ok(()),
+    }
+}
+
+/// A name found by a walk or a listing (no content read) that may reach the model: kept only when
+/// what it names now is below `root` as resolved and is no place of the [`Judge`] (T90-005's
+/// `below`, T91-003). shortcut: a lookup again by name, so a swap after it changes what a later
+/// read opens, never what this name says; the read itself goes through [`open_judged`].
+pub fn name_below(root: &Path, found: &Path) -> bool {
+    let Ok(real) = found.canonicalize() else {
+        return false;
+    };
+    let Ok(meta) = std::fs::symlink_metadata(&real) else {
+        return false;
+    };
+    inside(root, &real) && judge(&real, &meta).is_ok()
+}
+
+/// [`open_judged`] and the whole content: a file of the project `root` (or one the person named
+/// outside it), read for the model, and a `.env` file is not read, whatever its name here
+/// ([`ENV_FILE`]: `AGENTS.md` as a link to `.env`, `{file:.env}` in a project's config). The
+/// kernel's path of it and its bytes.
+pub fn read_in(root: &Path, path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
+    let (file, real) = open_judged(Some(root), path, true)?;
     if crate::guarded_read(&below(root, &real).to_string_lossy()) {
         return Err(io::Error::other(ENV_FILE));
     }
     Ok((real, read_at_most(&file, u64::MAX)?))
 }
 
+/// [`open_judged`] with no root, own links followed: a file of the person's own (their agents,
+/// commands, plugins, `{file:}`), still never a no-read place.
+pub fn read_judged(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
+    let (file, real) = open_judged(None, path, true)?;
+    Ok((real, read_at_most(&file, u64::MAX)?))
+}
+
 /// A regular file the engine names (not a path the model gives), opened once without following a
-/// link at its last part, read through the descriptor: a link put at the name is not read.
+/// link at its last part ([`open_judged`]), read through the descriptor: a link put at the name is
+/// not read.
 pub fn read_no_link(path: &Path) -> io::Result<Vec<u8>> {
-    let flags = OFlag::O_CLOEXEC
-        | OFlag::O_NOCTTY
-        | OFlag::O_NONBLOCK
-        | OFlag::O_RDONLY
-        | OFlag::O_NOFOLLOW;
-    let file = File::from(open(path, flags, Mode::empty())?);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other(NOT_REGULAR));
-    }
+    let (file, _) = open_judged(None, path, false)?;
     read_at_most(&file, u64::MAX)
 }
 

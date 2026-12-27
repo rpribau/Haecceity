@@ -145,7 +145,11 @@ async fn did_you_mean(ctx: &ToolContext, written: &str, path: &Path) -> String {
         return String::new();
     }
     let mut shown = Vec::new();
-    for candidate in found {
+    // T91-003: a name found by the walk is kept only below the folder walked, as it is now.
+    for candidate in found
+        .into_iter()
+        .filter(|f| hae_config::opened::name_below(&ctx.cwd, f))
+    {
         // Asked like grep asks per file: a denied (or refused) candidate is never named.
         let patterns = file_patterns(ctx, &candidate);
         if ask(

@@ -1116,7 +1116,10 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 }
                 // A project file must resolve inside the project (T25-001); global ones are the user's.
                 let inside = (origin == ConfigOrigin::Project).then_some(project_root.as_path());
-                for (path, value) in markdown_layers(&dir, inside, &shown, &mut markdown_warnings) {
+                let global = inside.is_none();
+                for (path, value) in
+                    markdown_layers(&dir, global, inside, &shown, &mut markdown_warnings)
+                {
                     apply(origin, Some(path), value, None);
                 }
             }
@@ -1126,9 +1129,14 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 if let Some(config) = config {
                     apply(origin, Some(plugin.manifest.clone()), config, Some(plugin));
                 }
-                // Laid out as in the global dir; containment was checked when it was read.
+                // Laid out as in the global dir. T91-002: a project plugin's files are judged
+                // against the project as opened (its check by name was earlier), every plugin's
+                // against the no-read places.
                 let dir = &plugin.info.dir;
-                for (path, value) in markdown_layers(dir, None, &shown, &mut markdown_warnings) {
+                let inside = (origin == ConfigOrigin::Project).then_some(project_root.as_path());
+                for (path, value) in
+                    markdown_layers(dir, true, inside, &shown, &mut markdown_warnings)
+                {
                     apply(origin, Some(path), value, Some(plugin));
                 }
             }
@@ -1717,8 +1725,10 @@ fn strip_project_code(
 /// that fails to parse or to deserialise alone is skipped with a warning; a later file of the
 /// same kind and name in the same root wins and the earlier one is named in a warning. With
 /// `project_root`, a file that resolves outside it (a symlink) is skipped with a warning (T25-001).
+/// `global`: laid out as the person's folder (`agents/`, `commands/`), as a plugin is.
 fn markdown_layers(
     root: &Path,
+    global: bool,
     project_root: Option<&Path>,
     shown: &dyn Fn(&Path) -> String,
     warnings: &mut Vec<String>,
@@ -1726,7 +1736,7 @@ fn markdown_layers(
     use crate::discover::{markdown_files, markdown_layer};
     let mut seen: BTreeMap<(&'static str, String), PathBuf> = BTreeMap::new();
     let mut layers = Vec::new();
-    for file in markdown_files(root, project_root.is_none(), shown, warnings) {
+    for file in markdown_files(root, global, shown, warnings) {
         if let Some(project_root) = project_root
             && escapes_root(project_root, &file.path)
         {
@@ -2109,10 +2119,8 @@ fn parse_file(path: &Path) -> Result<serde_json::Value, ConfigError> {
 /// [`parse_file`] of a file opened once (T90-002); with `root`, a file inside it as written must
 /// be inside it as opened (a link swapped after the check is not followed out).
 fn parse_file_in(path: &Path, root: Option<&Path>) -> Result<serde_json::Value, ConfigError> {
-    let read = match root {
-        Some(root) => crate::opened::read_text_in(root, path).map(|(_, text)| text),
-        None => std::fs::read_to_string(path),
-    };
+    // fix-T91r: through the one door, a layer's own key row aside.
+    let read = crate::opened::read_layer(root, path);
     let text = read.map_err(|source| ConfigError::Io {
         path: path.to_path_buf(),
         source,
@@ -2470,8 +2478,7 @@ fn substitute_str(
             // project (a link swapped after the check above) is not read.
             let read = match limit.as_ref() {
                 Some(limit) => crate::opened::read_text_in(limit.root, &path),
-                None => crate::opened::open_regular(&path)
-                    .and_then(|(f, real)| Ok((real, crate::opened::read_at_most(&f, u64::MAX)?)))
+                None => crate::opened::read_judged(&path)
                     .map(|(real, b)| (real, String::from_utf8_lossy(&b).into_owned())),
             };
             let content = match read {

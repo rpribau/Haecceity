@@ -81,6 +81,30 @@ fn is_ref(value: &str) -> bool {
 /// value: every header value, an env value or command flag whose name is [`secretish`], URL
 /// credentials or such a query parameter, unless it holds an `{env:}` reference.
 pub fn literal_secrets(entry: &Value) -> Vec<String> {
+    let mut names: Vec<String> = (literal_secret_values(entry).into_iter())
+        .map(|(what, _)| what)
+        .collect();
+    names.dedup();
+    names
+}
+
+/// The entry [`literal_secret_values`] reads, of a server as the loader holds it.
+pub fn server_entry(server: &crate::McpServerConfig) -> Value {
+    match server {
+        crate::McpServerConfig::Local {
+            command,
+            environment,
+            ..
+        } => serde_json::json!({"type": "local", "command": command, "environment": environment}),
+        crate::McpServerConfig::Remote { url, headers, .. } => {
+            serde_json::json!({"type": "remote", "url": url, "headers": headers})
+        }
+    }
+}
+
+/// [`literal_secrets`] with each value (T91-005: the one rule for what the settings page refuses
+/// and what closes a settings file to the model).
+pub fn literal_secret_values(entry: &Value) -> Vec<(String, String)> {
     let pairs = |key: &str| -> Vec<(String, String)> {
         let Some(map) = entry.get(key).and_then(Value::as_object) else {
             return Vec::new();
@@ -112,12 +136,12 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
     let mut found = Vec::new();
     for (name, value) in &headers {
         if !is_ref(value) {
-            found.push(format!("header {name}"));
+            found.push((format!("header {name}"), value.clone()));
         }
     }
     for (name, value) in &env {
         if secretish(name) && !is_ref(value) {
-            found.push(format!("env {name}"));
+            found.push((format!("env {name}"), value.clone()));
         }
     }
     if let [url] = target.as_slice()
@@ -126,13 +150,25 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
         let after = &url[url.find("://").unwrap() + 3..];
         let authority = after.split(['/', '?', '#']).next().unwrap_or("");
         if authority.contains('@') && !is_ref(authority) {
-            found.push("the URL's user info".to_owned());
+            // The user info as written and each of its parts (`user:password`).
+            let (info, _) = authority.rsplit_once('@').unwrap_or_default();
+            let mut values = vec![info.to_owned()];
+            values.extend(
+                info.split_once(':')
+                    .map(|(u, p)| [u.to_owned(), p.to_owned()])
+                    .into_iter()
+                    .flatten(),
+            );
+            values.retain(|v| !v.is_empty());
+            for value in values {
+                found.push(("the URL's user info".to_owned(), value));
+            }
         }
         if let Some(query) = url.split_once('?').map(|(_, q)| q) {
             for part in query.split(['&', '#']) {
                 let (k, v) = part.split_once('=').unwrap_or((part, ""));
                 if secretish(k) && !is_ref(v) {
-                    found.push(format!("URL parameter {k}"));
+                    found.push((format!("URL parameter {k}"), v.to_owned()));
                 }
             }
         }
@@ -145,14 +181,14 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
         };
         match flag.split_once('=') {
             Some((name, value)) if secretish(name) && !is_ref(value) => {
-                found.push(format!("argument --{name}"))
+                found.push((format!("argument --{name}"), value.to_owned()))
             }
             None if secretish(flag) => {
                 if let Some(value) = words.peek()
                     && !value.starts_with('-')
                     && !is_ref(value)
                 {
-                    found.push(format!("argument --{flag}"));
+                    found.push((format!("argument --{flag}"), value.to_string()));
                 }
             }
             _ => {}

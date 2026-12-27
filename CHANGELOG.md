@@ -181,6 +181,44 @@ All notable changes to Haecceity are recorded here. The format follows
   several repositories is linked to the one it is named after, not to every copy. In `--json`, a link's `from` and `to`
   are now repository keys (a folder's hash when it has no repository), and there are no `repository` links.
 
+### Security round T91 (test-RET5: the retest of fix-T90 and fix-T84n; open findings)
+
+- fix-T90 and fix-T84n had an independent retest (`docs/bugs/T91-round.md`). T90-001 to T90-004 hold as filed: `@file`
+  and the six start-up readers fix-T90 moved send nothing of a no-read file by four racing shapes (200 sessions each,
+  isolation on and off), descriptor paths or a change while the ask is open; a literal key in `hae.jsonc` reaches the
+  model by none of 14 routes with the isolation on; the editor's diff and output escape every hidden character.
+  T84-003's B-prime holds for what the engine starts and reads (a planted or replaced program runs inside, a read-only
+  or linked one too, a system one outside). Tests: `crates/hae/tests/t91.rs`, `crates/hae-lsp/tests/t91.rs`,
+  `crates/hae-skills/tests/t91.rs`, `crates/hae-tui/src/subagent_tests/t91.rs`; findings ignored with their numbers.
+- Found: a listed hook that runs `git` runs the project's `core.fsmonitor` outside the isolation (T91-001, medium); a
+  plugin's agents and commands are read with no project root and no credential check, so a raced project plugin or a
+  plugin's own link sends a no-read file to the provider (T91-002, medium); a token in an MCP server's argument or
+  address, or a key written with a JSON escape, does not close the settings file (T91-005, medium); and nine low ones:
+  `read` of a missing file names a no-read folder's files (T91-003), a hard link is read by the start-up readers with
+  the isolation off (T91-004), the start-up words are not true with the isolation off (T91-006), a command started
+  before a key was written keeps reading the file (T91-007), an editor's `rawInput` and the terminal's opened `bash`
+  output show hidden characters as themselves (T91-008, T91-012), a hook's later program named in five more ways runs
+  outside (T91-009), the LSP sync follows a link made after the write (T91-010), and a local skill is bundled through a
+  racing link (T91-011).
+- **Security (fix-T91r): one door for every file read to send on.** Every reader whose bytes reach the model, the provider,
+  a child or the page and whose path a model, a project, a plugin or a skill can steer opens the file once and judges
+  what was opened: inside the project when it is written inside it, never a key or token place, by name or by another
+  name of the same file (a hard link), with the isolation on or off (T91-004). A test fails when a new file read
+  appears outside the door and outside a reviewed table (`crates/hae-config/tests/one_door.rs`).
+- A plugin's agents and commands are read through it: a project plugin's file raced to a link, or a plugin command that
+  is a link to the key file, is no longer sent to the provider (T91-002). `read` of a missing file no longer names the
+  files of a folder that became a link (T91-003); the LSP sync and a local skill's bundle no longer follow a link made
+  after the check (T91-010, T91-011).
+- **Security: a key in an MCP server's argument or address closes the config file too**, and so does one written with a
+  JSON escape (`\u0041`): the model may not read it (T91-005).
+- **Security: a hook listed in `isolation.outside` that runs `git` runs it as Haecceity's own git runs**: the project's
+  `core.fsmonitor`, hooks, pager, signing and filters switched off, which a command of the model could write. A start-up
+  line says so. Any other program listed outside that reads the project's files as code or configuration still runs
+  what the agent wrote: see [docs/PROVIDERS.md](docs/PROVIDERS.md) (T91-001). `timeout`, `caffeinate` and `xargs` are
+  read past in a listed hook's line as `nice` and `env` are (T90-010); `list` and `glob` keep only files still below the
+  folder that was judged (T90-005); a hard link of a key file is refused whatever name opened it (T90-006); a project
+  config file spelled with a letter a folding disk reads as ASCII is asked (T90-008).
+
 ## [0.3.1-prerelease-5] - 2026-12-25
 
 **This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this

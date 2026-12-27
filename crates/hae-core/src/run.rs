@@ -544,6 +544,38 @@ fn skill_paths(script: &str, root: &Path, dirs: &[&Path]) -> Vec<PathBuf> {
 /// that names one (by its name, or a path that resolves into it) is refused.
 // shortcut: no shell evaluation, like the memory guard: a path a command builds at run time is
 // not seen; the askpass nonce (T48-016) and the hidden variables keep the tokens off that path.
+/// fix-T91r: the judge of the one door (`hae_config::opened::open_judged`): the opened object is
+/// a place of the credential table (every `no_read` row of the isolation is one of them), as
+/// written or resolved, or another name of a file of one (T90-006's device and inode), in both
+/// isolation modes. `Some` with what refused it.
+fn door_judge(real: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = if meta.is_file() && meta.nlink() > 1 {
+        serde_json::json!({ "links": { "dev": meta.dev(), "ino": meta.ino() } })
+    } else {
+        serde_json::Value::Null
+    };
+    let hard_link = !metadata.is_null();
+    let ask = PermissionAsk {
+        permission: keys::READ.to_owned(),
+        patterns: vec![real.to_string_lossy().into_owned()],
+        always: Vec::new(),
+        metadata,
+    };
+    if !hard_link && crate::permission::is_secret_file(real) {
+        return Some(crate::permission::SECRET_FILE.to_owned());
+    }
+    credentials(&ask, Path::new("/"), None)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// fix-T91r: [`door_judge`] made the judge of every reader of `hae_config::opened` (once; at the
+/// start of `hae` and of every engine).
+pub fn install_door() {
+    hae_config::opened::set_judge(door_judge);
+}
+
 /// T90-002: `real` (where the kernel says an opened file is) is a place of the credential gate.
 pub(crate) fn no_read_place(real: &Path, root: &Path) -> bool {
     let ask = PermissionAsk {
@@ -667,6 +699,21 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
     {
         return Ok(());
     }
+    // T90-006: a file with several names is judged as the file: another name (a hard link) of a
+    // file of a credential place is refused whatever name opened it.
+    let links = &request.metadata["links"];
+    if let (Some(dev), Some(ino)) = (links["dev"].as_u64(), links["ino"].as_u64())
+        && let Some(place) = linked_credential(&places, dev, ino)
+    {
+        return Err(ToolError::PermissionDenied {
+            permission: request.permission.clone(),
+            pattern: format!(
+                "{} (another name of a file of {})",
+                request.patterns.first().map_or("", String::as_str),
+                place.label
+            ),
+        });
+    }
     let mut paths = request.patterns.clone();
     paths.extend(request.metadata["path"].as_str().map(str::to_owned));
     let absolute: Vec<String> = paths
@@ -685,6 +732,59 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         }
     }
     Ok(())
+}
+
+/// T90-006: the credential place one of whose files is the file `dev`/`ino`. The places that hold
+/// keys and tokens are walked (a few files each); the sessions, chats and knowledge folders and the
+/// team clones are not (thousands of files, chat text rather than keys). shortcut: a walk per ask
+/// of a file with several names (rare outside a pnpm store); cache by folder mtime if that shows.
+fn linked_credential(
+    places: &[crate::permission::Credential],
+    dev: u64,
+    ino: u64,
+) -> Option<&crate::permission::Credential> {
+    use std::os::unix::fs::MetadataExt;
+    const WALKED: usize = 2000;
+    fn walk(
+        at: &Path,
+        depth: usize,
+        budget: &mut usize,
+        hit: &dyn Fn(&std::fs::Metadata) -> bool,
+    ) -> bool {
+        let Ok(meta) = at.symlink_metadata() else {
+            return false;
+        };
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        if meta.is_file() {
+            return hit(&meta);
+        }
+        meta.is_dir()
+            && depth > 0
+            && std::fs::read_dir(at)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| walk(&e.path(), depth - 1, budget, hit))
+    }
+    let big = ["knowledge", "sessions", "chats"];
+    let hit = |m: &std::fs::Metadata| m.dev() == dev && m.ino() == ino;
+    places.iter().find(|place| {
+        if place.name == crate::permission::PIECES
+            || big.iter().any(|b| place.name.ends_with(&format!("/{b}")))
+        {
+            return false;
+        }
+        let mut budget = WALKED;
+        place.patterns.iter().any(|p| {
+            let p = p.strip_suffix("/*").unwrap_or(p);
+            expand_glob(Path::new(p))
+                .iter()
+                .any(|found| walk(found, 4, &mut budget, &hit))
+        })
+    })
 }
 
 /// T90-003: what the model is told when it reaches a config file that holds a key.
@@ -1485,7 +1585,9 @@ impl CallGate {
                     path.escape_debug()
                 )));
             }
-            let head: Vec<String> = std::fs::read_to_string(path)
+            // fix-T91r: the one door (with the isolation off a command could link it elsewhere).
+            let head: Vec<String> = hae_config::opened::read_no_link(Path::new(path))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default()
                 .lines()
                 .take(8)

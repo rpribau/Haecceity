@@ -413,11 +413,12 @@ fn launched(
     // T60-002, T84-003: a program [`outside_program`] refuses starts inside (the engine says so
     // at start, `isolation::outside_warnings`).
     let (class, outside) = match (class, ISOLATION.get().map(|d| &d.mode)) {
-        (Class::Outside, Some(Mode::Full | Mode::ProcessOnly(_))) => match outside_program(program)
-        {
-            Ok(path) => (class, Some(path.into_os_string())),
-            Err(_) => (Class::Model, None),
-        },
+        (Class::Outside, Some(Mode::Full | Mode::ProcessOnly(_))) => {
+            match outside_server(program) {
+                Ok(path) => (class, Some(path.into_os_string())),
+                Err(_) => (Class::Model, None),
+            }
+        }
         _ => (class, None),
     };
     let mut args = vec![OsString::from(LAUNCH_ARG)];
@@ -427,6 +428,20 @@ fn launched(
         outside.unwrap_or_else(|| found(program, cwd, None).unwrap_or_else(|| program.to_owned())),
     );
     Some((launcher, args, starts_outside))
+}
+
+/// T91-001: [`outside_program`] for a listed server's program: `git` starts inside too, since it
+/// runs what the project's settings and hooks name (a listed hook's `git` runs outside with those
+/// switched off instead, `hae_core::isolation::outside_git`).
+pub fn outside_server(program: &OsStr) -> Result<PathBuf, String> {
+    if Path::new(program).file_name().is_some_and(|n| n == "git") {
+        return Err(
+            "git runs the programs the project's git settings and hooks name, which the \
+                    agent can write"
+                .into(),
+        );
+    }
+    outside_program(program)
 }
 
 /// The system folders: the `PATH` of a child outside when nothing of the person's is left.

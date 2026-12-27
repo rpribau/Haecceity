@@ -412,6 +412,8 @@ fn closed_pipe(panic: &(dyn std::any::Any + Send)) -> bool {
 }
 
 async fn start() -> ExitCode {
+    // fix-T91r: every reader of a file sent on judges it by the credential table from the start.
+    hae_core::install_door();
     if let Ok(exe) = std::env::current_exe() {
         hae_config::child::set_launcher(exe);
     }

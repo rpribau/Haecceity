@@ -33,9 +33,9 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
-      - name: zsh (the shell-rule tests run commands under bash and zsh; the Linux image has no zsh)
+      - name: zsh (the shell-rule tests run commands under bash and zsh; the Linux image has no zsh) and ripgrep (T104's cost)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends zsh
+        run: sudo apt-get install -y --no-install-recommends zsh ripgrep
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install
@@ -74,8 +74,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: zsh (as in the gate)
-        run: sudo apt-get install -y --no-install-recommends zsh
+      - name: zsh and ripgrep (as in the gate)
+        run: sudo apt-get install -y --no-install-recommends zsh ripgrep
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install

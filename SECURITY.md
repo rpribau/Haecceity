@@ -60,7 +60,9 @@ The code in this repository, as released:
 - Commands you approved yourself, or that ran in a mode you chose (`--auto`, `--yolo`), when they did what the
   approval or the mode says.
 - The routes the isolation's known limits name (a program outside it acting on request, what a program you listed in
-  `isolation.outside` starts by name itself, a file you run later, a
+  `isolation.outside` starts by name itself, what such a program reads from the project as configuration or code
+(`git`'s settings and hooks beyond the ones Haecceity switches off for a listed hook, a `Makefile`, a script), a file
+you run later, a
   key in `hae`'s own environment, a paired browser's token, the clipboard), and any system or session where
   Haecceity says the isolation is off (Windows, a Linux kernel older than 5.14, root, `HAE_ISOLATION=off`).
 - The eval suite (`eval/`) and the sandbox scripts (`sandbox/`): they are development tools, not shipped.

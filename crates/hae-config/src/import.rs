@@ -124,13 +124,9 @@ pub struct Report {
 pub fn read(path: &Path, max_bytes: u64, ctx: &Context) -> Result<Report, String> {
     // T90-002: opened once and read through what was opened; a project file (`workspace`) that
     // is, as opened, outside the project is not read.
-    let (file, real) = crate::opened::open_regular(path).map_err(|e| e.to_string())?;
-    if let Some(root) = &ctx.workspace
-        && crate::load::lexical(path).starts_with(root)
-        && !(real.starts_with(root) || root.canonicalize().is_ok_and(|r| real.starts_with(r)))
-    {
-        return Err(crate::opened::OUTSIDE.to_owned());
-    }
+    // fix-T91r: the one door (the root as opened, the no-read places).
+    let (file, _) = crate::opened::open_judged(ctx.workspace.as_deref(), path, true)
+        .map_err(|e| e.to_string())?;
     let bytes = crate::opened::read_at_most(&file, max_bytes + 1).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > max_bytes {
         return Err(format!("larger than {max_bytes} bytes; not read"));

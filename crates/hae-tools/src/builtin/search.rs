@@ -35,6 +35,18 @@ pub(super) fn files(root: &Path, globs: &[String]) -> Result<Vec<PathBuf>, ToolE
         .collect())
 }
 
+/// T90-005: the walk lists folders by name below `real`: a folder replaced by a link while it
+/// walks names another folder's files. Only a file that, looked up again now, is itself below
+/// `real` is kept: a name read through the link either resolves into the other folder or is not
+/// in the judged one. shortcut: one more lookup per file; a file of the same name in both folders,
+/// seen during a swap, is still listed (its name only, which the judged folder also has).
+pub(super) fn below(real: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    files
+        .into_iter()
+        .filter(|f| f.canonicalize().is_ok_and(|c| c.starts_with(real)))
+        .collect()
+}
+
 /// Newest first; ties by path so the order is deterministic.
 pub(super) fn sort_by_mtime(paths: &mut [PathBuf]) {
     let mtime = |p: &PathBuf| {

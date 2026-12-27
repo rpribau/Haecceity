@@ -294,7 +294,18 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
 }
 
 /// The label of a [`credentials_in`] row for a config file that holds a key (T90-003).
-pub(crate) const SECRET_FILE: &str = "a config file that holds a key written in it";
+pub(crate) const SECRET_FILE: &str = hae_config::opened::SECRET_FILE;
+
+/// fix-T91r: `real` (a kernel path) is one of the config files that hold a key written in them.
+pub(crate) fn is_secret_file(real: &Path) -> bool {
+    let real_resolved = real.canonicalize().ok();
+    lock(&SECRET_FILES).iter().any(|file| {
+        let resolved = file.canonicalize().ok();
+        file == real
+            || resolved.as_deref() == Some(real)
+            || (resolved.is_some() && resolved == real_resolved)
+    })
+}
 
 /// T90-003: the config files that hold a secret value written in them, now.
 static SECRET_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -317,16 +328,20 @@ pub fn secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
         secrets.extend(p.api_key);
         secrets.extend(p.headers.into_values());
     }
+    // T91-005: a server's secrets by the settings page's one rule (headers, a secretish
+    // environment value, a program's flag or `NAME=` word, a URL's user info or parameter).
     for server in c.mcp.values() {
-        match server {
-            hae_config::McpServerConfig::Local { environment, .. } => secrets.extend(
+        let entry = hae_config::mcp_write::server_entry(server);
+        secrets.extend(
+            (hae_config::mcp_write::literal_secret_values(&entry).into_iter()).map(|(_, v)| v),
+        );
+        // T90-003's names too (`GH_PAT`), which the page's rule does not count.
+        if let hae_config::McpServerConfig::Local { environment, .. } = server {
+            secrets.extend(
                 (environment.iter())
                     .filter(|(name, _)| credential_name(name))
                     .map(|(_, v)| v.clone()),
-            ),
-            hae_config::McpServerConfig::Remote { headers, .. } => {
-                secrets.extend(headers.values().cloned());
-            }
+            );
         }
     }
     let substituted: Vec<&str> = (loaded.substitutions.iter())
@@ -341,15 +356,37 @@ pub fn secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
     candidates.extend(loaded.user_dir.as_deref().map(hae_config::mcp_file));
     let mut files: Vec<PathBuf> = Vec::new();
     for file in candidates {
-        // The loader's own read of the person's files, never sent anywhere.
+        // The loader's own read of the person's files, never sent anywhere. T91-005: as written
+        // and as parsed (a key spelled with a JSON escape is the value the loader holds).
         let holds = !written.is_empty()
-            && std::fs::read_to_string(&file)
-                .is_ok_and(|text| written.iter().any(|s| text.contains(s.as_str())));
+            && std::fs::read_to_string(&file).is_ok_and(|text| {
+                let parsed = hae_config::parse_jsonc(&text, &file).ok();
+                let mut strings = Vec::new();
+                if let Some(value) = &parsed {
+                    json_strings(value, &mut strings);
+                }
+                written.iter().any(|s| {
+                    text.contains(s.as_str()) || strings.iter().any(|v| v.contains(s.as_str()))
+                })
+            });
         if holds && !files.contains(&file) {
             files.push(file);
         }
     }
     files
+}
+
+/// Every string of `value`, keys and values.
+fn json_strings<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::String(s) => out.push(s),
+        serde_json::Value::Array(items) => items.iter().for_each(|v| json_strings(v, out)),
+        serde_json::Value::Object(map) => map.iter().for_each(|(k, v)| {
+            out.push(k);
+            json_strings(v, out);
+        }),
+        _ => {}
+    }
 }
 
 /// T90-003, layer two: `text` with each value of `secrets` (the engine's own list, at least
@@ -538,7 +575,7 @@ fn in_store(pattern: &str) -> bool {
 fn config_spelling(pattern: &str, root: &Path) -> Option<String> {
     let folded = pattern
         .split('/')
-        .map(|c| match c.to_ascii_lowercase() {
+        .map(|c| match volume_fold(c) {
             lower
                 if [
                     ".hae",
@@ -570,6 +607,17 @@ fn config_spelling(pattern: &str, root: &Path) -> Option<String> {
             .any(|c| wildcard_match(&folded, c))
         && ignores_case(root))
     .then_some(folded)
+}
+
+/// T90-008: `name` as a folding volume (APFS) treats it: Unicode lowercase, and the letters whose
+/// case folding is ASCII (`ſ` → `s`; the Kelvin sign lowercases to `k`). A name not made yet is
+/// judged as written, so `hae.jſonc` is `hae.jsonc` there. On a volume that does not fold this
+/// asks for a file that is not one: one ask too many, never one too few.
+fn volume_fold(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .map(|c| if c == '\u{17f}' { 's' } else { c })
+        .collect()
 }
 
 /// `pattern` names a `.hae/learned.md` that is a symlink or resolves (through its
@@ -715,7 +763,8 @@ pub(crate) fn guarded_edit(pattern: &str) -> bool {
 
 /// The trust store, or a file that shapes future sessions ([`hae_config::CONFIG_FILES`]).
 fn guarded_config(pattern: &str) -> bool {
-    let lower = pattern.to_ascii_lowercase();
+    // T90-008: compared as a folding volume treats the name ([`volume_fold`]).
+    let lower = volume_fold(pattern);
     in_store(pattern)
         || user_config_file(pattern).is_some()
         || hae_config::CONFIG_FILES
@@ -2344,6 +2393,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// T90-008: a project config file spelled with a letter a folding volume reads as ASCII.
+    #[test]
+    fn a_config_file_spelled_by_a_folded_letter_is_guarded() {
+        for name in [
+            "hae.j\u{17f}onc",
+            ".gitattribute\u{17f}",
+            "HAE.JSONC",
+            ".git/hoo\u{212a}s/x",
+        ] {
+            assert!(guarded_config(name), "{name}");
+        }
+        assert!(!guarded_config("src/main.rs"));
+    }
 
     /// T90-003: which server environment names close a config file, and the filter of results.
     /// T95-001: a `.env` file in any case asks, and a rule for one project's files covers them as

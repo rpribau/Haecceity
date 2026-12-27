@@ -82,6 +82,7 @@ pub use permission::{
 pub use prompt::{EnvInfo, MAX_STEPS_PROMPT, build_system_prompt, load_instructions};
 pub use responder::Responder;
 pub use retry::backoff_delay;
+pub use run::install_door;
 pub use session::{SESSION_FORMAT_VERSION, Session, SessionStore, SessionSummary};
 pub use session_search::{
     Found, Hit, MAX_SESSIONS, hide_credentials as hide_session_credentials,

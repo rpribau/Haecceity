@@ -162,7 +162,9 @@ impl Tool for SkillTool {
                     let patterns = vec![name.clone(), format!("{THIRD_PARTY}{name}")];
                     // Drawn by the dialog as the bash ask's skill lines (TR4): who it is from,
                     // its hash, the first lines of its text.
-                    let head: Vec<String> = std::fs::read_to_string(&skill.file)
+                    // fix-T91r: the one door (no link at its name, no no-read place).
+                    let head: Vec<String> = hae_config::opened::read_no_link(&skill.file)
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
                         .unwrap_or_default()
                         .lines()
                         .take(8)
@@ -544,7 +546,10 @@ fn supporting_files(
         {
             continue;
         }
-        if inside.is_some_and(|inside| !hae_config::within(inside, &path)) {
+        // fix-T91r: a name kept only below the skill as it is now, never a no-read place's.
+        if inside.is_some_and(|inside| {
+            !hae_config::within(inside, &path) || !hae_config::opened::name_below(inside, &path)
+        }) {
             continue;
         }
         if path.is_dir() {

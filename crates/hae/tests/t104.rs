@@ -313,50 +313,125 @@ async fn hooks_and_servers_read_no_env_file_unless_the_person_allows_it() {
     }
 }
 
-/// What the isolation costs: a started program, an opened file, a search (docs/bugs/T104-001.md).
+/// What the isolation costs (docs/bugs/T104-001.md): a started program, one opened file and its
+/// parts, and what a person runs all day over 20,000 files. Run with `--release`.
 #[test]
 #[ignore = "prints the measurements; no assertion"]
 fn cost() {
     assert!(mechanism());
     let h = Place::new();
-    for i in 0..2000 {
-        put(&h.project.join(format!("tree/{}/{i}.txt", i % 50)), "words");
-    }
-    let median = |mut times: Vec<Duration>| {
-        times.sort();
-        times[times.len() / 2].as_secs_f64() * 1000.0
-    };
-    let opens = "import os, time\nt = time.perf_counter()\nfor _ in range(20000): \
-                 os.close(os.open('notes.txt', os.O_RDONLY))\n\
-                 print('%.1f' % ((time.perf_counter() - t) / 20000 * 1e6))";
-    for (what, program, times) in [
-        ("start /bin/sh -c :", &["/bin/sh", "-c", ":"][..], 200),
-        ("start git --version", &["git", "--version"], 100),
-        ("grep -r over 2000 files", &["grep", "-r", "x", "tree"], 20),
-    ] {
-        let time = |policy: Option<&Policy>| {
-            let start = Instant::now();
-            h.command(policy, program).output().unwrap();
-            start.elapsed()
-        };
-        let (mut off, mut on) = (Vec::new(), Vec::new());
-        for _ in 0..times {
-            off.push(time(None));
-            on.push(time(Some(&h.model)));
-        }
-        let (off, on) = (median(off), median(on));
-        println!("T104 cost: {what}: off {off:.2} ms, on {on:.2} ms");
-    }
-    for (what, policy) in [("off", None), ("on", Some(&h.model))] {
-        let out = h
-            .command(policy, &["python3", "-c", opens])
-            .output()
-            .unwrap();
-        println!(
-            "T104 cost: open and close, {what}: {} us",
-            text(&out).trim()
+    let words = "some words of an ordinary source file\n".repeat(110);
+    for i in 0..20_000 {
+        put(
+            &h.project
+                .join(format!("tree/{}/{}/{i}.txt", i % 20, i % 400)),
+            &words,
         );
     }
+    // A small program with dependencies that are fetched already: this workspace's own versions.
+    put(
+        &h.project.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nedition = \"2024\"\n[workspace]\n\
+         [dependencies]\nserde_json = \"1\"\nregex = \"1\"\n",
+    );
+    put(
+        &h.project.join("app/src/main.rs"),
+        "fn main() { println!(\"{}\", serde_json::json!(regex::escape(\"a.b\"))) }",
+    );
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    std::fs::copy(lock, h.project.join("app/Cargo.lock")).unwrap();
+    let cargo = std::env::var("CARGO").unwrap();
+    let build = format!("rm -rf target; exec '{cargo}' build -q --offline");
+    let shell = |policy: Option<&Policy>, folder: &str, script: &str| {
+        let mut cmd = h.command(policy, &["/bin/sh", "-c", script]);
+        for var in ["CARGO_HOME", "RUSTUP_HOME", "PATH"] {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
+        }
+        cmd.env("RUSTC", Path::new(&cargo).with_file_name("rustc"))
+            .current_dir(h.project.join(folder));
+        let start = Instant::now();
+        let out = cmd.output().unwrap();
+        let time = start.elapsed();
+        assert!(out.status.success(), "{script}: {out:?}");
+        time
+    };
+    shell(None, "tree", "git init -q && git add . && git status");
+    let has_rg = h
+        .command(None, &["rg", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    for (what, folder, script, times) in [
+        ("start sh", "", ":", 200),
+        ("start git", "", "exec git --version", 100),
+        ("git status, 20000 files", "tree", "exec git status", 10),
+        ("rg, 20000 files", "tree", "rg nothing-like-it || :", 10),
+        (
+            "grep -r, 20000 files",
+            "tree",
+            "grep -r nothing-like-it . || :",
+            5,
+        ),
+        (
+            "cp -r, 1000 files",
+            "",
+            "rm -rf copy; exec cp -r tree/3 copy",
+            5,
+        ),
+        ("cargo build, 10 crates", "app", &build, 3),
+    ] {
+        if script.starts_with("rg") && !has_rg {
+            println!("T104 cost: {what}: no rg here");
+            continue;
+        }
+        let (mut off, mut on) = (Vec::new(), Vec::new());
+        for _ in 0..times {
+            off.push(shell(None, folder, script));
+            on.push(shell(Some(&h.model), folder, script));
+        }
+        let median = |times: &mut Vec<Duration>| {
+            times.sort();
+            times[times.len() / 2].as_secs_f64() * 1000.0
+        };
+        let (off, on) = (median(&mut off), median(&mut on));
+        println!(
+            "T104 cost: {what}: off {off:.2} ms, on {on:.2} ms, factor {:.2}",
+            on / off
+        );
+    }
+    let calls = r#"
+import ctypes, os, time
+c = ctypes.CDLL(None)
+here = os.getcwd().encode() + b"/notes.txt"
+def opened(path): os.close(os.open(path, os.O_RDONLY))
+def tried(path): c.openat(-100, path, 0)
+for what, do in [
+    ("no path (the way there and back)", lambda: tried(None)),
+    ("a missing file", lambda: tried(b"missing")),
+    ("open and close, relative", lambda: opened(b"notes.txt")),
+    ("open and close, absolute", lambda: opened(here)),
+]:
+    t = time.perf_counter()
+    for _ in range(20000): do()
+    print("%s: %.1f us" % (what, (time.perf_counter() - t) / 20000 * 1e6))
+"#;
+    for (what, policy) in [("off", None), ("on", Some(&h.model))] {
+        let out = h.command(policy, &["python3", "-c", calls]).output();
+        for line in text(&out.unwrap()).lines() {
+            println!("T104 cost: {what}: {line}");
+        }
+    }
+    let (judge, file) = (
+        Judge::new(h.model.clone()),
+        h.project.join("tree/1/1/1.txt"),
+    );
+    let start = Instant::now();
+    let open = (0..100_000)
+        .filter(|_| judge.read(std::hint::black_box(&file), Kind::File))
+        .count();
+    let each = start.elapsed().as_secs_f64() * 1e9 / 1e5;
+    println!("T104 cost: one judgement: {each:.0} ns ({open} open)");
 }
 
 #[cfg(target_os = "linux")]

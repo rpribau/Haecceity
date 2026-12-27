@@ -1479,6 +1479,13 @@ pub(crate) fn scan_tree_dirs(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
+            // fix-T91r: a name the walk met through a folder swapped for a link is not kept
+            // (only changed files are looked up again).
+            let changed_now = meta.modified().is_ok_and(changed_since)
+                || change_time(&meta).is_some_and(changed_since);
+            if changed_now && !hae_config::opened::name_below(root, path) {
+                continue;
+            }
             if meta.modified().is_ok_and(changed_since) {
                 delta.count += 1;
                 changed.push(relative(path, root));
@@ -1585,6 +1592,7 @@ fn protected_changes(
         let path = relative(entry.path(), root);
         if matches_any(&path, protected)
             && (entry.metadata()).is_ok_and(|m| m.modified().is_ok_and(&changed_since))
+            && hae_config::opened::name_below(root, entry.path())
         {
             found.push(path);
         }

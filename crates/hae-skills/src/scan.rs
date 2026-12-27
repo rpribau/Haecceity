@@ -181,7 +181,8 @@ fn walk(dir: &Path, prefix: &str, scan: &mut Scan, budget: &mut (usize, u64)) {
                 None,
                 "not scanned: past the scanner's size cap".to_owned(),
             );
-        } else if let Ok(bytes) = std::fs::read(entry.path()) {
+        // fix-T91r: the one door (no link at its name followed, never a no-read place).
+        } else if let Ok(bytes) = hae_config::opened::read_no_link(&entry.path()) {
             budget.0 -= 1;
             budget.1 -= meta.len();
             #[cfg(unix)]

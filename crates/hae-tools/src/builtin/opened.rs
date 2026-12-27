@@ -183,6 +183,19 @@ impl Opened {
         }
     }
 
+    /// T90-006: the metadata of a `read` ask for this object: a regular file with more than one
+    /// name carries its device and inode (`links`), so the credential gate judges the file and
+    /// not only the name it was opened by (a hard link made in the project).
+    pub(super) fn ask_metadata(&self) -> serde_json::Value {
+        use std::os::unix::fs::MetadataExt;
+        match self.file.as_ref().and_then(|f| f.metadata().ok()) {
+            Some(m) if m.is_file() && m.nlink() > 1 => {
+                serde_json::json!({ "links": { "dev": m.dev(), "ino": m.ino() } })
+            }
+            _ => serde_json::json!({}),
+        }
+    }
+
     /// The opened regular file.
     pub(super) fn handle(&self) -> Option<&File> {
         self.file.as_ref()
@@ -263,9 +276,9 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
 
 /// fix-T89: a regular file read once, through what was opened, with where the kernel says it is:
 /// a reader outside this crate (a project skill) judges that path, never the name again.
+/// fix-T91r: through the one door (never a no-read place).
 pub fn read_opened(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
-    let (file, real) = hae_config::opened::open_regular(path)?;
-    Ok((real, hae_config::opened::read_at_most(&file, u64::MAX)?))
+    hae_config::opened::read_judged(path)
 }
 
 pub(super) const NOT_REGULAR: &str = hae_config::opened::NOT_REGULAR;

@@ -264,9 +264,14 @@ What starts outside gets your `PATH` without its relative and empty entries, and
 by a link into, an open project, a git worktree of it or a temporary folder. (A server's own `environment` may set
 `PATH`: the server then gets that one as you wrote it, yours to keep safe.)
 
-What the program then reads is not checked: a server started by `npx`, `uvx` or
-`node server.js`, or a hook that runs a script of the project, runs what the agent can edit, with your rights and your
-keys when it is outside. Do not list those.
+What the program then reads is not checked: **a program listed as outside that reads the project's files as
+configuration or code runs what the agent wrote**, with your rights and your keys. `git` is the common case: it reads
+`.git/config` and `.git/hooks`, which one command of the agent can change. A listed hook whose line runs `git` therefore
+gets the environment Haecceity's own git gets (every git setting that starts a program, such as `core.fsmonitor`,
+`core.hooksPath`, the pager, signing and the project's filters, switched off), or starts inside when the repository's
+config names a program that cannot be switched off; a line at start says which. A listed server whose program is `git`
+starts inside. The same holds, with nothing switched off, for a server started by `npx`, `uvx` or `node server.js`, a
+hook that runs `make`, `npm run` or a script of the project: they run what the agent can edit. Do not list those.
 
 **Cost.** On macOS about 7 to 9 ms more per command, and about 20 ms once at each start for the check. On Linux
 more for each command and for each file a program opens; how much is not measured yet.

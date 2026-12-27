@@ -386,6 +386,11 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
             McpServerConfig::Local { environment, .. } => out.extend(environment.values().cloned()),
             McpServerConfig::Remote { headers, .. } => out.extend(headers.values().cloned()),
         }
+        // T91-005: a program's secret argument, a URL's user info or secret parameter.
+        let entry = hae_config::mcp_write::server_entry(server);
+        out.extend(
+            (hae_config::mcp_write::literal_secret_values(&entry).into_iter()).map(|(_, v)| v),
+        );
     }
     for server in c.lsp.servers.values() {
         out.extend(server.env.values().cloned());

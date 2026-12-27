@@ -311,6 +311,15 @@ pub fn outside_warnings(
                 hae_config::child::outside_path().to_string_lossy()
             ));
         }
+        if outside_line(&hook.command).is_ok() && runs_git(&hook.command) {
+            said.push(format!(
+                "isolation.outside: hook:{id} runs git outside the isolation with the project's \
+                 git settings that start a program switched off, as Haecceity's own git runs \
+                 (core.fsmonitor, core.hooksPath, the pager, signing, filters); a hook that \
+                 cannot be kept so starts inside. Anything else a program of it reads from the \
+                 project as code or configuration is what the agent wrote, and runs outside"
+            ));
+        }
     }
     for (kind, name, command) in mcp.chain(lsp) {
         let Some(program) = command.first() else {
@@ -328,7 +337,7 @@ pub fn outside_warnings(
         {
             continue;
         }
-        if let Err(why) = hae_config::child::outside_program(OsStr::new(program)) {
+        if let Err(why) = hae_config::child::outside_server(OsStr::new(program)) {
             said.push(starts_inside(kind, name, &why));
         } else if let Some(word) = launched_unfound(command) {
             // T87-004: `sh -c "<name> …"` starts a program by name (`env` starts inside).
@@ -387,6 +396,30 @@ fn judged_line(command: &str) -> Result<String, String> {
         &command[..at],
         &command[at + word.len()..]
     ))
+}
+
+/// T91-001: whether a listed hook's line runs `git` (its first or a later program, by name or path).
+fn runs_git(command: &str) -> bool {
+    let git = |word: &str| Path::new(word).file_name().is_some_and(|n| n == "git");
+    git(first_program(command).1) || programs(command).any(git)
+}
+
+/// T91-001: the environment of a listed hook whose line runs `git`, outside: the one Haecceity's
+/// own git gets in a project (`hae_knowledge::safe_git::prepare`): every setting that names a
+/// program to run (`core.fsmonitor`, `core.hooksPath`, the pager, signing, the project's filters
+/// and drivers) switched off by `GIT_CONFIG_COUNT`, which outranks every config file, and the
+/// repository pinned. Empty for a line that runs no git. `Err`: why the hook starts inside (a
+/// repository whose config git cannot be kept from running a program, an old git).
+pub(crate) fn outside_git(
+    command: &str,
+    dir: &Path,
+) -> Result<Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>, String> {
+    if !on() || !runs_git(command) {
+        return Ok(Vec::new());
+    }
+    hae_knowledge::safe_git::prepare(dir, hae_knowledge::safe_git::Scope::Person, &[])
+        .map(|prepared| prepared.env)
+        .map_err(|why| format!("its line runs git, and {why}"))
 }
 
 /// Whether a shell line sets `PATH` itself (`PATH=x y`, `export "PATH=x"`, `PATH+=:x`).
@@ -457,10 +490,16 @@ fn unfound_program(command: &str) -> Option<&str> {
 // (`xargs x`) is read wrongly or not at all (T84-003's known limit); a parse when that must close.
 fn programs(command: &str) -> impl Iterator<Item = &str> {
     (command.split(['&', '|', ';', '\n', '(', ')'])).flat_map(|part| {
-        let (mut named, mut led) = (Vec::new(), false);
+        let (mut named, mut led, mut value) = (Vec::new(), false, false);
         for word in part.split_whitespace() {
-            // An option of the word before, or its number (`nice -n 10`).
-            let option = led && (word.starts_with('-') || number(word));
+            // T90-010: the value of an option that takes one (`exec -a <label>`, `xargs -I {}`).
+            if std::mem::take(&mut value) {
+                continue;
+            }
+            value = led && VALUED.contains(&word);
+            // An option of the word before, or its number or duration (`nice -n 10`,
+            // `timeout 30s`).
+            let option = led && (word.starts_with('-') || number(word) || duration(word));
             if word.contains('=') || option {
                 continue;
             }
@@ -497,7 +536,16 @@ const LEADS: &[&str] = &[
 ];
 
 /// Programs that start the one named after them.
-const STARTERS: &[&str] = &["env", "nice", "nohup"];
+const STARTERS: &[&str] = &["env", "nice", "nohup", "timeout", "caffeinate", "xargs"];
+
+/// Options of a [`LEADS`] or [`STARTERS`] word that take the next word as their value.
+const VALUED: &[&str] = &["-a", "-I", "-s", "-d", "-E", "-k", "-u", "-C"];
+
+/// Whether `word` is a duration (`30s`, `1.5m`): digits, a dot, then one unit.
+fn duration(word: &str) -> bool {
+    let digits = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
 
 /// Words of bash, macOS's `sh`, that Linux's dash looks up as programs.
 const BASH: &[&str] = &[
@@ -909,6 +957,18 @@ mod tests {
             ("ls | t87-x", "t87-x"),
         ] {
             assert_eq!(unfound_program(line), Some(word), "{line}");
+        }
+        // T90-010: what other launchers start, past their options' values and durations.
+        for line in [
+            "timeout 30s t90-fmt",
+            "caffeinate -i t90-fmt",
+            "xargs -I {} t90-fmt {}",
+            "exec -a fmt t90-fmt",
+            "nice -n 10 t90-fmt",
+        ] {
+            let named: Vec<&str> = programs(line).collect();
+            assert_eq!(named.last(), Some(&"t90-fmt"), "{line}: {named:?}");
+            assert!(!named.contains(&"fmt") && !named.contains(&"{}") && !named.contains(&"30s"));
         }
         let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(

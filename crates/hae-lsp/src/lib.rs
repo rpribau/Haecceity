@@ -92,7 +92,9 @@ struct Inner {
     wait: Duration,
     hidden_env: Vec<String>,
     outside: Vec<String>,
+    /// The project as resolved, and as the engine spells it.
     root: PathBuf,
+    written_root: PathBuf,
     approve: Approve,
     slots: Mutex<BTreeMap<String, Slot>>,
     closing: CancellationToken,
@@ -116,6 +118,7 @@ impl LspManager {
                 wait: Duration::from_millis(config.wait_ms),
                 hidden_env: config.hidden_env,
                 outside: config.outside,
+                written_root: project_root.to_owned(),
                 root,
                 approve,
                 slots: Mutex::new(BTreeMap::new()),
@@ -171,9 +174,20 @@ impl LspManager {
         path: &Path,
         cancel: &CancellationToken,
     ) -> Option<String> {
-        let path = tokio::fs::canonicalize(self.inner.root.join(path))
-            .await
-            .ok()?;
+        // T91-010: the file the engine wrote, opened once below the project with no link at its
+        // name followed (the folder as opened must be inside the project, never a no-read
+        // place); its kernel path names it and its bytes are what the server gets.
+        // The project as written (`/var/…`) is the project as resolved (`/private/var/…`).
+        let path = (path.strip_prefix(&self.inner.written_root)).unwrap_or(path);
+        let (root, joined) = (self.inner.root.clone(), self.inner.root.join(path));
+        let (path, bytes) = tokio::task::spawn_blocking(move || {
+            let (file, real) = hae_config::opened::open_judged(Some(&root), &joined, false)?;
+            Ok::<_, std::io::Error>((real, hae_config::opened::read_at_most(&file, u64::MAX)?))
+        })
+        .await
+        .ok()?
+        .ok()?;
+        let text = String::from_utf8(bytes).ok()?;
         let extension = path.extension()?.to_str()?;
         let (id, spec) = self
             .inner
@@ -182,7 +196,7 @@ impl LspManager {
             .find(|(_, s)| s.enabled && s.extensions.iter().any(|e| e == extension))?;
         let server = self.inner.server(id, spec)?;
         let diagnostics = server
-            .sync_and_wait(&path, extension, self.inner.wait, cancel)
+            .sync_and_wait(&path, text, extension, self.inner.wait, cancel)
             .await?;
         let shown = path.strip_prefix(&self.inner.root).unwrap_or(&path);
         format_block(id, &shown.to_string_lossy(), &diagnostics)
@@ -457,19 +471,12 @@ impl Server {
     async fn sync_and_wait(
         &self,
         path: &Path,
+        text: String,
         extension: &str,
         wait: Duration,
         cancel: &CancellationToken,
     ) -> Option<Vec<Value>> {
         let uri = path_to_uri(path)?;
-        // T90-002: the file the engine wrote, opened once with no link at its name followed: a
-        // link put there since is not read to the server.
-        let owned = path.to_owned();
-        let bytes = tokio::task::spawn_blocking(move || hae_config::opened::read_no_link(&owned))
-            .await
-            .ok()?
-            .ok()?;
-        let text = String::from_utf8(bytes).ok()?;
         let mut documents = self.documents.lock().await;
         let mut published = self.published.subscribe();
         let deadline = tokio::time::Instant::now() + wait;

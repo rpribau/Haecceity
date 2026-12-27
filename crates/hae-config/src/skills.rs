@@ -452,7 +452,10 @@ fn read_skill(
 ) -> Option<SkillInfo> {
     let file = dir.join("SKILL.md");
     let here = shown(&file);
-    let parsed = std::fs::read_to_string(&file)
+    // fix-T91r: the one door (never a no-read place; the body is read again by the skill tool,
+    // judged inside the project there).
+    let parsed = crate::opened::read_judged(&file)
+        .map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|e| e.to_string())
         .and_then(|text| {
             crate::frontmatter::parse(&text)
