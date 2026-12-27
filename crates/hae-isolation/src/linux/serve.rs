@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::filter::{CALLS, Call};
 use super::sys::{self, Errno, Res, cstring};
-use super::walk::{Caller, Found, Node, Server, by_number, kind};
+use super::walk::{Caller, Found, Node, Server, kind, number};
 use crate::Kind;
 
 /// What the caller gets.
@@ -158,9 +158,9 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
             allowed(server.judge.create(&to.0.child(&to.1)))?;
             server.still(caller)?;
             // The file that was judged, not its name, which may be another's by now.
-            let file = by_number(node.fd.as_raw_fd())?;
+            let (from, file) = (server.numbers.as_raw_fd(), number(node.fd.as_raw_fd())?);
             let dir = to.0.fd.as_raw_fd();
-            sys::linkat(cwd, &file, dir, &to.1, libc::AT_SYMLINK_FOLLOW).map(done)
+            sys::linkat(from, &file, dir, &to.1, libc::AT_SYMLINK_FOLLOW).map(done)
         }
         Call::Unlink { at } => {
             let (dir, n) = folder(at);
@@ -190,8 +190,10 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
         Call::Truncate => {
             let node = server.find(caller, cwd, &string(0)?, true)?;
             allowed(server.judge.write(&node.path, kind(&node.stat)))?;
+            server.still(caller)?;
             let flags = libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
-            let file = sys::openat(cwd, &by_number(node.fd.as_raw_fd())?, flags, 0)?;
+            let name = number(node.fd.as_raw_fd())?;
+            let file = sys::openat(server.numbers.as_raw_fd(), &name, flags, 0)?;
             sys::ftruncate(file.as_raw_fd(), args[1] as i64).map(done)
         }
         Call::Connect => connect(server, caller, args[1], args[2]),
@@ -278,11 +280,6 @@ fn open(
     let (make, only_new) = (has(libc::O_CREAT), has(libc::O_CREAT | libc::O_EXCL));
     // `O_NOCTTY`: this process leads a session, and a terminal must not become its own.
     let own = libc::O_CLOEXEC | libc::O_NOCTTY;
-    let mode = if make || has(libc::O_TMPFILE) {
-        server.masked(caller, mode & 0o7777)?
-    } else {
-        0
-    };
     let follow = !has(libc::O_NOFOLLOW) && !only_new;
     // Again when another program made or removed the file in between.
     for _ in 0..16 {
@@ -293,6 +290,7 @@ fn open(
             Found::Free(..) if path.ends_with(b"/") => return Err(libc::EISDIR),
             Found::Free(folder, name) => {
                 allowed(server.judge.create(&folder.child(&name)))?;
+                let mode = server.masked(caller, mode & 0o7777)?;
                 server.still(caller)?;
                 let at = folder.fd.as_raw_fd();
                 let new = flags | own | libc::O_EXCL | libc::O_NOFOLLOW;
@@ -345,8 +343,17 @@ fn open_node(
         }
         server.proc_open(node)?;
     }
-    server.still(caller)?;
-    let mut path = by_number(node.fd.as_raw_fd())?;
+    let bits = if has(libc::O_TMPFILE) {
+        server.masked(caller, bits & 0o7777)?
+    } else {
+        0
+    };
+    // Reading an ordinary file or folder changes nothing, whoever asked.
+    let reads = mode == libc::O_RDONLY && !has(libc::O_TRUNC) && kind != Kind::Other;
+    if !reads {
+        server.still(caller)?;
+    }
+    let mut path = number(node.fd.as_raw_fd())?;
     let is_tty = what == libc::S_IFCHR && node.stat.st_rdev == libc::makedev(5, 0);
     if is_tty {
         path = server.terminal(caller)?;
@@ -356,7 +363,7 @@ fn open_node(
         return pipe(server, caller, flags & !libc::O_NOFOLLOW, node);
     }
     let flags = (flags & !libc::O_NOFOLLOW) | libc::O_CLOEXEC | libc::O_NOCTTY;
-    sys::openat(libc::AT_FDCWD, &path, flags, bits).map(Answer::Open)
+    sys::openat(server.numbers.as_raw_fd(), &path, flags, bits).map(Answer::Open)
 }
 
 /// Opens a named pipe, which waits for its other end: in a thread of its own, so that the program
@@ -364,14 +371,14 @@ fn open_node(
 fn pipe(server: &Arc<Server>, caller: Caller, flags: i32, node: &Node) -> Res<Answer> {
     // `node` closes with this call.
     let held = node.fd.try_clone().map_err(|_| libc::EMFILE)?;
-    let path = by_number(held.as_raw_fd())?;
+    let path = number(held.as_raw_fd())?;
     let cloexec = flags & libc::O_CLOEXEC != 0;
     let (one, two) = (server.clone(), server.clone());
     let opener = move || {
         sys::interruptible();
         let listener = one.listener.as_raw_fd();
         loop {
-            match sys::openat(libc::AT_FDCWD, &path, flags | libc::O_CLOEXEC, 0) {
+            match sys::openat(one.numbers.as_raw_fd(), &path, flags | libc::O_CLOEXEC, 0) {
                 Ok(fd) => {
                     let _ = hand_over(listener, caller.id, &fd, cloexec);
                     break;

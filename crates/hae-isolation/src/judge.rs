@@ -4,7 +4,7 @@
 //! `crates/hae/tests/isolation.rs` compares the two on macOS.
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hae_config::child::{EnvFiles, EnvRule, Place, Policy};
 
@@ -20,7 +20,18 @@ pub enum Kind {
 pub struct Judge(Policy);
 
 impl Judge {
-    pub fn new(policy: Policy) -> Self {
+    /// The rows in the one spelling the kernel gives a path, which [`under`] counts on.
+    pub fn new(mut policy: Policy) -> Self {
+        let plain = |path: &mut PathBuf| *path = path.components().collect();
+        for place in policy.no_read.iter_mut().chain(&mut policy.writable) {
+            match place {
+                Place::Folder(path) | Place::File(path) | Place::Named { under: path, .. } => {
+                    plain(path)
+                }
+            }
+        }
+        policy.no_write.iter_mut().for_each(plain);
+        policy.brokers.iter_mut().for_each(plain);
         Self(policy)
     }
 
@@ -37,8 +48,7 @@ impl Judge {
     /// Whether the mode, owner, times or attributes of `path` may be changed.
     pub fn change(&self, path: &Path) -> bool {
         let writable = || self.0.writable.iter().any(|place| covers(place, path));
-        (!self.0.no_write.iter().any(|row| path.starts_with(row)) || writable())
-            && !self.closed(path)
+        (!self.0.no_write.iter().any(|row| under(path, row)) || writable()) && !self.closed(path)
     }
 
     /// Whether `path` may lose its name: removed, renamed, or replaced by another.
@@ -58,7 +68,7 @@ impl Judge {
 
     /// Whether the socket at `path` may be connected to.
     pub fn connect(&self, path: &Path) -> bool {
-        !self.0.brokers.iter().any(|row| path.starts_with(row))
+        !self.0.brokers.iter().any(|row| under(path, row))
     }
 
     fn closed(&self, path: &Path) -> bool {
@@ -87,19 +97,38 @@ impl Judge {
 
 fn covers(place: &Place, path: &Path) -> bool {
     match place {
-        Place::Folder(dir) => path.starts_with(dir),
+        Place::Folder(dir) => under(path, dir),
         Place::File(file) => path == file,
         // The entry and everything below it.
-        Place::Named { under, name } => path.strip_prefix(under).is_ok_and(|rest| {
-            let mut parts = rest.iter();
-            parts.next().is_some() && parts.next().is_some_and(|n| n == name.as_str())
-        }),
+        Place::Named { under: dir, name } if under(path, dir) => {
+            path.strip_prefix(dir).is_ok_and(|rest| {
+                let mut parts = rest.iter();
+                parts.next().is_some() && parts.next().is_some_and(|n| n == name.as_str())
+            })
+        }
+        Place::Named { .. } => false,
     }
+}
+
+/// `Path::starts_with` for two plain paths, on their bytes: asked some twenty times for each file
+/// a program opens, it was most of a judgement.
+fn under(path: &Path, dir: &Path) -> bool {
+    let (path, dir) = (
+        path.as_os_str().as_encoded_bytes(),
+        dir.as_os_str().as_encoded_bytes(),
+    );
+    (path.strip_prefix(dir)).is_some_and(|rest| matches!(rest, [] | [b'/', ..]) || dir == b"/")
 }
 
 /// `*` (any run, `/` included) and `?` (one character), letters in any case: a permission rule's
 /// pattern on the bytes of a path, which need not be UTF-8.
 fn matches(path: &[u8], pattern: &[u8]) -> bool {
+    // Most files end otherwise than the pattern does: said without going through the path.
+    let wild = |b: &u8| matches!(b, b'*' | b'?');
+    let end = &pattern[pattern.iter().rposition(wild).map_or(0, |at| at + 1)..];
+    if path.len() < end.len() || !path[path.len() - end.len()..].eq_ignore_ascii_case(end) {
+        return false;
+    }
     let (mut i, mut p) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while i < path.len() {

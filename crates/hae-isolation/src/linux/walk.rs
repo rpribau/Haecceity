@@ -22,8 +22,12 @@ pub struct Server {
     pub listener: OwnedFd,
     /// This process, whose own `/proc` folder is not the program's.
     me: i32,
-    /// The device of `/proc`.
-    proc: libc::dev_t,
+    /// `/proc`, and its device.
+    proc: OwnedFd,
+    proc_device: libc::dev_t,
+    /// `/proc/self/fd`: by [`number`] another way to open what a descriptor here is open on.
+    /// Held, because the kernel's way there is most of what such an open costs.
+    pub numbers: OwnedFd,
 }
 
 /// One waiting call and the thread that made it.
@@ -59,17 +63,6 @@ fn is_link(stat: &libc::stat) -> bool {
 }
 
 impl Node {
-    fn new(fd: OwnedFd) -> Res<Self> {
-        let stat = sys::fstat(fd.as_raw_fd())?;
-        let mut path = sys::readlinkat(libc::AT_FDCWD, &by_number(fd.as_raw_fd())?)?;
-        // A file whose name is gone still holds what it held under it.
-        if let Some(name) = path.strip_suffix(b" (deleted)") {
-            path.truncate(name.len());
-        }
-        let path = PathBuf::from(OsString::from_vec(path));
-        Ok(Self { fd, stat, path })
-    }
-
     /// `name` in this folder, as the policy knows it.
     pub fn child(&self, name: &CString) -> PathBuf {
         let mut name = name.as_bytes();
@@ -80,9 +73,9 @@ impl Node {
     }
 }
 
-/// `/proc/self/fd/<fd>`: another way to open what `fd` is open on.
-pub fn by_number(fd: RawFd) -> Res<CString> {
-    cstring(format!("/proc/self/fd/{fd}"))
+/// The name of `fd` in [`Server::numbers`].
+pub fn number(fd: RawFd) -> Res<CString> {
+    cstring(fd.to_string())
 }
 
 /// The process a path under `/proc/<number>/` is about.
@@ -109,16 +102,31 @@ fn fields(pid: i32) -> Option<Vec<i64>> {
 
 impl Server {
     pub fn new(policy: Policy, listener: OwnedFd) -> Res<Self> {
-        let root = sys::openat(libc::AT_FDCWD, c"/proc", HOLD, 0)?;
+        let proc = sys::openat(libc::AT_FDCWD, c"/proc", HOLD, 0)?;
         Ok(Self {
             judge: Judge::new(policy),
             listener,
             me: sys::pid(),
-            proc: sys::fstat(root.as_raw_fd())?.st_dev,
+            proc_device: sys::fstat(proc.as_raw_fd())?.st_dev,
+            numbers: sys::openat(proc.as_raw_fd(), c"self/fd", HOLD, 0)?,
+            proc,
         })
     }
 
-    /// An error when `caller` stopped waiting: what was read of its process may be another's.
+    fn node(&self, fd: OwnedFd) -> Res<Node> {
+        let stat = sys::fstat(fd.as_raw_fd())?;
+        let mut path = sys::readlinkat(self.numbers.as_raw_fd(), &number(fd.as_raw_fd())?)?;
+        // A file whose name is gone still holds what it held under it.
+        if let Some(name) = path.strip_suffix(b" (deleted)") {
+            path.truncate(name.len());
+        }
+        let path = PathBuf::from(OsString::from_vec(path));
+        Ok(Node { fd, stat, path })
+    }
+
+    /// An error when `caller` stopped waiting: what was read of its process (a path, its folder)
+    /// may be another's. Asked before anything is changed; an open file or a "go on" for a caller
+    /// that is gone reaches nobody.
     pub fn still(&self, caller: Caller) -> Res<()> {
         let waits = sys::waits(self.listener.as_raw_fd(), caller.id);
         if waits { Ok(()) } else { Err(libc::ESRCH) }
@@ -126,13 +134,13 @@ impl Server {
 
     /// The string at `at` in the caller's memory.
     pub fn string(&self, caller: Caller, at: u64) -> Res<Vec<u8>> {
-        const PAGE: u64 = 4096;
+        // A divisor of the page's size: a read never needs the next page, which may not be there.
+        const PIECE: u64 = 256;
         let mut out = Vec::new();
         while out.len() < libc::PATH_MAX as usize {
             let from = at.wrapping_add(out.len() as u64);
-            let mut buf = [0u8; PAGE as usize];
-            // To the end of the page: the next may not be there.
-            let room = (PAGE - from % PAGE) as usize;
+            let mut buf = [0u8; PIECE as usize];
+            let room = (PIECE - from % PIECE) as usize;
             let n = match sys::read_memory(caller.tid, from, &mut buf[..room]) {
                 Ok(n) if n > 0 => n,
                 // A program closed to its own user (`PR_SET_DUMPABLE`) cannot be read.
@@ -141,7 +149,6 @@ impl Server {
             };
             if let Some(end) = buf[..n].iter().position(|b| *b == 0) {
                 out.extend(&buf[..end]);
-                self.still(caller)?;
                 return Ok(out);
             }
             out.extend(&buf[..n]);
@@ -187,18 +194,16 @@ impl Server {
     /// What the caller's own descriptor `folder` (or `AT_FDCWD`, the folder it is in) is open on.
     fn start(&self, caller: Caller, folder: i32) -> Res<OwnedFd> {
         let name = if folder == libc::AT_FDCWD {
-            format!("/proc/{}/cwd", caller.tid)
+            format!("{}/cwd", caller.tid)
         } else {
-            format!("/proc/{}/fd/{folder}", caller.tid)
+            format!("{}/fd/{folder}", caller.tid)
         };
-        let fd = sys::openat(libc::AT_FDCWD, &cstring(name)?, HOLD, 0).map_err(|e| match e {
+        sys::openat(self.proc.as_raw_fd(), &cstring(name)?, HOLD, 0).map_err(|e| match e {
             libc::ENOENT if folder != libc::AT_FDCWD => libc::EBADF,
             // The caller is closed to its own user.
             libc::EACCES => libc::EPERM,
             e => e,
-        })?;
-        self.still(caller)?;
-        Ok(fd)
+        })
     }
 
     /// What the caller's own descriptor `fd` is open on.
@@ -206,7 +211,7 @@ impl Server {
         if fd < 0 && fd != libc::AT_FDCWD {
             return Err(libc::EBADF);
         }
-        Node::new(self.start(caller, fd)?)
+        self.node(self.start(caller, fd)?)
     }
 
     /// What `path` leads to, which must exist; `follow`: also when it ends in a link.
@@ -217,9 +222,9 @@ impl Server {
         }
     }
 
-    /// What `path` leads to. One `openat2` for nearly every path; [`Self::walk`] for those that
-    /// mean something else to this process than to the caller (`/proc/self`, `/dev/fd/3`), and,
-    /// when `free` names are asked for, for one that ends in such a name.
+    /// What `path` leads to. One `openat2` for nearly every path, two for a `free` name when those
+    /// are asked for; [`Self::walk`] for paths that mean something else to this process than to the
+    /// caller (`/proc/self`, `/dev/fd/3`), and for one that ends in a link to a free name.
     // shortcut: a link of the program's own to `/proc/self/…` that this process lacks (a descriptor
     // number) is "not found"; the walk for every missing file when a program needs that.
     pub fn look(
@@ -250,13 +255,17 @@ impl Server {
             let at = start.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
             match sys::openat2(at, &cstring(path)?, flags, resolve) {
                 Ok(fd) => {
-                    let node = Node::new(fd)?;
+                    let node = self.node(fd)?;
                     if process_of(&node.path) != Some(self.me) {
                         return Ok(Found::Here(node));
                     }
                 }
                 Err(libc::ELOOP) => {}
-                Err(libc::ENOENT) if free => {}
+                Err(libc::ENOENT) if free => {
+                    if let Some((folder, name)) = self.free(at, path) {
+                        return Ok(Found::Free(folder, name));
+                    }
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -265,6 +274,20 @@ impl Server {
             None => sys::openat(libc::AT_FDCWD, c"/", HOLD, 0)?,
         };
         self.walk(caller, start, path, follow)
+    }
+
+    /// The folder and last name of `path` when nothing at all has that name, not even a link.
+    fn free(&self, at: RawFd, path: &[u8]) -> Option<(Node, CString)> {
+        let split = path.iter().rposition(|b| *b == b'/').map_or(0, |n| n + 1);
+        let (folder, name) = path.split_at(split);
+        let folder = if folder.is_empty() { b"." } else { folder };
+        let name = cstring(name).ok().filter(|n| !n.is_empty())?;
+        let flags = HOLD | libc::O_DIRECTORY;
+        let resolve = libc::RESOLVE_NO_MAGICLINKS;
+        let folder = sys::openat2(at, &cstring(folder).ok()?, flags, resolve).ok()?;
+        let gone = sys::lstatat(folder.as_raw_fd(), &name).err() == Some(libc::ENOENT);
+        let folder = self.node(folder).ok()?;
+        (gone && process_of(&folder.path) != Some(self.me)).then_some((folder, name))
     }
 
     /// `path` from `at`, one name after the other.
@@ -278,7 +301,7 @@ impl Server {
             let name = cstring(name)?;
             let flags = HOLD | libc::O_NOFOLLOW;
             let next = match sys::openat(at.as_raw_fd(), &name, flags, 0) {
-                Err(libc::ENOENT) if last => return Ok(Found::Free(Node::new(at)?, name)),
+                Err(libc::ENOENT) if last => return Ok(Found::Free(self.node(at)?, name)),
                 next => next?,
             };
             let stat = sys::fstat(next.as_raw_fd())?;
@@ -291,8 +314,8 @@ impl Server {
                 return Err(libc::ELOOP);
             }
             let mut target = sys::readlinkat(next.as_raw_fd(), c"")?;
-            if stat.st_dev == self.proc {
-                let here = Node::new(at)?;
+            if stat.st_dev == self.proc_device {
+                let here = self.node(at)?;
                 match (here.path.as_os_str() == "/proc", name.as_bytes()) {
                     (true, b"self") => target = status(caller.tid, "Tgid:")?.into_bytes(),
                     (true, b"thread-self") => {
@@ -323,7 +346,7 @@ impl Server {
                 rest.push_front(part);
             }
         }
-        let node = Node::new(at)?;
+        let node = self.node(at)?;
         if folder && kind(&node.stat) != Kind::Folder {
             return Err(libc::ENOTDIR);
         }
@@ -339,7 +362,7 @@ impl Server {
         let end = path.iter().rposition(|b| *b != b'/').map_or(0, |at| at + 1);
         if end == 0 {
             let root = sys::openat(libc::AT_FDCWD, c"/", HOLD, 0)?;
-            return Ok((Node::new(root)?, cstring("/")?));
+            return Ok((self.node(root)?, cstring("/")?));
         }
         let split = path[..end].iter().rposition(|b| *b == b'/');
         let (dir, name) = match split {
