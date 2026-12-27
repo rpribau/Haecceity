@@ -678,13 +678,14 @@ async fn knowledge_made_chats_show_and_status() {
     assert_eq!(data["answer"]["kind"], "made");
     let (text, err, _) = command(&mut h, "made 0123456789abcdef").await;
     assert!(
-        err && text.contains("unknown: older than the commits read (the last 500)"),
+        err && text
+            .contains("unknown: not among the commits read (the last 500, at the last build)"),
         "{text}"
     );
     let (text, err, data) = command(&mut h, "chats").await;
     assert!(!err, "{text}");
     assert!(
-        text.contains("\"Fix the export\" (ses:s1) · 1 turns · 1 files"),
+        text.contains("\"Fix the export\" (ses:s1) · 1 turn · 1 file"),
         "{text}"
     );
     assert_eq!(data["chats"][0]["session"]["key"], "ses:s1");

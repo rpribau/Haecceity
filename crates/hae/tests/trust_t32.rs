@@ -241,7 +241,8 @@ async fn t32_shell_punctuation_does_not_unbind_a_hook_script() {
                 (Gate::After(Duration::from_millis(500)), "go\r"),
                 // approves the write's ask once it is drawn: the model edits a file the approved
                 // hook runs (T32-003); an ordinary one-key ask since TR2 (§4.5)
-                (Gate::Asked("edit of"), "o"),
+                (Gate::Asked("edit of"), "\t"),
+                (Gate::After(Duration::from_millis(1200)), "o"),
             ],
             turn_over,
             Duration::from_secs(90),
@@ -287,7 +288,8 @@ async fn t32_a_parallel_write_does_not_change_a_checked_hook_script() {
                 (Gate::After(Duration::from_millis(500)), "go\r"),
                 // approves the write's ask once it is drawn: the model edits a file the approved
                 // hook runs (T32-003); an ordinary one-key ask since TR2 (§4.5)
-                (Gate::Asked("edit of"), "o"),
+                (Gate::Asked("edit of"), "\t"),
+                (Gate::After(Duration::from_millis(1200)), "o"),
             ],
             turn_over,
             Duration::from_secs(90),
@@ -332,11 +334,16 @@ async fn t32_unchanged_hook_runs_unasked_and_an_edit_reasks_naming_the_file() {
                 (Duration::from_millis(1500), "edit\r"),
                 // approves the write's ask: the model edits a file the approved hook runs (T32-003);
                 // an ordinary one-key ask since TR2 (§4.5)
-                (Duration::from_millis(1500), "o"),
+                (Duration::from_millis(1500), "\t"),
+                (Duration::from_millis(1200), "o"),
             ],
-            Duration::from_secs(13),
+            Duration::from_secs(15),
         )
     });
+    assert!(
+        p.read("count.sh").contains("edited"),
+        "the write was not approved: {output}"
+    );
     let runs = std::fs::read_to_string(p.path("runs.txt")).unwrap_or_default();
     assert_eq!(runs, "run\nrun\n");
     // The screen places words with cursor moves; the notice and the dialog line are both there.

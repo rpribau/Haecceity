@@ -87,6 +87,11 @@ export function chatsStore(opts: ChatsOptions, k: { refOf: (key: string) => Ref 
     } else if (key === "commit:18be3c42ad9514c6ac89593801da6f9f0a0eecb4" && live("ses_2")) {
       chats = [{ session: ses("ses_2"), day: "2026-12-11", turns: [], commits: [{ commit: commit("18be3c42ad9514c6ac89593801da6f9f0a0eecb4"), how: "probable" }] }];
       unknown = undefined;
+    } else if (key === "card:team/019b1d33") {
+      // T100: a teammate's published chat, from its work record.
+      const session = { id: 1, key: "ses:s:00c0ffee00c0ffee", kind: "session", label: "Ask in all modes", origin: "det", evidence: {}, score: 0, by: "acct:git.example/bob" };
+      chats = [{ session, day: "2026-12-21", turns: [], commits: [{ commit: commit("683a275b415be37e12c5636fed3d44e938671ac4"), how: "listed" }], change: "edited" }];
+      unknown = undefined;
     }
     return { text: `made ${key}`, data: { answer: { kind: "made", subject, chats, ...(now ? { now } : {}), ...(unknown ? { unknown } : {}) } } };
   };

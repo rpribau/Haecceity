@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod doctor;
 pub mod setup;
 
+pub use hae_core::home_warning;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -354,6 +355,20 @@ impl Host {
         let mut models = self.catalogs.models.clone();
         if let Some(claude) = &self.claude {
             models.extend(claude.choices());
+        }
+        // T99-011: a provider with no key cannot serve its models; the picker says so.
+        if let Some(set) = &self.set {
+            let mut no_key = std::collections::BTreeMap::new();
+            for m in models.iter_mut().filter(|m| m.note.is_none()) {
+                if *no_key.entry(m.provider.clone()).or_insert_with(|| {
+                    matches!(
+                        set.get(&m.provider),
+                        Err(hae_provider::ProviderError::MissingApiKey { .. })
+                    )
+                }) {
+                    m.note = Some("no key".into());
+                }
+            }
         }
         models
     }

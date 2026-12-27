@@ -17,6 +17,8 @@ pub struct State {
     pub account: Option<String>,
     /// The commit whose files are applied to the team store.
     pub last_applied: Option<String>,
+    /// The [`crate::build::ROWS`] the team store was filled with.
+    pub rows: u32,
     /// Unix seconds of the last sync that reached the remote.
     pub last_sync: Option<u64>,
     pub offline: bool,
@@ -66,12 +68,14 @@ pub struct State {
     /// The team history holds a merge commit (T48-019): shown in `/team status` and the Team
     /// place ([`crate::views::MERGED_NOTE`]).
     pub merged: bool,
-    /// Packets this machine published.
-    pub published: u64,
     /// `team.detail_days` and `team.max_packets_per_day` as the person configured them
     /// (`configure`); the defaults otherwise.
     pub detail_days: Option<u32>,
     pub max_packets_per_day: Option<u32>,
+    /// Directives (`directive:<id>`) this store held before a rebuild cleared it: not new when
+    /// they are applied again (T102-010).
+    #[serde(skip)]
+    pub known_directives: BTreeSet<String>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }

@@ -1,13 +1,13 @@
 === default: hae run go
 exit: Some(0)
 --- stdout
-
+done
 
 --- stderr
 [tool] write
 [permission] rejected external_directory <HOME>/data/hae/memory/* (use --auto to allow)
-[tool error] write: The user rejected this tool call.
-[turn ended] PermissionRejected
+[tool error] write: refused: nobody is at the keyboard in this run, so nobody can approve this. Do not ask for it again: go on with what you can do, and say in your answer what was refused and what it leaves undone.
+[verdict] no_change: answered, nothing changed
 
 === auto: hae run --auto go
 exit: Some(0)
@@ -23,13 +23,13 @@ done
 === manual: hae run --permission-mode manual go
 exit: Some(0)
 --- stdout
-
+done
 
 --- stderr
 [tool] write
 [permission] rejected external_directory <HOME>/data/hae/memory/* (use --auto to allow)
-[tool error] write: The user rejected this tool call.
-[turn ended] PermissionRejected
+[tool error] write: refused: nobody is at the keyboard in this run, so nobody can approve this. Do not ask for it again: go on with what you can do, and say in your answer what was refused and what it leaves undone.
+[verdict] no_change: answered, nothing changed
 
 === manual_auto: hae run --permission-mode manual --auto go
 exit: Some(0)
@@ -45,13 +45,13 @@ done
 === accept_edits: hae run --permission-mode accept-edits go
 exit: Some(0)
 --- stdout
-
+done
 
 --- stderr
 [tool] write
 [permission] rejected external_directory <HOME>/data/hae/memory/* (use --auto to allow)
-[tool error] write: The user rejected this tool call.
-[turn ended] PermissionRejected
+[tool error] write: refused: nobody is at the keyboard in this run, so nobody can approve this. Do not ask for it again: go on with what you can do, and say in your answer what was refused and what it leaves undone.
+[verdict] no_change: answered, nothing changed
 
 === plan: hae run --permission-mode plan go
 exit: Some(0)
@@ -60,31 +60,30 @@ done
 
 --- stderr
 [tool] write
-[permission] rejected external_directory <HOME>/data/hae/memory/* (headless plan run)
-[tool error] write: not available in a headless plan run; use read, grep, glob, list
+[permission] rejected external_directory <HOME>/data/hae/memory/* (use --auto to allow reading there)
+[tool error] write: refused: this is outside the project, and nobody is at the keyboard to allow it in this run. Plan from what is inside the project, and say in the plan what you could not read.
 [verdict] no_change: answered, nothing changed
 
 === plan_auto: hae run --permission-mode plan --auto go
-exit: Some(2)
+exit: Some(0)
 --- stdout
+done
 
 --- stderr
-error: --permission-mode plan (or agent plan) cannot be used with --auto
-
-Usage: hae [OPTIONS] [COMMAND]
-
-For more information, try '--help'.
+[tool] write
+[tool error] write: Permission denied: edit <HOME>/data/hae/memory/MEMORY.md
+[verdict] no_change: answered, nothing changed
 
 === questions: hae run --questions go
 exit: Some(0)
 --- stdout
-
+done
 
 --- stderr
 [tool] write
 [permission] rejected external_directory <HOME>/data/hae/memory/* (use --auto to allow)
-[tool error] write: The user rejected this tool call.
-[turn ended] PermissionRejected
+[tool error] write: refused: nobody is at the keyboard in this run, so nobody can approve this. Do not ask for it again: go on with what you can do, and say in your answer what was refused and what it leaves undone.
+[verdict] no_change: answered, nothing changed
 
 === questions_auto: hae run --questions --auto go
 exit: Some(0)

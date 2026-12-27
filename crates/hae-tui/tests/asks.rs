@@ -57,6 +57,8 @@ fn ask(permission: &str, patterns: &[&str], always: &[&str], metadata: Value) ->
             metadata,
         },
     });
+    // Tab: the ask has the keys (T103-001); its first frame starts the approve wait anew
+    s.handle_key(key(KeyCode::Tab));
     s
 }
 
@@ -340,6 +342,7 @@ fn the_selected_choice_starts_on_the_safe_answer_and_only_keys_move_it() {
         json!({"command": format!("ls\n{h}"), "description": h}),
     );
     buffer(&mut s, 80, 24);
+    std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::PermissionReply {

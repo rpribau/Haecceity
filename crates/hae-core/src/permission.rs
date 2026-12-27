@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+pub(crate) use hae_config::guarded_read;
+pub use hae_config::wildcard_match;
 use hae_protocol::WEBFETCH_UNSEEN;
 use hae_protocol::{
     AgentEvent, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,
@@ -14,46 +16,6 @@ use hae_protocol::{
 use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
 use hae_tools::{PermissionAsk, PermissionGate, ToolError};
 use tokio::sync::{mpsc, oneshot};
-
-/// Wildcard match: `*` → any run, `?` → one char, `\` normalised to `/`, anchored; a pattern
-/// ending in ` *` also matches without the suffix (`git *` matches `git`).
-pub fn wildcard_match(input: &str, pattern: &str) -> bool {
-    let input: Vec<char> = input.replace('\\', "/").chars().collect();
-    let pattern = pattern.replace('\\', "/");
-    if let Some(bare) = pattern.strip_suffix(" *")
-        && glob(&input, &bare.chars().collect::<Vec<_>>())
-    {
-        return true;
-    }
-    glob(&input, &pattern.chars().collect::<Vec<_>>())
-}
-
-/// Iterative glob with single-star backtracking (linear in practice, no regex).
-fn glob(input: &[char], pattern: &[char]) -> bool {
-    let (mut i, mut p) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while i < input.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, i));
-                p += 1;
-            }
-            Some(&c) if c == '?' || c == input[i] => {
-                i += 1;
-                p += 1;
-            }
-            _ => match star {
-                Some((sp, si)) => {
-                    p = sp + 1;
-                    i = si + 1;
-                    star = Some((sp, si + 1));
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[p..].iter().all(|&c| c == '*')
-}
 
 /// Concatenate `rulesets` in order and return the action of the **last** rule whose
 /// permission and pattern both match; `Ask` when none matches.
@@ -165,7 +127,11 @@ pub(crate) fn spelled_rules(rules: &[PermissionRule], root: &Path) -> Vec<Permis
                 let within = real_root
                     .as_deref()
                     .and_then(|r| Path::new(&resolved).strip_prefix(r).ok());
+                // T95-001: `/tmp/app/*.env` relative to the project is `*.env`, every such file
+                // anywhere: a `read` rule stays absolute, and is matched so (`decision`).
+                let every = |rel: &Path| rel.to_string_lossy().starts_with(['*', '?']);
                 match within {
+                    Some(rel) if rule.permission == keys::READ && every(rel) => resolved,
                     Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
                     _ => resolved,
                 }
@@ -419,12 +385,13 @@ pub(crate) fn hide_held_json(value: serde_json::Value, secrets: &[String]) -> se
     }
 }
 
-/// [`secret_files`] made the rows of this process now: at each load (the start, each session,
-/// each settings change). Returns the files.
+/// [`secret_files`] made the rows of this process now, with the person's own `read` rules for `.env`
+/// files (T95-001): at each load (the start, each session, each settings change). Returns the files.
 pub fn note_secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
     let files = secret_files(loaded);
     lock(&SECRET_FILES).clone_from(&files);
     hae_config::child::set_secret_files(files.clone());
+    hae_config::child::set_person_reads(person_reads(loaded));
     files
 }
 
@@ -511,6 +478,40 @@ fn user_config_file_in(files: Vec<String>, pattern: &str) -> Option<String> {
 /// The `edit` pattern of the trust store: `<state_dir>/trust/*`.
 fn store_pattern() -> Option<String> {
     crate::trust_store::default_store_root().map(|root| format!("{}/*", root.display()))
+}
+
+/// `rule` covers `spelled` for `permission`. T95-002: a `read` rule covers it in any case, as
+/// [`guarded_read`] and the isolation read these rules: on a disk that ignores case `UP.ENV` and
+/// `up.env` are one file, and its real name, not the one a call uses, is what is judged.
+fn covers(rule: &PermissionRule, permission: &str, spelled: &str) -> bool {
+    wildcard_match(permission, &rule.permission)
+        && (wildcard_match(spelled, &rule.pattern)
+            || (permission == keys::READ
+                && wildcard_match(&spelled.to_lowercase(), &rule.pattern.to_lowercase())))
+}
+
+/// An `edit` of a `.env` file (T95-003), which asks as reading it does.
+fn env_edit(permission: &str, pattern: &str) -> bool {
+    permission == keys::EDIT && guarded_read(pattern)
+}
+
+/// The person's own `read` rules as the isolation takes them (T95-001): each with an absolute
+/// pattern, or one that starts with a wildcard, and whether it allows.
+fn person_reads(loaded: &hae_config::LoadedConfig) -> Vec<(String, bool)> {
+    (loaded.trusted_permission.0.iter())
+        .filter(|r| wildcard_match(keys::READ, &r.permission))
+        .map(|r| {
+            let pattern = if r.pattern.starts_with(['/', '*', '?']) {
+                r.pattern.clone()
+            } else {
+                (loaded.project_root.join(&r.pattern))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let pattern = resolved_spelling(&pattern).unwrap_or(pattern);
+            (pattern, r.action == PermissionAction::Allow)
+        })
+        .collect()
 }
 
 /// The spelling of `pattern` under the trust store's own, when `pattern` names a path in it in
@@ -809,18 +810,16 @@ fn protected_edit(permission: &str, patterns: &[String], metadata: &serde_json::
 /// What the dialog of a [`protected_edit`] says.
 const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running program, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
 
-/// A `read` the built-in rules ask for (a `.env` file), in any case.
-pub(crate) fn guarded_read(pattern: &str) -> bool {
-    let defaults = Ruleset(hae_config::default_rules());
-    evaluate(keys::READ, &pattern.to_lowercase(), &[&defaults]) == PermissionAction::Ask
-}
+/// What the dialog of an [`env_edit`] says.
+const ENV_EDIT_BECAUSE: &str =
+    "this writes a .env file, which can hold keys; its lines are not shown or kept here";
 
 /// How an unattended `hae run --auto` answers an ask (T47-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unattended {
     /// Approved for this call.
     Once,
-    /// Refused without feedback: the turn ends `PermissionRejected`, one line says why.
+    /// Refused (`responder::REFUSED`), one line says why; the turn goes on without it.
     Refuse,
     /// A store every later session reads: refused in every unattended mode, with this feedback,
     /// and the turn goes on.
@@ -888,7 +887,12 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
              state folder, its running program or macOS's launch agents",
         ),
     ),
-    // A `.env` read (a `bash` command naming one asks this too, run.rs).
+    // A `.env` file, read (a `bash` command naming one asks this too, run.rs) or written.
+    (
+        keys::EDIT,
+        Some(|p| p.iter().any(|p| guarded_read(p))),
+        Unattended::Refuse,
+    ),
     (
         keys::READ,
         Some(|p| p.iter().any(|p| guarded_read(p))),
@@ -967,6 +971,33 @@ const PLAN_GIT: &[&str] = &[
     "describe",
 ];
 
+/// Whether `git` `args` only list, for the subcommands that write with other arguments: every
+/// argument is named here, so none can create or change anything (T103-003).
+fn plan_git_lists(args: &[String]) -> bool {
+    let only = |rest: &[String], flags: &[&str]| rest.iter().all(|a| flags.contains(&a.as_str()));
+    match args.split_first() {
+        Some((sub, rest)) if sub == "remote" => only(rest, &["-v", "--verbose"]),
+        Some((sub, rest)) if sub == "branch" => only(
+            rest,
+            &[
+                "-a",
+                "--all",
+                "-r",
+                "--remotes",
+                "-v",
+                "-vv",
+                "-av",
+                "-avv",
+                "--verbose",
+                "--list",
+                "--show-current",
+            ],
+        ),
+        Some((sub, rest)) if sub == "stash" => rest == ["list"],
+        _ => false,
+    }
+}
+
 /// Plan mode's hard denies, before any rule or approval (V0.2.1-PLAN-FIX §2.1): every edit,
 /// `todowrite`, and a `bash` command [`plan_read_only`] cannot prove read-only.
 fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
@@ -1006,8 +1037,8 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
     })
 }
 
-/// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, a `>`
-/// other than a copy of one descriptor to another (`2>&1`),
+/// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, an unquoted
+/// `>` other than a copy of one descriptor to another (`2>&1`) or into `/dev/null` (T103-003),
 /// a program off [`PLAN_READ_ONLY`], or a listed program with a flag that writes or runs
 /// something. Fails closed: whatever [`plan_words`] cannot read is not read-only.
 pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
@@ -1018,10 +1049,6 @@ pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
         let Some((words, globbed)) = plan_words(pattern) else {
             return false;
         };
-        // `plan_words` dropped the descriptor copies: a `>` left, even quoted, refuses.
-        if words.iter().any(|w| w.contains('>')) {
-            return false;
-        }
         let Some((program, args)) = words.split_first() else {
             return false;
         };
@@ -1036,7 +1063,8 @@ pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
                 // A glob or brace word could expand to a flag below.
                 "git" => {
                     !globbed
-                        && args.first().is_some_and(|s| PLAN_GIT.contains(&s.as_str()))
+                        && (args.first().is_some_and(|s| PLAN_GIT.contains(&s.as_str()))
+                            || plan_git_lists(args))
                         && !args.iter().any(|a| {
                             a.starts_with("-O")
                                 || abbreviates(a, "--output")
@@ -1061,7 +1089,7 @@ pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
                 _ => true,
             }
     };
-    match patterns.iter().find(|p| !read_only(p)) {
+    match (patterns.iter()).find(|p| !plan_parts(p).into_iter().all(read_only)) {
         Some(p) => Err(p.clone()),
         None => Ok(()),
     }
@@ -1097,7 +1125,7 @@ fn plan_reads_allowed(
     // leaves it where it was, so each one adds to the set (T40-001).
     let mut bases = vec![canonical_root.clone()];
     let mut allowed = true;
-    for pattern in patterns {
+    for pattern in patterns.iter().flat_map(|p| plan_parts(p)) {
         let Some((words, globbed)) = plan_words(pattern) else {
             return Ok(false);
         };
@@ -1311,7 +1339,19 @@ fn git_runs_config(root: &Path) -> Option<String> {
 pub(crate) fn plan_child_env(root: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
     use hae_knowledge::safe_git;
     match safe_git::prepare(root, safe_git::Scope::Person, &[]) {
-        Ok(prepared) => prepared.env,
+        Ok(prepared) => {
+            let mut env = prepared.env;
+            // T95-004: after the settings this one makes, which replace the ones every child has.
+            let none = hae_config::child::EnvReads::Allowed(Vec::new());
+            let count = (env.iter())
+                .find(|(name, _)| name == hae_config::child::GIT_CONFIG_COUNT)
+                .and_then(|(_, n)| n.as_ref()?.to_str()?.parse().ok());
+            if let (Some(at), Some(file)) = (count, hae_config::child::git_attributes(&none)) {
+                let set = hae_config::child::git_attributes_env(at, &file);
+                env.extend(set.map(|(name, value)| (name, Some(value))));
+            }
+            env
+        }
         Err(_) => vec![(
             "GIT_DIR".into(),
             Some(root.join(".git").join("refused-by-hae").into()),
@@ -1319,11 +1359,37 @@ pub(crate) fn plan_child_env(root: &Path) -> Vec<(std::ffi::OsString, Option<std
     }
 }
 
+/// `pattern` cut at its unquoted `&&`, `||` and `|`: `a && b 2>/dev/null` reaches here as one
+/// pattern, the redirect around the list (T103-003). Each part is then judged as a command.
+fn plan_parts(pattern: &str) -> Vec<&str> {
+    let (mut parts, mut start, mut quote, mut last) = (Vec::new(), 0, None, ' ');
+    let mut chars = pattern.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => drop(chars.next()),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '&' | '|') if last != '>' => {
+                let double = chars.next_if(|(_, next)| *next == c).is_some();
+                if double || c == '|' {
+                    parts.push(&pattern[start..at]);
+                    start = at + 1 + usize::from(double);
+                }
+            }
+            _ => {}
+        }
+        last = c;
+    }
+    parts.push(&pattern[start..]);
+    parts
+}
+
 /// The words of one simple command as the shell passes them on, quotes and backslashes removed,
 /// and whether an unquoted word holds a glob, brace or `~` character. `<` is a word of its own;
-/// a whole unquoted `2>&1` (any one digit on either side, or none before) is left out.
-/// `None` for anything that makes the shell compute a word or run more (`$`, a backtick, `(`,
-/// `;`, `&`, `|`, `!`, `#`) or an unclosed quote.
+/// a whole unquoted `2>&1` (any one digit on either side, or none before) or `2>/dev/null` is left
+/// out. `None` for any other unquoted `>`, for anything that makes the shell compute a word or run
+/// more (`$`, a backtick, `(`, `;`, `&`, `|`, `!`, `#`) or an unclosed quote.
 fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
     let (mut words, mut word, mut in_word, mut globbed) = (Vec::new(), String::new(), false, false);
     let mut chars = pattern.chars();
@@ -1359,15 +1425,23 @@ fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
                 }
                 continue;
             }
-            // `N>&M` copies a descriptor; `>&name` would write a file, so only a digit.
-            '>' if (!in_word || (word.len() == 1 && word.as_bytes()[0].is_ascii_digit())) && {
-                let mut rest = chars.clone();
-                rest.next() == Some('&')
-                    && rest.next().is_some_and(|d| d.is_ascii_digit())
-                    && rest.next().is_none_or(char::is_whitespace)
-            } =>
-            {
-                chars.nth(1);
+            '>' => {
+                if in_word && !(word.len() == 1 && word.as_bytes()[0].is_ascii_digit()) {
+                    return None;
+                }
+                let rest = chars.as_str();
+                // `N>&M` copies a descriptor; `>&name` would write a file, so only a digit.
+                let copy = (rest.strip_prefix('&'))
+                    .and_then(|r| r.strip_prefix(|d: char| d.is_ascii_digit()));
+                let null = || {
+                    let target = rest.strip_prefix('>').unwrap_or(rest);
+                    target.trim_start_matches(' ').strip_prefix("/dev/null")
+                };
+                let after = copy.or_else(null)?;
+                if !after.chars().next().is_none_or(char::is_whitespace) {
+                    return None;
+                }
+                chars = after.chars();
                 word.clear();
                 in_word = false;
                 continue;
@@ -1815,21 +1889,40 @@ impl PermissionManager {
         let floor = Ruleset(with_base(spelled_rules(&lock(&self.floor).0, &root), &base));
         let inherited = Ruleset(spelled_rules(&lock(&self.inherited).0, &root));
         let approved = Ruleset(spelled_rules(&lock(&self.approved).0, &root));
+        let real_root = crate::isolation::resolve(&root);
         let ruled_as = |permission: &str, spelled: &str| {
+            // T95-001: the tools name a project file relative to the project; a `read` rule that
+            // names it by its absolute path (`/work/app/*.env`) covers it as well.
+            let absolute = (permission == keys::READ && !spelled.starts_with('/'))
+                .then(|| real_root.join(spelled).to_string_lossy().into_owned());
+            let last = |rules: &Ruleset| {
+                (rules.0.iter().rev())
+                    .find(|r| {
+                        covers(r, permission, spelled)
+                            || absolute
+                                .as_deref()
+                                .is_some_and(|a| covers(r, permission, a))
+                    })
+                    .map(|r| r.action)
+            };
             [&floor, &inherited].into_iter().fold(
-                evaluate(permission, spelled, &[&ruleset]),
-                |action, rules| {
-                    action.max(
-                        matching(permission, spelled, &[rules]).unwrap_or(PermissionAction::Allow),
-                    )
-                },
+                last(&ruleset).unwrap_or(PermissionAction::Ask),
+                |action, rules| action.max(last(rules).unwrap_or(PermissionAction::Allow)),
             )
         };
         let mut all_allowed = true;
         for pattern in patterns {
             // Checked on the resolved spelling, which the rules also carry (see `spelled_rules`).
             let spelled = resolved_spelling(pattern).unwrap_or_else(|| pattern.clone());
-            let ruled = ruled_as(permission, &spelled);
+            let mut ruled = ruled_as(permission, &spelled);
+            // T95-003: writing a `.env` file asks as reading it does: what lets the person's rules
+            // read it lets the agent write it, and nothing less.
+            if ruled == PermissionAction::Allow
+                && env_edit(permission, pattern)
+                && ruled_as(keys::READ, &spelled) != PermissionAction::Allow
+            {
+                ruled = PermissionAction::Ask;
+            }
             // Plan mode ignores the session's approvals; they apply again after it (§B2 6). An
             // approval for `*` does not lift a narrower ask (a config file, `*.env`), as "always"
             // does not offer it then (T25-006): one `edit *` given in manual must not cancel the
@@ -1896,16 +1989,12 @@ impl PermissionManager {
             [&self.ruleset, &self.floor, &self.inherited].map(|r| spelled_rules(&lock(r).0, &root));
         patterns.iter().any(|pattern| {
             let spelled = resolved_spelling(pattern).unwrap_or_else(|| pattern.clone());
-            rules.iter().any(|rules| {
-                rules
-                    .iter()
-                    .rev()
-                    .find(|r| {
-                        wildcard_match(permission, &r.permission)
-                            && wildcard_match(&spelled, &r.pattern)
-                    })
-                    .is_some_and(|r| r.action == PermissionAction::Ask && r.pattern != "*")
-            })
+            env_edit(permission, pattern)
+                || rules.iter().any(|rules| {
+                    (rules.iter().rev())
+                        .find(|r| covers(r, permission, &spelled))
+                        .is_some_and(|r| r.action == PermissionAction::Ask && r.pattern != "*")
+                })
         })
     }
 
@@ -2021,6 +2110,8 @@ impl PermissionManager {
         let mut request = request;
         if protected {
             request.metadata["because"] = PROTECTED_BECAUSE.into();
+        } else if patterns.iter().any(|p| env_edit(&ask.permission, p)) {
+            request.metadata["because"] = ENV_EDIT_BECAUSE.into();
         }
         // T89-003: nor for a protected place, in any mode: any file of the config folder may be
         // code that runs outside the isolation (a hook's script, a plugin, a command's `!`cmd``),
@@ -2109,6 +2200,10 @@ impl Drop for PendingGuard<'_> {
 impl PermissionGate for PermissionManager {
     fn ask(&self, request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(self.ask_for(None, request))
+    }
+
+    fn ask_quote(&self, read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
+        self.ask(read)
     }
 }
 
@@ -2251,6 +2346,37 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     /// T90-003: which server environment names close a config file, and the filter of results.
+    /// T95-001: a `.env` file in any case asks, and a rule for one project's files covers them as
+    /// the tools name them (relative) and as a command does (absolute), and no others.
+    #[test]
+    fn env_files_ask_in_any_case_and_an_absolute_rule_covers_its_project_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // As spelled: on macOS the temporary folder is behind a link.
+        for root in [dir.path().to_owned(), dir.path().canonicalize().unwrap()] {
+            let mut rules = default_ruleset();
+            let mine = format!("{}/*.env", root.display());
+            rules
+                .0
+                .push(rule(keys::READ, &mine, PermissionAction::Allow));
+            let (events, _keep) = mpsc::channel(8);
+            let manager = PermissionManager::new("s".into(), Ruleset::default(), events);
+            manager.set_ruleset(rules, &root);
+            let allowed = |p: &str| manager.decide(keys::READ, &[p.to_owned()]).0;
+            let absolute = root.join("sub/.env").display().to_string();
+            for covered in [".env", "sub/prod.env", "sub/PROD.Env", &absolute] {
+                assert!(allowed(covered), "{mine}: {covered}");
+            }
+            for other in [
+                ".env.local",
+                ".ENV.LOCAL",
+                "/elsewhere/.env",
+                "/elsewhere/.ENV",
+            ] {
+                assert!(!allowed(other), "{mine}: {other}");
+            }
+        }
+    }
+
     #[test]
     fn credential_names_and_the_filter_of_held_values() {
         for name in [
@@ -3981,6 +4107,23 @@ mod mode_tests {
             "git grep --or -e a -e b",
             "git shortlog -sn",
             "git describe --tags",
+            // T103-003: listings, a quoted `>`, output thrown away
+            "git remote",
+            "git remote -v",
+            "git branch",
+            "git branch -a",
+            "git branch -avv",
+            "git branch --show-current",
+            "git stash list",
+            "git log --all --date=iso --format='%h %an <%ae> %s' -30 --stat",
+            "git log \"--format=%an <%ae>\"",
+            "echo '>' a",
+            "echo a\\>b",
+            "cat a 2>/dev/null",
+            "cat a >/dev/null 2>&1",
+            "ls >> /dev/null",
+            "git remote -v && git log --format='%h <%ae>' 2>/dev/null",
+            "cat 'a && b' || ls \"x | y\" | head -3 2>/dev/null",
             "true",
             "false",
             "cat 'a b.txt'",
@@ -4008,7 +4151,12 @@ mod mode_tests {
             "cat < X > f",
             "cat <> f",
             "> f",
-            "echo '>' a",
+            "ls 2>/dev/nullx",
+            "ls 2>/dev/null/x",
+            "ls 2> ../dev/null",
+            "ls a2>/dev/null",
+            "cat a 2>/dev/null > f",
+            "echo 'x'>f",
             "{ ls; } > f",
             // programs off the list, also behind a path or wrappers
             "touch f",
@@ -4063,7 +4211,14 @@ mod mode_tests {
             "git stash",
             "git add .",
             "git branch -d x",
-            "git branch",
+            "git branch x",
+            "git branch -a x",
+            "git branch --list x",
+            "git remote add o u",
+            "git remote -v update",
+            "git remote show o",
+            "git stash list -p",
+            "git stash pop",
             "git tag v1",
             "git apply p.diff",
             "git clean -fd",
@@ -4114,6 +4269,13 @@ mod mode_tests {
             "ls; rm f",
             "ls && rm f",
             "ls | sh",
+            "ls && rm f 2>/dev/null",
+            "rm f || ls 2>/dev/null",
+            "ls |& tee f",
+            "ls && ",
+            "ls \\&& rm f",
+            "ls \"a\\\" && rm f\" && rm f",
+            "ls &>f && ls",
             "ls & rm f",
             "! ls",
             "ls # rm",
@@ -4150,13 +4312,13 @@ mod mode_tests {
             "node -v"
         ]));
         assert!(ok(&["ls >&2", "cat a 1>&2", r#"echo "a\"b""#]));
+        assert!(ok(&["ls '2>&1'"]), "a quoted `>` is a word (T103-003)");
         for write in [
             "ls >&f",
             "ls 2>&1 > f",
             "ls > f 2>&1",
             "ls 2>&1x",
             "ls a2>&1",
-            "ls '2>&1'",
             r#"echo "\\$HOME""#,
             "node -v x",
         ] {

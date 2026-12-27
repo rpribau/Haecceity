@@ -87,6 +87,24 @@ impl Fx {
     }
 }
 
+/// T99-011: the picker says which models no key serves.
+#[test]
+fn a_model_of_a_provider_with_no_key_says_so() {
+    let fx = Fx::new();
+    let notes = |extra: &[(&str, &str)]| -> Vec<Option<String>> {
+        let models = fx.host(quiet(json!({})), extra).models();
+        (models.into_iter())
+            .filter(|m| m.provider == "nvidia")
+            .map(|m| m.note)
+            .collect()
+    };
+    let no_key = Some("no key".to_owned());
+    let without = notes(&[]);
+    assert!(without.contains(&no_key), "{without:?}");
+    let with = notes(&[("NVIDIA_API_KEY", "nvapi-test")]);
+    assert!(!with.contains(&no_key), "{with:?}");
+}
+
 /// No knowledge build unless a test asks for one.
 fn quiet(extra: Value) -> Value {
     let mut config = json!({"knowledge": {"enabled": false}});

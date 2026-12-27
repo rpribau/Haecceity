@@ -254,7 +254,8 @@ impl AppState {
         Some(None)
     }
 
-    /// The keys, grouped by what a person is doing; each one works where the place says, and
+    /// The keys, grouped by what a person is doing; each one works where the place says (33
+    /// characters at most: what a column has at 60 and at 120 columns, T99-011), and
     /// a key the person unbound in `tui.keybinds` is not listed.
     fn key_rows(&self) -> Vec<(&'static str, String, &'static str)> {
         let k = |a: Action| self.keymap.name(a);
@@ -272,15 +273,11 @@ impl AppState {
             (
                 "steer",
                 k(Action::ModeCycle),
-                "next mode: manual, edits, auto, plan",
+                "mode: manual, edits, auto, plan",
             ),
             ("steer", k(Action::AgentCycle), "next agent"),
             ("steer", k(Action::ThinkingToggle), "thinking on or off"),
-            (
-                "steer",
-                k(Action::InputClear),
-                "clear the message; quit when it is empty",
-            ),
+            ("steer", k(Action::InputClear), "clear the message, or quit"),
             ("steer", k(Action::Exit), "quit"),
         ];
         let page = match (k(Action::PageUp), k(Action::PageDown)) {
@@ -294,12 +291,12 @@ impl AppState {
             (
                 "read",
                 Some("[ ]".into()),
-                "previous, next turn, on an empty message",
+                "previous, next turn (no message)",
             ),
             (
                 "read",
                 k(Action::DisplayThinking),
-                "open or fold the turn at the focus; else the thinking",
+                "open, fold the turn or thinking",
             ),
             (
                 "decide",
@@ -449,7 +446,7 @@ impl AppState {
             .map(|m| visible(&m.provider).chars().count())
             .max())
         .unwrap_or(0)
-        .min(12);
+        .min(20);
         // the rows get what the rest of the place leaves (title, blank, thinking, keys, status)
         let room = h.saturating_sub(body.len() + 9).max(1);
         let mut model_rows = Vec::new();
@@ -461,7 +458,7 @@ impl AppState {
             } else {
                 left.push(styled(pad_to(&cut(&id(m), name_w), name_w + 2), Role::Ink));
                 left.push(styled(
-                    pad_to(&visible(&m.provider), prov_w + 2),
+                    pad_to(&cut(&visible(&m.provider), prov_w), prov_w + 2),
                     Role::Quiet,
                 ));
                 if m.context_window > 0 {
@@ -820,10 +817,7 @@ mod tests {
         }
         typed(&mut s, "think");
         let frame = draw(&mut s, 80, 24);
-        assert!(
-            frame.contains("open or fold the turn at the focus; else the thinking"),
-            "{frame}"
-        );
+        assert!(frame.contains("open, fold the turn or thinking"), "{frame}");
         assert!(frame.contains("thinking on or off"), "{frame}");
         assert!(!frame.contains("new line"), "{frame}");
         assert!(frame.contains("▌ think"), "{frame}");

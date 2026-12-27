@@ -107,7 +107,7 @@ const MASKING: &[&str] = &[
 /// `programs` of a command the bash analysis could not read.
 pub const UNPARSED_PROGRAM: &str = "<unparsed>";
 /// A path outside the project root.
-pub const OUTSIDE: &str = "<outside>";
+pub const OUTSIDE: &str = hae_knowledge::OUTSIDE;
 const REDACTED: &str = "<redacted>";
 
 pub use hae_protocol::{CallClass, ExitStatus};

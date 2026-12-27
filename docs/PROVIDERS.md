@@ -54,7 +54,7 @@ A model is named `provider/model` wherever a model is chosen: `model`, `fallback
   `nvidia/openai/gpt-oss-120b` is NVIDIA's `openai/gpt-oss-120b` (plain `openai/gpt-oss-120b` would go to the
   `openai` provider).
 
-`hae models [--provider ID]` lists a provider's `/models` as references (default `nvidia`), hiding only names
+`hae models [--provider ID]` lists a provider's `/models` as references (default: the provider of your model), hiding only names
 that are clearly not chat models (`embed`, `rerank`, `safety`, `guard`, `parse`, `clip`, `gliner`, `detector`, `riva`,
 `whisper`, `tts`). No model id is ever refused. Each agent, subagent and command can run on its own provider.
 
@@ -91,8 +91,8 @@ openai <key>` is refused, and says so).
   `.envrc`): a key is never written into a project.
 - **The model's tools** cannot read, list, search or edit the folder, and a `bash` command that names it, a path into
   it or a glob in it is refused, in every mode. That check reads words: a command that builds the path at run time
-  is not seen by it. On macOS, with [the isolation](#the-isolation-of-the-agents-commands) on, the kernel refuses
-  such a command too, however it spells the path. Where the isolation is off (Linux, Windows, or turned off), the
+  is not seen by it. With [the isolation](#the-isolation-of-the-agents-commands) on (macOS, Linux), such a command
+  is refused too, however it spells the path. Where the isolation is off (Windows, root, an old Linux, or turned off), the
   word check is all there is: in a repository you do not trust, keep `bash` on `ask`.
 - **Rotating:** `hae key set <provider>` again, then revoke the old key at the provider. **Removing:** `hae key
   remove <provider>`; the last one removes the file.
@@ -107,10 +107,11 @@ Every provider's key variables (the built-in names above, every `api_key_env` na
 
 ### The isolation of the agent's commands
 
-In `auto` and `yolo` the commands the agent runs run as you. On **macOS** they run as you *except toward Haecceity's
+In `auto` and `yolo` the commands the agent runs run as you. On **macOS and Linux** they run as you *except toward Haecceity's
 own keys and settings*: every process Haecceity starts for the model (`bash` and its jobs, `` !`cmd` ``, hooks,
 skill scripts, MCP and LSP servers, git on the project, the Claude Code CLI of `claude-subscription`) runs under a
-policy the kernel enforces (a Seatbelt profile, applied through `/usr/bin/sandbox-exec` before the program starts).
+policy the kernel enforces (a Seatbelt profile, applied through `/usr/bin/sandbox-exec` before the program starts; on
+Linux a seccomp filter, [below](#the-isolation-on-linux)). The policy is the same one on both systems.
 It is on by default, needs nothing from you, and costs a few milliseconds per command.
 
 Under it, a command, however it spells the path (a variable, a glob, a script it wrote, a link, a copy, another
@@ -118,8 +119,11 @@ spelling of the folder):
 
 - **cannot read** the stored model keys, the forge and MCP sign-ins, a team's publishing key, the catalog's key,
   your sessions, chats or the knowledge store;
+- **cannot read a `.env` file** (`.env`, `prod.env`, `.env.local`, in any folder and any case; not `.env.example`) that
+  you did not allow, nor change, rename, remove or hard-link one ([below](#env-files-and-the-agents-commands)); it can list one,
+  make one and write to it;
 - **cannot write** the config, data or state folder (your `hae.jsonc` and `mcp.json`, the trust store),
-  `~/Library/LaunchAgents` or the running `hae` program (and not the old `sentinel` folders next to them, which the
+  `~/Library/LaunchAgents` (macOS) or the running `hae` program (and not the old `sentinel` folders next to them, which the
   first start of a 0.3 `hae` would otherwise move in as yours), nor remove, replace or rename any folder above
   them, a link included (a config folder that is a link into a dotfiles folder stays that link), nor make one of
   them that does not exist yet;
@@ -134,7 +138,7 @@ were; the isolation is under them, not instead of them.
 off, every front end says so once at start:
 
 ```
-isolation: off: <reason>. Commands the agent runs can read your stored keys and change Haecceity's settings; hae doctor says more.
+isolation: off: <reason>. Commands the agent runs can read your stored keys and .env files and change Haecceity's settings; hae doctor says more.
 ```
 
 and keeps saying so for the whole session: `isolation off` in the terminal UI's status line, a chip in the web
@@ -143,11 +147,14 @@ fix.
 
 | The reason | When |
 |---|---|
-| `not built for this system` | Linux and Windows: this release has no isolation there (below) |
+| `not built for this system` | Windows, and Linux on a processor other than x86_64 and aarch64: there is no isolation there |
 | `turned off in your config (isolation.children)` | `"isolation": {"children": "off"}` in your own config |
 | `turned off for this process (HAE_ISOLATION=off)` | that variable in the environment `hae` started with |
-| `Haecceity already runs inside a sandbox` | `hae` was started inside another sandbox, which cannot be stacked |
-| `Haecceity runs as root` | the effective user is root |
+| `Haecceity already runs inside a sandbox` | `hae` was started inside another sandbox, which cannot be stacked; on Linux also WSL2 with `networkingMode=mirrored`, which uses the one place the isolation needs |
+| `Haecceity runs as root` | the effective user is root, as in most containers unless you name a user |
+| `Linux <version> is too old, it needs 5.14` | Ubuntu 20.04, Debian 11, RHEL 8, Amazon Linux 2 |
+| `this kernel or container does not allow seccomp user notification` | a container whose own seccomp profile refuses it (Docker's default allows it) |
+| `kernel.yama.ptrace_scope is 2 or 3 on this system` | an administrator turned off the call the isolation reads a program's file names with |
 | `/usr/bin/sandbox-exec is missing` | a macOS without that system tool |
 | `the start-up check failed (<what>)` | at each start one command runs under the real policy and tries every protected place; anything that does not hold turns the isolation off and names the place |
 
@@ -164,19 +171,63 @@ which is why an off isolation is shown for the whole session.
 
 | What | The way through |
 |---|---|
-| `sudo`, `su`, `top`, `crontab`, `at` | run it yourself |
-| `open`, AppleScript that drives another application, `launchctl` jobs, `brew services` | run it yourself |
-| `diskutil`, mounting a disk image with `hdiutil attach` (the disk daemon acts outside every path rule, and through it a command could remount the volume that holds your data folder elsewhere) | run it yourself |
+| `sudo`, `su`, `crontab`, `at`; on macOS `top` too | run it yourself |
+| macOS: `open`, AppleScript that drives another application, `launchctl` jobs, `brew services` | run it yourself |
+| macOS: `diskutil`, mounting a disk image with `hdiutil attach` (the disk daemon acts outside every path rule, and through it a command could remount the volume that holds your data folder elsewhere) | run it yourself |
 | A program that sandboxes itself: SwiftPM (`swift build`, `swift test`, `swift run`, `swift package …`, at the manifest and at the macro step), a browser a test starts (Chromium, Electron, Playwright) | its own switch: `--disable-sandbox` (`swift package --disable-sandbox <verb>`), `--no-sandbox`. A `bash` result showing that failure ends with a line telling the agent so |
 | `sourcekit-lsp` on a Swift package (its manifest does not load) | name the LSP server you configured for it in `isolation.outside` (`lsp:<its name>`, below), or start that session with `HAE_ISOLATION=off` |
+| Linux: a program that mounts, changes its root folder or makes a sandbox of its own (bubblewrap, Flatpak builds, rootless Podman, `unshare -m`, a browser with its own sandbox) | its own switch (`--no-sandbox`), or run it yourself |
+| Linux: a 32-bit program | run it yourself |
 | An MCP server that signs in through a browser, or keeps a token in a folder of Haecceity's | `isolation.outside` |
 | Your own tmux or screen sessions | a server of the agent's own (`tmux -S <path>`), or do it yourself |
 | `hae` started by a command (`hae run`, `hae knowledge build`, `hae team sync`, `hae key set`): it cannot read your stored key, write a session or act for you | run it yourself |
 | Replacing the running `hae`: a `cargo build` of Haecceity when the session runs from its `target/`, the install script, `cargo install` | run the session from an installed `hae`, or do it yourself |
-| `ls -l` of the data folder ends with an error for the protected entries | cosmetic |
+| macOS: `ls -l` of the data folder ends with an error for the protected entries | cosmetic |
 
 `swiftc` and `swift file.swift` are not affected. With `--disable-sandbox` SwiftPM no longer sandboxes a package's
 manifest, plugins and macros: they run with the agent's rights, which are still inside this policy.
+
+<a id="env-files-and-the-agents-commands"></a>
+**`.env` files.** A `.env` file goes to the model, and is changed by it, only with your yes:
+
+- A command that **names** the file (`cat .env`, `docker compose --env-file .env config`) asks first, in every mode but
+  yolo. Your yes lets that one command read the files it named, and no other `.env` file. `hae run --auto`, with nobody to
+  ask, refuses it.
+- A command that reaches one **without naming it** (`grep -r`, a script, a copy) gets "Operation not permitted" for that
+  file and goes on with the others. So does one that would change it (`echo x > "$f"`); making a new one is allowed.
+- The `write` and `edit` tools ask before they change one. The question, the session file, the exports and the work
+  record hold how many lines changed, and none of the lines. Your `permission.read` rule lets them change it too.
+- In yolo nothing asks, and commands read them. Hooks and MCP and language servers started inside do not, in any mode.
+
+So a program that loads `.env` by itself does not get it under the agent: `docker compose` with an `env_file`, an npm
+script with `dotenv` (which often says nothing and runs without the variables), `python-dotenv`, `direnv`, an MCP server
+with its own `.env`. Two ways through:
+
+- have the agent name the file in the command, and say yes;
+- allow it for good, in **your own** `hae.jsonc`, for one project or for all. The same rule lets the `read` tool and
+  every command, hook and server show those files to the model unasked, since a program that can read a file can print it:
+
+```jsonc
+"permission": {
+  "read": {
+    "/Users/me/work/shop/*.env": "allow",       // .env and prod.env of one project
+    "/Users/me/work/shop/*.env.*": "allow"      // .env.local, .env.test
+    // or "*.env": "allow" for every project
+  }
+}
+```
+
+A project's config cannot do this. git is affected where a `.env.*` file is tracked: a command cannot `git add` a changed
+one, nor switch to a branch where it differs, until you allow it. `/diff` and `/review` leave `.env` files out and name
+the ones that may have changes.
+
+**`.env` files that git keeps.** What was committed or stashed is in git's own store under no name, so the isolation cannot
+close it. Haecceity tells the git of every command that these files are binary: `git show`, `git log -p`, `git diff`,
+`git stash show -p` and `git grep` name them and show no line, on every system. A command that prints git's store as it is
+(`git show --text`, `git cat-file`, `git archive`, `git format-patch`, …) asks when the repository keeps such a file.
+**This is not a lock.** A program that decodes `.git/objects` itself, a script that starts one of those git commands, or a
+`.gitattributes` in the repository that calls the file text can still show it. **A key that was ever committed is best
+replaced.** git older than 2.31 does not read this setting.
 
 **Outside on purpose: `isolation.outside`.** A list of names in your own config whose programs start with no policy:
 
@@ -212,13 +263,33 @@ What the program then reads is not checked: a server started by `npx`, `uvx` or
 `node server.js`, or a hook that runs a script of the project, runs what the agent can edit, with your rights and your
 keys when it is outside. Do not list those.
 
-**Cost.** About 7 to 9 ms more per command, and about 20 ms once at each start for the check.
+**Cost.** On macOS about 7 to 9 ms more per command, and about 20 ms once at each start for the check. On Linux a
+little more per command and for each file a program opens (the numbers come from this branch's first CI run).
+
+<a id="the-isolation-on-linux"></a>
+**On Linux.** No setting, no other program to install and no rights beyond your own are needed. It works on **kernel 5.14 or
+later**, x86_64 and aarch64, as a normal user: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 (with Rocky and Alma), Amazon Linux
+2023 and what came after them. It is tested on Ubuntu 22.04 and 24.04.
+
+Each program the agent starts asks a small process of Haecceity's (`hae __session` in `ps`) for every file it opens, renames,
+links or removes. That process looks at the file itself, not at the name used, opens it for the program if the policy lets it,
+and answers "Operation not permitted" if not. So the rules above hold for every command, hook and server as on macOS, for a
+file made after the program started too.
+
+- **In a container** it works for a normal user under Docker's default settings (`docker run --user 1000 …`, or `USER` in the
+  image). As root, the default of most images, it is off and Haecceity says so. By Docker's documented profile, not tried here.
+- **In WSL2** it is expected to work with the default network setting, and to be off, and said, with
+  `networkingMode=mirrored`. Read in WSL's source, not tried here. A Windows program started from WSL runs outside it.
 
 **Known limits.**
 
 - The isolation protects Haecceity's own keys, sign-ins, trust decisions and settings from the commands the agent
   runs. It is not a sandbox: those commands still read and change your other files (ssh keys, other tools' tokens,
   the project) and use the network as you.
+- `.env` files are known by name. A copy you made under another name and a hard link that was there before are readable;
+  the target of a `.env` link is closed when the link is at the top of the project. A `.env` file committed to git or
+  stashed is hidden, not closed ([above](#env-files-and-the-agents-commands)). A file the agent wrote itself is closed too
+  once it is called `.env`. On a disk that keeps case, a rule for `prod.env` covers `PROD.ENV` as well.
 - It is a list of what a command may not touch. A command can still ask a program outside it to act for you:
   Docker, `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed;
   zellij, abduco, dtach, kitty's and WezTerm's remote control are not).
@@ -228,20 +299,33 @@ keys when it is outside. Do not list those.
   as above, and where your account can write there (Homebrew's folder, `~/.local/bin`) a command the agent runs can
   replace it; it then runs outside, with your keys. Name such programs by the full path of a copy your account cannot
   write.
-- A command can still unmount a volume that holds your data folder (`umount -f`): Haecceity then stops (its files
+- On macOS a command can still unmount a volume that holds your data folder (`umount -f`): Haecceity then stops (its files
   vanish). It cannot mount that volume elsewhere (`diskutil` is closed) to read it. A disk image's own file is a file
   like any other: a command can attach a copy of it.
 - A folder above your config, data or state folder that does not exist when a command starts cannot be made by a
   command until Haecceity has made it (a fresh account without `~/.config`). The old `sentinel` folders are read-only
-  for commands for as long as the rename's migration exists; with the isolation off (or on Linux) a command can plant
+  for commands for as long as the rename's migration exists; with the isolation off a command can plant
   them as it can write your config.
-- A key exported from a shell profile is readable where you put it. On macOS with the isolation on, `hae key set`
+- A key exported from a shell profile is readable where you put it. With the isolation on, `hae key set`
   keeps it where commands cannot read it.
 - A key in the environment of `hae` itself is readable by the commands the agent runs (`ps`), as before. Store it
   with `hae key set` instead; `hae doctor` says when it finds one.
-- **Linux has no isolation in this release** (`isolation: off: not built for this system` at start): the commands
-  the agent runs can read your stored keys and change Haecceity's settings, as in 0.3.1-prerelease-1. Windows has
-  none either.
+- **Windows has no isolation in this release** (`isolation: off: not built for this system` at start): the commands
+  the agent runs can read your stored keys and change Haecceity's settings, as in 0.3.1-prerelease-1, and one that does
+  not name a `.env` file (`grep -r`) can show it to the model unasked. The same is true wherever Haecceity says it is off.
+- On Linux:
+  - the **names and sizes** in the protected folders can be listed (`stat`); what the files hold cannot be read. On macOS not
+    even that;
+  - `systemd-run --user`, a D-Bus service, Docker and a Windows program under WSL run outside it, as Docker does on macOS;
+  - a file is judged by its path as Haecceity sees it. A protected folder that is mounted at a second place (a bind mount you
+    made) is open there, and so is a `.env` that a container mounts under another name;
+  - a program that closes itself to its own user (`ssh-agent`, one whose file you may not read) can open no file inside;
+    `strace -p` and `gdb -p` reach only processes the same command started; `io_uring` and Landlock are not offered, and
+    programs fall back to ordinary calls;
+  - a program that works directly with a device driver (a GPU library) sees Haecceity's process as the one that opened the
+    device. Not tried: name the server in `isolation.outside` if it fails;
+  - a program that catches a signal while it waits for the other end of a named pipe goes on waiting;
+  - if Haecceity's helper process is killed, the program it watches ends, or can open nothing more: it never runs open.
 - On macOS it rests on `sandbox-exec`, a system tool Apple has marked deprecated since 2017 and still ships and uses
   (SwiftPM runs it). If a macOS update removes it, Haecceity says `isolation: off` at start and protects as
   0.3.1-prerelease-1 did.
@@ -554,8 +638,8 @@ allowed, 12% used, resets …`, `7-day window: …`, `Extra usage: rejected, (ou
 Each model call starts `claude -p --model <route> --input-format stream-json --output-format stream-json
 --verbose --include-partial-messages --tools '' --system-prompt-file <f> --settings <f> --setting-sources ''
 --strict-mcp-config --disable-slash-commands --max-turns 1 --permission-mode dontAsk --no-session-persistence
---mcp-config <json> [--effort <e>] --session-id <uuid>` in its own process group, in
-`$XDG_DATA_HOME/hae/plugin-data/claude-subscription/workdir`. Claude Code's own tools, skills, settings files,
+--mcp-config <json> [--effort <e>] --session-id <uuid>` in its own process group, in the private folder
+`$TMPDIR/hae-claude-cwd-<uid>`: Claude Code names it to the model, so it is one the agent may write. Claude Code's own tools, skills, settings files,
 slash commands, memory, `CLAUDE.md` files, `@file` mentions, auto-compaction and retries are off. Haecceity's tools
 are listed to it as `mcp__hae__<name>` by an inert inventory that refuses every call: Haecceity runs the tools.
 The conversation is replayed as stream-json frames. `ANTHROPIC_BASE_URL` is a loopback relay on a random port and

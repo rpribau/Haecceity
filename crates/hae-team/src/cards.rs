@@ -177,11 +177,13 @@ pub fn build_card(draft: &CardDraft<'_>, id: &str, created: &str) -> Result<Card
             "a card's title is at most {CARD_TITLE_MAX} characters"
         ));
     }
-    let body: String = clean(draft.body)
-        .trim()
-        .chars()
-        .take(CARD_BODY_MAX)
-        .collect();
+    let whole = clean(draft.body);
+    let mut body: String = whole.trim().chars().take(CARD_BODY_MAX).collect();
+    // T100-005: a cut is said to be one, within the cap every reader checks.
+    if whole.trim().chars().count() > CARD_BODY_MAX {
+        body.pop();
+        body.push('…');
+    }
     for (what, text) in [("title", &title), ("body", &body)] {
         if hae_protocol::text::hide_credentials(text) != *text {
             return Err(format!(
@@ -297,6 +299,7 @@ mod tests {
         let view = build_card(&draft("  Retry   the export ", &body, &scope), "id1", "t").unwrap();
         assert_eq!(view.file.title, "Retry the export");
         assert_eq!(view.file.body.chars().count(), CARD_BODY_MAX);
+        assert!(view.file.body.ends_with('…'));
         assert!(view.bytes.contains("\"id\": \"id1\""), "{}", view.bytes);
         assert!(!view.bytes.contains("from_session"), "absent when off");
         // the id and the time are not part of what the person confirms

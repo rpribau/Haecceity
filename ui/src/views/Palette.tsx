@@ -227,6 +227,7 @@ export function Palette({ commands, onClose }: PaletteProps) {
   const current = useStore(slot, (s) => s.sessionId);
   const settings = useStore(slot, (s) => s.settings);
   useStore(app, (s) => s.models);
+  useEffect(() => void controller?.refreshModels(), []);
   const waiting = useStore(slot, trustWaiting);
   const { choice } = useTheme();
   const chats = useChats(query);

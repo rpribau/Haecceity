@@ -181,16 +181,20 @@ async fn bash_patterns_allow_deny_and_ask() {
         "{results:?}"
     );
 
-    // an `ask` command is rejected by headless runs without --auto and never executes
-    let server = MockNvidia::start(vec![calls(&[(
-        "q",
-        "bash",
-        json!({"command": "touch asked.txt"}),
-    )])])
+    // an `ask` command is refused by headless runs without --auto and never executes; the model
+    // is told and the turn goes on to its answer (T103-002)
+    let server = MockNvidia::start(vec![
+        calls(&[("q", "bash", json!({"command": "touch asked.txt"}))]),
+        answer("not done: refused"),
+    ])
     .await;
     let cfg = config(&server, json!({ "permission": rules }));
     let run = hae(&p, &cfg, &["run", "--format", "json", "go"]).await;
-    assert_eq!(run.turn_end(), Some(TurnEnd::PermissionRejected), "{run:?}");
+    completed(&run);
+    assert!(
+        run.tool_results()[0].0.starts_with("refused: nobody"),
+        "{run:?}"
+    );
     assert_eq!(
         run.permission_asks(),
         [("bash".into(), vec!["touch asked.txt".into()])]
@@ -273,6 +277,7 @@ async fn dotenv_reads_ask_by_default_and_honour_deny() {
     let server = MockNvidia::start(vec![
         calls(&[("x", "read", json!({"filePath": example}))]),
         calls(&[("e", "read", json!({"filePath": env}))]),
+        answer("ok"),
     ])
     .await;
     let run = hae(
@@ -281,7 +286,7 @@ async fn dotenv_reads_ask_by_default_and_honour_deny() {
         &["run", "--format", "json", "go"],
     )
     .await;
-    assert_eq!(run.turn_end(), Some(TurnEnd::PermissionRejected), "{run:?}");
+    completed(&run);
     assert_eq!(
         run.permission_asks(),
         [("read".into(), vec![".env".into()])]
@@ -349,15 +354,18 @@ async fn paths_outside_the_project_ask_external_directory() {
     let outside = p.home.path().canonicalize().unwrap().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret.txt"), "classified").unwrap();
-    let server = MockNvidia::start(vec![calls(&[
-        ("r", "read", json!({"filePath": outside.join("secret.txt")})),
-        (
-            "w",
-            "write",
-            json!({"filePath": "../outside/new.txt", "content": "x"}),
-        ),
-        ("b", "bash", json!({"command": "ls", "workdir": outside})),
-    ])])
+    let server = MockNvidia::start(vec![
+        calls(&[
+            ("r", "read", json!({"filePath": outside.join("secret.txt")})),
+            (
+                "w",
+                "write",
+                json!({"filePath": "../outside/new.txt", "content": "x"}),
+            ),
+            ("b", "bash", json!({"command": "ls", "workdir": outside})),
+        ]),
+        answer("ok"),
+    ])
     .await;
     let run = hae(
         &p,
@@ -365,7 +373,7 @@ async fn paths_outside_the_project_ask_external_directory() {
         &["run", "--format", "json", "go"],
     )
     .await;
-    assert_eq!(run.turn_end(), Some(TurnEnd::PermissionRejected), "{run:?}");
+    completed(&run);
     let asks = run.permission_asks();
     assert!(
         asks.iter().all(|(perm, _)| perm == "external_directory"),
@@ -1176,19 +1184,19 @@ async fn agents_md_is_in_the_system_prompt() {
 
 // ---------------------------------------------------------------- (10) declared limitations
 
-/// Declared: headless runs without `--auto` reject every ask. Documented behaviour (README,
-/// ARCHITECTURE §5), not a defect: the turn ends `PermissionRejected` and the exit code is 0.
+/// Headless runs without `--auto` refuse every ask, tell the model, and go on to an answer
+/// (T103-002; ARCHITECTURE §5).
 #[tokio::test(flavor = "multi_thread")]
-async fn headless_without_auto_rejects_asks_but_exits_0() {
+async fn headless_without_auto_refuses_asks_and_still_answers() {
     let p = Project::new();
-    let server = MockNvidia::start(vec![calls(&[(
-        "r",
-        "read",
-        json!({"filePath": "/etc/hosts"}),
-    )])])
+    let server = MockNvidia::start(vec![
+        calls(&[("r", "read", json!({"filePath": "/etc/hosts"}))]),
+        answer("I could not read it"),
+    ])
     .await;
     let run = hae(&p, &config(&server, json!({})), &["run", "go"]).await;
     assert!(run.success, "{run:?}");
+    assert_eq!(run.stdout.trim(), "I could not read it");
     assert!(
         run.stderr
             .contains("[permission] rejected external_directory"),
@@ -1298,8 +1306,9 @@ async fn auto_ends_the_turn_after_five_rejections_of_the_same_call() {
     assert_eq!(content.matches("You have sent").count(), 1, "{content}");
     let help = hae(&p, &config(&server, json!({})), &["run", "--help"]).await;
     assert!(
-        help.stdout
-            .contains("3  --auto stopped a doom loop: one failing call rejected 5 times"),
+        help.stdout.contains(
+            "3  the run stopped a turn that got nowhere: one repeated call refused 5 times"
+        ),
         "{help:?}"
     );
     assert_eq!(server.requests().len(), 7);
@@ -1416,14 +1425,15 @@ async fn round4_reminders_show_in_the_json_event_stream() {
 async fn marked_bash_asks_by_default_and_auto_still_runs_it() {
     let p = Project::new();
     let command = json!({"command": "echo 'touch marked.txt' | sh"});
-    let server = MockNvidia::start(vec![calls(&[("m", "bash", command.clone())])]).await;
+    let server =
+        MockNvidia::start(vec![calls(&[("m", "bash", command.clone())]), answer("ok")]).await;
     let run = hae(
         &p,
         &config(&server, json!({})),
         &["run", "--format", "json", "go"],
     )
     .await;
-    assert_eq!(run.turn_end(), Some(TurnEnd::PermissionRejected), "{run:?}");
+    completed(&run);
     assert_eq!(
         run.permission_asks(),
         [(

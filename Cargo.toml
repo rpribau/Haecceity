@@ -36,6 +36,7 @@ hae-knowledge = { path = "crates/hae-knowledge" }
 hae-team = { path = "crates/hae-team" }
 hae-forge = { path = "crates/hae-forge" }
 hae-fixture-forge = { path = "crates/hae-fixture-forge" }
+hae-isolation = { path = "crates/hae-isolation" }
 
 # async
 tokio = { version = "1.54", default-features = false }

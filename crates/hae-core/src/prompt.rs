@@ -291,6 +291,12 @@ fn push_new(
             file.display()
         )),
         Ok((_, content)) => out.push((file, content)),
+        Err(e) if e.to_string() == hae_config::opened::ENV_FILE => {
+            warnings.push(format!(
+                "{}: instruction file is {e}; ignored",
+                file.display()
+            ));
+        }
         Err(e) if e.to_string() == hae_config::opened::OUTSIDE => warnings.push(format!(
             "{}: instruction file resolves outside the project; ignored",
             file.display()

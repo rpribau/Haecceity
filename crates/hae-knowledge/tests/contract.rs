@@ -20,6 +20,8 @@ fn node_ref() -> NodeRef {
         },
         score: 1.5,
         display: None,
+        team: Team::default(),
+        why: None,
     }
 }
 
@@ -183,6 +185,8 @@ fn answer_json_shapes() {
         evidence: vec![],
         notes: vec![],
         commits: vec![],
+        team: Team::default(),
+        records: vec![],
     });
     let value = serde_json::to_value(&opened).unwrap();
     assert_eq!(value["kind"], "opened");
@@ -615,7 +619,16 @@ fn chat_vocabulary_names_and_levels() {
         .iter()
         .map(|h| serde_json::to_value(h).unwrap())
         .collect();
-    assert_eq!(words, [json!("made"), json!("carried"), json!("probable")]);
+    // T100-002, additive: `listed`, a teammate's work record names the commit.
+    assert_eq!(
+        words,
+        [
+            json!("made"),
+            json!("carried"),
+            json!("probable"),
+            json!("listed")
+        ]
+    );
     for h in How::ALL {
         assert_eq!(How::parse(h.as_str()), Some(h));
     }
@@ -661,6 +674,8 @@ fn made_json_shapes() {
         },
         score: 0.0,
         display: None,
+        team: Team::default(),
+        why: None,
     };
     let commit = NodeRef {
         id: 3,
@@ -671,6 +686,8 @@ fn made_json_shapes() {
         evidence: Evidence::default(),
         score: 0.0,
         display: None,
+        team: Team::default(),
+        why: None,
     };
     let made = Answer::Made(Made {
         subject: node_ref(),
@@ -691,6 +708,7 @@ fn made_json_shapes() {
                 commit,
                 how: How::Carried,
             }],
+            change: None,
             unknown: None,
         }],
         now: None,

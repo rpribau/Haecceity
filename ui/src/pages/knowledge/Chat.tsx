@@ -304,7 +304,7 @@ export function MadeBlock({ api, k }: { api: ExplorerApi; k: string }) {
     const by = (c: (typeof made.chats)[number]) => c.commits.find((m) => m.commit.key === k)?.how ?? "probable";
     const first = made.chats[0]!;
     const how = by(first);
-    const head = how === "made" ? W.madeInHead : how === "carried" ? W.carriesHead : W.probablyHead;
+    const head = how === "made" ? W.madeInHead : how === "carried" ? W.carriesHead : how === "listed" ? W.listedHead : W.probablyHead;
     return (
       <div className={`prov ch-made ${how === "probable" ? "ch-probably" : "p-conv"}`}>
         <div className="pv-head">
@@ -329,10 +329,10 @@ export function MadeBlock({ api, k }: { api: ExplorerApi; k: string }) {
             c={c}
             line={
               <>
-                {c.turns.map(turnText).join(" · ")}
-                {c.commits.map((m) => (
+                {c.change ? W.didToFile(visible(c.change)) : c.turns.map(turnText).join(" · ")}
+                {c.commits.map((m, i) => (
                   <span key={m.commit.key}>
-                    {" · "}
+                    {(i > 0 || c.change || c.turns.length > 0) && " · "}
                     <span className="mono">{visible(m.commit.key.replace(/^commit:/, "").slice(0, 7))}</span> <HowChip how={m.how} />
                   </span>
                 ))}
@@ -364,12 +364,23 @@ export function MadeBlock({ api, k }: { api: ExplorerApi; k: string }) {
 function ChatLine({ api, c, line }: { api: ExplorerApi; c: Made["chats"][number]; line: ReactNode }) {
   const id = c.session.key.replace(/^ses:/, "");
   const first = c.turns[0]?.turn ?? null;
+  const by = c.session.by;
   return (
     <div className="ch-in">
-      <button type="button" className="ev" onClick={() => (api.tree.add(c.session), api.select(c.session.key))}>
-        <span className="ch-in-t">{visible(c.session.display ?? c.session.label)}</span>
-        <span className="go">{dayText(c.day)}</span>
-      </button>
+      {by ? (
+        // A teammate's chat is not on this machine: its work record is what there is, no place to open.
+        <div className="ev">
+          <span className="ch-in-t">
+            {visible(c.session.display ?? c.session.label)} <span className="ch-quiet">{W.byWhom(visible(loginOf(by)))}</span>
+          </span>
+          <span className="go">{dayText(c.day)}</span>
+        </div>
+      ) : (
+        <button type="button" className="ev" onClick={() => (api.tree.add(c.session), api.select(c.session.key))}>
+          <span className="ch-in-t">{visible(c.session.display ?? c.session.label)}</span>
+          <span className="go">{dayText(c.day)}</span>
+        </button>
+      )}
       <p className="ch-in-l">{line}</p>
       {c.unknown && (
         <p className="ch-in-l ch-quiet">

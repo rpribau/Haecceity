@@ -56,7 +56,7 @@ pub enum TeamError {
     Git(String),
     /// A network `git` command failed for a reason the person must fix. The text is the product's
     /// sentence for that kind, never the forge's words (T58-010).
-    #[error("git {git}: {why}")]
+    #[error("{git}: {why}")]
     Network { git: &'static str, why: repo::Why },
     /// T59-001: the forge has (or may have) the team's first commit, and a step after the push
     /// failed. Never "nothing was written".
@@ -252,25 +252,38 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
             Verb::Withdraw { packet } => {
                 // One's own packet or a team card (its creator's, T48-015), or any record for a
                 // lead (T48-001; readers check the same). A record removed by hand is still one
-                // (T48-009).
-                let own = format!("/{packet}.json");
-                let mine = build::Reader::open(clone, head)?.files.iter().any(|f| {
-                    (f.starts_with(&format!("people/{login}/{}/", packet::PACKETS_DIR))
-                        || f.starts_with(&format!("people/{login}/{}/", chat::CHAT_DIR))
-                        || f.starts_with("cards/"))
-                        && f.ends_with(&own)
-                });
-                if !mine {
+                // (T48-009). T98-001: an id no record has withdraws nothing.
+                let packet = packet.strip_prefix("directive:").unwrap_or(packet);
+                let files = build::Reader::open(clone, head)?.files;
+                let named = |f: &String| match build::classify(f) {
+                    Some(build::Kind::Packet { id, .. } | build::Kind::ChatPiece { id, .. }) => {
+                        (id == packet).then(|| f.starts_with(&format!("people/{login}/")))
+                    }
+                    Some(build::Kind::TeamCard { id }) => (id == packet).then_some(true),
+                    Some(build::Kind::Directive { id }) => (id == packet).then_some(false),
+                    _ => None,
+                };
+                let found: Vec<bool> = files.iter().filter_map(named).collect();
+                let name = hae_protocol::text::visible(packet);
+                if found.is_empty() {
+                    return Err(TeamError::Invalid(format!(
+                        "nothing withdrawn: the team repository has no record {name}"
+                    )));
+                }
+                let gone = |k: &String| k.rsplit(['/', ':']).next() == Some(packet);
+                if state::State::load(team)?.withdrawn.iter().any(gone) {
+                    return Err(TeamError::Invalid(format!("{name} is already withdrawn")));
+                }
+                if !found.contains(&true) {
                     lead_check(head).map_err(|_| {
                         TeamError::Invalid(format!(
-                            "{} is not one of your packets; only a lead withdraws another record",
-                            hae_protocol::text::visible(packet)
+                            "{name} is not one of your packets; only a lead withdraws another record"
                         ))
                     })?;
                 }
                 let line = serde_json::to_string(&Withdrawn {
                     v: FILE_VERSION,
-                    packet: packet.clone(),
+                    packet: packet.to_owned(),
                     at: now,
                 })
                 .map_err(|e| TeamError::Invalid(e.to_string()))?;
@@ -360,10 +373,29 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
                         valid_to: new.valid_to.clone(),
                         applies_to: new.applies_to.clone(),
                         priority: new.priority,
-                        supersedes: new.supersedes.clone(),
+                        supersedes: (new.supersedes.as_deref())
+                            .map(|s| s.strip_prefix("directive:").unwrap_or(s).to_owned()),
                     },
                     body: new.body.trim().to_owned(),
                 };
+                // T98-002: replacing a directive that is not there replaces nothing.
+                if let Some(old) = &d.front.supersedes
+                    && read(head, &format!("{}/{old}.md", directive::DIRECTIVES_DIR)).is_none()
+                {
+                    return Err(TeamError::Invalid(format!(
+                        "the team repository has no directive {} to replace",
+                        hae_protocol::text::visible(old)
+                    )));
+                }
+                // T98-008: every reader withholds such a text, so it is refused before signing.
+                for (what, text) in [("title", &d.front.title), ("body", &d.body)] {
+                    if let Some(why) = hae_protocol::text::suspicious(text) {
+                        return Err(TeamError::Invalid(format!(
+                            "not published: every member's hae would withhold it, the {what} holds {why}; \
+                             write it another way"
+                        )));
+                    }
+                }
                 let text = directive::render(&d);
                 // What a reader will parse: the caps and shape are checked before signing.
                 directive::parse(&text)?;
@@ -739,7 +771,7 @@ pub fn sync_within(
     if !clone.join(".git").is_dir() {
         return Err(TeamError::NoTeam);
     }
-    let _one = repo::clone_lock();
+    let _one = repo::clone_lock(team);
     let fetched = repo::run(Some(&clone), &repo::Git::Fetch, repo::FETCH_DEADLINE_SECS);
     let offline = fetched.is_err();
     let reason = fetched.err().as_ref().and_then(repo::fetch_reason);
@@ -760,6 +792,23 @@ pub fn sync_within(
     Ok(report)
 }
 
+/// The lock a sync and a write hold while they change the clone and its state file.
+pub fn lock_clone(team: &TeamPaths) -> repo::CloneLock {
+    repo::clone_lock(team)
+}
+
+/// `join --lead-key`: the lead keys the person compared out of band, kept as anchors.
+pub fn anchor_leads(team: &TeamPaths, keys: &[String]) -> Result<()> {
+    let _one = repo::clone_lock(team);
+    let mut state = state::State::load(team)?;
+    for fp in keys {
+        if !state.anchors.contains(fp) {
+            state.anchors.push(fp.clone());
+        }
+    }
+    state.save(team)
+}
+
 /// What this machine just wrote and pushed ([`run_verb`]), applied to its own store at once
 /// (T78-001): no fetch, so the record of the last sync stays as it was.
 pub fn apply_written(
@@ -769,7 +818,7 @@ pub fn apply_written(
 ) -> Result<SyncReport> {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(repo::SYNC_BUDGET_SECS);
-    let _one = repo::clone_lock();
+    let _one = repo::clone_lock(team);
     let mut state = state::State::load(team)?;
     apply_head(team, store, &mut state, false, None, now, Some(deadline))
 }
@@ -803,10 +852,11 @@ fn apply_head(
             .unwrap_or_else(|_| reader.files.clone()),
         None => reader.files.clone(),
     };
-    let full = full || state.last_applied.is_none();
+    let full = full || state.last_applied.is_none() || state.rows < build::ROWS;
     let mut report = build::apply(team, store, state, &reader, changed, full, now, deadline)?;
     report.offline = offline.unwrap_or(state.offline);
     state.last_applied = Some(head);
+    state.rows = build::ROWS;
     state.offline = report.offline;
     if offline == Some(false) {
         state.last_sync = Some(now);
@@ -817,13 +867,20 @@ fn apply_head(
 
 /// The whole team store rebuilt from the clone (`hae team rebuild`): no fetch; every row
 /// dropped and every file applied again. The roster's version chain, the anchors and the
-/// person's choices are kept (they are not in the clone).
+/// person's choices are kept (they are not in the clone), and so is what the forge said of the
+/// scope's repositories, with this machine's own links to their cards (T96-006): no fetch brings
+/// those back, and a board without them is wrong until the next sync.
 pub fn rebuild(team: &TeamPaths, store: &dyn hae_knowledge::Store, now: u64) -> Result<SyncReport> {
     if !team.clone_dir().join(".git").is_dir() {
         return Err(TeamError::NoTeam);
     }
-    store.clear(true)?;
+    let _one = repo::clone_lock(team);
     let mut state = state::State::load(team)?;
+    let kept = kanban::mirrored(store, state.roster.as_ref().map(|r| &r.scope))?;
+    let directives = kanban::nodes_of(store, &[hae_knowledge::NodeKind::Directive])?;
+    state.known_directives = directives.into_iter().map(|n| n.key).collect();
+    store.clear(true)?;
+    store.apply(kept, now)?;
     state.last_applied = None;
     state.withheld.clear();
     state.packets_per_day.clear();
@@ -887,7 +944,11 @@ pub fn flush_outbox(team: &TeamPaths, key: &sign::PrivateKey, _now: u64) -> Resu
     let message = format!("hae team: publish {} packet(s)", waiting.len());
     let outcome = repo::write_with_retry(team, &message, |clone, head| {
         let mut paths = Vec::new();
-        for (_, p) in &waiting {
+        for (file, p) in &waiting {
+            // Dropped by the person, or pushed by another process, since it was read.
+            if !file.is_file() {
+                continue;
+            }
             let (_, login) = repo::account_parts(&p.author)?;
             let path = packet::packet_path(&login, p.built_at, &p.id);
             if repo::show(clone, head, &path).is_ok() {
@@ -898,9 +959,6 @@ pub fn flush_outbox(team: &TeamPaths, key: &sign::PrivateKey, _now: u64) -> Resu
         Ok(paths)
     })?;
     if let VerbOutcome::Pushed { .. } = outcome {
-        let mut state = state::State::load(team)?;
-        state.published += waiting.len() as u64;
-        state.save(team)?;
         for (path, _) in &waiting {
             let _ = std::fs::remove_file(path);
         }

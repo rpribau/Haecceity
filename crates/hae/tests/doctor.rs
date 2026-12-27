@@ -38,9 +38,8 @@ async fn doctor_with_no_key_fails_on_the_key_only() {
         "                  fix: export NVIDIA_API_KEY=<your key>, or use another provider (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md)\n",
         "warn  models      not checked: no key\n",
         "ok    web bundle  web UI ",
-        // SB0: the isolation row ("off: not built") is the second warning; SB1: on macOS it
-        // is on, an `ok` row.
-        if cfg!(target_os = "macos") {
+        // SB1, T104: on macOS and Linux the isolation row is on, an `ok` row.
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             "6 ok, 1 warn, 1 fail\n"
         } else {
             "5 ok, 2 warn, 1 fail\n"

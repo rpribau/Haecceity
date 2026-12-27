@@ -1,0 +1,21 @@
+[package]
+name = "hae-isolation"
+description = "The Linux half of the isolation: the policy judged for one file, and the supervisor that opens files for the programs hae starts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hae-config.workspace = true
+
+# A thin binding of the kernel's calls, already in the tree through `nix`, tokio and std.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+
+# Not the workspace's `unsafe_code = "forbid"`: no safe binding of seccomp user notification exists without
+# libseccomp (a C library). Every unsafe block is in `src/sys.rs`; each other file forbids it again.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

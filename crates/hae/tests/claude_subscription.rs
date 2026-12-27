@@ -41,10 +41,8 @@ fn files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
     out
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_claude_turn_keeps_the_login_token_out_of_tools_sessions_and_traces() {
-    let p = Project::new();
-    let fakes = tempfile::tempdir().unwrap();
+/// The fake `claude` in `fakes/bin`, and a `PATH` that finds it first.
+fn fake_claude(fakes: &tempfile::TempDir) -> (std::path::PathBuf, String) {
     let bin = fakes.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let script = format!(
@@ -59,12 +57,21 @@ async fn a_claude_turn_keeps_the_login_token_out_of_tools_sessions_and_traces() 
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path_var = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    (claude, path_var)
+}
 
+/// A stand-in for api.anthropic.com: one call of `tool`, then the answer "Done.".
+async fn upstream(tool: &str, input: Value) -> MockServer {
     let server = MockServer::start().await;
     let tool_turn = sse(&[
         start("msg_1"),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__hae__bash","input":{}}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"env > env.txt\"}"}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
         json!({"type":"content_block_stop","index":0}),
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":4}}),
         json!({"type":"message_stop"}),
@@ -88,17 +95,21 @@ async fn a_claude_turn_keeps_the_login_token_out_of_tools_sessions_and_traces() 
         .respond_with(ResponseTemplate::new(200).set_body_raw(answer, "text/event-stream"))
         .mount(&server)
         .await;
+    server
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_turn_keeps_the_login_token_out_of_tools_sessions_and_traces() {
+    let p = Project::new();
+    let fakes = tempfile::tempdir().unwrap();
+    let (claude, path_var) = fake_claude(&fakes);
+    let server = upstream("mcp__hae__bash", json!({"command": "env > env.txt"})).await;
 
     let config = json!({
         "model": "claude-subscription/sonnet",
         "providers": {"claude-subscription": {"settings": {"upstream_url": server.uri()}}},
         "permission": {"bash": "allow"},
     });
-    let path_var = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
     let log = fakes.path().join("log.jsonl");
     let run = hae_env(
         &p,
@@ -153,4 +164,49 @@ async fn a_claude_turn_keeps_the_login_token_out_of_tools_sessions_and_traces() 
     // The session runs on the provider, with the model as typed.
     let session = &p.sessions()[0];
     assert_eq!(session["provider"], "claude-subscription");
+}
+
+/// T103-009: the folder Claude Code tells the model it works in takes a write in a plain
+/// `hae run`; the temporary folder beside it is still outside.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scratch_folder_takes_a_write_without_an_ask() {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::new();
+    let fakes = tempfile::tempdir().unwrap();
+    let (claude, path_var) = fake_claude(&fakes);
+    let temp = tempfile::tempdir().unwrap();
+    let uid = std::fs::metadata(p.home.path()).unwrap().uid();
+    let scratch = temp.path().join(format!("hae-claude-cwd-{uid}"));
+    for (file, written) in [
+        (scratch.join("probe.py"), true),
+        (temp.path().join("beside.py"), false),
+        (temp.path().join("hae-claude-cwd-x/probe.py"), false),
+    ] {
+        let input = json!({"filePath": file.to_str().unwrap(), "content": "print(1)\n"});
+        let server = upstream("mcp__hae__write", input).await;
+        let config = json!({
+            "model": "claude-subscription/sonnet",
+            "providers": {"claude-subscription": {"settings": {"upstream_url": server.uri()}}},
+        });
+        let run = hae_env(
+            &p,
+            &config,
+            &["run", "try it"],
+            &[
+                ("PATH", &path_var),
+                ("TMPDIR", temp.path().to_str().unwrap()),
+                (
+                    "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",
+                    claude.to_str().unwrap(),
+                ),
+                ("CLAUDE_CODE_OAUTH_TOKEN", TOKEN),
+                ("HAE_NO_REAL_CLAUDE", "1"),
+                ("USER", "tester"),
+            ],
+        )
+        .await;
+        assert!(run.success, "{run:?}");
+        assert_eq!(file.exists(), written, "{}: {run:?}", file.display());
+        assert_eq!(!run.stderr.contains("[permission]"), written, "{run:?}");
+    }
 }

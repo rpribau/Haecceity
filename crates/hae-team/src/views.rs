@@ -84,6 +84,21 @@ pub struct TeamStatus {
     /// The repositories in the team's scope that the team store knows (`repo:<repo id>`, T78-001).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// What connects the members of the team map (T97-003, additive): a person with a repository
+    /// or a card, a card with another card, a repository with another one, and any of them with
+    /// a concept. The keys are the team store's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<MapLink>,
+}
+
+/// One link of the team map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapLink {
+    pub from: String,
+    pub to: String,
+    pub relation: hae_knowledge::Relation,
+    /// How many records or cards say it.
+    pub count: u64,
 }
 
 /// What `/team status` and the Team place say while the team history holds a merge commit
@@ -170,6 +185,10 @@ pub struct PendingPublish {
     pub files: u64,
     pub commits: u64,
     pub card: Option<String>,
+    /// The folder of the chat when it is not the one asked about: its record is built from that
+    /// folder's knowledge, so it is published there (T102-003).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +217,8 @@ pub enum DirectiveState {
     Muted,
     /// Outside its window.
     Expired,
+    /// A live directive supersedes it (T98-002).
+    Replaced,
     /// A `suspicious` hit waiting for `/team allow`.
     Held,
 }
@@ -228,7 +249,8 @@ pub struct Evaluation {
 pub struct Board {
     /// The repository filter (`repo:<repo id>`), `None` for every repository in scope.
     pub repository: Option<String>,
-    /// Seconds since the forge data was fetched, when it came from the cache (`cached <age>`).
+    /// Seconds since the forge was last read for this repository (for every one: the one read
+    /// longest ago); `None` when it never was.
     pub cached_age: Option<u64>,
     /// The five lanes, in [`Lane::ALL`] order, each possibly empty.
     pub lanes: Vec<BoardLane>,

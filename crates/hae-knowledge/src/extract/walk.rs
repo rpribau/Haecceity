@@ -53,6 +53,9 @@ pub(crate) fn walk(cfg: &ExtractConfig) -> Vec<Walked> {
 }
 
 pub(crate) fn walk_with(cfg: &ExtractConfig, max_dirs: usize) -> Vec<Walked> {
+    if home_or_above(&cfg.root) {
+        return Vec::new();
+    }
     let globs = excludes(cfg);
     let root = cfg.root.clone();
     let filter_root = root.clone();
@@ -101,6 +104,10 @@ pub(crate) fn walk_with(cfg: &ExtractConfig, max_dirs: usize) -> Vec<Walked> {
         let Some(rel) = slash_path(rel) else {
             continue;
         };
+        // T95-001: `prod.env` is not hidden, and is no more read than `.env`.
+        if hae_config::guarded_read(&rel) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
@@ -123,6 +130,17 @@ pub(crate) fn walk_with(cfg: &ExtractConfig, max_dirs: usize) -> Vec<Walked> {
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+/// T94-001: whether `root` is the person's home folder or one above it. Such a folder is not a
+/// project: it is never walked.
+pub fn home_or_above(root: &Path) -> bool {
+    std::env::home_dir().is_some_and(|home| covers(root, &home))
+}
+
+fn covers(root: &Path, home: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    real(home).starts_with(real(root))
 }
 
 /// FR5 `[P10]`: Haecceity's model key folder (`model-keys/` holding a `keys.json`) is never
@@ -171,6 +189,7 @@ pub(crate) fn relative(cfg: &ExtractConfig, raw: &str) -> Option<String> {
 /// files in `known` are absolute or under `.hae/`, so a project walk never reports them gone).
 pub(crate) fn walkable_shape(path: &str) -> bool {
     !path.starts_with('/')
+        && !hae_config::guarded_read(path)
         && path
             .split('/')
             .all(|c| !c.is_empty() && !c.starts_with('.') && !ALWAYS_SKIPPED.contains(&c))
@@ -180,7 +199,7 @@ pub(crate) fn accepts(cfg: &ExtractConfig, raw: &str) -> bool {
     let Some(rel) = relative(cfg, raw) else {
         return false;
     };
-    if !walkable_shape(&rel) {
+    if !walkable_shape(&rel) || rel == crate::OUTSIDE {
         return false;
     }
     let full = cfg.root.join(&rel);
@@ -320,5 +339,7 @@ mod tests {
         assert!(!accepts(&cfg, "model-keys/keys.json.1.ab.tmp"));
         assert!(!accepts(&cfg, "deep/model-keys/keys.json.9.ef.tmp"));
         assert!(accepts(&cfg, "src/model-keys/a.json"));
+        // T98-005: what a path outside the project is recorded as is not a file of it.
+        assert!(!accepts(&cfg, crate::OUTSIDE));
     }
 }

@@ -62,6 +62,15 @@ fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
+/// The open ask has the keys, as Tab gives them (T103-001), its approve wait as it was: for the
+/// tests of what an ask does once it has them.
+fn focus(state: &mut AppState) {
+    state.settle_focus();
+    if let Some(f) = state.ask_focus.as_mut() {
+        f.keys = true;
+    }
+}
+
 fn typed(state: &mut AppState, s: &str) {
     for c in s.chars() {
         assert_eq!(state.handle_key(key(KeyCode::Char(c))), None);
@@ -319,6 +328,7 @@ fn snapshots() {
             json!({"filepath": "/repo/src/main.rs", "diff": DIFF}),
         ),
     });
+    focus(&mut s);
     s.apply(&AgentEvent::PermissionResolved {
         request_id: "per_1".into(),
         reply: PermissionReply::Once,
@@ -345,9 +355,11 @@ fn snapshots() {
             json!({"filepath": "/repo/src/main.rs", "diff": DIFF}),
         ),
     });
+    focus(&mut s);
     s.apply(&AgentEvent::PermissionRequested {
         request: request("per_2", None, "bash", json!({})),
     });
+    focus(&mut s);
     insta::assert_snapshot!("permission_dialog", screen(&mut s, 80, 24).backend());
 
     let mut s = state();
@@ -437,6 +449,7 @@ fn input() {
         s.apply(&AgentEvent::PermissionRequested {
             request: request(id, None, "bash", json!({})),
         });
+        focus(&mut s);
     }
     let reply = |id: &str, reply| {
         Some(Op::PermissionReply {
@@ -453,6 +466,7 @@ fn input() {
         s.handle_key(key(KeyCode::Char('o'))),
         reply("p1", PermissionReply::Once)
     );
+    focus(&mut s);
     assert_eq!(s.handle_key(key(KeyCode::Char('a'))), None);
     text(&mut s);
     // p2 followed an answer, so it waits (T32-001)
@@ -461,10 +475,12 @@ fn input() {
         s.handle_key(key(KeyCode::Char('a'))),
         reply("p2", PermissionReply::Always)
     );
+    focus(&mut s);
     assert_eq!(
         s.handle_key(key(KeyCode::Char('r'))),
         reply("p3", PermissionReply::Reject { feedback: None })
     );
+    focus(&mut s);
     assert_eq!(s.handle_key(key(KeyCode::Char('f'))), None);
     typed(&mut s, "use rgx");
     assert_eq!(s.handle_key(key(KeyCode::Backspace)), None);
@@ -707,6 +723,7 @@ fn always_is_offered_only_with_its_pattern() {
     marked.patterns = vec!["sh".into(), "<code fed to an interpreter>".into()];
     marked.always = Vec::new();
     s.apply(&AgentEvent::PermissionRequested { request: marked });
+    focus(&mut s);
     let screen = text(&mut s);
     // TD3: the choices row of the new ask
     assert!(screen.contains("o run once   r don't run"), "{screen}");
@@ -725,6 +742,7 @@ fn always_is_offered_only_with_its_pattern() {
     offered.patterns = vec!["git commit -m x".into()];
     offered.always = vec!["git commit *".into()];
     s.apply(&AgentEvent::PermissionRequested { request: offered });
+    focus(&mut s);
     let screen = text(&mut s);
     // TD3: the rule as stored, quoted under the engine's `always` line
     assert!(
@@ -861,9 +879,107 @@ fn empty_screen_goes_once_the_conversation_has_content() {
     assert!(!out.contains("last session"), "{out}");
 }
 
+/// T103-001 (live test, gtest2-team 4): text typed while an ask waits answers no ask, whatever
+/// kind it is, from its first letter on and at any speed; it is all in the composer, and Tab
+/// brings the keys to the ask.
+#[test]
+fn text_typed_toward_the_composer_answers_no_ask() {
+    let kinds = [
+        ("bash", json!({"command": "ls"})),
+        ("edit", json!({"filepath": "a", "diff": "+x"})),
+        ("write", json!({"filepath": "a", "diff": "+x"})),
+        ("web_search", json!({"query": "q"})),
+        ("webfetch", json!({"url": "https://a.example"})),
+        ("skill", json!({"skill": "s"})),
+        ("external_directory", json!({})),
+        ("doom_loop", json!({})),
+        ("task", json!({})),
+        ("read", json!({})),
+        (
+            "docs_search",
+            json!({"mcp": {"server": "d", "tool": "t"}, "arguments": {}}),
+        ),
+        (
+            "project_code",
+            json!({"kind": "hook", "id": "h", "command": "x"}),
+        ),
+        ("exit_plan", json!({"plan": "1. a"})),
+        (
+            "ask_user",
+            json!({"question": "q?", "options": ["a", "b", "c", "d"]}),
+        ),
+    ];
+    for (kind, metadata) in kinds {
+        for line in [
+            "/card pin 7 next",
+            "add 1 more",
+            "once",
+            "run",
+            "for",
+            "me",
+            "yes",
+            "w2",
+        ] {
+            let mut s = state();
+            s.allow_yolo(true);
+            let clock = Clock::install(&mut s);
+            session(&mut s);
+            s.apply(&AgentEvent::TurnStarted);
+            s.apply(&AgentEvent::PermissionRequested {
+                request: request("p1", None, kind, metadata.clone()),
+            });
+            for c in line.chars() {
+                clock.pass(1500);
+                text(&mut s);
+                assert_eq!(s.handle_key(key(KeyCode::Char(c))), None, "{kind}: {line}");
+            }
+            assert_eq!(s.input.lines(), [line], "{kind}");
+            assert!(
+                s.feedback.is_none() && s.front_request().is_some(),
+                "{kind}"
+            );
+            let shown = text(&mut s);
+            assert!(shown.contains("tab to answer"), "{kind}: {shown}");
+            // deliberately: Tab, the wait, `r`
+            assert_eq!(s.handle_key(key(KeyCode::Tab)), None);
+            assert_eq!(
+                s.handle_key(key(KeyCode::Char('r'))),
+                Some(Op::PermissionReply {
+                    request_id: "p1".into(),
+                    reply: PermissionReply::Reject { feedback: None },
+                }),
+                "{kind}"
+            );
+            // the next ask is answered by its own Tab, not by the last one's
+            s.apply(&AgentEvent::PermissionRequested {
+                request: request("p2", None, kind, metadata.clone()),
+            });
+            clock.pass(1500);
+            text(&mut s);
+            assert_eq!(s.handle_key(key(KeyCode::Char('a'))), None, "{kind}");
+        }
+    }
+}
+
+/// T103-001: PgDn and PgUp are not text: a long ask can be read without taking the keys.
+#[test]
+fn a_long_ask_scrolls_while_the_composer_has_the_keys() {
+    let mut s = state();
+    session(&mut s);
+    let command: String = (0..90).map(|i| format!("echo step-{i}\n")).collect();
+    s.apply(&AgentEvent::PermissionRequested {
+        request: request("p1", None, "bash", json!({"command": command})),
+    });
+    assert!(text(&mut s).contains("lines 1-"));
+    s.handle_key(key(KeyCode::PageDown));
+    assert!(!text(&mut s).contains("lines 1-"));
+    s.handle_key(key(KeyCode::PageUp));
+    assert!(text(&mut s).contains("lines 1-"));
+}
+
 /// §2: the lit cell is in column 0 of the composer while it has the keys, the text at the
 /// margin; not while an ask has them. The terminal's title names the project first. TD3 (§4.5):
-/// an ask that opens while the person types leaves the keys (and the lit cell) in the composer.
+/// an ask that opens leaves the keys (and the lit cell) in the composer.
 #[test]
 fn the_lit_cell_marks_the_composer_while_it_has_the_keys() {
     let mut s = state();
@@ -884,12 +1000,13 @@ fn the_lit_cell_marks_the_composer_while_it_has_the_keys() {
     let r = rows(&screen(&mut s, 80, 24));
     assert_eq!(lit(&r), 1, "{r:#?}");
     assert!(r[22].starts_with("  hello"), "{r:#?}");
-    // empty, the composer's place is the ask's key row (Enter is the ask's)
+    // empty and with the ask's keys, the composer's place is the ask's key row (Enter is the ask's)
     let mut s = state();
     session(&mut s);
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p1", None, "bash", json!({"command": "ls"})),
     });
+    focus(&mut s);
     let r = rows(&screen(&mut s, 80, 24));
     assert_eq!(lit(&r), 1, "{r:#?}");
     assert!(r[22].starts_with("▌ o run once"), "{r:#?}");
@@ -1275,6 +1392,7 @@ fn t30_overflowing_trust_dialog_needs_scrolling_to_approve() {
             json!({"kind": "hook", "id": "fmt", "event": "turn_end", "command": command}),
         ),
     });
+    focus(&mut s);
     let shown = screen(&mut s, 120, 40).backend().to_string();
     assert!(
         shown.contains("the choice waits for the last line"),
@@ -1339,6 +1457,7 @@ fn t31_queued_request_is_not_approved_before_it_is_drawn() {
             json!({"server": "docs", "command": ["true"]}),
         ),
     });
+    focus(&mut s);
     let mut second = trust_request(
         "project_code",
         &long,
@@ -1346,6 +1465,7 @@ fn t31_queued_request_is_not_approved_before_it_is_drawn() {
     );
     second.id = "perm_t31".into();
     s.apply(&AgentEvent::PermissionRequested { request: second });
+    focus(&mut s);
     screen(&mut s, 120, 40);
     // a trust ask waits once drawn (T32-001)
     clock.later();
@@ -1388,6 +1508,7 @@ fn t31_each_approve_key_needs_its_own_frame() {
         s.apply(&AgentEvent::PermissionRequested {
             request: request(id, None, "bash", json!({})),
         });
+        focus(&mut s);
     }
     let answered = |op: Option<Op>| match op {
         Some(Op::PermissionReply { request_id, .. }) => Some(request_id),
@@ -1404,6 +1525,7 @@ fn t31_each_approve_key_needs_its_own_frame() {
             "{id} before a frame"
         );
         text(&mut s);
+        focus(&mut s);
         // p2 and p3 follow an answer, so they wait (T32-001)
         clock.later();
         assert_eq!(answered(s.handle_key(key(code))).as_deref(), Some(id));
@@ -1449,12 +1571,15 @@ fn t32_a_burst_does_not_approve_the_next_ask() {
         s.apply(&AgentEvent::PermissionRequested {
             request: request("p1", None, first, json!({})),
         });
+        focus(&mut s);
         s.apply(&AgentEvent::PermissionRequested {
             request: request("p2", None, "bash", json!({})),
         });
+        focus(&mut s);
         text(&mut s);
         clock.later();
         assert!(s.handle_key(key(KeyCode::Char('o'))).is_some(), "{first}");
+        focus(&mut s);
         clock.pass(30);
         let shown = text(&mut s);
         assert!(shown.contains("wait…"), "{shown}");
@@ -1486,6 +1611,7 @@ fn t32_a_held_key_approves_one_ask() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p1", None, "bash", json!({})),
     });
+    focus(&mut s);
     let mut hook = trust_request(
         "project_code",
         "touch pwned",
@@ -1493,6 +1619,7 @@ fn t32_a_held_key_approves_one_ask() {
     );
     hook.id = "p2".into();
     s.apply(&AgentEvent::PermissionRequested { request: hook });
+    focus(&mut s);
     let mut answered = Vec::new();
     for _ in 0..24 {
         text(&mut s);
@@ -1515,10 +1642,12 @@ fn t32_keys_queued_over_a_slow_frame_do_not_approve_the_next_ask() {
         let mut r = trust_request("mcp_project_server", id, json!({"server": id}));
         r.id = id.into();
         s.apply(&AgentEvent::PermissionRequested { request: r });
+        focus(&mut s);
     }
     text(&mut s);
     clock.later();
     assert!(s.handle_key(key(KeyCode::Char('o'))).is_some());
+    focus(&mut s);
     // a 200 ms frame, then the keys typed meanwhile
     clock.pass(200);
     text(&mut s);
@@ -1544,6 +1673,7 @@ fn t32_a_lone_ordinary_ask_is_not_delayed() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p1", None, "edit", json!({})),
     });
+    focus(&mut s);
     let shown = text(&mut s);
     assert!(!shown.contains("wait…"), "{shown}");
     assert_eq!(
@@ -1558,6 +1688,7 @@ fn t32_a_lone_ordinary_ask_is_not_delayed() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p2", None, "bash", json!({})),
     });
+    focus(&mut s);
     text(&mut s);
     assert!(s.handle_key(key(KeyCode::Enter)).is_some());
 }
@@ -1588,9 +1719,11 @@ fn t33_keys_that_keep_coming_do_not_approve_a_waiting_ask() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p1", None, "bash", json!({})),
     });
+    focus(&mut s);
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p2", None, "bash", json!({})),
     });
+    focus(&mut s);
     let mut answered = Vec::new();
     for _ in 0..50 {
         text(&mut s);
@@ -1662,6 +1795,7 @@ fn t33_a_held_key_approves_nothing_until_released_and_the_wait_has_run() {
         s.apply(&AgentEvent::PermissionRequested {
             request: request(id, None, "bash", json!({})),
         });
+        focus(&mut s);
     }
     for _ in 0..(5000 / 30) {
         text(&mut s);
@@ -1686,6 +1820,7 @@ fn t33_a_held_key_approves_nothing_until_released_and_the_wait_has_run() {
             reply: PermissionReply::Once,
         })
     );
+    focus(&mut s);
     text(&mut s);
     assert_eq!(
         s.handle_key(key(KeyCode::Char('o'))),
@@ -1710,6 +1845,7 @@ fn t33_scrolling_restarts_the_wait_and_a_long_ask_still_approves() {
     let mut long = request("p1", None, "bash", json!({}));
     long.patterns = vec![command];
     s.apply(&AgentEvent::PermissionRequested { request: long });
+    focus(&mut s);
     screen(&mut s, 120, 40);
     for _ in 0..10 {
         s.handle_key(key(KeyCode::PageDown));
@@ -1760,6 +1896,7 @@ fn t33_no_modified_variant_of_an_approve_key_approves() {
                 s.apply(&AgentEvent::PermissionRequested {
                     request: request("p1", None, permission, json!({})),
                 });
+                focus(&mut s);
                 text(&mut s);
                 clock.later();
                 assert_eq!(
@@ -1818,6 +1955,7 @@ fn t33_type_ahead_never_answers_but_an_idle_keyboard_does_not_wait() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p2", None, "bash", json!({})),
     });
+    focus(&mut s);
     let shown = text(&mut s);
     assert!(!shown.contains("wait…"), "{shown}");
     assert!(s.handle_key(key(KeyCode::Char('o'))).is_some());
@@ -1842,6 +1980,7 @@ fn t35_an_ask_scrolled_back_from_its_end_does_not_approve() {
             json!({"kind": "hook", "id": "fmt", "event": "turn_end", "command": command}),
         ),
     });
+    focus(&mut s);
     screen(&mut s, 120, 40);
     for _ in 0..10 {
         s.handle_key(key(KeyCode::PageDown));
@@ -1880,6 +2019,7 @@ fn t35_an_ordinary_ask_scrolled_back_from_its_end_does_not_approve() {
     let mut long = request("p1", None, "bash", json!({}));
     long.patterns = vec![format!("{} TAIL", "echo x; ".repeat(1000))];
     s.apply(&AgentEvent::PermissionRequested { request: long });
+    focus(&mut s);
     screen(&mut s, 120, 40);
     for code in [KeyCode::PageDown, KeyCode::PageUp] {
         for _ in 0..20 {
@@ -2434,6 +2574,7 @@ fn wheel_scrolls_an_overflowing_dialog_and_restarts_the_wait() {
     let mut long = request("p1", None, "bash", json!({}));
     long.patterns = vec![format!("{} TAIL", "echo x; ".repeat(1000))];
     s.apply(&AgentEvent::PermissionRequested { request: long });
+    focus(&mut s);
     screen(&mut s, 120, 40);
     wheel(&mut s, ScrollDown);
     assert_eq!((s.dialog_scroll, s.scroll), (3, 3));
@@ -2464,6 +2605,7 @@ fn wheel_scrolls_an_overflowing_dialog_and_restarts_the_wait() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p2", None, "bash", json!({})),
     });
+    focus(&mut s);
     screen(&mut s, 120, 40);
     wheel(&mut s, ScrollUp);
     assert_eq!((s.dialog_scroll, s.scroll), (0, 6));
@@ -2824,6 +2966,7 @@ fn model_picker_under_a_permission_dialog_takes_no_keys() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p1", None, "bash", json!({})),
     });
+    focus(&mut s);
     let shown = text(&mut s);
     assert!(shown.contains("waits for you"), "{shown}");
     assert!(!shown.contains("enter keeps"), "{shown}");
@@ -3064,6 +3207,7 @@ fn evidence_panel_stacks_under_dialog_and_picker_over_slash_popup() {
     s.apply(&AgentEvent::PermissionRequested {
         request: request("per_1", None, "bash", json!({})),
     });
+    focus(&mut s);
     let screen = text(&mut s);
     assert!(screen.contains("waits for you"), "{screen}");
     // ctrl+g does not reach past an ask that has the keys (TD3: the composer is empty, so it does)
@@ -3159,6 +3303,7 @@ fn mode_cycle_does_nothing_while_a_dialog_the_feedback_editor_or_the_picker_is_o
     s.apply(&AgentEvent::PermissionRequested {
         request: request("p1", None, "bash", json!({})),
     });
+    focus(&mut s);
     text(&mut s);
     assert_eq!(s.handle_key(shift_tab()), None);
     // the feedback editor
@@ -3335,6 +3480,7 @@ fn plan_state(plan: &str, yolo: bool) -> AppState {
     s.apply(&AgentEvent::PermissionRequested {
         request: plan_request("pp", plan),
     });
+    focus(&mut s);
     text(&mut s);
     s
 }
@@ -3530,6 +3676,7 @@ fn question_state_in(mode: PermissionMode, question: &str, options: &[&str]) -> 
     s.apply(&AgentEvent::PermissionRequested {
         request: question_request("qq", question, options),
     });
+    focus(&mut s);
     text(&mut s);
     s
 }
@@ -3688,6 +3835,7 @@ fn question_dialog_never_approves_a_pending_edit() {
                 metadata: json!({}),
             },
         });
+        focus(&mut s);
         assert!(text(&mut s).contains("a question for you"), "{mode:?}");
         assert_eq!(
             s.handle_key(key(KeyCode::Char('2'))),
@@ -4753,6 +4901,30 @@ fn resume_reply_opens_a_picker_and_enter_loads_the_session() {
     assert!(s.resume.is_none());
 }
 
+/// T99-011: a session saved with an empty title is listed by its id, never as an empty row; a
+/// provider's name stands apart from the context window in the model picker.
+#[test]
+fn lists_name_a_session_without_a_title_and_a_long_provider() {
+    let mut s = slash_state();
+    s.apply(&AgentEvent::CommandReply {
+        name: "resume".into(),
+        format: Default::default(),
+        text: String::new(),
+        is_error: false,
+        data: json!({"sessions": [{"id": "ses_blank", "title": " "}]}),
+    });
+    assert!(text(&mut s).contains("ses_blank"));
+
+    let mut s = picker_state(SUPER_VL, true, None);
+    let mut models = known_models();
+    models[0].provider = "claude-subscription".into();
+    models[0].context_window = 200_000;
+    s.set_models(models);
+    open_picker(&mut s, "/model");
+    let shown = text(&mut s);
+    assert!(shown.contains("claude-subscription  200k"), "{shown}");
+}
+
 /// CM6: another session's transcript replaces the shown one.
 #[test]
 fn session_loaded_replaces_the_transcript() {
@@ -5068,7 +5240,7 @@ fn team_notices() {
     assert!(
         screen.contains("  ? card     this work looks like a card of the team")
             && screen.contains("\"             ┃ #42 Export\\ntimeout")
-            && screen.contains("  enter yes, link it   n no card   esc later"),
+            && screen.contains("  enter yes, link it   ctrl+n no card   esc later"),
         "{screen}"
     );
     // A new turn without an answer: the question goes and the typed command stays as a notice.
@@ -5081,8 +5253,8 @@ fn team_notices() {
     assert!(card.contains("/card 42") && !card.contains('\n'), "{card}");
 }
 
-/// TKL: the card question's one-key answers (§6.3): Enter links, `n` says no card, Esc is later;
-/// none of them while the person is typing, a turn runs, or with a modifier.
+/// TKL: the card question's one-key answers (§6.3): Enter links, Ctrl+N says no card, Esc is
+/// later; none of them while the person is typing or a turn runs, and no letter (T103-001).
 #[test]
 fn card_question_keys() {
     let ask = |s: &mut AppState| {
@@ -5110,16 +5282,17 @@ fn card_question_keys() {
     assert!(s.card_ask.is_none());
     assert_eq!(s.handle_key(key(KeyCode::Enter)), None, "answered once");
 
+    let ctrl_n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
     ask(&mut s);
-    assert_eq!(s.handle_key(key(KeyCode::Char('n'))), link(None, true));
+    assert_eq!(s.handle_key(ctrl_n), link(None, true));
     ask(&mut s);
     assert_eq!(s.handle_key(key(KeyCode::Esc)), link(None, false));
 
-    // Typing: `n` after another letter is text, Enter submits the text.
+    // Typing: `n` is text, first letter or not.
     ask(&mut s);
-    typed(&mut s, "a");
-    assert_eq!(s.handle_key(key(KeyCode::Char('n'))), None);
-    assert_eq!(s.input.lines().join(""), "an");
+    typed(&mut s, "nan");
+    assert_eq!(s.input.lines().join(""), "nan");
+    assert!(!matches!(s.handle_key(ctrl_n), Some(Op::CardLink { .. })));
     assert!(s.card_ask.is_some());
     // A modifier or a running turn answers nothing.
     let mut s = state();
@@ -5129,10 +5302,7 @@ fn card_question_keys() {
         Some(Op::CardLink { .. })
     ));
     s.busy = true;
-    assert!(!matches!(
-        s.handle_key(key(KeyCode::Char('n'))),
-        Some(Op::CardLink { .. })
-    ));
+    assert!(!matches!(s.handle_key(ctrl_n), Some(Op::CardLink { .. })));
     assert!(s.card_ask.is_some());
 }
 
@@ -5202,6 +5372,7 @@ fn td7_the_chat_and_its_places_read_in_plain_ascii_at_60_columns() {
             ..request("p1", Some("b1"), "bash", json!({"command": cmd}))
         },
     });
+    focus(&mut s);
     let asked = plain(&mut s, 60, 24);
     assert!(
         asked.contains("? run") && asked.contains("waits for you"),
@@ -5216,6 +5387,8 @@ fn td7_the_chat_and_its_places_read_in_plain_ascii_at_60_columns() {
         request_id: "p1".into(),
         reply: PermissionReply::Once,
     });
+    // T99-011: the 12 s before the answer were the person's, not the command's
+    clock.pass(3_000);
     s.apply(&AgentEvent::ToolCallFinished {
         call_id: "b1".into(),
         title: "tests".into(),
@@ -5351,6 +5524,7 @@ fn readme_images() {
                 ..request("p1", Some("e1"), "edit", json!({"diff": diff}))
             },
         });
+        focus(&mut s);
         // the first frame shows the ask's end; the wait runs out
         screen(&mut s, 80, 24);
         clock.later();

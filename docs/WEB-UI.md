@@ -347,7 +347,9 @@ Every label and line is project or model text, shown as text with hidden charact
 the project has no map yet, the engine's words are shown ("No knowledge map for this project yet.").
 
 When this machine holds more than one project's store (`/knowledge me`), the map has a sixth concept, **Me**: your
-projects, each with its repository, the branches you worked on and your cards. This window serves one project, so
+projects, each with its repository, the branches you worked on and your cards, and a line between two projects when one
+uses or names the other or both are one repository ([the rule](KNOWLEDGE.md#what-links-two-projects)); a project's
+inspector says it in words. This window serves one project, so
 another project's own map opens from that project's `hae serve`.
 
 ## Team

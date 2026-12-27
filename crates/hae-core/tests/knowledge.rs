@@ -531,6 +531,9 @@ impl Store for SlowStore {
     fn reject(&self, id: i64, now: u64) -> store::Result<bool> {
         self.inner.reject(id, now)
     }
+    fn unlink(&self, id: i64, now: u64) -> store::Result<bool> {
+        self.inner.unlink(id, now)
+    }
     fn clear(&self, all: bool) -> store::Result<()> {
         self.note("clear");
         self.inner.clear(all)

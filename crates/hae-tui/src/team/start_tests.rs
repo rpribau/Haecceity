@@ -356,6 +356,22 @@ fn the_start_place_keys() {
     assert!(shown.contains("Start a team for acme/tamarind"), "{shown}");
     assert_eq!(s.handle_key(key(KeyCode::Char('f'))), None, "asked once");
 
+    // T99-002: typed in the chat, the same reply is a notice, not a start page without its data
+    s.team_place = None;
+    s.apply(&AgentEvent::CommandReply {
+        name: "team".into(),
+        format: ReplyFormat::default(),
+        text: "people who can push to github.com/acme/tamarind, from the forge:\n  bob (write)".into(),
+        is_error: false,
+        data: json!({"collaborators": {"repository": "github.com/acme/tamarind", "people": [{"login": "bob", "role": "write"}], "more": false}}),
+    });
+    assert!(s.team_place.is_none());
+    let shown = text(&mut s, 120, 40);
+    assert!(
+        shown.contains("bob (write)") && !shown.contains("no team yet"),
+        "{shown}"
+    );
+
     // a refusal after `f` is the forge's answer, said on the start page
     let (mut s, _) = opened(start_data("ready", SOME));
     s.handle_key(key(KeyCode::Char('f')));

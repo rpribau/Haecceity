@@ -280,6 +280,40 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
     assert_eq!(body["system"][1]["text"], "You are Haecceity.");
 }
 
+/// T99-006: Claude Code names its working folder to the model, so it is one the agent may write:
+/// outside Haecceity's data folder, closed to others, and the same for the next process.
+#[tokio::test]
+async fn the_folder_native_names_is_one_the_agent_may_use() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut fake = Fake::new();
+    let temp = tempfile::tempdir().unwrap();
+    fake.env
+        .insert("TMPDIR".into(), temp.path().display().to_string());
+    let server = upstream(ok(text_reply("Hello"))).await;
+    for _ in 0..2 {
+        let user = Message::User {
+            content: "hi".into(),
+        };
+        collect(&fake.provider(settings(&server)), request(vec![user]))
+            .await
+            .unwrap();
+    }
+    let log = fake.log();
+    let cwd = PathBuf::from(log[0]["cwd"].as_str().unwrap());
+    assert_eq!(log[0]["cwd"], log[1]["cwd"], "the cache prefix stays");
+    assert!(
+        cwd.starts_with(temp.path().canonicalize().unwrap()),
+        "{cwd:?}"
+    );
+    assert!(!cwd.starts_with(fake.home.join(".local/share/hae")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&cwd).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
 #[tokio::test]
 async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -506,6 +540,19 @@ async fn the_picker_and_usage_come_from_claude_code_itself() {
         "pinned routes appended"
     );
     assert_eq!(p.usage().await.unwrap(), ["Current session: 12%"]);
+    // T99-005: a sign-in by token whose limits Claude Code does not tell is still a sign-in.
+    fake.env.insert(
+        "FAKE_USAGE".into(),
+        json!({"rate_limits": null}).to_string(),
+    );
+    let said = match fake.provider(json!({})).usage().await {
+        Ok(lines) => lines.join("\n"),
+        Err(reason) => reason,
+    };
+    assert!(
+        said.contains("tells no plan limits for this sign-in"),
+        "{said}"
+    );
     let status = p.setup_status();
     assert!(status.logged_in);
     assert_eq!(status.plan, "Claude Max");

@@ -94,8 +94,11 @@ export class KnowledgeTree {
   /** Keys a session added (`knowledge_updated.added`) since the page opened. */
   readonly added = new Set<string>();
   readonly stats: Stats;
-  /** Package → package by dependency (drawn on the map). */
+  /** Links drawn between members of one concept: package → package by dependency; in a team's map card → card and
+   * repository → repository; in Me project → project. */
   readonly mapLinks: [string, string][];
+  /** What a link of the page's own nodes says (Me's projects), by `from to`. */
+  readonly linkWords = new Map<string, string>();
   /** Connections between two concepts: the count and the relation that dominates. */
   readonly conceptLinks: { a: string; b: string; count: number; relation: string }[];
   private readonly within: Record<string, string>;
@@ -149,7 +152,11 @@ export class KnowledgeTree {
       if (t && !this.isConcept(k)) t.size = n;
     }
     const code = new Set(this.nodes.get("concept:code")?.kids ?? []);
-    this.mapLinks = map.links.filter((l) => l.relation === "depends_on" && code.has(l.from) && code.has(l.to)).map((l) => [l.from, l.to]);
+    const drawn = (l: Link) =>
+      set.team
+        ? this.parent.has(l.from) && this.parent.get(l.from) === this.parent.get(l.to)
+        : l.relation === "depends_on" && code.has(l.from) && code.has(l.to);
+    this.mapLinks = map.links.filter(drawn).map((l) => [l.from, l.to]);
     this.conceptLinks = conceptLinks(map.links, (k) => this.conceptOfKey(k));
   }
 
@@ -175,6 +182,14 @@ export class KnowledgeTree {
     const p = this.nodes.get(parent);
     if (p) p.total = Math.max(p.total, p.kids.length);
     return t;
+  }
+
+  /** A link between two of the page's own nodes, drawn on the map; the inspector shows `words`. */
+  linkLocal(from: string, to: string, words: string): void {
+    const k = `${from} ${to}`;
+    const said = this.linkWords.get(k);
+    if (!said) this.mapLinks.push([from, to]);
+    this.linkWords.set(k, said ? `${said}; ${words}` : words);
   }
 
   /** The node for `r`, created on first sight; a later sight fills only what was unknown. */
@@ -243,10 +258,22 @@ export class KnowledgeTree {
     return null;
   }
 
+  /** Where a node of the team's map hangs when no one walked to it: under its concept, else under a neighbour that
+   * opens to its kind (one already in the map first). */
+  private teamParent(o: Opened, kind: string): string | null {
+    const home = this.set.home(kind);
+    if (home) return home;
+    const near = o.groups.flatMap((g) => g.nodes).filter((r) => r.key !== o.node.key);
+    const opens = (r: Ref) => this.set.opensTo?.[r.kind === "concept" ? "lead_concept" : r.kind]?.includes(kind) ?? false;
+    const above = near.filter(opens);
+    return (above.find((r) => this.rooted(r.key)) ?? above[0] ?? near.find((r) => this.rooted(r.key)) ?? near[0])?.key ?? null;
+  }
+
   /** An `open` answer: the node in full, its parent, its children (structure first, then its dependencies as one
    * group), its real totals. `via` is the node the person came from (a dependency is listed under every package that
-   * names it; its place in the tree is the one they walked). */
-  applyOpened(o: Opened, via?: string): TNode {
+   * names it; its place in the tree is the one they walked). `rest`: in a team's map, the members of its groups that
+   * `open` cut. */
+  applyOpened(o: Opened, via?: string, rest: Ref[] = []): TNode {
     const key = o.node.key;
     const t = this.isConcept(key) ? this.nodes.get(key)! : this.add({ ...o.node, score: 0 });
     t.node = o.node;
@@ -263,12 +290,14 @@ export class KnowledgeTree {
         const up = (rel: string) => o.groups.find((g) => !g.outgoing && g.relation === rel && g.kind === null)?.nodes[0];
         const p =
           via ??
-          (o.node.level === 0 ? this.levelZeroParent(key, o.node.kind) : null) ??
-          up("contains")?.key ??
-          up("defines")?.key ??
-          (o.node.evidence.session && o.node.kind !== "session" ? `ses:${o.node.evidence.session}` : null) ??
-          (o.node.kind === "session" ? "conv:." : null) ??
-          (o.node.kind === "commit" ? "history:." : null);
+          (this.set.team
+            ? this.teamParent(o, t.kind)
+            : ((o.node.level === 0 ? this.levelZeroParent(key, o.node.kind) : null) ??
+              up("contains")?.key ??
+              up("defines")?.key ??
+              (o.node.evidence.session && o.node.kind !== "session" ? `ses:${o.node.evidence.session}` : null) ??
+              (o.node.kind === "session" ? "conv:." : null) ??
+              (o.node.kind === "commit" ? "history:." : null)));
         if (p) {
           for (const g of o.groups) for (const r of g.nodes) if (r.key === p) this.add(r);
           this.adopt(p, key);
@@ -280,11 +309,13 @@ export class KnowledgeTree {
     const opensTo = this.set.opensTo?.[t.kind];
     if (this.set.opensTo) {
       // A team map: a person opens to repositories and cards, a card to sessions, branches and pull requests (§10.3),
-      // whatever relation joins them; what the answer lists is all there is (no paging).
-      for (const g of o.groups) {
-        for (const r of g.nodes) {
-          const kind = r.kind === "concept" ? "lead_concept" : r.kind;
-          if (!opensTo?.includes(kind) || r.key === key || fresh.includes(r.key)) continue;
+      // whatever relation joins them, never back to what it hangs from.
+      const above = new Set([key, ...this.ancestors(key)]);
+      const kindOf = (r: Ref) => (r.kind === "concept" ? "lead_concept" : r.kind);
+      const kids = [...o.groups.flatMap((g) => g.nodes), ...rest].filter((r) => opensTo?.includes(kindOf(r)) && !above.has(r.key));
+      for (const kind of opensTo ?? []) {
+        for (const r of kids) {
+          if (kindOf(r) !== kind || fresh.includes(r.key)) continue;
           this.add(r);
           if (!this.parent.has(r.key)) this.parent.set(r.key, key);
           fresh.push(r.key);

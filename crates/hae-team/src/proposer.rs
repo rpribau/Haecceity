@@ -124,7 +124,9 @@ fn read(store: &dyn Store, session: &Node) -> crate::Result<Features> {
         key: session.key.clone(),
         ..Features::default()
     };
-    words_into(&session.label, &mut f.words);
+    // A teammate's record states its title; the label of one without is this reader's own words.
+    let title = session.extra.get("title").and_then(Value::as_str);
+    words_into(title.unwrap_or(&session.label), &mut f.words);
     for (_, n) in neighbours(store, session, Relation::WorksOn, true)? {
         match n.kind {
             NodeKind::Repository => f.repo = Some(n.key.clone()),
@@ -337,6 +339,15 @@ fn rank(
     candidates.retain(|k, c| {
         !closed(c) && !s.rejected.contains(k) && card_repository(c).is_none_or(|r| r == repo)
     });
+    // T102-012: a team-only card is never closed; a pin says it is done.
+    for store in stores {
+        for key in candidates.keys().cloned().collect::<Vec<_>>() {
+            let pin = crate::kanban::pins(*store, &key)?.into_iter().next();
+            if pin.is_some_and(|(lane, _)| lane == crate::views::Lane::Done) {
+                candidates.remove(&key);
+            }
+        }
+    }
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
@@ -551,7 +562,20 @@ pub fn triage(team: &dyn Store, own: Option<&str>, now: u64) -> crate::Result<Tr
         if s.anchored() {
             continue;
         }
-        let proposals = above(rank(&[team], &s, &lookup)?);
+        let mut proposals = above(rank(&[team], &s, &lookup)?);
+        if proposals.is_empty() {
+            // The author's machine read the chat, this one never does (T98-005): the cards its
+            // record proposes stand where this store has nothing to say.
+            let stated: Vec<&String> = s.links.keys().take(TOP).collect();
+            proposals = (stated.iter())
+                .map(|card| Proposal {
+                    card: (*card).clone(),
+                    share: 1.0 / stated.len() as f32,
+                    score: SCORE_MIN,
+                    reasons: vec!["proposed on the author's machine".to_owned()],
+                })
+                .collect();
+        }
         if proposals.is_empty() {
             continue;
         }

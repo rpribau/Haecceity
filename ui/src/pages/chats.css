@@ -73,7 +73,8 @@
   vertical-align: 1px;
 }
 .ch-made.chip,
-.ch-carried.chip {
+.ch-carried.chip,
+.ch-listed.chip {
   background: var(--press);
   color: var(--ink);
 }

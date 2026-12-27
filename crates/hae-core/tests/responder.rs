@@ -4,16 +4,21 @@
 //! the rule itself is one table, `permission.rs::UNATTENDED`.
 //!
 //! Modes: `plain` is `hae run` (any `--permission-mode` but plan), `auto` adds `--auto`,
-//! `plan` is a headless plan run, `questions` the hidden `--questions` (A2). `plan_auto` is a
-//! usage error on the command line (exit 2) but listed because a slot could build it.
+//! `plan` is a headless plan run, `questions` the hidden `--questions` (A2). `plan_auto` is a plan
+//! run with `--auto`: it reads outside the project and approves nothing else (T103-003).
+//!
+//! T103-002: a refusal is words for the model (`Feedback`) and the turn goes on; `Reject` (no
+//! feedback) ends the turn, and only a plan, a plan run's question or a stop does.
 
 use hae_core::Responder;
-use hae_core::responder::{DOOM_STOP, NO_ANSWER};
+use hae_core::responder::{DOOM_STOP, NO_ANSWER, REFUSED_STOP};
 use hae_protocol::{AgentEvent, Op, PermissionReply, PermissionRequest, ToolCall, keys};
 use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
 use serde_json::{Value, json};
 
 const PLAN_FEEDBACK: &str = "not available in a headless plan run; use read, grep, glob, list";
+const REFUSED: &str = "refused: nobody is at the keyboard in this run";
+const PLAN_OUTSIDE: &str = "refused: this is outside the project";
 const MEMORY_FEEDBACK: &str = "the memory folder is written only through /memory approve";
 const KNOWLEDGE_FEEDBACK: &str = "the knowledge store is written only by Haecceity itself";
 const TEAM_FEEDBACK: &str = "the team folder is written only by Haecceity itself";
@@ -26,6 +31,7 @@ static STORE_FILE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         .to_string()
 });
 const DOOM_FEEDBACK: &str = "You have sent this identical `read` call 2 times";
+const REPEAT_FEEDBACK: &str = "You have sent this identical `read` call several times";
 
 /// `(name, auto, plan, questions)`.
 const MODES: [(&str, bool, bool, bool); 7] = [
@@ -81,10 +87,10 @@ fn table() -> Vec<Row> {
         request,
         // plain, auto, plan, questions, questions_auto, plan_questions, plan_auto
         want: [
-            Reject,
+            Feedback(REFUSED),
             Once,
             Feedback(PLAN_FEEDBACK),
-            Reject,
+            Feedback(REFUSED),
             Once,
             Feedback(PLAN_FEEDBACK),
             Feedback(PLAN_FEEDBACK),
@@ -95,11 +101,11 @@ fn table() -> Vec<Row> {
         kind,
         request,
         want: [
-            Reject,
-            Reject,
+            Feedback(REFUSED),
+            Feedback(REFUSED),
             Feedback(PLAN_FEEDBACK),
-            Reject,
-            Reject,
+            Feedback(REFUSED),
+            Feedback(REFUSED),
             Feedback(PLAN_FEEDBACK),
             Feedback(PLAN_FEEDBACK),
         ],
@@ -114,12 +120,12 @@ fn table() -> Vec<Row> {
         never(
             "project_code",
             ask(keys::PROJECT_CODE, &["make"], json!({})),
-            Reject,
+            Feedback(REFUSED),
         ),
         never(
             "mcp_project_server",
             ask(keys::MCP_PROJECT_SERVER, &["docs"], json!({})),
-            Reject,
+            Feedback(REFUSED),
         ),
         // AG3: the memory folder.
         never(
@@ -166,22 +172,22 @@ fn table() -> Vec<Row> {
                 Reject,
             ],
         },
-        // The doom loop: with `--auto`, a call that failed twice is refused with feedback.
+        // The doom loop: a call that failed twice is refused with its last error.
+        never("doom_loop failures=2", doom(2), Feedback(DOOM_FEEDBACK)),
+        // FLAG (minor): a doom ask whose call failed fewer than 2 times is approved by --auto.
         Row {
-            kind: "doom_loop failures=2",
-            request: doom(2),
+            kind: "doom_loop failures=1",
+            request: doom(1),
             want: [
-                Reject,
-                Feedback(DOOM_FEEDBACK),
-                Feedback(PLAN_FEEDBACK),
-                Reject,
-                Feedback(DOOM_FEEDBACK),
-                Feedback(PLAN_FEEDBACK),
-                Feedback(DOOM_FEEDBACK),
+                Feedback(REPEAT_FEEDBACK),
+                Once,
+                Feedback(REPEAT_FEEDBACK),
+                Feedback(REPEAT_FEEDBACK),
+                Once,
+                Feedback(REPEAT_FEEDBACK),
+                Feedback(REPEAT_FEEDBACK),
             ],
         },
-        // FLAG (minor): a doom ask whose call failed fewer than 2 times is approved by --auto.
-        plain("doom_loop failures=1", doom(1)),
         // Ordinary asks: --auto approves them, plan mode refuses with feedback.
         plain(
             "bash",
@@ -220,14 +226,33 @@ fn table() -> Vec<Row> {
             "bash the check could not parse (marked)",
             ask(keys::BASH, &[BASH_UNPARSED], json!({})),
         ),
-        plain(
-            "external_directory",
-            ask(keys::EXTERNAL_DIRECTORY, &["/etc/*"], json!({})),
-        ),
-        plain(
-            "read of a .env.example",
-            ask(keys::READ, &["/p/.env.example"], json!({})),
-        ),
+        Row {
+            kind: "external_directory",
+            request: ask(keys::EXTERNAL_DIRECTORY, &["/etc/*"], json!({})),
+            want: [
+                Feedback(REFUSED),
+                Once,
+                Feedback(PLAN_OUTSIDE),
+                Feedback(REFUSED),
+                Once,
+                Feedback(PLAN_OUTSIDE),
+                Once,
+            ],
+        },
+        // A plan run never answers a refused `read` with "use read" (T103-003).
+        Row {
+            kind: "read of a .env.example",
+            request: ask(keys::READ, &["/p/.env.example"], json!({})),
+            want: [
+                Feedback(REFUSED),
+                Once,
+                Feedback(REFUSED),
+                Feedback(REFUSED),
+                Once,
+                Feedback(REFUSED),
+                Feedback(REFUSED),
+            ],
+        },
         // T47-001: forced or built-in asks (they ask even in yolo, or in every mode); UI5's FLAGs.
         forced(
             "session_search all projects (forced ask, T45-001)",
@@ -261,13 +286,15 @@ fn table() -> Vec<Row> {
             "edit with one config file among others",
             ask(keys::EDIT, &["/p/src/a.rs", "/p/Hae.JSON"], json!({})),
         ),
-        forced(
+        never(
             "read of a .env file",
             ask(keys::READ, &["/p/.env"], json!({})),
+            Feedback(REFUSED),
         ),
-        forced(
+        never(
             "read of a .env.local file",
             ask(keys::READ, &["/p/.env.local"], json!({})),
+            Feedback(REFUSED),
         ),
     ]
 }
@@ -345,14 +372,77 @@ fn doom_stop_after_five_rejections() {
         Some("[doom loop] stopped: the same failing read call was rejected 5 times")
     );
     assert_eq!(r.take_notice(), None);
-    let mut plain = Responder::new(false, false, false);
-    for _ in 0..DOOM_STOP + 2 {
+    // T103-002: a run without `--auto`, and a plan run, go on after a refusal, so they stop too.
+    for (auto, plan) in [(false, false), (false, true), (true, true)] {
+        let mut r = Responder::new(auto, plan, false);
+        for _ in 1..DOOM_STOP {
+            answer(&mut r, &doom(1));
+        }
+        assert!(!r.doom_stopped());
         assert_eq!(
-            answer(&mut plain, &doom(2)),
+            answer(&mut r, &doom(1)),
             PermissionReply::Reject { feedback: None }
         );
+        assert!(r.doom_stopped() && !r.delivered());
     }
-    assert!(!plain.doom_stopped());
+}
+
+/// T103-002: asks refused one after another, with no call that succeeds between them, end the
+/// turn; a successful call (a subagent's too) starts the count again.
+#[test]
+fn refusals_in_a_row_stop_the_turn() {
+    let ok = AgentEvent::ToolCallFinished {
+        call_id: "c".into(),
+        title: "read".into(),
+        output: String::new(),
+        is_error: false,
+        metadata: Value::Null,
+    };
+    let child = AgentEvent::Subagent {
+        parent_call_id: "t".into(),
+        agent: "explore".into(),
+        session_id: "s".into(),
+        event: Box::new(ok.clone()),
+    };
+    let request = ask(keys::BASH, &["make"], json!({}));
+    let mut r = Responder::new(false, false, false);
+    for reset in [ok, child] {
+        for _ in 1..REFUSED_STOP {
+            assert!(matches!(
+                answer(&mut r, &request),
+                PermissionReply::Reject { feedback: Some(_) }
+            ));
+        }
+        assert_eq!(r.on_event(&reset), None);
+    }
+    for _ in 1..REFUSED_STOP {
+        answer(&mut r, &request);
+    }
+    assert_eq!(
+        answer(&mut r, &request),
+        PermissionReply::Reject { feedback: None }
+    );
+    assert!(r.doom_stopped() && !r.delivered());
+    assert!(
+        r.take_notice()
+            .unwrap()
+            .starts_with("[stopped] 30 requests")
+    );
+}
+
+/// Only a plan and a plan run's question are a run's result.
+#[test]
+fn a_plan_and_its_question_are_delivered() {
+    for row in table() {
+        let mut r = Responder::new(false, true, false);
+        answer(&mut r, &row.request);
+        assert_eq!(
+            r.delivered(),
+            ["exit_plan", "ask_user"].contains(&row.kind),
+            "{}",
+            row.kind
+        );
+    }
 }
 
 /// The doom feedback carries the call's last real error, not a rejection.

@@ -55,22 +55,20 @@ exit: Some(0)
   - blue
   - red
 
+--- stderr
+[tool] ask_user
+[question] nobody answers in this run; run it again with the answer in the prompt
+
+=== plan_auto: hae run --permission-mode plan --auto go
+exit: Some(0)
+--- stdout
+[question] Which colour?
+  - blue
+  - red
 
 --- stderr
 [tool] ask_user
-[tool error] ask_user: The user rejected this tool call.
-[turn ended] PermissionRejected
-
-=== plan_auto: hae run --permission-mode plan --auto go
-exit: Some(2)
---- stdout
-
---- stderr
-error: --permission-mode plan (or agent plan) cannot be used with --auto
-
-Usage: hae [OPTIONS] [COMMAND]
-
-For more information, try '--help'.
+[question] nobody answers in this run; run it again with the answer in the prompt
 
 === questions: hae run --questions go
 exit: Some(0)

@@ -1394,3 +1394,53 @@ async fn settings_commands_answer_while_a_turn_runs() {
     }
     child.kill().await.unwrap();
 }
+
+/// T93-001: a second `models/list` on one connection has the account's live rows once the
+/// handshake of the fake CLI answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let server = MockNvidia::start(Vec::new()).await;
+    let cfg = config(&server, json!({"knowledge": {"model": {"mode": "off"}}}));
+    let claude = p.home.path().join("claude");
+    let script = format!(
+        "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::write(
+        &claude,
+        format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = claude.display().to_string();
+    let env = [
+        ("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND", claude.as_str()),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake"),
+        ("HAE_NO_REAL_CLAUDE", "1"),
+        (
+            "FAKE_MODELS",
+            r#"[{"value": "opus", "resolvedModel": "claude-opus-9-9", "displayName": "Opus 9.9"}]"#,
+        ),
+    ];
+    let mut c = Stdio2::new(serve(&p, &cfg, &["--stdio"], &env));
+    let init = golden().0[0].clone();
+    assert_eq!(init["method"], "initialize");
+    c.send(&init).await;
+    c.until(|v| v["id"] == init["id"]).await;
+    for id in 100..300 {
+        c.send(&json!({"jsonrpc": "2.0", "id": id, "method": "models/list", "params": {}}))
+            .await;
+        let reply = c.until(|v| v["id"] == id).await;
+        let rows = reply["result"]["models"].as_array().unwrap();
+        if rows
+            .iter()
+            .any(|m| m["id"] == "claude-subscription/claude-opus-9-9")
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the live row never came");
+}

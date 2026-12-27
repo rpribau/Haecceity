@@ -181,6 +181,12 @@ pub trait Provider: Send + Sync {
     /// `GET /models`, without ids that are clearly not chat models ([`crate::looks_like_chat`]).
     fn list_models(&self) -> BoxFuture<'_, Result<Vec<String>, ProviderError>>;
 
+    /// A folder of `provider`'s own that its model is told of and may use ([`crate::ProviderSet`]:
+    /// `claude-subscription`, T103-009): the engine allows it without an ask.
+    fn scratch(&self, _provider: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// What `provider`'s own server says about `model` (window, output limit, tools), when it
     /// says anything ([`crate::ProviderSet`]: Ollama, LM Studio, OpenRouter). Never an error.
     fn discover(

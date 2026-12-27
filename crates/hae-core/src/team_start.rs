@@ -488,17 +488,8 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
                 Ok(parts) => parts,
                 Err(_) => return Confirmed::Refused(push_refused()),
             };
-            if !lead_keys.is_empty()
-                && let Ok(mut state) = hae_team::state::State::load(&team)
-            {
-                for fp in lead_keys {
-                    if !state.anchors.contains(fp) {
-                        state.anchors.push(fp.clone());
-                    }
-                }
-                if state.save(&team).is_err() {
-                    return Confirmed::Refused(push_refused());
-                }
+            if !lead_keys.is_empty() && hae_team::anchor_leads(&team, lead_keys).is_err() {
+                return Confirmed::Refused(push_refused());
             }
             hae_team::repo::join(&team, &p.account, &login, now, kind)
         }

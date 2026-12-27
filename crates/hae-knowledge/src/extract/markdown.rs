@@ -90,6 +90,9 @@ pub(crate) fn extract(cfg: &ExtractConfig, ctx: &Context, text: &str, out: &mut 
         }
     }
 
+    for name in super::elsewhere::repositories(&cfg.scrub(text)) {
+        out.reference(&doc, &name, Relation::References, 1);
+    }
     let label = title.unwrap_or(file_name);
     let doc_text = cap(first_paragraph.as_deref().unwrap_or(""), 300);
     out.node(

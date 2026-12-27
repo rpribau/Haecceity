@@ -498,11 +498,23 @@ fn a_vcs_restore_is_flagged() {
     }
     let records = [write(1, "bottle.py"), restore];
     assert_eq!(judge(&records, &cfg(), None).flags, [Flag::VcsRestore]);
-    let mut log = run(2, "git", 0, false);
-    if let TraceRecord::Call { command, .. } = &mut log {
-        *command = Some("git log --grep reset".into());
+    let flags = |line: &str| {
+        let mut call = run(2, "git", 0, false);
+        if let TraceRecord::Call { command, .. } = &mut call {
+            *command = Some(line.into());
+        }
+        judge(&[write(1, "a"), call], &cfg(), None).flags
+    };
+    assert!(flags("git log --grep reset").is_empty());
+    // T103-006: looking at the stash puts nothing back.
+    assert!(flags("git status; git stash list; git stash show -p; git reflog -8").is_empty());
+    for line in [
+        "git stash",
+        "git stash pop",
+        "git stash list; git stash drop",
+    ] {
+        assert_eq!(flags(line), [Flag::VcsRestore], "{line}");
     }
-    assert!(judge(&[write(1, "a"), log], &cfg(), None).flags.is_empty());
 }
 
 #[test]

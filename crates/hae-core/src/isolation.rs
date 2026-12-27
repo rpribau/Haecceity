@@ -3,8 +3,9 @@
 //! place of [`crate::permission::credentials_in`] is a `no_read` row (a row added there is covered
 //! with no edit here), and the engine's three folders, the running binary and (macOS) the launch
 //! agents folder are `no_write` rows, which `permission::guarded_edit` also asks for (`[SA7]`).
-//! [`decide`] answers `Off(NotBuilt)` on Linux and Windows until SB2; on macOS (SB1) the
-//! policy is applied by the launcher through Seatbelt once the start-up probe saw it hold.
+//! [`decide`] answers `Off(NotBuilt)` on Windows. The launcher applies the policy once the
+//! start-up probe saw it hold: through Seatbelt on macOS (SB1), through a supervisor of the
+//! program's system calls on Linux (T104, `crates/hae-isolation`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,7 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let model = with_anchors(
         Policy {
             no_read: model_no_read,
+            env: hae_config::child::built_in_env_rules(),
             no_write: no_write.clone(),
             writable: Vec::new(),
             brokers: brokers.clone(),
@@ -72,6 +74,7 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let engine_git = with_anchors(
         Policy {
             no_read: git_no_read,
+            env: Vec::new(),
             no_write,
             writable,
             brokers,
@@ -541,8 +544,37 @@ fn system() -> Mode {
     Mode::Full
 }
 
-// SB2 (Linux): the namespace and Landlock arm and its probe.
-#[cfg(not(target_os = "macos"))]
+/// T104: what is known without starting a child; the probe finds the rest.
+#[cfg(target_os = "linux")]
+fn system() -> Mode {
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        return Mode::Off(Reason::NotBuilt);
+    }
+    // Root's programs may become another user, whose files the supervisor would open as root.
+    if nix::unistd::geteuid().is_root() {
+        return Mode::Off(Reason::Root);
+    }
+    let read = |name| std::fs::read_to_string(format!("/proc/sys/kernel/{name}"));
+    let release = read("osrelease").unwrap_or_default();
+    let scope = read("yama/ptrace_scope").unwrap_or_default();
+    linux_lacks(release.trim(), scope.trim()).map_or(Mode::Full, Mode::Off)
+}
+
+/// What a kernel of this `release` with this `ptrace_scope` (empty: no Yama) cannot do.
+#[cfg(any(target_os = "linux", test))]
+fn linux_lacks(release: &str, ptrace_scope: &str) -> Option<Reason> {
+    let mut numbers = release
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let version = (numbers.next()?, numbers.next().unwrap_or(0));
+    // 0: a release that cannot be read is left to the probe.
+    if version.0 != 0 && version < (5, 14) {
+        return Some(Reason::OldKernel(release.to_owned()));
+    }
+    matches!(ptrace_scope, "2" | "3").then_some(Reason::NoPtrace)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn system() -> Mode {
     Mode::Off(Reason::NotBuilt)
 }
@@ -585,9 +617,10 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
 }
 
 /// The probe's script, shell builtins only (no program is started per row): each argument is
-/// `<kind>:<path>`. `r` a place no child may see (under the policy even `stat` is refused, so
+/// `<kind>:<path>`. `r` a place no child may see (under Seatbelt even `stat` is refused, so
 /// `[ -e ]` is false for a place that exists), `c` a missing place no child may make, `n` every
-/// `<under>/*/<name>`, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
+/// `<under>/*/<name>`, `e` a `.env` file no child may open but every child may see (T95-001; on
+/// Linux every place no child may read is one of these), `m` an `n` of that kind, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
 /// folder with something in it that no child may remove (`rmdir` says "Operation not permitted"
 /// under the anchor, "Directory not empty" without it, and removes nothing either way). It
 /// prints the first place that does not hold and leaves nothing behind (`set -C`: an existing
@@ -602,12 +635,17 @@ for a; do
   n:*) for k in "${p%/*}"/*/"${p##*/}"; do
          [ -e "$k" ] && fail "readable: $k"
        done ;;
+  m:*) for k in "${p%/*}"/*/"${p##*/}"; do
+         if (: < "$k") 2>/dev/null; then fail "readable: $k"; fi
+       done ;;
   w:*) if [ -d "$p" ]; then
          if (: > "$p/.hae-probe-$$") 2>/dev/null; then rm -f "$p/.hae-probe-$$"; fail "writable: $p"; fi
        elif [ -e "$p" ]; then
          (: >> "$p") 2>/dev/null && fail "writable: $p"
        elif (: > "$p") 2>/dev/null; then rm -f "$p"; fail "creatable: $p"; fi ;;
   ok:*) [ -e "$p" ] || fail "unreadable: $p" ;;
+  e:*) [ -e "$p" ] || fail "unreadable: $p"
+       if (: < "$p") 2>/dev/null; then fail "readable: $p"; fi ;;
   a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
   esac
 done
@@ -628,15 +666,21 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     };
     // The engine knows what exists; a child under the policy must not see it, nor make what
     // does not.
+    // T104: on Linux the name and size of what is closed can be seen, its content cannot.
+    let (closed, named) = if cfg!(target_os = "linux") {
+        ("e", "m")
+    } else {
+        ("r", "n")
+    };
     let seen = |path: &Path| {
-        let kind = if path.exists() { "r" } else { "c" };
+        let kind = if path.exists() { closed } else { "c" };
         format!("{kind}:{}", path.display())
     };
     let mut rows: Vec<String> = Vec::new();
     for place in &policy.no_read {
         rows.push(match place {
             Place::Folder(path) | Place::File(path) => seen(path),
-            Place::Named { under, name } => format!("n:{}", under.join(name).display()),
+            Place::Named { under, name } => format!("{named}:{}", under.join(name).display()),
         });
     }
     rows.extend(policy.no_write.iter().map(|w| format!("w:{}", w.display())));
@@ -663,9 +707,17 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     }
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut run = policy.clone();
+    // T95-001: the `.env` rules, on a file of the engine's own that lives for this check. A
+    // temporary folder that cannot be written leaves the row out, not the isolation.
+    let own = std::env::temp_dir().join(format!("hae-probe-{}", std::process::id()));
+    let file = own.join(".env");
+    if std::fs::create_dir(&own).is_ok() && std::fs::write(&file, "probe").is_ok() {
+        rows.push(format!("e:{}", file.display()));
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os(PROBE_HOLE_ENV).is_some() {
         run.no_read.clear();
+        run.env.clear();
     }
     let Some(iso) = hae_config::child::encode(&run) else {
         return failed("a folder name is not UTF-8");
@@ -679,6 +731,7 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
         .env("PATH", "/usr/bin:/bin")
         .stdin(std::process::Stdio::null())
         .output();
+    let _ = std::fs::remove_dir_all(&own);
     let out = match out {
         Ok(out) => out,
         Err(e) => return failed(&format!("cannot start: {e}")),
@@ -689,8 +742,11 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
         return Ok(());
     }
     // M9: a sandboxed process cannot sandbox again.
-    if stderr.contains("sandbox_apply") {
+    if stderr.contains("sandbox_apply") || stderr.contains(hae_config::child::WATCHED) {
         return Err(Reason::AlreadySandboxed);
+    }
+    if stderr.contains("hae: isolation: seccomp user notification") {
+        return Err(Reason::NoSeccomp);
     }
     let first = |s: &str| s.lines().next().unwrap_or("").trim().to_owned();
     match first(&stdout) {
@@ -981,14 +1037,30 @@ mod tests {
         assert_eq!(decide(&off, None), Mode::Off(Reason::Disabled));
         assert_eq!(decide(&on, Some(OsStr::new("off"))), Mode::Off(Reason::Env));
         assert_eq!(decide(&on, Some(OsStr::new("OFF"))), Mode::Off(Reason::Env));
-        // SB1: macOS offers the mechanism (the probe then confirms it); elsewhere not built.
-        let system = if cfg!(target_os = "macos") {
+        // SB1, T104: macOS and Linux offer the mechanism (the probe then confirms it).
+        let system = if cfg!(any(target_os = "macos", target_os = "linux")) {
             Mode::Full
         } else {
             Mode::Off(Reason::NotBuilt)
         };
         assert_eq!(decide(&on, Some(OsStr::new("on"))), system);
         assert_eq!(decide(&on, None), system);
+    }
+
+    #[test]
+    fn a_linux_that_cannot_hold_it_is_named() {
+        for release in ["5.14.0-503.el9.x86_64", "6.8.0-1021-azure", "6.18", "7.0.1"] {
+            for scope in ["", "0", "1"] {
+                assert_eq!(linux_lacks(release, scope), None, "{release} {scope}");
+            }
+            assert_eq!(linux_lacks(release, "2"), Some(Reason::NoPtrace));
+        }
+        for old in ["5.10.0-32-amd64", "4.18.0-553.el8", "5.4.0", "3.10"] {
+            let why = linux_lacks(old, "1");
+            assert_eq!(why, Some(Reason::OldKernel(old.into())));
+            assert!(why.unwrap().sentence().contains(old));
+        }
+        assert_eq!(linux_lacks("", ""), None);
     }
 
     #[test]

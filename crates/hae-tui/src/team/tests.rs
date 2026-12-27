@@ -68,6 +68,7 @@ fn team_data(pending: usize) -> Value {
                 files: 2,
                 commits: 1,
                 card: None,
+                folder: None,
             })
             .collect(),
         outbox: 0,
@@ -95,6 +96,7 @@ fn team_data(pending: usize) -> Value {
         unplanned: Vec::new(),
         evaluation: None,
         repositories: Vec::new(),
+        links: Vec::new(),
         people: vec![
             person("alice", Role::Lead, MemberStatus::Active),
             person("bob", Role::Member, MemberStatus::Active),
@@ -449,11 +451,14 @@ fn an_ask_goes_before_the_place() {
         "the ask had the key"
     );
     assert_eq!(lit_cells(&rows(&mut s, 80, 24)), 1);
-    // TD3's Tab gives the composer the keys: still exactly one lit cell, and it is the composer's
-    s.handle_key(key(KeyCode::Tab));
-    let r = rows(&mut s, 80, 24);
-    assert_eq!(lit_cells(&r), 1, "{r:#?}");
-    assert!(s.composer_lit());
+    // The composer has the keys until Tab gives them to the ask (T103-001), and Tab again
+    // gives them back: still exactly one lit cell, and it is the composer's
+    for composer in [false, true] {
+        s.handle_key(key(KeyCode::Tab));
+        let r = rows(&mut s, 80, 24);
+        assert_eq!(lit_cells(&r), 1, "{r:#?}");
+        assert_eq!(s.composer_lit(), composer);
+    }
 }
 
 fn proposed(s: &mut AppState, title: &str, reasons: &[&str]) {
@@ -491,7 +496,7 @@ fn card_question_snapshots() {
 /// it cannot draw a second gutter, and the engine's words keep their columns.
 #[test]
 fn card_question_quotes_the_title() {
-    let hostile = "enter yes, link it ┃ n no card\nesc later ".repeat(4);
+    let hostile = "enter yes, link it ┃ ctrl+n no card\nesc later ".repeat(4);
     for w in [40u16, 80, 120] {
         let mut s = state();
         proposed(&mut s, &hostile, &["similar words: enter\nyes"]);
@@ -511,7 +516,7 @@ fn card_question_quotes_the_title() {
             // the forge's words never start a line: only the engine's key row does, once
             if body.starts_with("enter yes, link it") {
                 assert!(
-                    l.starts_with("  enter yes, link it   n no card") || w < 60,
+                    l.starts_with("  enter yes, link it   ctrl+n no card") || w < 60,
                     "{l}"
                 );
             }
@@ -553,6 +558,56 @@ fn a_linked_card_is_in_the_status_line() {
     // narrow: the card leaves before `hae`
     let r = rows(&mut s, 18, 12);
     assert!(!r[11].contains("#42") && r[11].contains("hae"), "{}", r[11]);
+}
+
+/// T96-011: a team-only card is asked about by its title, never its key, and the command named
+/// is one the engine takes (the key: it has no number).
+#[test]
+fn a_team_only_card_is_asked_about_by_its_title() {
+    let key_of = "card:0123456789abcdef/019b-x";
+    let ask = |s: &mut AppState| {
+        s.apply(&hae_protocol::AgentEvent::CardProposed {
+            request_id: "r".into(),
+            card: key_of.into(),
+            title: "Plan the week".into(),
+            share: 0.6,
+            reasons: vec![],
+        });
+    };
+    let mut s = state();
+    ask(&mut s);
+    let r = rows(&mut s, 100, 24).join("\n");
+    assert!(r.contains("Plan the week") && !r.contains("019b-x"), "{r}");
+    let said = s.card_ask.as_ref().unwrap().fallback();
+    assert_eq!(
+        said,
+        format!(
+            "On card \"Plan the week\"? /card {key_of} links this session; otherwise it stays a \
+             \"maybe\"."
+        )
+    );
+    s.handle_key(key(KeyCode::Enter));
+    let r = rows(&mut s, 100, 24);
+    assert!(
+        r[23].contains("\"Plan the week\"") && !r.join("\n").contains("019b-x"),
+        "{r:#?}"
+    );
+}
+
+/// T96-008: on the board of every repository a number says whose it is.
+#[test]
+fn a_card_of_every_repository_names_its_own() {
+    let mut data = board_data();
+    let one = rows(&mut open("kanban", &data), 120, 40).join("\n");
+    assert!(one.contains(" #51 "), "{one}");
+    data["repository"] = serde_json::Value::Null;
+    for lane in data["lanes"].as_array_mut().unwrap() {
+        for card in lane["cards"].as_array_mut().unwrap() {
+            card["repository"] = "repo:github.com/acme/billing".into();
+        }
+    }
+    let all = rows(&mut open("kanban", &data), 120, 40).join("\n");
+    assert!(all.contains("acme/billing#51 "), "{all}");
 }
 
 /// The TD4/TD6 join: a TD4 place whose reply arrives while `/team` is open stays behind it; the

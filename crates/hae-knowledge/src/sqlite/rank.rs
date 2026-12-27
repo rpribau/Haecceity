@@ -4,8 +4,8 @@
 use super::{Sql, degree, edges_of, live_node, node_by_id, nodes_where};
 use crate::query::{
     AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MAX_LIMIT, NodeRef, Opened,
-    PATH_DEPTH, PathAnswer, Query, Recent, Seeds, disambiguate, group_of, more_of, path_keys,
-    sort_groups, terms,
+    PATH_DEPTH, PathAnswer, Query, Recent, Seeds, commit_key, disambiguate, group_of, hidden,
+    more_of, path_keys, sort_groups, terms, why_of,
 };
 use crate::types::{Evidence, Node, NodeKind, Origin, Relation};
 use petgraph::graphmap::UnGraphMap;
@@ -158,7 +158,8 @@ fn not_resolved(name: &str, candidates: Vec<NodeRef>) -> Answer {
 
 /// §5.3 name resolution: a live key; else the live nodes labelled exactly `name` (one → it,
 /// several → ambiguous by level then key); else the ranked candidates: the top one when alone or
-/// at least twice the second's score, else ambiguous; none → `Err(empty)`.
+/// at least twice the second's score, else ambiguous; none → `Err(empty)`. A commit's id, whole
+/// or its start, comes before the ranked candidates.
 fn resolve(c: &Connection, name: &str, seeds: &Seeds) -> Sql<Result<Node, Vec<NodeRef>>> {
     if let Some(n) = live_node(c, name)? {
         return Ok(Ok(n));
@@ -184,6 +185,47 @@ fn resolve(c: &Connection, name: &str, seeds: &Seeds) -> Sql<Result<Node, Vec<No
             .take(AMBIGUOUS_MAX)
             .map(|n| NodeRef::of(n, 0.0))
             .collect()));
+    }
+    if name.contains("::") {
+        // T100-008: `StockStore::add_product`, as a key and a work record write it. `#` ends a
+        // key's name, before the number that tells two of one name apart.
+        if let Some(n) = live_node(c, &format!("sym:{name}"))? {
+            return Ok(Ok(n));
+        }
+        let mut found = nodes_where(
+            c,
+            "kind = 'symbol' AND instr(key || '#', '::' || ?1 || '#') > 0 AND valid_to IS NULL \
+             ORDER BY key",
+            [name],
+        )?;
+        if found.len() == 1 {
+            return Ok(Ok(found.remove(0)));
+        }
+        if !found.is_empty() {
+            return Ok(Err(found
+                .iter()
+                .take(AMBIGUOUS_MAX)
+                .map(|n| NodeRef::of(n, 0.0))
+                .collect()));
+        }
+    }
+    if let Some(key) = commit_key(name) {
+        // Every key that starts with it: `g` comes after the last hex digit.
+        let mut commits = nodes_where(
+            c,
+            "key >= ?1 AND key < ?1 || 'g' AND valid_to IS NULL ORDER BY key",
+            [key],
+        )?;
+        if commits.len() == 1 {
+            return Ok(Ok(commits.remove(0)));
+        }
+        if !commits.is_empty() {
+            return Ok(Err(commits
+                .iter()
+                .take(AMBIGUOUS_MAX)
+                .map(|n| NodeRef::of(n, 0.0))
+                .collect()));
+        }
     }
     // A name resolves only on every term: no any-term fallback.
     let mut hits = find(c, name, &[], seeds, false)?;
@@ -413,17 +455,24 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
     let mut groups: BTreeMap<(Relation, bool, Option<NodeKind>), Vec<i64>> = BTreeMap::new();
     let mut notes: Vec<NodeRef> = Vec::new();
     let mut nodes: HashMap<i64, Node> = HashMap::new();
+    let mut whys: HashMap<(Relation, bool, i64), String> = HashMap::new();
     for e in edges_of(c, node.id)? {
+        if hidden(&e, Some(&node.key)) {
+            continue;
+        }
         let outgoing = e.src == node.id;
         let other = if outgoing { e.dst } else { e.src };
         if !nodes.contains_key(&other)
-            && let Some(n) = node_by_id(c, other)?
+            && let Some(n) = node_by_id(c, other)?.filter(Node::live)
         {
             nodes.insert(other, n);
         }
         let Some(other) = nodes.get(&other) else {
             continue;
         };
+        if let Some(why) = why_of(&e) {
+            whys.insert((e.relation, outgoing, other.id), why);
+        }
         groups
             .entry(group_of(e.relation, outgoing, other.kind))
             .or_default()
@@ -458,7 +507,10 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
             total: members.len() as u32,
             nodes: (members.into_iter())
                 .take(limit)
-                .map(|(d, n)| NodeRef::of(n, d as f32))
+                .map(|(d, n)| NodeRef {
+                    why: whys.remove(&(relation, outgoing, n.id)),
+                    ..NodeRef::of(n, d as f32)
+                })
                 .collect(),
         });
     }
@@ -485,6 +537,8 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
         evidence,
         notes,
         commits,
+        team: Default::default(),
+        records: Vec::new(),
     })
 }
 
@@ -501,13 +555,13 @@ fn path(c: &Connection, from: i64, to: i64) -> Sql<Option<Vec<(i64, Relation, bo
         if depth[&at] == PATH_DEPTH {
             continue;
         }
-        for e in edges_of(c, at)? {
+        for e in edges_of(c, at)?.into_iter().filter(|e| !hidden(e, None)) {
             let (next, forward) = if e.src == at {
                 (e.dst, true)
             } else {
                 (e.src, false)
             };
-            if depth.contains_key(&next) {
+            if depth.contains_key(&next) || !node_by_id(c, next)?.is_some_and(|n| n.live()) {
                 continue;
             }
             depth.insert(next, depth[&at] + 1);
@@ -537,7 +591,7 @@ fn recent(c: &Connection, start: i64, limit: usize) -> Sql<Vec<NodeRef>> {
     for _ in 0..2 {
         let mut next = Vec::new();
         for at in frontier {
-            for e in edges_of(c, at)? {
+            for e in edges_of(c, at)?.into_iter().filter(|e| !hidden(e, None)) {
                 let other = if e.src == at { e.dst } else { e.src };
                 if seen.insert(other) {
                     next.push(other);

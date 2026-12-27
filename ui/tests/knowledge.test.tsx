@@ -43,6 +43,12 @@ describe("the engine's JSON", () => {
     expect(parseAnswer({ kind: "found", text: "run", hits: [R], searched: 4 })).toEqual({ kind: "found", text: "run", hits: [R], searched: 4 });
     expect(parseAnswer({ kind: "path", from: R, to: R, hops: [[R, "same_as", true]] })).toEqual({ kind: "path", from: R, to: R, hops: [[R, "same_as", true]] });
     expect(parseAnswer({ kind: "not_found", name: "x" })).toEqual({ kind: "not_found", name: "x" });
+    // T100: a card's state is on the opened node, a proposed link and a teammate on their rows.
+    const team = { state: "lane done · issue open" };
+    expect(parseAnswer({ kind: "opened", node: R, team, parents: [], groups: [{ relation: "links", outgoing: false, total: 1, nodes: [{ ...R, link: "proposed", by: "acct:h/bob", state: 3 }] }], evidence: [], notes: [] })).toMatchObject({
+      node: team,
+      groups: [{ nodes: [{ ...R, link: "proposed", by: "acct:h/bob" }] }],
+    });
     expect(parseAnswer({ kind: "ambiguous", name: "x", candidates: [] })).toEqual({ kind: "ambiguous", name: "x", candidates: [] });
     const shown = { ...R, display: "run (src)" };
     expect(parseAnswer({ kind: "more", node: R, group: { relation: "defines", outgoing: true, total: 124, nodes: [shown] }, offset: 32 })).toEqual({

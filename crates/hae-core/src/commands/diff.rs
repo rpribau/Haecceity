@@ -165,7 +165,9 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// `git diff <args>` without external diff drivers or textconv filters (they run configured
-/// programs); an error that names the directory when it is not in a git work tree.
+/// programs), and without `.env` files (T95-001: `/review` sends this to the model, and the
+/// isolation keeps git from reading them; `.env.example` is left out too, as git's excludes have no
+/// exception); an error that names the directory when it is not in a git work tree.
 pub(super) fn git_diff(dir: &Path, args: &[&str]) -> Result<String, String> {
     if let Err(e) = git(dir, &["rev-parse", "--is-inside-work-tree"]) {
         if e.starts_with("the repository's git config") {
@@ -175,7 +177,81 @@ pub(super) fn git_diff(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
     let mut all = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
     all.extend_from_slice(args);
-    git(dir, &all)
+    let left_out = env_pathspecs("top,exclude,icase");
+    let mut shown = all.clone();
+    shown.extend(["--", ":/"]);
+    shown.extend(left_out.iter().map(String::as_str));
+    let mut text = git(dir, &shown)?;
+    // T95-007: said, not dropped in silence. By their time and size, since git may not read them.
+    all.retain(|a| *a != "--stat");
+    all.splice(..0, ["-c", "diff.autoRefreshIndex=false"]);
+    all.extend(["--name-only", "-z", "--"]);
+    let only = env_pathspecs("top,icase");
+    all.extend(only.iter().map(String::as_str));
+    let names = git(dir, &all)?;
+    let names: Vec<&str> = names.split('\0').filter(|n| !n.is_empty()).collect();
+    if !names.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "[left out: {}. The lines of .env files are not shown here; `git diff` in your own terminal shows them]\n",
+            names.join(", ")
+        ));
+    }
+    Ok(text)
+}
+
+/// The names of `.env` files as git pathspecs with `magic` (`.env.example` too: git's have no
+/// exception).
+fn env_pathspecs(magic: &str) -> Vec<String> {
+    hae_config::read_rules("")
+        .into_iter()
+        .filter(|(_, open)| !open)
+        .map(|(pattern, _)| format!(":({magic}){pattern}"))
+        .collect()
+}
+
+/// T95-004: the `.env` files the repository of `dir` keeps the content of, in any commit, stash or
+/// the index, as paths of its work tree; none outside a repository. A git that cannot say (a
+/// timeout, a config that runs programs) counts as one that keeps `.env`.
+pub(crate) fn env_files_git_keeps(dir: &Path) -> Vec<String> {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let Some(top) = dir.ancestors().find(|a| a.join(".git").exists()) else {
+        return Vec::new();
+    };
+    let only = env_pathspecs("top,icase");
+    let ask = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push("--");
+        args.extend(only.iter().map(String::as_str));
+        git(top, &args)
+    };
+    // `-m`: a stash is a merge commit.
+    let log = [
+        "log",
+        "--all",
+        "--reflog",
+        "-m",
+        "--format=",
+        "--name-only",
+        "-z",
+    ];
+    let names = match (ask(&log), ask(&["ls-files", "-z"])) {
+        (Ok(log), Ok(index)) => format!("{log}\0{index}"),
+        // No commit yet: only the index says.
+        (Err(_), Ok(index)) if git(top, &["rev-parse", "--verify", "HEAD"]).is_err() => index,
+        _ => ".env".to_owned(),
+    };
+    let mut kept: Vec<String> = names
+        .split('\0')
+        .map(|name| name.trim_start_matches('\n'))
+        .filter(|name| hae_config::guarded_read(name))
+        .map(|name| top.join(name).to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept
 }
 
 #[cfg(test)]

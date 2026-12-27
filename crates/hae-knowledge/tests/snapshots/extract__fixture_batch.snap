@@ -3798,6 +3798,20 @@ expression: batch
   ],
   "refs": [
     {
+      "src_key": "doc:README.md",
+      "name": "repository docs/guide.md",
+      "relation": "references",
+      "start": 1,
+      "end": 1
+    },
+    {
+      "src_key": "file:py/tool/runner.py",
+      "name": "import os *",
+      "relation": "imports",
+      "start": 1,
+      "end": 1
+    },
+    {
       "src_key": "head:docs/design.md#design",
       "name": "items",
       "relation": "references",

@@ -70,7 +70,9 @@ pub struct PacketSession {
     /// `s:` + 16 hex of sha256(team hash ‖ session id) (audit F19).
     #[serde(rename = "ref")]
     pub reference: String,
-    /// Scrubbed, `suspicious`-checked, at most [`TITLE_MAX`].
+    /// The title of the card the session is linked to (structural or confirmed), scrubbed, at
+    /// most [`TITLE_MAX`]; `""` without one. Never the chat's own title: it is made of the
+    /// person's prompt (T98-005).
     pub title: String,
     /// The session's local date, `YYYY-MM-DD`.
     pub day: String,
@@ -175,11 +177,13 @@ pub enum Refusal {
 
 /// Build the packet of `input.session` from the project store, never from the session file.
 ///
-/// What it reads (all keys of the project store): `ses:<id>` (title), its `works_on` edges to
+/// What it reads (all keys of the project store): `ses:<id>`, its `works_on` edges to
 /// the `Repository` and `Branch` (TK1; base and head from the branch's `extra`), its turns'
-/// calls' `touches` edges (`call_class` `change` → edited, else read), the last turn's verdict,
+/// calls' `touches` edges (one that states a change, CH2: created or edited; else read), the
+/// symbols its turns touched, the last turn's verdict,
 /// `Topic groups Session` and the `Decision`/`Problem`/`Fact` nodes that `support` its turns,
-/// its live `links` edges to cards, and the commits under `history:.` dated inside the session.
+/// its live `links` edges to cards (the linked card's title is the record's), and the commits it
+/// made or that carry what it wrote (T98-004).
 /// Every string is scrubbed, cut to its cap and passed to the credential-shape scanner (a
 /// finding refuses the packet); `team.redact` globs drop paths; `team.redact_labels` regexes
 /// are cut out of titles and labels; at level `work` no note has text.
@@ -187,7 +191,8 @@ pub fn build(
     project: &dyn hae_knowledge::Store,
     input: &PacketInput<'_>,
 ) -> Result<Packet, Refusal> {
-    use hae_knowledge::{NodeKind, Relation};
+    use hae_knowledge::{CHANGE_KEY, NodeKind, Relation};
+    use std::collections::BTreeSet;
     let store = |e: hae_knowledge::KnowledgeError| Refusal::Store(e.to_string());
     let session = (project.node(&format!("ses:{}", input.session)))
         .map_err(store)?
@@ -226,7 +231,12 @@ pub fn build(
                 let out_going = e.src == id;
                 let other = if out_going { e.dst } else { e.src };
                 if let Some(n) = project.node_by_id(other).map_err(store)?
-                    && n.expired_at.is_none()
+                    // What the chat touched stays its work when the file is not in the folder now
+                    // (another branch checked out, or deleted since): T102-004.
+                    && (n.expired_at.is_none()
+                        || (out_going
+                            && e.relation == Relation::Touches
+                            && matches!(n.kind, NodeKind::File | NodeKind::Symbol)))
                 {
                     out.push((e, n, out_going));
                 }
@@ -246,6 +256,11 @@ pub fn build(
     let text_of =
         |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
     let mut touched: std::collections::BTreeMap<String, Change> = Default::default();
+    let mut symbols: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    // The store of a chat read before CH2, or with `knowledge.chats` off: a call that changes
+    // files is known, what it changed is not.
+    let mut unsaid: BTreeSet<String> = BTreeSet::new();
+    let mut facts = false;
     let mut notes: Vec<Note> = Vec::new();
     let mut topics: Vec<(String, String)> = Vec::new();
     let mut last_turn: Option<(u32, Option<String>)> = None;
@@ -276,21 +291,45 @@ pub fn build(
             match (e.relation, n.kind, o) {
                 (Relation::Contains, NodeKind::Call, true) => {
                     end = end.max(n.valid_from);
-                    let change = if text_of(&n.extra, "call_class").as_deref() == Some("change") {
-                        Change::Edited
-                    } else {
-                        Change::Read
-                    };
+                    let changes = text_of(&n.extra, "call_class").as_deref() == Some("change")
+                        && n.extra.get("is_error").and_then(|v| v.as_bool()) != Some(true);
                     for (e, file, o) in around(n.id)? {
                         if o && e.relation == Relation::Touches
                             && file.kind == NodeKind::File
                             && let Some(path) = file.key.strip_prefix("file:")
                         {
+                            let stated = text_of(&e.extra, CHANGE_KEY);
+                            facts |= stated.is_some();
+                            let change = match stated.as_deref() {
+                                Some("created") => Change::Created,
+                                Some("deleted") => Change::Deleted,
+                                Some(_) => Change::Edited,
+                                None => Change::Read,
+                            };
+                            if changes && stated.is_none() {
+                                unsaid.insert(path.to_owned());
+                            }
+                            // Created and then edited is a new file; edited and then read, edited.
+                            let weight = |c: Change| match c {
+                                Change::Read => 0,
+                                Change::Edited => 1,
+                                Change::Deleted => 2,
+                                Change::Created => 3,
+                            };
                             let slot = touched.entry(path.to_owned()).or_insert(change);
-                            if change == Change::Edited {
-                                *slot = Change::Edited;
+                            if weight(change) > weight(*slot) {
+                                *slot = change;
                             }
                         }
+                    }
+                }
+                (Relation::Touches, NodeKind::Symbol, true) => {
+                    if let Some((path, qual)) =
+                        (n.key.strip_prefix("sym:")).and_then(|k| k.split_once("::"))
+                    {
+                        let qual = qual.split_once('#').map_or(qual, |(q, _)| q);
+                        (symbols.entry(path.to_owned()).or_default())
+                            .insert(clean(qual, NOTE_LABEL_MAX));
                     }
                 }
                 (Relation::Contains, NodeKind::Verdict, true) => {
@@ -324,66 +363,41 @@ pub fn build(
     let path_ok = |p: &str| {
         !p.starts_with('/')
             && !p.starts_with('~')
+            && p != hae_knowledge::OUTSIDE
             && !p.contains('\\')
             && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
             && !globs.is_match(p)
     };
-    // The symbols a session touched (§5.3): those its edited files define whose definitions the
-    // build re-read during or after the session (a changed file is re-extracted and its symbols
-    // re-observed; an unchanged one is not). TK6: the store records no line of an edit, so a
-    // touched file names every symbol re-observed in it, within the cap.
-    let symbols_of = |path: &str| -> Result<Vec<String>, Refusal> {
-        let Some(file) = project.node(&format!("file:{path}")).map_err(store)? else {
-            return Ok(Vec::new());
-        };
-        let prefix = format!("sym:{path}::");
-        let mut names: Vec<String> = around(file.id)?
-            .into_iter()
-            .filter(|(e, n, o)| {
-                *o && e.relation == Relation::Defines
-                    && n.kind == NodeKind::Symbol
-                    && n.observed_at >= session.valid_from
-            })
-            .filter_map(|(_, n, _)| {
-                let qual = n.key.strip_prefix(&prefix)?;
-                let qual = qual.split_once('#').map_or(qual, |(q, _)| q);
-                Some(clean(qual, NOTE_LABEL_MAX))
-            })
-            .filter(|q| !q.is_empty())
-            .collect();
-        names.sort();
-        names.dedup();
-        names.truncate(SYMBOLS_PER_FILE_MAX);
-        Ok(names)
-    };
-    let mut kept: Vec<Touched> = Vec::new();
-    for (path, change) in touched
-        .into_iter()
-        .filter(|(p, _)| path_ok(p))
-        .take(TOUCHED_MAX)
-    {
-        let symbols = match change {
-            Change::Edited | Change::Created => symbols_of(&path)?,
-            Change::Read | Change::Deleted => Vec::new(),
-        };
-        kept.push(Touched {
-            path: clean(&path, 1_000),
-            change,
-            symbols,
-        });
-    }
-    let touched = kept;
     let mut commits: Vec<(u64, String)> = Vec::new();
-    if let Some(history) = project.node("history:.").map_err(store)? {
+    let mut commit = |n: &hae_knowledge::Node| {
+        if let Some(sha) = n.key.strip_prefix("commit:")
+            && sha.len() <= 64
+            && sha.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            commits.push((n.valid_from, sha.to_owned()));
+        }
+    };
+    // Those it made, and those that hold what it wrote whoever committed it (CH2); a `probable`
+    // one is a guess and stays here.
+    for (e, n, o) in &near {
+        if *o && e.relation == Relation::Produced && n.kind == NodeKind::Commit {
+            facts = true;
+            if e.trust != hae_knowledge::Trust::Proposed {
+                commit(n);
+            }
+        }
+    }
+    // Without those facts, the commits dated inside a session that changed files.
+    if !facts
+        && !unsaid.is_empty()
+        && let Some(history) = project.node("history:.").map_err(store)?
+    {
         for (e, n, o) in around(history.id)? {
             if o && e.relation == Relation::Contains
                 && n.kind == NodeKind::Commit
                 && (session.valid_from..=end).contains(&n.valid_from)
-                && let Some(sha) = n.key.strip_prefix("commit:")
-                && sha.len() <= 64
-                && sha.chars().all(|c| c.is_ascii_hexdigit())
             {
-                commits.push((n.valid_from, sha.to_owned()));
+                commit(&n);
             }
         }
     }
@@ -395,6 +409,33 @@ pub fn build(
         .take(COMMITS_MAX)
         .rev()
         .collect();
+    if !facts {
+        for path in unsaid {
+            touched.insert(path, Change::Edited);
+        }
+    }
+    let mut kept: Vec<Touched> = Vec::new();
+    for (path, change) in touched
+        .into_iter()
+        .filter(|(p, _)| path_ok(p))
+        .take(TOUCHED_MAX)
+    {
+        let symbols = match change {
+            Change::Edited | Change::Created => {
+                (symbols.remove(&path).unwrap_or_default().into_iter())
+                    .filter(|q| !q.is_empty())
+                    .take(SYMBOLS_PER_FILE_MAX)
+                    .collect()
+            }
+            Change::Read | Change::Deleted => Vec::new(),
+        };
+        kept.push(Touched {
+            path: clean(&path, 1_000),
+            change,
+            symbols,
+        });
+    }
+    let touched = kept;
     if touched.is_empty() && commits.is_empty() {
         return Err(Refusal::Empty);
     }
@@ -430,6 +471,13 @@ pub fn build(
     concepts.truncate(CONCEPTS_MAX);
     notes.truncate(NOTES_MAX);
     let branch_name = branch.as_ref().map(|b| clean(&b.label, TITLE_MAX));
+    // The person's own link first, then the branch's.
+    let title = (near.iter())
+        .filter(|(e, n, o)| *o && e.relation == Relation::Links && n.kind == NodeKind::Card)
+        .filter(|(e, n, _)| e.trust != hae_knowledge::Trust::Proposed && n.label != n.key)
+        .min_by_key(|(e, _, _)| e.trust != hae_knowledge::Trust::Confirmed)
+        .map(|(_, card, _)| clean(&card.label, TITLE_MAX))
+        .unwrap_or_default();
     let packet = Packet {
         v: crate::FILE_VERSION,
         id: uuid::Uuid::now_v7().to_string(),
@@ -439,7 +487,7 @@ pub fn build(
         built_at: input.now - input.now % BUILT_AT_GRANULARITY,
         session: PacketSession {
             reference: session_ref(input.team_hash, input.session),
-            title: clean(&session.label, TITLE_MAX),
+            title,
             day: crate::day_of(session.valid_from),
             verdict: last_turn.and_then(|(_, v)| v).map(|v| clean(&v, 40)),
         },

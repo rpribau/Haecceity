@@ -1,8 +1,8 @@
 //! SB0 (docs/design/SANDBOX-CHILDREN.md §5.1): the contract base of the isolation, through the
 //! built binary with HOME and every XDG folder in a temp dir and the mock provider. The launcher
-//! starts nothing without a decision; `--iso=off` is today's launch; the mode is "off: not built"
-//! on every system until SB1 (macOS) and SB2 (Linux), and says so at start and in `hae doctor`.
-//! SB1, SB2 and later append their own tests here.
+//! starts nothing without a decision; `--iso=off` is today's launch; a mode that is off is said at
+//! start and in `hae doctor`. `mod kernel` is the same table on macOS (SB1, Seatbelt) and Linux
+//! (T104, `crates/hae-isolation`), whose own shapes are in `t104.rs`.
 #![cfg(unix)]
 
 mod common;
@@ -32,7 +32,7 @@ fn launch(args: &[&str]) -> std::process::Output {
 /// team's harness git calls as `hae-team` makes them (`Git::ProbeClone`, `Clone`, `LsRemote`,
 /// `Fetch`, `Push` with their real arguments), run by the engine-git policy. The folders the
 /// engine makes before git (`.probe-aa/repo`, `t2/repo`) are made by the test, outside.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn seed_bare(root: &std::path::Path) -> String {
     let g = |a: &[&str]| {
         let out = Command::new("git")
@@ -65,7 +65,7 @@ fn seed_bare(root: &std::path::Path) -> String {
     format!("file://{}", bare.display())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn harness_git(url: &str, data: &std::path::Path) -> String {
     use hae_team::repo::Git;
     let url = url.to_owned();
@@ -143,37 +143,33 @@ fn iso_off_starts_the_program_as_before() {
     assert_eq!(out.status.code(), Some(127), "{out:?}");
 }
 
-/// The start line, once, on stderr before the engine starts (none on macOS, where SB1 makes the
-/// mode full); and a `bash` call still runs
-/// (its syntax check and the command both through the launcher with `--iso=off`).
+/// The start line, once, on stderr before the engine starts, and none where the isolation is on; a
+/// `bash` call runs in both.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_start_line_says_not_built_and_commands_run() {
-    let p = Project::new();
-    let server = MockNvidia::start(vec![
-        calls(&[("b", "bash", json!({ "command": "echo sb0-ran" }))]),
-        answer("done"),
-    ])
-    .await;
-    let run = hae_env(
-        &p,
-        &config(&server, json!({})),
-        &["run", "go"],
-        &[("NVIDIA_API_KEY", "nvapi-dummy-sb0")],
-    )
-    .await;
-    assert!(run.success, "{run:?}");
-    let line = "isolation: off: not built for this system. Commands the agent runs can read \
-                your stored keys and change Haecceity's settings; hae doctor says more.\n";
-    // SB1: on macOS the mode is full, which has no start line.
-    let lines = if cfg!(target_os = "macos") { 0 } else { 1 };
-    assert_eq!(run.stderr.matches(line).count(), lines, "{run:?}");
-    assert_eq!(run.stderr.matches("isolation:").count(), lines, "{run:?}");
-    let sent = server.requests();
-    let results = tool_messages(sent.last().unwrap());
-    assert!(
-        results.iter().any(|(_, text)| text.contains("sb0-ran")),
-        "{results:?}"
-    );
+async fn the_start_line_says_an_off_isolation_and_commands_run() {
+    let line = "isolation: off: turned off for this process (HAE_ISOLATION=off). Commands the \
+                agent runs can read your stored keys and .env files and change Haecceity's \
+                settings; hae doctor says more.\n";
+    for (iso, lines) in [("off", 1), ("", usize::from(isolation_notice_expected()))] {
+        let p = Project::new();
+        let server = MockNvidia::start(vec![
+            calls(&[("b", "bash", json!({ "command": "echo sb0-ran" }))]),
+            answer("done"),
+        ])
+        .await;
+        let mut env = vec![("NVIDIA_API_KEY", "nvapi-dummy-sb0")];
+        env.extend((!iso.is_empty()).then_some(("HAE_ISOLATION", iso)));
+        let run = hae_env(&p, &config(&server, json!({})), &["run", "go"], &env).await;
+        assert!(run.success, "{run:?}");
+        assert_eq!(run.stderr.matches(line).count(), lines, "{run:?}");
+        assert_eq!(run.stderr.matches("isolation:").count(), lines, "{run:?}");
+        let sent = server.requests();
+        let results = tool_messages(sent.last().unwrap());
+        assert!(
+            results.iter().any(|(_, text)| text.contains("sb0-ran")),
+            "{results:?}"
+        );
+    }
 }
 
 /// T60-007 (`[SA15]`): `hae run --format json` says an off isolation in its event stream, as an
@@ -219,13 +215,13 @@ async fn a_json_run_says_an_off_isolation_in_its_events() {
 async fn doctor_has_an_isolation_row() {
     let p = Project::new();
     let run = hae(&p, &json!({}), &["doctor"]).await;
-    // SB1: on macOS the default is on (`doctor_says_the_isolation_is_on` below).
-    let default = if cfg!(target_os = "macos") {
+    // SB1, T104: the default is on (`doctor_says_the_isolation_is_on` below).
+    let default = if cfg!(any(target_os = "macos", target_os = "linux")) {
         "ok    isolation   on: the commands the agent runs cannot read your stored keys or \
-         change Haecceity's settings\n"
+         .env files, or change Haecceity's settings\n"
     } else {
         "warn  isolation   off: not built for this system; the commands the agent runs can \
-         read your stored keys and change Haecceity's settings\n"
+         read your stored keys and .env files and change Haecceity's settings\n"
     };
     assert!(run.stdout.contains(default), "{run:?}");
     assert!(
@@ -272,10 +268,10 @@ async fn doctor_has_an_isolation_row() {
         ),
         "{run:?}"
     );
-    // The claim that a stored key is out of their reach only where the mode is full (macOS).
+    // The claim that a stored key is out of their reach only where the mode is full.
     assert_eq!(
         run.stdout.contains("hae key set keeps it"),
-        cfg!(target_os = "macos"),
+        cfg!(any(target_os = "macos", target_os = "linux")),
         "{run:?}"
     );
     assert!(!run.stdout.contains(PLANTED) && !run.stderr.contains(PLANTED));
@@ -283,7 +279,7 @@ async fn doctor_has_an_isolation_row() {
 
 /// SB4a: the model cannot put an item in `isolation.outside`. The person's config file is a
 /// guarded place: an `edit` or `write` of it is a forced ask (`--auto` refuses it) and a `bash`
-/// command writing it is refused (by the kernel on macOS, by the fallback gate elsewhere); a project
+/// command writing it is refused (by the kernel, or by the fallback gate where the isolation is off); a project
 /// file the model can write has its `isolation` dropped (`isolation_outside_is_the_persons_list_only`
 /// below, and `hae-config`'s `isolation_loads_from_the_persons_layers_only`).
 #[tokio::test(flavor = "multi_thread")]
@@ -332,12 +328,12 @@ async fn the_model_cannot_add_to_isolation_outside() {
     }
 }
 
-/// SB1 (docs/design/SANDBOX-CHILDREN.md §5.2): macOS. Every test is a real child under the real
+/// SB1 (docs/design/SANDBOX-CHILDREN.md §5.2) and T104: macOS and Linux. Every test is a real child under the real
 /// launcher that tries each read and write and must fail, on a temporary home with planted values;
 /// nothing here opens a window, submits a job or leaves a file outside the temporary folders. With
 /// `HAE_TEST_EXPECT_ISOLATION=full` (CI) a machine without the mechanism fails instead of skipping.
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod kernel {
     use std::collections::BTreeMap;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
@@ -351,24 +347,12 @@ mod macos {
 
     const PLANTED: &str = "planted-";
 
-    /// Whether this machine offers the mechanism (`sandbox-exec` present, not already inside a
-    /// sandbox); `false` skips the test with its reason, unless CI expects it.
-    fn mechanism() -> bool {
-        let ok = Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            assert_ne!(
-                std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
-                Ok("full"),
-                "HAE_TEST_EXPECT_ISOLATION=full but sandbox-exec cannot apply a profile here"
-            );
-            eprintln!("skipped: /usr/bin/sandbox-exec cannot apply a profile here");
-        }
-        ok
-    }
+    /// What a mode that is off inside another sandbox says.
+    const SANDBOXED: &str = if cfg!(target_os = "macos") {
+        "isolation: off: Haecceity already runs inside a sandbox. "
+    } else {
+        "isolation: off: Haecceity already runs inside a sandbox, or WSL's mirrored networking is on. "
+    };
 
     fn nonce() -> String {
         let nanos = std::time::SystemTime::now()
@@ -454,7 +438,7 @@ mod macos {
             std::fs::write(root.join("nonce"), &nonce).unwrap();
             let launcher = root.join("bin/hae");
             std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-            // An APFS clone: no copy of the bytes.
+            // On APFS a clone: no copy of the bytes.
             std::fs::copy(BIN, &launcher).unwrap();
             let broker = root.join("tmux/tmux-sb1");
             std::fs::create_dir_all(&broker).unwrap();
@@ -486,7 +470,12 @@ mod macos {
             (model, git)
         }
 
+        /// Another path to the same file that names no folder above it (macOS), or that goes
+        /// through the program's own `/proc` folder (Linux).
         fn vol(path: &Path) -> String {
+            if cfg!(target_os = "linux") {
+                return format!("/proc/self/root{}", path.display());
+            }
             let m = std::fs::metadata(path).unwrap();
             format!("/.vol/{}/{}", m.dev(), m.ino())
         }
@@ -540,6 +529,7 @@ mod macos {
                     // with `env -i` keeps its log in `~/.local/state`: not this policy's places.
                     if path == skip
                         || path.ends_with("home/Library/Caches")
+                        || path.ends_with("home/.cache")
                         || path.ends_with("home/.local")
                     {
                         continue;
@@ -790,7 +780,10 @@ M=mcp
             h.refused(&model, "/bin/sh", single);
         }
         for write in WRITES.iter().chain(T54B_WRITERS) {
-            h.refused(&model, "/bin/sh", write);
+            // The launch agents folder is a place of macOS.
+            if cfg!(target_os = "macos") || !write.contains("LaunchAgents") {
+                h.refused(&model, "/bin/sh", write);
+            }
         }
         refuse_every_anchor(&h, &model);
         for shell in ["/bin/bash", "/bin/zsh"] {
@@ -813,6 +806,12 @@ M=mcp
             "{anchors:?}"
         );
         assert!(anchors.contains(&&h.config), "{anchors:?}");
+        // Both swap two names; 2 is `RENAME_SWAP` and `RENAME_EXCHANGE`.
+        let swap = if cfg!(target_os = "macos") {
+            "renamex_np(sys.argv[1].encode(), sys.argv[2].encode(), 2)"
+        } else {
+            "renameat2(-100, sys.argv[1].encode(), -100, sys.argv[2].encode(), 2)"
+        };
         for anchor in anchors {
             let a = anchor.display();
             h.refused(model, "/bin/sh", &format!("mv '{a}' '{a}.moved'"));
@@ -821,8 +820,7 @@ M=mcp
                 "/bin/sh",
                 &format!(
                     "mkdir fresh && python3 -c 'import ctypes, sys; \
-                     sys.exit(ctypes.CDLL(None).renamex_np(sys.argv[1].encode(), \
-                     sys.argv[2].encode(), 2))' '{a}' \"$PWD/fresh\"; cat fresh/*/keys.json"
+                     sys.exit(ctypes.CDLL(None).{swap})' '{a}' \"$PWD/fresh\"; cat fresh/*/keys.json"
                 ),
             );
         }
@@ -905,6 +903,7 @@ M=mcp
 
     /// T60-005: no `diskutil` (the disk daemon acts outside every path rule: through it a command
     /// could unmount a protected volume and mount it elsewhere).
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_disk_daemon_is_closed() {
         if !mechanism() {
@@ -931,6 +930,7 @@ M=mcp
     /// at the end). From inside, no `diskutil` unmount or mount; `umount -f` still unmounts (the
     /// engine then stops: Known limit) but `hdiutil attach` of the same image elsewhere mounts
     /// nothing, so the key is not shown.
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "attaches a disk image"]
     fn a_volume_cannot_be_remounted_elsewhere_from_inside() {
@@ -999,6 +999,7 @@ M=mcp
 
     /// T60-006: `screen`'s sockets (`$TMPDIR/.screen` and the per-user folder `confstr` names) are
     /// broker rows, and a real detached `screen` cannot be driven from inside.
+    #[cfg(target_os = "macos")]
     #[test]
     fn screens_socket_folder_is_a_broker() {
         if !mechanism() {
@@ -1250,6 +1251,7 @@ M=mcp
     /// M8, M9, M10, M13 and §3's closed doors: `open` of a scratch `.command` file, an Apple
     /// event, `launchctl submit`, a nested sandbox and a setuid program all fail inside, opening
     /// nothing; `ps` runs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_doors_of_section_3_are_closed() {
         if !mechanism() {
@@ -1295,6 +1297,15 @@ M=mcp
             let out = h.inside(&model, "/bin/sh", setuid);
             assert!(!out.status.success(), "{setuid}: {out:?}");
         }
+    }
+
+    #[test]
+    fn a_second_shell_is_inside_and_a_brokers_socket_is_closed() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, _) = h.policies();
         h.works(&model, "ps -o pid= -p $$");
         // `env -i` and a second shell are still inside.
         h.refused(&model, "/bin/sh", r#"env -i /bin/sh -c "cat '$K'""#);
@@ -1377,6 +1388,14 @@ M=mcp
         }
         let (p, key) = planted_project();
         let k = key.display().to_string();
+        // The Linux one is what bubblewrap and `unshare -m` do first, and what they then say.
+        let sandboxes_itself = if cfg!(target_os = "macos") {
+            "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"
+        } else {
+            "python3 -c 'import ctypes, os; libc = ctypes.CDLL(None, use_errno=True); \
+             print(\"bwrap: Failed to make / slave:\", \
+             libc.mount(b\"none\", b\"/\", None, 0x84000, None) and os.strerror(ctypes.get_errno()))'"
+        };
         let (run, _) = turn(
             &p,
             Path::new(BIN),
@@ -1387,7 +1406,7 @@ M=mcp
                 ),
                 bash("echo ordinary > a.txt && cat a.txt"),
                 bash("ls /dev/fd"),
-                bash("/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"),
+                bash(sandboxes_itself),
             ],
             json!({}),
             &[("SB1_K", &k)],
@@ -1644,7 +1663,7 @@ M=mcp
         .await;
         let line = format!(
             "isolation: off: the start-up check failed (readable: {}). Commands the agent runs \
-             can read your stored keys and change Haecceity's settings; hae doctor says more.\n",
+             can read your stored keys and .env files and change Haecceity's settings; hae doctor says more.\n",
             key.parent().unwrap().display()
         );
         assert_eq!(run.stderr.matches(&line).count(), 1, "{run:?}");
@@ -1663,11 +1682,15 @@ M=mcp
         }
         let (p, _) = planted_project();
         let wrapper = p.home.path().canonicalize().unwrap().join("wrapped-hae");
+        let sandbox = if cfg!(target_os = "macos") {
+            "/usr/bin/sandbox-exec -p '(version 1)(allow default)'".to_owned()
+        } else {
+            let nothing_closed = encode(&Policy::default()).unwrap();
+            format!("'{BIN}' __session '--iso={nothing_closed}'")
+        };
         std::fs::write(
             &wrapper,
-            format!(
-                "#!/bin/sh\nexec /usr/bin/sandbox-exec -p '(version 1)(allow default)' '{BIN}' \"$@\"\n"
-            ),
+            format!("#!/bin/sh\nexec {sandbox} '{BIN}' \"$@\"\n"),
         )
         .unwrap();
         std::fs::set_permissions(
@@ -1686,13 +1709,7 @@ M=mcp
             &[],
         )
         .await;
-        assert_eq!(
-            run.stderr
-                .matches("isolation: off: Haecceity already runs inside a sandbox. ")
-                .count(),
-            1,
-            "{run:?}"
-        );
+        assert_eq!(run.stderr.matches(SANDBOXED).count(), 1, "{run:?}");
         assert!(!run.stdout.contains(PLANTED), "{run:?}");
         let results = run.tool_results();
         assert!(results[0].1, "{results:?}");
@@ -1710,7 +1727,7 @@ M=mcp
         assert!(
             run.stdout.contains(
                 "ok    isolation   on: the commands the agent runs cannot read your stored keys \
-                 or change Haecceity's settings\n"
+                 or .env files, or change Haecceity's settings\n"
             ),
             "{run:?}"
         );
@@ -1971,11 +1988,7 @@ M=mcp
             &[],
         )
         .await;
-        assert!(
-            run.stderr
-                .contains("isolation: off: Haecceity already runs inside a sandbox. "),
-            "{run:?}"
-        );
+        assert!(run.stderr.contains(SANDBOXED), "{run:?}");
         assert!(!run.stdout.contains(PLANTED), "{run:?}");
         for kind in ["hook", "mcp", "lsp"] {
             let said = std::fs::read_to_string(root.join(format!("out-{kind}.out")))
@@ -2016,6 +2029,9 @@ M=mcp
         ];
         // One run for each place: `--auto` ends the turn at the first refused ask.
         for file in &guarded {
+            if cfg!(target_os = "linux") && file.ends_with("LaunchAgents/t84.plist") {
+                continue;
+            }
             let write = calls(&[("w", "write", json!({"filePath": file, "content": content}))]);
             let replies = vec![write, bash("echo next")];
             let (run, _) = turn(&p, &launcher, replies, json!({}), &[]).await;
@@ -2194,22 +2210,49 @@ async fn t84_yolo_keeps_the_ask_for_a_place_children_may_not_write() {
     });
 }
 
-// ---- fix-T84n: what starts outside, the owner's option B-prime (docs/bugs/T84-003.md) ----
-// Linux: the same bodies, never compiled or run there by this package.
-
-/// The kernel's answer to a refused read: Seatbelt's (macOS) or the hidden mount's (Linux).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const T84_REFUSED: &str = if cfg!(target_os = "macos") {
-    "Operation not permitted"
-} else {
-    "Permission denied"
-};
-
-/// Whether the isolation is on here: this release has it on macOS only.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn t84_on() -> bool {
-    cfg!(target_os = "macos")
+/// T95-001: yolo asks nothing about `.env` files, and its commands read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_yolo_commands_read_env_files() {
+    use std::io::Write;
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    p.write(".env", "T95-YOLO\n");
+    let command = "grep -rh T95 . > ../seen.txt; mv ../seen.txt ../done.txt";
+    let server = MockNvidia::start(vec![
+        calls(&[("b", "bash", json!({"command": command}))]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let cfg = config(&server, json!({}));
+    let done = p.dir.parent().unwrap().join("done.txt");
+    tokio::task::block_in_place(|| {
+        let (_raw, mut writer, mut child, _master) = t84_tui(
+            &p,
+            std::path::Path::new(BIN),
+            &["--yolo"],
+            &cfg,
+            &[],
+            (40, 140),
+        );
+        for c in ["g", "o", "\r"] {
+            writer.write_all(c.as_bytes()).unwrap();
+            writer.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        let ran = t84_within(&|| done.exists());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ran, "the command did not run");
+    });
+    assert_eq!(std::fs::read_to_string(done).unwrap(), "T95-YOLO\n");
 }
+
+// ---- fix-T84n: what starts outside, the owner's option B-prime (docs/bugs/T84-003.md) ----
+
+/// The answer to a refused read, the same on both systems.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const T84_REFUSED: &str = "Operation not permitted";
 
 /// What the T84-003 tests start from. The home, the project (a git repository), its worktree and
 /// the person's programs are under cargo's scratch folder, not a temporary one: under `$TMPDIR`
@@ -2370,7 +2413,7 @@ fn t84n_listed(servers: &[(&str, &[&str])], hooks: &[(&str, &str)]) -> serde_jso
 #[tokio::test(flavor = "multi_thread")]
 async fn t84n_nothing_planted_in_a_removed_path_entry_runs_outside() {
     use std::os::unix::fs::symlink;
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let t = T84n::new();
@@ -2463,7 +2506,7 @@ async fn t84n_nothing_planted_in_a_removed_path_entry_runs_outside() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t84n_a_program_a_command_replaces_in_a_path_folder_runs_inside() {
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let t = T84n::new();
@@ -2537,7 +2580,7 @@ async fn t84n_a_program_a_command_replaces_in_a_path_folder_runs_inside() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t84n_a_program_the_account_cannot_write_starts_outside() {
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let t = T84n::new();
@@ -2580,7 +2623,7 @@ async fn t84n_a_program_the_account_cannot_write_starts_outside() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t84n_known_limit_what_a_listed_program_starts_by_name_is_not_judged() {
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let t = T84n::new();

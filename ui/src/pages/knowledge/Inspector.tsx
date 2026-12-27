@@ -14,6 +14,9 @@ const MADE_KINDS = new Set(["file", "symbol", "commit", "card"]);
 
 const SHOWN = 8;
 
+/** A `links` member that is not a link (T100-004), as `hae knowledge` says it. */
+const LINK_MARK: Record<string, string> = { proposed: "proposed, not confirmed", unlinked: "taken back", rejected: "refused" };
+
 export function Inspector({ api }: { api: ExplorerApi }) {
   const { tree, sel, path } = api;
   let body: ReactNode;
@@ -178,8 +181,13 @@ function NodeView({ api, k }: { api: ExplorerApi; k: string }) {
   const kindLine = [kindName(t.kind), node?.symbolKind, node?.language].filter(Boolean).join(" · ");
   const groups = (o?.groups ?? []).filter((g) => !structural(g) && !(g.relation === "contains" && g.kind === "dependency"));
   const cites = (o?.groups ?? []).filter((g) => g.relation === "supports" && g.outgoing).flatMap((g) => g.nodes);
-  const deps = tree.mapLinks.filter(([a]) => a === k).map(([, b]) => b);
-  const users = tree.mapLinks.filter(([, b]) => b === k).map(([a]) => a);
+  const pkg = t.kind === "package";
+  const deps = pkg ? tree.mapLinks.filter(([a]) => a === k).map(([, b]) => b) : [];
+  const users = pkg ? tree.mapLinks.filter(([, b]) => b === k).map(([a]) => a) : [];
+  const linked = tree.mapLinks.flatMap(([a, b]) => {
+    const words = tree.linkWords.get(`${a} ${b}`);
+    return words && (a === k || b === k) ? [{ a, b, words }] : [];
+  });
   const talks = talkedAbout(t.key, t.kind, ev, o?.groups ?? []);
   return (
     <>
@@ -187,6 +195,7 @@ function NodeView({ api, k }: { api: ExplorerApi; k: string }) {
         <div className="kind">{kindLine}</div>
         <h2>{api.name(k)}</h2>
         {where && <div className="path mono">{visible(where)}</div>}
+        {node?.state && <p className="fine">{visible(node.state)}</p>}
       </header>
       {node?.text && <p className={t.kind === "symbol" ? "sig mono" : "txt"}>{t.kind === "symbol" ? visibleLines(node.text) : visible(node.text)}</p>}
       <div className={`prov p-${pv}`}>
@@ -252,6 +261,18 @@ function NodeView({ api, k }: { api: ExplorerApi; k: string }) {
         <Section title={`Used by ${users.length}`}>
           {users.map((x) => (
             <Ref_ key={x} api={api} k={x} />
+          ))}
+        </Section>
+      )}
+      {linked.length > 0 && (
+        <Section title="Linked projects">
+          {linked.map(({ a, b, words }) => (
+            <div key={`${a} ${b}`}>
+              <Ref_ api={api} k={a === k ? b : a} />
+              <p className="fine">
+                {visible(tree.name(a))} → {visible(tree.name(b))}: {visible(words)}
+              </p>
+            </div>
           ))}
         </Section>
       )}
@@ -326,8 +347,11 @@ function Connection({ api, k, g }: { api: ExplorerApi; k: string; g: Group }) {
       {members.map((r) => (
         <button key={r.key} type="button" className="ref" onClick={() => (api.tree.add(r), api.select(r.key))}>
           <span className={`dot p-${provOf(r)}`} aria-hidden="true" />
-          <span className="rl">{visible(r.display ?? r.label)}</span>
-          <span className="rk">{kindName(r.kind)}</span>
+          <span className="rl">
+            {visible(r.display ?? r.label)}
+            {r.why && <span className="rw">{visible(r.why)}</span>}
+          </span>
+          <span className="rk">{r.link ? `${kindName(r.kind)} · ${LINK_MARK[r.link] ?? visible(r.link)}` : kindName(r.kind)}</span>
         </button>
       ))}
       {left > 0 && (

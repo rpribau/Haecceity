@@ -11,6 +11,7 @@ use serde_json::json;
 /// 2025-12-18T10:00:00Z.
 const NOW: u64 = 1_700_042_400;
 const START: u64 = NOW - 3_000;
+const DAY: u64 = 86_400;
 
 fn node(key: &str, kind: NodeKind, label: &str, at: u64) -> NewNode {
     NewNode {
@@ -49,7 +50,10 @@ fn edge(src: &str, dst: &str, relation: Relation) -> NewEdge {
 
 /// One session on `repo:github.com/acme/billing`, branch `feat/42-export-timeout`: an edit, a
 /// read of a doc, of a `.env` and of an absolute path; a topic, a decision with a span; a commit
-/// inside the session and one before it; a structural card link.
+/// inside the session and one before it; a structural link to a card titled `title`. The chat's
+/// own title is made of the person's words ([`PROMPT`]). As a store with no change facts is.
+const PROMPT: &str = "please fix the timeout my boss complained about";
+
 fn project(title: &str) -> MemStore {
     let store = MemStore::new();
     let mut b = Batch::default();
@@ -57,7 +61,7 @@ fn project(title: &str) -> MemStore {
         let x = node(key, kind, label, at);
         b.nodes.push(x);
     };
-    n("ses:s1", NodeKind::Session, title, START);
+    n("ses:s1", NodeKind::Session, PROMPT, START);
     n("turn:s1/1", NodeKind::Turn, "fix it", START + 10);
     n("turn:s1/2", NodeKind::Turn, "check it", START + 600);
     n("call:s1/1/1", NodeKind::Call, "edit", START + 20);
@@ -117,7 +121,7 @@ fn project(title: &str) -> MemStore {
     n(
         "card:github.com/acme/billing#42",
         NodeKind::Card,
-        "Invoice export timeout",
+        title,
         START,
     );
     for x in b.nodes.iter_mut() {
@@ -275,6 +279,7 @@ fn a_project_store_makes_this_packet() {
         "model",
         "/etc/passwd",
         ".env",
+        "boss",
     ] {
         assert!(!text.contains(absent), "{absent}");
     }
@@ -374,67 +379,157 @@ fn concepts_follow_the_vocabulary() {
     assert_eq!(packet.concepts, ["exports"]);
 }
 
-/// TK6 (§5.3): `symbols` name what the session's edited files define and the build re-read during
-/// the session; a file only read names none; a symbol seen only before the session is not named;
-/// each name is scrubbed and capped.
+/// An edge that states a change (CH2).
+fn change(call: &str, path: &str, kind: &str) -> NewEdge {
+    let mut e = edge(call, &format!("file:{path}"), Relation::Touches);
+    e.evidence.path = Some(path.into());
+    e.extra = json!({ CHANGE_KEY: kind });
+    e
+}
+
+/// T98-004: with what each call changed in the store, the record says `created`, `edited` and
+/// `read` as they were, the symbols the session's hunks were in (not every one the build read
+/// again), and the commits it made or that carry its work, whenever they were made.
 #[test]
-fn symbols_of_the_edited_files_are_named() {
+fn the_record_states_what_the_session_did() {
     let store = project("Fix the invoice export timeout");
-    let path = "crates/billing/src/timeout.rs";
-    // re-extracted after the session's edit (observed at NOW, after START)
+    let (path, made_file) = (
+        "crates/billing/src/timeout.rs",
+        "crates/billing/src/retry.rs",
+    );
     let mut b = Batch::default();
-    for (qual, name) in [
-        ("Timeout::new", "new"),
-        ("retry_after", "retry_after"),
-        ("retry_after#2", "retry_after"),
-    ] {
-        let key = format!("sym:{path}::{qual}");
-        b.nodes.push(node(&key, NodeKind::Symbol, name, START));
-        b.edges
-            .push(edge(&format!("file:{path}"), &key, Relation::Defines));
-    }
-    // a read-only file's symbol
     b.nodes.push(node(
-        "sym:docs/exports.md::Exports",
-        NodeKind::Symbol,
-        "Exports",
+        &format!("file:{made_file}"),
+        NodeKind::File,
+        "retry.rs",
         START,
     ));
-    b.edges.push(edge(
-        "file:docs/exports.md",
-        "sym:docs/exports.md::Exports",
-        Relation::Defines,
-    ));
-    store.apply(b, NOW).unwrap();
-    // a symbol of the edited file last observed before the session: not touched
-    let mut b = Batch::default();
-    let old = format!("sym:{path}::untouched");
     b.nodes
-        .push(node(&old, NodeKind::Symbol, "untouched", START - 9_000));
+        .push(node("call:s1/2/2", NodeKind::Call, "write", START + 620));
     b.edges
-        .push(edge(&format!("file:{path}"), &old, Relation::Defines));
-    store.apply(b, START - 9_000).unwrap();
+        .push(edge("turn:s1/2", "call:s1/2/2", Relation::Contains));
+    b.edges.push(change("call:s1/1/1", path, "edited"));
+    b.edges.push(change("call:s1/2/2", made_file, "created"));
+    b.edges.push(change("call:s1/1/1", made_file, "edited"));
+    // Every symbol of the file is read again by the build; the hunks were in two of them.
+    for (qual, touched) in [
+        ("Timeout::new", true),
+        ("retry_after", true),
+        ("retry_after#2", true),
+        ("untouched", false),
+    ] {
+        let key = format!("sym:{path}::{qual}");
+        b.nodes.push(node(&key, NodeKind::Symbol, qual, START));
+        (b.edges).push(edge(&format!("file:{path}"), &key, Relation::Defines));
+        if touched {
+            b.edges.push(edge("turn:s1/1", &key, Relation::Touches));
+        }
+    }
+    let (after, guess) = ("a".repeat(40), "b".repeat(40));
+    for (sha, trust) in [(&after, Trust::Structural), (&guess, Trust::Proposed)] {
+        let key = format!("commit:{sha}");
+        b.nodes
+            .push(node(&key, NodeKind::Commit, "later", NOW + DAY));
+        let mut e = edge("ses:s1", &key, Relation::Produced);
+        e.trust = trust;
+        b.edges.push(e);
+    }
+    store.apply(b, NOW).unwrap();
 
     let (scope, vocab, redact) = (scope(), vocabulary(), redact());
     let packet = build(&store, &input(&scope, &vocab, &redact, Level::Work)).unwrap();
-    let edited = packet.touched.iter().find(|t| t.path == path).unwrap();
-    assert_eq!(edited.change, Change::Edited);
-    assert_eq!(edited.symbols, vec!["Timeout::new", "retry_after"]);
-    let read = (packet.touched.iter())
-        .find(|t| t.path == "docs/exports.md")
-        .unwrap();
-    assert!(read.symbols.is_empty(), "{read:?}");
+    let touched: Vec<(&str, Change, Vec<&str>)> = (packet.touched.iter())
+        .map(|t| {
+            let symbols = t.symbols.iter().map(String::as_str).collect();
+            (t.path.as_str(), t.change, symbols)
+        })
+        .collect();
+    assert_eq!(
+        touched,
+        [
+            (made_file, Change::Created, vec![]),
+            (path, Change::Edited, vec!["Timeout::new", "retry_after"]),
+            ("docs/exports.md", Change::Read, vec![]),
+        ]
+    );
+    // Not the commit of that hour no chat of this machine made.
+    assert_eq!(packet.commits, [after]);
 
     // a symbol shaped like a credential refuses the packet, as any string does
     let mut b = Batch::default();
     let key = format!("sym:{path}::GITHUB_TOKEN");
     b.nodes
         .push(node(&key, NodeKind::Symbol, "GITHUB_TOKEN", START));
-    b.edges
-        .push(edge(&format!("file:{path}"), &key, Relation::Defines));
+    b.edges.push(edge("turn:s1/1", &key, Relation::Touches));
     store.apply(b, NOW).unwrap();
     let refusal = build(&store, &input(&scope, &vocab, &redact, Level::Work)).unwrap_err();
     assert!(refusal.to_string().contains("GITHUB_TOKEN"), "{refusal}");
+}
+
+/// T102-004: the record of a chat whose files left the folder (another branch checked out, then a
+/// build) is the record it had.
+#[test]
+fn a_file_that_leaves_the_folder_stays_in_the_record() {
+    let store = project("Fix the invoice export timeout");
+    let path = "crates/billing/src/timeout.rs";
+    let mut b = Batch::default();
+    let mut file = node(&format!("file:{path}"), NodeKind::File, "timeout.rs", START);
+    file.evidence.path = Some(path.into());
+    b.nodes.push(file);
+    let mut touch = change("call:s1/1/1", path, "edited");
+    touch.source = "engine".into();
+    touch.evidence.session = Some("s1".into());
+    b.edges.push(touch);
+    store.apply(b, NOW).unwrap();
+    let (scope, vocab, redact) = (scope(), vocabulary(), redact());
+    let record = || {
+        let packet = build(&store, &input(&scope, &vocab, &redact, Level::Work)).unwrap();
+        (packet.touched.into_iter())
+            .map(|t| (t.path, t.change))
+            .collect::<Vec<_>>()
+    };
+    let before = record();
+    assert!(before.contains(&(path.to_owned(), Change::Edited)));
+    let gone = Batch {
+        gone_files: vec![path.into()],
+        ..Batch::default()
+    };
+    store.apply(gone, NOW + 1).unwrap();
+    assert_eq!(record(), before);
+}
+
+/// T98-005: the record's title is the linked card's, never the chat's, which is made of the
+/// person's prompt; the card the person confirmed goes before the branch's, a proposed one or
+/// one known only by its number gives none; and the mark the engine writes for a path outside the
+/// project is no path.
+#[test]
+fn a_prompt_and_an_outside_path_never_leave() {
+    let (scope, vocab, redact) = (scope(), vocabulary(), redact());
+    let i = input(&scope, &vocab, &redact, Level::Work);
+    let number = "card:github.com/acme/billing#42";
+    let store = project(number);
+    assert_eq!(build(&store, &i).unwrap().session.title, "");
+    let link = |label: &str, trust| {
+        let key = format!("card:{label}");
+        let mut b = Batch::default();
+        b.nodes.push(node(&key, NodeKind::Card, label, START));
+        let mut e = edge("ses:s1", &key, Relation::Links);
+        e.trust = trust;
+        b.edges.push(e);
+        b.nodes
+            .push(node("file:<outside>", NodeKind::File, "<outside>", START));
+        (b.edges).push(edge("call:s1/2/1", "file:<outside>", Relation::Touches));
+        store.apply(b, NOW).unwrap();
+        build(&store, &i).unwrap()
+    };
+    assert_eq!(link("Maybe this", Trust::Proposed).session.title, "");
+    let packet = link("Retry exports", Trust::Confirmed);
+    assert_eq!(packet.session.title, "Retry exports");
+    let text = view(&packet);
+    assert!(
+        !text.contains("boss") && !text.contains("outside"),
+        "{text}"
+    );
 }
 
 /// TK6 measurement (not a check): one packet's build from the fixture project store.

@@ -252,6 +252,16 @@ describe("chats in the explorer, against the mock wire", () => {
     expect(inspector(root).querySelector(".ch-none")!.textContent).toContain("unknown: no chat on this machine changed it");
   });
 
+  it("a teammate's chat (T100): whose it is, what it did, the commit its record lists; no place to open", async () => {
+    await connect({ knowledge: true, chats: {} });
+    act(() => openNode(K.card1));
+    const root = await mount(<Page />);
+    await settle(12);
+    const made = inspector(root).querySelector(".ch-made")!;
+    expect(made.querySelector(".ch-in")!.textContent).toBe("Ask in all modes by bob21 Decedited the file · 683a275 listed");
+    expect(made.querySelectorAll("button")).toHaveLength(0);
+  });
+
   it("a card's Came from: your note and the chat's turn", async () => {
     await connect({ knowledge: true, chats: {} });
     act(() => openNode(K.card1));

@@ -1,10 +1,10 @@
-# The gate of docs/RELEASING.md on every push to main: fmt, clippy, tests, and the tests of the install script and of
+# The gate of docs/RELEASING.md on every push to main and to a dev/ branch: fmt, clippy, tests, and the tests of the install script and of
 # the public-tree export.
 name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
 
 permissions:
   contents: read
@@ -46,11 +46,14 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         env:
-          # SB1: on macOS a mode other than full fails the isolation tests instead of skipping them.
-          HAE_TEST_EXPECT_ISOLATION: ${{ runner.os == 'macOS' && 'full' || '' }}
+          # SB1, T104: a mode other than full fails the isolation tests instead of skipping them.
+          HAE_TEST_EXPECT_ISOLATION: full
         run: |
           df -h /
           cargo test --workspace --locked --no-fail-fast
+      - name: What the isolation costs (printed, no limit)
+        if: ${{ !cancelled() }}
+        run: cargo test -p hae --locked --test t104 -- --ignored --nocapture cost
       - name: Disk after the build
         if: always()
         run: df -h /
@@ -58,3 +61,33 @@ jobs:
         run: sh scripts/test-install.sh
       - name: The public-tree export and its scan
         run: sh scripts/test-public-tree.sh
+
+  # T104: the Linux isolation is written per processor and leans on the kernel, so its tests also run on the other
+  # processor a release is built for and on a newer Ubuntu (24.04 restricts user namespaces, which it does not use).
+  isolation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: zsh (as in the gate)
+        run: sudo apt-get install -y --no-install-recommends zsh
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          uname -a
+      - name: Clippy of the isolation
+        run: cargo clippy -p hae-isolation --all-targets --locked -- -D warnings
+      - name: The isolation's tests
+        env:
+          HAE_TEST_EXPECT_ISOLATION: full
+        run: |
+          cargo test -p hae-isolation --locked --no-fail-fast
+          cargo test -p hae --locked --no-fail-fast --test isolation --test t95 --test t104
+      - name: What it costs (printed, no limit)
+        if: ${{ !cancelled() }}
+        run: cargo test -p hae --locked --test t104 -- --ignored --nocapture cost

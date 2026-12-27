@@ -19,7 +19,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "ontology",
         summary: "the team's concepts; a lead approves, renames, merges, retires, locks",
-        args: "[approve <topic> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | retire|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id> | --json]",
+        args: "[approve <topic> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | retire|restore|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id> | --json]",
         group: Group::Context,
         takes_args: true,
         ..CommandDef::DEFAULT
@@ -27,7 +27,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /ontology [approve <topic> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | retire|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id>]";
+const USAGE: &str = "usage: /ontology [approve <topic> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | retire|restore|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id>]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let team = core(ctx)?;
@@ -50,7 +50,25 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             "only a lead edits the vocabulary; /ontology propose <label> asks for a concept".into(),
         );
     }
+    if let OntologyVerb::Approve { topic } = &verb {
+        known_topic(&*team.store(), topic)?;
+    }
     team.run_verb(&Verb::Ontology(verb)).map(Reply::plain)
+}
+
+/// `approve` takes a topic some record carries: any other text is a new concept, which `new`
+/// makes with its definition (T98-010).
+pub fn known_topic(store: &dyn hae_knowledge::Store, topic: &str) -> Result<(), String> {
+    let slug = hae_team::vocabulary::slug_of(topic.strip_prefix("topic:").unwrap_or(topic));
+    let live =
+        |slug: String| matches!(store.node(&format!("topic:{slug}")), Ok(Some(n)) if n.live());
+    if slug.is_some_and(live) {
+        return Ok(());
+    }
+    Err(format!(
+        "not done: no work record carries the topic {}; nothing was changed. A concept of your own is made with `new`",
+        visible(topic)
+    ))
 }
 
 /// The proposals in the team clone (`team/ontology/proposals/<id>.json`, as the last sync left
@@ -106,9 +124,13 @@ fn accept(team: &crate::team::TeamCore, id: &str, hash: Option<&str>) -> Result<
         },
     };
     let added = team.run_verb(&Verb::Ontology(verb))?;
-    let removed = team.run_verb(&Verb::Ontology(OntologyVerb::Reject { proposal: p.id }))?;
+    // The concept is pushed by now: a failure to consume the proposal is said, not hidden.
+    let removed = match team.run_verb(&Verb::Ontology(OntologyVerb::Reject { proposal: p.id })) {
+        Ok(done) => format!("proposal consumed: {done}"),
+        Err(e) => format!("the proposal is still listed, decline it later: {e}"),
+    };
     Ok(Reply::plain(format!(
-        "accepted {}: {added}; proposal consumed: {removed}",
+        "accepted {}: {added}; {removed}",
         visible(&p.label)
     )))
 }
@@ -152,6 +174,7 @@ fn parse(args: &str) -> Option<OntologyVerb> {
             }
         }
         "retire" => OntologyVerb::Retire { slug: one()? },
+        "restore" => OntologyVerb::Restore { slug: one()? },
         "lock" => OntologyVerb::Lock { slug: one()? },
         "unlock" => OntologyVerb::Unlock { slug: one()? },
         "reject" => OntologyVerb::Reject { proposal: one()? },
@@ -208,15 +231,29 @@ fn view(team: &crate::team::TeamCore) -> Reply {
             c.concept.slug,
             visible(&c.concept.label),
             c.sessions,
-            if c.concept.status == ConceptStatus::Retired {
-                " (retired)"
-            } else {
-                ""
+            match (&c.concept.status, &c.concept.replaced_by) {
+                (ConceptStatus::Retired, Some(into)) => format!(" (merged into {})", visible(into)),
+                (ConceptStatus::Retired, None) => " (retired)".to_owned(),
+                _ => String::new(),
             }
         ));
     }
     if view.concepts.is_empty() {
         out.push("no concepts yet · /ontology propose <label>".to_owned());
+    }
+    for p in &view.proposals {
+        let (p, lead) = (&p.proposal, view.lead);
+        out.push(format!(
+            "proposed: {} · by {}{}{}",
+            visible(&p.label),
+            visible(&p.author),
+            (p.definition.as_deref()).map_or_else(String::new, |d| format!(" · {}", visible(d))),
+            if lead {
+                format!(" · /ontology accept|reject {}", visible(&p.id))
+            } else {
+                String::new()
+            }
+        ));
     }
     let data = serde_json::to_value(&view).unwrap_or_default();
     Reply::plain(out.join("\n")).with_data(data)

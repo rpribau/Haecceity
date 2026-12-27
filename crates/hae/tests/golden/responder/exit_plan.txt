@@ -53,22 +53,18 @@ exit: Some(0)
 --- stdout
 1. do it
 
+--- stderr
+[tool] exit_plan
+[plan] the run ends with its plan; run it without plan mode to do it
+
+=== plan_auto: hae run --permission-mode plan --auto go
+exit: Some(0)
+--- stdout
+1. do it
 
 --- stderr
 [tool] exit_plan
-[tool error] exit_plan: The user rejected this tool call.
-[turn ended] PermissionRejected
-
-=== plan_auto: hae run --permission-mode plan --auto go
-exit: Some(2)
---- stdout
-
---- stderr
-error: --permission-mode plan (or agent plan) cannot be used with --auto
-
-Usage: hae [OPTIONS] [COMMAND]
-
-For more information, try '--help'.
+[plan] the run ends with its plan; run it without plan mode to do it
 
 === questions: hae run --questions go
 exit: Some(0)

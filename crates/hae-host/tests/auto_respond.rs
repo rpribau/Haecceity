@@ -33,7 +33,7 @@ async fn the_host_rejects_an_auto_slots_ask_and_nothing_runs() {
             "bash",
             r#"{"command":"touch pwned","description":"x"}"#,
         )]),
-        text(&["unreachable"]),
+        text(&["not done: refused"]),
     ]);
     let client = connect(&env.slots, auto_client());
     let params = SessionOpenParams {
@@ -58,7 +58,7 @@ async fn the_host_rejects_an_auto_slots_ask_and_nothing_runs() {
             matches!(
                 e,
                 AgentEvent::PermissionResolved {
-                    reply: PermissionReply::Reject { feedback: None },
+                    reply: PermissionReply::Reject { feedback: Some(_) },
                     ..
                 }
             )
@@ -68,7 +68,7 @@ async fn the_host_rejects_an_auto_slots_ask_and_nothing_runs() {
     assert!(matches!(
         events.last(),
         Some(AgentEvent::TurnFinished {
-            reason: TurnEnd::PermissionRejected
+            reason: TurnEnd::Completed
         })
     ));
     assert!(!env.project().join("pwned").exists());

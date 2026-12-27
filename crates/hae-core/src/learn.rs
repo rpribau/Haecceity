@@ -94,6 +94,10 @@ pub fn read_learned(project_root: &Path) -> Option<(PathBuf, String, Option<Stri
             return Some((path, String::new(), Some(warning)));
         }
         Ok((_, content)) => content,
+        Err(e) if e.to_string() == hae_config::opened::ENV_FILE => {
+            let warning = format!("{LEARNED_FILE} is {e}; ignored");
+            return Some((path, String::new(), Some(warning)));
+        }
         Err(e) if e.to_string() == hae_config::opened::OUTSIDE => {
             let warning = format!("{LEARNED_FILE} resolves outside the project; ignored");
             return Some((path, String::new(), Some(warning)));

@@ -2,7 +2,7 @@
 //! `github.rs` rather than copied: the answer cache (`Entry`, `<data_dir>/forge-cache/<host>/`), the
 //! token of a request (a PAT, else the stored sign-in, refreshed when about to expire), the per-host
 //! gate (one request in flight per host), the 403/429 and `Retry-After` handling, and the helpers
-//! `closing_refs`, `format_time` and an RFC 3339 `parse_time` that honours offsets.
+//! `closing_refs`, `references`, `format_time` and an RFC 3339 `parse_time` that honours offsets.
 //!
 //! The two forges differ in their headers and in what a 403 means; `Flavour` says which one a
 //! [`Rest`] speaks for. Every request goes through GT0's pinned client (`host::client`).
@@ -17,7 +17,10 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::{self, StoredToken};
 use crate::host::HostRule;
-use crate::{BODY_HEAD_MAX, CACHE_DIR, ForgeError, ItemState, RateLimit, RepoSlug, WorkItem};
+use crate::{
+    BODY_HEAD_MAX, BODY_MAX, CACHE_DIR, ForgeError, ItemState, REFERENCES_MAX, RateLimit,
+    Reference, RepoSlug, WorkItem,
+};
 
 /// A 403/429 without a usable reset time blocks the host this long (seconds;
 /// GitHub: "wait at least one minute").
@@ -603,26 +606,103 @@ pub fn format_time(secs: u64) -> String {
 /// default closing keywords: close(s/d), fix(es/ed), resolve(s/d) before `#N` or
 /// `owner/repo#N`).
 pub fn closing_refs(text: &str, slug: &RepoSlug) -> Vec<u64> {
+    references(text, slug)
+        .into_iter()
+        .filter(|r| r.closes && r.repository.eq_ignore_ascii_case(&slug.key()))
+        .map(|r| r.number)
+        .collect()
+}
+
+/// The issues and pull requests `text` names, in order, each once (T97-002): `#N` of its own
+/// repository, `owner/name#N` of another one on the same host (`!N`, Gitea's pull requests, as
+/// well), and a page's address on that host. `closes`: a closing keyword stands right before.
+/// Code (a fenced block, `between backticks`) names nothing, as on the forge.
+pub fn references(text: &str, slug: &RepoSlug) -> Vec<Reference> {
     const KEYWORDS: &[&str] = &[
         "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
     ];
-    let own = format!("{}/{}", slug.owner, slug.name).to_ascii_lowercase();
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut out = Vec::new();
-    for pair in words.windows(2) {
-        let keyword = pair[0].trim_end_matches(':').to_ascii_lowercase();
-        if !KEYWORDS.contains(&keyword.as_str()) {
+    let mut out: Vec<Reference> = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
             continue;
         }
-        let target = pair[1].trim_end_matches(|c: char| !c.is_ascii_digit());
-        let Some((repo, number)) = target.rsplit_once('#') else {
+        if fenced {
+            continue;
+        }
+        let mut before = "";
+        for word in line.split('`').step_by(2).flat_map(str::split_whitespace) {
+            let keyword = before.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            let closes = KEYWORDS.iter().any(|k| k.eq_ignore_ascii_case(keyword));
+            for (repository, number) in named(word, slug) {
+                match (out.iter_mut())
+                    .find(|r| r.number == number && r.repository.eq_ignore_ascii_case(&repository))
+                {
+                    Some(r) => r.closes |= closes,
+                    None => out.push(Reference {
+                        repository,
+                        number,
+                        closes,
+                    }),
+                }
+            }
+            before = word;
+        }
+    }
+    out
+}
+
+/// The `(repository key, number)`s one word names.
+fn named(word: &str, slug: &RepoSlug) -> Vec<(String, u64)> {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let key = |owner: &str, name: &str| format!("repo:{}/{owner}/{name}", slug.host);
+    let number = |s: &str| -> Option<u64> {
+        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let ends = !s[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        (ends && (1..=9).contains(&end)).then(|| s[..end].parse().ok())?
+    };
+    if let Some(at) = word.find("https://").or_else(|| word.find("http://")) {
+        // `<scheme>://<host>[:<port>]/<owner>/<name>/(issues|pull|pulls)/<n>`
+        let path: Vec<&str> = word[at..].splitn(8, '/').collect();
+        let [
+            "http:" | "https:",
+            "",
+            host,
+            owner,
+            name,
+            "issues" | "pull" | "pulls",
+            n,
+            ..,
+        ] = path[..]
+        else {
+            return Vec::new();
+        };
+        let ours = crate::host::serves(host, &slug.host) || crate::host::serves(&slug.host, host);
+        let plain = |s: &str| !s.is_empty() && s.chars().all(part);
+        return (number(n).filter(|_| ours && plain(owner) && plain(name)))
+            .map(|n| (key(owner, name), n))
+            .into_iter()
+            .collect();
+    }
+    let mut out = Vec::new();
+    for (at, _) in word.match_indices(['#', '!']) {
+        let Some(n) = number(&word[at + 1..]) else {
             continue;
         };
-        if (repo.is_empty() || repo.eq_ignore_ascii_case(&own))
-            && let Ok(n) = number.parse::<u64>()
-            && !out.contains(&n)
-        {
-            out.push(n);
+        let start = (word[..at].char_indices().rev())
+            .take_while(|(_, c)| part(*c) || *c == '/')
+            .last()
+            .map_or(at, |(i, _)| i);
+        match word[start..at].split_once('/') {
+            Some((owner, name)) if !owner.is_empty() && !name.is_empty() && !name.contains('/') => {
+                out.push((key(owner, name), n));
+            }
+            // `&#39;` is a character, not a card.
+            None if start == at && !word[..at].ends_with('&') => {
+                out.push((key(&slug.owner, &slug.name), n));
+            }
+            _ => {}
         }
     }
     out
@@ -636,15 +716,28 @@ fn names(list: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The cards the title and the whole body of a list's entry name, its own left out.
+pub(crate) fn item_references(v: &Value, slug: &RepoSlug) -> Vec<Reference> {
+    let of = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+    let mut out = references(&format!("{}\n{}", of("title"), of("body")), slug);
+    let own = (slug.key(), v["number"].as_u64());
+    out.retain(|r| !(r.repository.eq_ignore_ascii_case(&own.0) && Some(r.number) == own.1));
+    out.truncate(REFERENCES_MAX);
+    out
+}
+
 /// One entry of an issues list (no pull-request details yet); times read with `parse`. An
 /// entry without `number` or `title` (Gitea's `{}`) is `None`.
 pub(crate) fn work_item(v: &Value, parse: fn(&str) -> Option<u64>) -> Option<WorkItem> {
-    let body: String = v["body"]
-        .as_str()
-        .unwrap_or("")
-        .chars()
-        .take(BODY_HEAD_MAX)
-        .collect();
+    let whole = v["body"].as_str().unwrap_or("");
+    let mut body: String = whole.chars().take(BODY_MAX).collect();
+    if body.len() < whole.len() {
+        let url = v["html_url"].as_str().unwrap_or("");
+        body.push_str(&format!(
+            "… (cut at {BODY_MAX} characters; the rest is on the forge: {})",
+            url.chars().take(BODY_HEAD_MAX).collect::<String>()
+        ));
+    }
     let pull = &v["pull_request"];
     Some(WorkItem {
         number: v["number"].as_u64()?,
@@ -662,6 +755,7 @@ pub(crate) fn work_item(v: &Value, parse: fn(&str) -> Option<u64>) -> Option<Wor
         url: v["html_url"].as_str().unwrap_or("").to_owned(),
         is_pull: pull.is_object(),
         linked_issues: Vec::new(),
+        references: Vec::new(),
         head_branch: None,
         // Gitea's list says `merged`; GitHub's only `merged_at`.
         merged: pull["merged"]
@@ -696,6 +790,61 @@ mod tests {
             "2026-12-12T09:00:00+1:000",
         ] {
             assert_eq!(parse_time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn t97_002_the_cards_a_text_names() {
+        let slug = RepoSlug::parse("git.home.arpa/hae-lab/inventory").unwrap();
+        let of = |text: &str| -> Vec<String> {
+            references(text, &slug)
+                .into_iter()
+                .map(|r| {
+                    let id = r.repository.trim_start_matches("repo:git.home.arpa/");
+                    format!("{}{id}#{}", if r.closes { "closes " } else { "" }, r.number)
+                })
+                .collect()
+        };
+        assert_eq!(
+            of(
+                "Bodies are the contract shapes (hae-lab/contracts#1). Used by hae-lab/orders#2 and\n\
+                hae-lab/storefront#1. Builds on #1."
+            ),
+            [
+                "hae-lab/contracts#1",
+                "hae-lab/orders#2",
+                "hae-lab/storefront#1",
+                "hae-lab/inventory#1"
+            ]
+        );
+        assert_eq!(
+            of("Closes #4, fixes hae-lab/contracts#2; see #4 and hae-lab/web!7."),
+            [
+                "closes hae-lab/inventory#4",
+                "closes hae-lab/contracts#2",
+                "hae-lab/web#7"
+            ]
+        );
+        assert_eq!(
+            of(
+                "https://git.home.arpa:3000/hae-lab/orders/pulls/8#issuecomment-3 and \
+                https://github.com/hae-lab/orders/issues/9"
+            ),
+            ["hae-lab/orders#8"],
+            "an address on this host only"
+        );
+        for none in [
+            "```\n#1\n```",
+            "the `#1` priority",
+            "it&#39;s",
+            "colour #123abc",
+            "a/b/c#1",
+            "contracts#1",
+            "wow!1",
+            "#",
+            "#12345678901",
+        ] {
+            assert_eq!(of(none), Vec::<String>::new(), "{none}");
         }
     }
 

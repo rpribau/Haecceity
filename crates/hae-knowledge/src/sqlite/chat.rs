@@ -95,7 +95,7 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
                     how,
                 });
             }
-            (NodeKind::Card, NodeKind::Session, Relation::Links) => {
+            (NodeKind::Card, NodeKind::Session, Relation::Links) if e.counts() => {
                 if let Some(session) = src.key.strip_prefix("ses:") {
                     chats.entry(session.to_owned()).or_default();
                 }
@@ -162,6 +162,7 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
                 day: day(ses.valid_from),
                 turns,
                 commits,
+                change: None,
                 unknown: None,
             },
         ));
@@ -462,16 +463,13 @@ pub(super) fn chats(c: &Connection, limit: u32) -> Sql<Vec<ChatRow>> {
         for (_, how) in produced(c, ses.id)? {
             match how {
                 How::Made => made += 1,
-                How::Carried => carried += 1,
+                How::Carried | How::Listed => carried += 1,
                 How::Probable => probable += 1,
             }
         }
-        let cards = ends(
-            c,
-            &edges_where(c, "src = ?1 AND relation = 'links'", [ses.id])?,
-            false,
-            NodeKind::Card,
-        )?;
+        let mut links = edges_where(c, "src = ?1 AND relation = 'links'", [ses.id])?;
+        links.retain(Edge::counts);
+        let cards = ends(c, &links, false, NodeKind::Card)?;
         out.push(ChatRow {
             session: NodeRef::of(&ses, 0.0),
             day: day(ses.valid_from),

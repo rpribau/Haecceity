@@ -37,6 +37,9 @@ mod staging;
 mod task;
 pub mod team;
 pub mod team_forge;
+pub mod team_links;
+mod team_names;
+pub mod team_read;
 pub mod team_start;
 mod trace;
 mod trust_state;
@@ -53,6 +56,14 @@ pub use compaction::{
 };
 pub use engine::{EngineDeps, EngineHandle, spawn, spawn_with_mode};
 pub use error::CoreError;
+
+/// T94-001: what a person is told at once when the project is their home folder, or holds it.
+pub fn home_warning(root: &std::path::Path) -> Option<&'static str> {
+    hae_knowledge::home_or_above(root).then_some(
+        "the project is your home folder: its files are not read into the knowledge graph, and \
+         searches are slow; start hae in a project folder",
+    )
+}
 /// `hae mcp get --probe` and `test` (MC4): the binary reaches hae-mcp only through core.
 pub use hae_mcp::auth as mcp_auth;
 /// 0.3.1 MC3: the host's catalog verbs reach the registry client, the URL type and the S19 secret

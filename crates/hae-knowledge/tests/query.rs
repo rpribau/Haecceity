@@ -753,8 +753,8 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     };
     assert_eq!(found.hits.len(), 1);
 
-    // `/knowledge me`: three projects, one repository with two of them and both branches, the
-    // links between the two (repository, dependency, then symbol because they share both).
+    // `/knowledge me`: three projects, one repository with two of them and both branches. Its two
+    // folders are one entry, so nothing is linked (T101-003).
     let me = registry::me(&data);
     assert_eq!(me.projects.len(), 3);
     let hash = |name: &str| registry::project_hash(&tmp.path().join(name));
@@ -782,21 +782,126 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     let mut branches = repo.branches.clone();
     branches.sort();
     assert_eq!(branches, ["fix", "main"]);
-    let whys: Vec<(&str, &str, u64)> = (me.links.iter())
-        .map(|l| (l.why.as_str(), l.label.as_str(), l.count))
-        .collect();
-    assert_eq!(
-        whys,
-        [
-            ("repository", REPO, 1),
-            ("dependency", "cargo:serde", 1),
-            ("symbol", "parse_invoice", 1),
-        ]
-    );
+    assert!(me.links.is_empty(), "{:?}", me.links);
     assert!(me.cards.is_empty());
     // The JSON is `MeView`'s (TK0's shape) and holds no store path.
     let text = serde_json::to_string(&me).unwrap();
     assert!(!text.contains("core.sqlite"));
+}
+
+/// T101-006: a file or symbol a teammate published says its repository and folder, alone in its
+/// list too; this project's own only when two share a name (A-K3).
+#[test]
+fn t101_006_a_published_file_says_its_repository() {
+    for (key, shown) in [
+        (
+            "file:git.lab/hae/orders:tests/__init__.py",
+            Some("x (orders/tests)"),
+        ),
+        ("file:git.lab/hae/orders:README.md", Some("x (orders)")),
+        (
+            "sym:git.lab/hae/orders:src/a.rs::T::run",
+            Some("x (orders/src/a.rs)"),
+        ),
+        ("file:src/lib.rs", None),
+        ("sym:src/lib.rs::run", None),
+        ("sym:crates/core/src/store.rs::open", None),
+    ] {
+        let mut list = [hae_knowledge::NodeRef {
+            id: 1,
+            key: key.into(),
+            kind: NodeKind::File,
+            label: "x".into(),
+            origin: hae_knowledge::Origin::Det,
+            evidence: Default::default(),
+            score: 0.0,
+            display: None,
+            why: None,
+            team: Default::default(),
+        }];
+        hae_knowledge::query::label_folders(&mut list);
+        assert_eq!(list[0].display.as_deref(), shown, "{key}");
+    }
+}
+
+/// T101-003: `contracts` defines `Order`; `orders` (two folders) imports it; `inventory` and
+/// `storefront` each keep a copy of the file. The import and the copies are `contracts`'s.
+#[test]
+fn t101_003_a_copied_shape_is_linked_to_the_repository_it_is_named_after() {
+    let row = |name: &str, at: u64, repo: Option<&str>| registry::Row {
+        hash: format!("{name}-{at}"),
+        root: format!("/work/{at}/{name}"),
+        repository: repo.map(str::to_owned),
+        default_branch: None,
+        last_session_at: Some(at),
+        nodes: 1,
+        missing_since: None,
+    };
+    let holds = |path: &str, sum: &str| registry::ProjectFacts {
+        symbols: [("Order".to_owned(), [path.to_owned()].into())].into(),
+        files: [(path.to_owned(), sum.to_owned())].into(),
+        ..Default::default()
+    };
+    let orders = || registry::ProjectFacts {
+        imports: [("contracts.order".to_owned(), "Order".to_owned())].into(),
+        ..Default::default()
+    };
+    let key = |name: &str| format!("repo:git.lab/hae/{name}");
+    let rows = |home: &str| {
+        let mut rows = vec![
+            (
+                row("inventory", 1, Some(&key("inventory"))),
+                Some(holds("src/contracts/order.py", "x")),
+            ),
+            (row("orders", 2, Some(&key("orders"))), Some(orders())),
+            (
+                row("storefront", 3, Some(&key("storefront"))),
+                Some(holds("contracts/order.py", "x")),
+            ),
+            (row("orders", 4, Some(&key("orders"))), Some(orders())),
+            (
+                row(home, 5, Some(&key(home))),
+                Some(holds("contracts/order.py", "x")),
+            ),
+        ];
+        rows.push((row("scratch", 6, None), None));
+        rows
+    };
+    let view = hae_knowledge::query::me_view(&rows("contracts"));
+    let entries: Vec<(&str, usize)> = (view.repositories.iter())
+        .map(|r| (r.label.as_str(), r.projects.len()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("hae/contracts", 1),
+            ("hae/inventory", 1),
+            ("hae/orders", 2),
+            ("hae/storefront", 1)
+        ]
+    );
+    assert_eq!(
+        view.repositories[2].projects,
+        ["orders-4", "orders-2"],
+        "newest first"
+    );
+    let mut lines = hae_knowledge::query::me_link_lines(&view);
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "hae/inventory ↔ hae/contracts: the same file defines Order",
+            "hae/orders → hae/contracts: uses contracts.order.Order",
+            "hae/storefront ↔ hae/contracts: the same file defines Order",
+        ]
+    );
+    // No repository bears the name: which of the three it was taken from is not known.
+    let view = hae_knowledge::query::me_view(&rows("shapes"));
+    assert!(
+        view.links.iter().all(|l| l.why == "symbol"),
+        "{:?}",
+        view.links
+    );
 }
 
 #[test]

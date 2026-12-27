@@ -19,9 +19,10 @@ use common::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// Whether the engine here isolates its children: macOS only, and not with `HAE_ISOLATION=off`.
+/// Whether the engine here isolates its children: macOS and (T104) Linux, and not with `HAE_ISOLATION=off`.
 fn isolation_on_here() -> bool {
-    cfg!(target_os = "macos") && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+    cfg!(any(target_os = "macos", target_os = "linux"))
+        && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
 }
 
 /// A planted value standing for a stored key: never a real one.

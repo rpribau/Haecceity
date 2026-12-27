@@ -20,7 +20,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::auth;
-pub use crate::rest::{BACKOFF_SECS, closing_refs, format_time};
+pub use crate::rest::{BACKOFF_SECS, closing_refs, format_time, references};
 use crate::rest::{Flavour, Rest, Store, seg};
 use crate::{
     Account, Forge, ForgeError, ForgeKind, ForgeRole, Page, ROLE_TTL, RateLimit, RepoInfo,
@@ -302,6 +302,7 @@ impl Forge for GitHub {
             let Some(mut item) = work_item(raw) else {
                 continue;
             };
+            item.references = crate::rest::item_references(raw, slug);
             if item.is_pull
                 && let Some(pull) = self.pull(slug, item.number).await?
             {

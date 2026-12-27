@@ -53,7 +53,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/
 
 Read its release notes first: they list what changed and the known limits. This page
 describes the preview (new since 0.3.0: the guided set-up and the stored key, chats on the knowledge map, Team
-before there is a team, and on macOS the isolation of the agent's commands); 0.3.0's own page is the README at the tag
+before there is a team, and the isolation of the agent's commands); 0.3.0's own page is the README at the tag
 `v0.3.0`.
 
 ### Building from source
@@ -308,13 +308,21 @@ repository's.<br><br>
   rules per tool and pattern change that, and a `deny` holds in every mode.
 - Code a project brings (its MCP servers, hooks, plugins, installed skills) never runs until you approve it on
   `/trust`. A project's config cannot loosen permissions or choose providers.
-- Some asks hold in every mode but yolo: files outside the project, `.env` files, the harness's own config and trust
-  store, and a shell command it cannot parse safely.
+- Some things ask in every mode but yolo: the file tools outside the project, reading or changing a `.env` file, a shell
+  command it cannot parse safely and, yolo included, changing the harness's own config and trust store. With nobody to
+  answer, `hae run --auto` allows the first and the third and refuses the others; the agent is told and goes on
+  without them.
+- On macOS and Linux, in every mode but yolo, a command cannot read or change a file called `.env` that nobody allowed,
+  whatever the command's text. Where the isolation below is off (Windows, root, a Linux kernel older than 5.14, or turned
+  off), a command that does not name the file, such as `grep -r`, can show it to the model unasked. **A `.env` file committed or stashed in git is hidden from the
+  agent's git commands, not locked away**: replace a key that was ever committed
+  ([how it works](docs/PROVIDERS.md#env-files-and-the-agents-commands)).
 - `bash` is not confined to the project: once a command is allowed it runs as you. For a repository you do not trust,
   keep `"bash": "ask"` and avoid auto mode (the default of `hae run`), `--auto` and `--yolo`.
-- In the preview, on macOS, every command the agent runs is under an OS policy that keeps it from Haecceity's own
-  stored keys, sign-ins and settings (it still reads and writes your other files). It is a layer beside the other
-  checks, not a guarantee. Linux and Windows have no such isolation yet.
+- In the preview, on macOS and Linux, every command the agent runs is under a policy that keeps it from Haecceity's own
+  stored keys, sign-ins and settings, and from `.env` files (it still reads and writes your other files). It is a layer beside the other
+  checks, not a guarantee. On Linux it needs kernel 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9) and a
+  user that is not root; where it is off, Haecceity says so at start. Windows has no such isolation yet.
   [`docs/PROVIDERS.md`](docs/PROVIDERS.md#the-isolation-of-the-agents-commands).
 
 ## Status and limits

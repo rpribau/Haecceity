@@ -123,6 +123,12 @@ impl Provider for ProviderSet {
         async move { self.get("")?.list_models().await }.boxed()
     }
 
+    fn scratch(&self, provider: &str) -> Option<PathBuf> {
+        let config = self.config.provider_config(provider)?;
+        (config.dialect == Dialect::ClaudeCode)
+            .then(|| self.get(provider).ok()?.scratch(provider))?
+    }
+
     fn discover(&self, provider: &str, model: &str) -> BoxFuture<'_, Option<ModelProfile>> {
         let config = self.config.provider_config(provider);
         let (provider, model) = (provider.to_owned(), model.to_owned());

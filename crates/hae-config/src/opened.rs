@@ -16,6 +16,8 @@ use nix::sys::stat::Mode;
 pub const NOT_REGULAR: &str = "not a regular file";
 /// The error text of a project file that, as opened, is outside the project.
 pub const OUTSIDE: &str = "resolves outside the project";
+/// The error text of a `.env` file: only the `read` tool's ask lets the model have one (T95-001).
+pub const ENV_FILE: &str = "a .env file, which the model may not read unasked";
 
 /// `path` opened once for reading (never blocking on a fifo, never a controlling terminal), and
 /// where the kernel says the opened object is.
@@ -54,11 +56,16 @@ pub fn read_at_most(file: &File, cap: u64) -> io::Result<Vec<u8>> {
 
 /// A file of the project `root` (or one the person named outside it), read for the model: opened
 /// once; when `path` is inside `root` as written, the opened file must be inside `root` too (a link
-/// out of the project is not followed, [`OUTSIDE`]). The kernel's path of it and its bytes.
+/// out of the project is not followed, [`OUTSIDE`]), and a `.env` file is not read, whatever its
+/// name here ([`ENV_FILE`]: `AGENTS.md` as a link to `.env`, `{file:.env}` in a project's config).
+/// The kernel's path of it and its bytes.
 pub fn read_in(root: &Path, path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
     let (file, real) = open_regular(path)?;
     if crate::load::lexical(path).starts_with(root) && !inside(root, &real) {
         return Err(io::Error::other(OUTSIDE));
+    }
+    if crate::guarded_read(&below(root, &real).to_string_lossy()) {
+        return Err(io::Error::other(ENV_FILE));
     }
     Ok((real, read_at_most(&file, u64::MAX)?))
 }
@@ -81,6 +88,17 @@ pub fn read_no_link(path: &Path) -> io::Result<Vec<u8>> {
 /// [`read_in`] as text (lossy UTF-8).
 pub fn read_text_in(root: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
     read_in(root, path).map(|(real, bytes)| (real, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// `real` as the tools name it: relative to `root` when below it, so the folder names above the
+/// project say nothing about its files.
+fn below(root: &Path, real: &Path) -> PathBuf {
+    let resolved = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    (real
+        .strip_prefix(root)
+        .or_else(|_| real.strip_prefix(resolved)))
+    .unwrap_or(real)
+    .to_owned()
 }
 
 /// `real` (a kernel path) is below `root` as written or as resolved.
@@ -136,6 +154,19 @@ mod tests {
         assert_eq!(e.to_string(), OUTSIDE);
         // A file the person named outside the project is read as opened.
         assert_eq!(read_in(&root, &out).unwrap().1, b"key");
+        // T95-001: a `.env` file is not read under any name; its example is.
+        for name in [".env", "prod.env", "UP.ENV", ".env.local", ".env.example"] {
+            std::fs::write(root.join(name), "K=1").unwrap();
+        }
+        std::os::unix::fs::symlink(".env", root.join("AGENTS.md")).unwrap();
+        for name in [".env", "prod.env", "UP.ENV", ".env.local", "AGENTS.md"] {
+            let e = read_in(&root, &root.join(name)).unwrap_err();
+            assert_eq!(e.to_string(), ENV_FILE, "{name}");
+        }
+        assert_eq!(
+            read_in(&root, &root.join(".env.example")).unwrap().1,
+            b"K=1"
+        );
         nix::unistd::mkfifo(&root.join("f"), Mode::from_bits_truncate(0o600)).unwrap();
         assert_eq!(
             read_in(&root, &root.join("f")).unwrap_err().to_string(),

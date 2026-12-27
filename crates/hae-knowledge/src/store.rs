@@ -68,6 +68,8 @@ pub trait Store: Send + Sync {
     /// `/knowledge reject <id>`: expire a live `model`-origin node and its edges; `false` when
     /// the id is unknown, not live or not model-made.
     fn reject(&self, id: i64, now: u64) -> Result<bool>;
+    /// `/card unlink`: expire the live edge `id`; its ends stay. `false` when none is live.
+    fn unlink(&self, id: i64, now: u64) -> Result<bool>;
     /// `/knowledge rebuild`: drop every `det` row (and with `all`: every row), keep `meta`.
     fn clear(&self, all: bool) -> Result<()>;
 

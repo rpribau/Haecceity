@@ -408,6 +408,10 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       return { ...s, todos: e.todos };
     case "compaction_started":
       return { ...s, compacting: true };
+    // `/compact` outside a turn that failed says only its error (T103-011).
+    case "error":
+      if (!s.busy) s = { ...s, compacting: false };
+      break;
     case "compaction_finished":
       s = { ...s, compacting: false };
       break;

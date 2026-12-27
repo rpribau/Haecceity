@@ -707,7 +707,6 @@ impl ClaudeCodeProvider {
         setup::setup_status(&self.inner.env, &self.inner.settings)
     }
 
-    /// `/usage`'s plan limits from Claude Code's `get_usage`.
     /// `/usage`'s plan limits from Claude Code's `get_usage`, then the plan-window headers of the
     /// last answer a turn got in this process (`5-hour window: allowed, 12% used, …`).
     pub async fn usage(&self) -> Result<Vec<String>, String> {
@@ -715,6 +714,15 @@ impl ClaudeCodeProvider {
         let mut env = self.inner.env.clone();
         setup::apply_login(&mut env, &self.inner.settings);
         let plan = extra_usage::plan_lines(&extra_usage::account_key(&env));
+        // T99-005: turns that ran, or a token sign-in, are a login: only its limits are not told.
+        let checked = checked.map_err(|reason| {
+            let signed_in = !plan.is_empty()
+                || (env.get(setup::OAUTH_TOKEN_ENV)).is_some_and(|t| !t.trim().is_empty());
+            match reason == setup::NO_LOGIN_USAGE && signed_in {
+                true => "Claude Code tells no plan limits for this sign-in".to_owned(),
+                false => reason,
+            }
+        });
         match checked {
             Ok(mut lines) => {
                 lines.extend(plan);
@@ -731,26 +739,23 @@ impl ClaudeCodeProvider {
 }
 
 impl Inner {
-    /// Native's cwd: one folder of Haecceity's data dir outside any git repository (native names
-    /// its cwd and whether it is a repo in every request), else one private folder per process.
+    /// Native's cwd: one folder of the temporary directory, outside any git repository, else one
+    /// private folder per process. Native names its cwd in every request, so the model takes it
+    /// for a folder it was given (T99-006): it must be one the agent may write, which nothing
+    /// under Haecceity's data folder is. The same path every time keeps the cache prefix.
     fn workdir(&self) -> PathBuf {
         let mut cached = self.workdir.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = cached.as_ref().filter(|d| d.is_dir()) {
             return dir.clone();
         }
-        let data = match self.env.get("XDG_DATA_HOME").map(PathBuf::from) {
-            Some(d) if d.is_absolute() => Some(d),
-            _ => self
-                .env
-                .get("HOME")
-                .map(|h| PathBuf::from(h).join(".local/share")),
-        };
         let under_git = |p: &Path| p.ancestors().any(|a| a.join(".git").exists());
-        let profile = data
-            .map(|d| d.join("hae/plugin-data/claude-subscription/workdir"))
+        let temp = (self.env.get("TMPDIR").map(PathBuf::from))
+            .filter(|d| d.is_absolute())
+            .unwrap_or_else(std::env::temp_dir);
+        let shared = Some(temp.join(format!("hae-claude-cwd{}", account_suffix(&self.env))))
             .filter(|p| !under_git(p))
             .filter(|p| private_dir(p));
-        let dir = profile.unwrap_or_else(|| {
+        let dir = shared.unwrap_or_else(|| {
             tempfile::Builder::new()
                 .prefix("hae-claude-cwd-")
                 .tempdir()
@@ -783,18 +788,39 @@ impl Inner {
     }
 }
 
+/// `-<uid>` of the home folder's owner: a shared `/tmp` holds one folder per account.
+fn account_suffix(env: &Env) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (env.get("HOME").and_then(|h| std::fs::metadata(h).ok()))
+            .map_or_else(String::new, |m| format!("-{}", m.uid()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = env;
+        String::new()
+    }
+}
+
 /// Create `path` (closed to others) and check it is our own directory.
 fn private_dir(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // A link planted in a shared `/tmp` would have the folder it names closed below.
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+            return false;
+        }
         let _ = std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(path);
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-        // A directory someone else owns cannot be closed by us, so it stays open and is refused.
+        // A directory someone else owns cannot be closed by us, so it stays open and is refused;
+        // one they closed themselves (a shared `/tmp`) takes no file of ours.
         std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.mode() & 0o077 == 0)
+            && tempfile::tempfile_in(path).is_ok()
     }
     #[cfg(not(unix))]
     {
@@ -805,6 +831,13 @@ fn private_dir(path: &Path) -> bool {
 type Tx = mpsc::Sender<Result<ProviderEvent, ProviderError>>;
 
 impl Provider for ClaudeCodeProvider {
+    /// Native's cwd; never the temporary folder itself, [`Inner::workdir`]'s last resort.
+    fn scratch(&self, _provider: &str) -> Option<PathBuf> {
+        let dir = self.inner.workdir();
+        let own = (dir.file_name()?.to_str()?).starts_with("hae-claude-cwd");
+        own.then(|| dir.canonicalize().ok())?
+    }
+
     fn stream_chat(
         &self,
         request: ChatRequest,

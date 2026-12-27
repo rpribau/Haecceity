@@ -444,7 +444,7 @@ fn made_reads_as_the_design_writes_it() {
         unknown::NO_CHAT,
         unknown::BEFORE_031,
         unknown::HISTORY_NOT_READ,
-        unknown::OLDER_THAN_READ,
+        unknown::NOT_AMONG_READ,
         unknown::CHATS_OFF,
         unknown::JOURNAL_FULL,
     ] {
@@ -813,4 +813,138 @@ fn the_chats_of_a_project_in_counts() {
     assert_eq!(sql.chats(1).unwrap().len(), 1);
     // A store double has none (the trait's default).
     assert!(mem.chats(10).unwrap().is_empty());
+}
+
+/// T100-008: a method by its qualified name, as its key and a work record write it, in both
+/// stores; two of one name are both offered. T100-004: a proposed link makes no card's work.
+#[test]
+fn a_qualified_name_finds_its_symbol_and_a_proposal_makes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let sqlite = SqliteStore::open(&tmp.path().join("k"), tmp.path(), S2_AT).unwrap();
+    let mem = MemStore::new();
+    let mut b = Batch::default();
+    for key in [
+        "sym:src/stock.py::StockStore",
+        "sym:src/stock.py::StockStore::add_product",
+        "sym:src/stock.py::StockStore::add_product#2",
+        "sym:src/old.py::OldStockStore::remove",
+        "sym:src/stock.py::StockStore::remove",
+        "sym:src/other.py::Shelf::add_product",
+    ] {
+        let label = key.rsplit("::").next().unwrap().split('#').next().unwrap();
+        b.nodes.push(node(
+            key,
+            NodeKind::Symbol,
+            label,
+            Evidence::default(),
+            Origin::Det,
+        ));
+    }
+    b.nodes.push(node(
+        "card:git.lab/a/b#1",
+        NodeKind::Card,
+        "Card",
+        Evidence::default(),
+        Origin::Det,
+    ));
+    for (id, trust) in [("s1", Trust::Proposed), ("s2", Trust::Confirmed)] {
+        let ses = format!("ses:{id}");
+        b.nodes.push(node(
+            &ses,
+            NodeKind::Session,
+            id,
+            ev(Some(id), None, None),
+            Origin::Det,
+        ));
+        let mut e = edge(
+            &ses,
+            "card:git.lab/a/b#1",
+            Relation::Links,
+            ev(Some(id), None, None),
+            json!({}),
+        );
+        e.trust = trust;
+        b.edges.push(e);
+    }
+    for store in [&sqlite as &dyn Store, &mem] {
+        store.apply(b.clone(), S2_AT).unwrap();
+        let ask = |name: &str| {
+            let q = Query::Made {
+                name: name.into(),
+                limit: None,
+            };
+            store.answer(&q, &Seeds::default()).unwrap()
+        };
+        for name in [
+            "StockStore::remove",
+            "src/stock.py::StockStore::remove",
+            "stock.py::StockStore::remove",
+        ] {
+            match (ask(name), name.starts_with("stock.py")) {
+                (Answer::Made(m), false) => {
+                    assert_eq!(m.subject.key, "sym:src/stock.py::StockStore::remove")
+                }
+                (Answer::NotFound { .. }, true) => {}
+                (other, _) => panic!("{name}: {other:?}"),
+            }
+        }
+        match ask("StockStore::add_product") {
+            Answer::Ambiguous { candidates, .. } => assert_eq!(
+                (candidates.iter().map(|c| c.key.as_str())).collect::<Vec<_>>(),
+                [
+                    "sym:src/stock.py::StockStore::add_product",
+                    "sym:src/stock.py::StockStore::add_product#2"
+                ]
+            ),
+            other => panic!("{other:?}"),
+        }
+        match ask("card:git.lab/a/b#1") {
+            Answer::Made(m) => assert_eq!(
+                (m.chats.iter().map(|c| c.session.key.as_str())).collect::<Vec<_>>(),
+                ["ses:s2"]
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(
+        sqlite
+            .chats(9)
+            .unwrap()
+            .iter()
+            .all(|r| { r.cards.len() == usize::from(r.session.key == "ses:s2") })
+    );
+}
+
+/// T102-004: a build on another branch finds the chat's file gone. What the chat did stays its
+/// record, in both stores; the file's own rows expire, no answer opens it, and a purge of old
+/// rows leaves it alone while the chat is there.
+#[test]
+fn a_file_that_leaves_the_folder_leaves_the_chats_record() {
+    let (_tmp, sql, mem) = stores(plain());
+    let changed_by = |store: &dyn Store| -> Vec<String> {
+        let file = store.node(FILE).unwrap().unwrap();
+        (store.edges_of(file.id).unwrap().iter())
+            .map(|e| store.node_by_id(e.src).unwrap().unwrap())
+            .filter(|n| n.kind == NodeKind::Call)
+            .map(|n| n.key)
+            .collect()
+    };
+    let before = changed_by(&sql);
+    assert!(!before.is_empty());
+    let gone = Batch {
+        gone_files: vec![FILE.strip_prefix("file:").unwrap().into()],
+        ..Batch::default()
+    };
+    for store in [&sql as &dyn Store, &mem] {
+        store.apply(gone.clone(), 20).unwrap();
+        store.purge_expired(1_000, 1_000).unwrap();
+        assert!(!store.node(FILE).unwrap().unwrap().live());
+        assert_eq!(changed_by(store), before);
+        let Answer::Opened(o) = q(store, open("ses:s1")) else {
+            panic!()
+        };
+        let files = |g: &&hae_knowledge::Group| g.kind == Some(NodeKind::File);
+        assert!(!o.groups.iter().any(|g| files(&g)), "{:?}", o.groups);
+    }
+    assert_eq!(sql.chats(10).unwrap()[1].files, 1);
 }

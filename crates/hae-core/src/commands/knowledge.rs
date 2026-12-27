@@ -4,7 +4,7 @@
 //! the store. Every label shown passes `visible`.
 
 use hae_knowledge::map::Labelled;
-use hae_knowledge::query::{for_human, guard, label_folders};
+use hae_knowledge::query::{counted, for_human, guard, label_folders};
 use hae_knowledge::{Answer, MeView, NodeKind, NodeRef, Query, Relation, Scope};
 use hae_protocol::Op;
 use hae_protocol::commands::{Busy, CommandDef, Group};
@@ -27,15 +27,19 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /knowledge [open <name> | more <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>] | show <name> | show turn:<chat>/<n> | find [--all] <text> | path <a> -> <b> | recent <name> | made <name> | chats [--json] | forget <chat> [--notes] [--yes] | me | status | reject <id> | rebuild [--all] | purge]";
-const MORE_USAGE: &str =
-    "usage: /knowledge more <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>]";
+const USAGE: &str = "usage: /knowledge [open [--team] <name> | more [--team] <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>] | show <name> | show turn:<chat>/<n> | find [--all] <text> | path <a> -> <b> | recent <name> | made <name> | chats [--json] | forget <chat> [--notes] [--yes] | me | status | reject <id> | rebuild [--all] | purge]";
+const MORE_USAGE: &str = "usage: /knowledge more [--team] <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let core = ctx.knowledge.as_deref().ok_or(KNOWLEDGE_OFF)?;
     let args = args.trim();
     let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
     let rest = rest.trim();
+    // The team's pages say which store they read: both know a branch or a commit by one key.
+    let (of_team, rest) = match rest.strip_prefix("--team ") {
+        Some(name) if matches!(verb, "open" | "more") => (true, name.trim()),
+        _ => (false, rest),
+    };
     let query = match (verb, rest) {
         ("", _) => return overview(core),
         ("status", "") => return Ok(status(core, &ctx.live.session_id, tier_target(ctx))),
@@ -126,10 +130,11 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         }
         _ => (None, ("", Value::Null)),
     };
-    let answer = core.answer(&query);
+    let read = core.read(&query, of_team);
     // A team-store answer's keys are not this store's: its members keep the answer's own origin.
-    let store = (!(ctx.team.is_some() && crate::team::to_team(&query))).then(|| core.store());
-    match (answer, lines) {
+    let from_team = read.as_ref().is_ok_and(|r| r.from_team);
+    let store = (!from_team).then(|| core.store());
+    match (read.map(|r| r.answer), lines) {
         // `for_human` escapes its own output (KC1); `visible` over it would escape twice.
         (Ok(answer), lines) => {
             // T61-001: the long form of a past chat is for a person; the model's `hae run` gets
@@ -192,6 +197,13 @@ fn page_of(store: Option<&dyn hae_knowledge::Store>, answer: &Answer) -> Option<
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| r.kind.as_str().to_owned());
+        // T100-003, T100-004: where a card stands, and a link nobody confirmed.
+        let detail = [
+            Some(detail.as_str()),
+            r.team.link.as_deref(),
+            r.team.state.as_deref(),
+        ];
+        let detail = detail.into_iter().flatten().collect::<Vec<_>>().join(", ");
         // More than the one edge that brought the reader here.
         let leads = match (store, &node) {
             (Some(s), Some(n)) => s.edges_of(n.id).map(|e| e.len() > 1).unwrap_or(false),
@@ -207,6 +219,8 @@ fn page_of(store: Option<&dyn hae_knowledge::Store>, answer: &Answer) -> Option<
             "detail": detail,
             "evidence": r.evidence,
             "leads": leads,
+            "by": r.team.by,
+            "why": r.why,
         })
     };
     let group = |g: &hae_knowledge::query::Group| {
@@ -218,8 +232,9 @@ fn page_of(store: Option<&dyn hae_knowledge::Store>, answer: &Answer) -> Option<
             "members": g.nodes.iter().map(member).collect::<Vec<_>>(),
         })
     };
-    let node = |n: &hae_knowledge::Node| {
-        let mut v = member(&NodeRef::of(n, 0.0));
+    let node = |o: &hae_knowledge::Opened| {
+        let n = &o.node;
+        let mut v = member(&o.this());
         v["mark"] = json!(mark(n.origin, Some(n.trust)));
         v["author"] = json!(n.author);
         v["text"] = json!(n.text);
@@ -227,7 +242,7 @@ fn page_of(store: Option<&dyn hae_knowledge::Store>, answer: &Answer) -> Option<
     };
     Some(match answer {
         Answer::Opened(o) => json!({
-            "node": node(&o.node),
+            "node": node(o),
             "groups": o.groups.iter().map(group).collect::<Vec<_>>(),
         }),
         Answer::More(m) => json!({
@@ -406,9 +421,9 @@ fn chats(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Result<R
         let mut row = serde_json::to_value(r).unwrap_or_default();
         row["shared"] = json!(shared);
         data.push(row);
-        let mut what = vec![format!("{} turns", r.turns)];
+        let mut what = vec![counted(r.turns, "turn")];
         if r.files > 0 {
-            what.push(format!("{} files", r.files));
+            what.push(counted(r.files, "file"));
         }
         for (n, word) in [
             (r.made, words::MADE),
@@ -648,64 +663,65 @@ fn me(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Reply {
         )
         .unwrap_or_default();
     }
-    let mut lines = vec![format!(
-        "your projects: {} · repositories: {}",
-        view.projects.len(),
-        view.repositories.len()
-    )];
-    for p in &view.projects {
-        let mut line = format!("  {} ({} nodes", visible(&p.name), p.nodes);
-        if let Some(repo) = &p.repository {
-            line.push_str(&format!(", {}", visible(repo)));
-        }
-        if let Some(at) = p.last_session_at {
-            line.push_str(&format!(", last {}", crate::run::date(at)));
-        }
-        line.push(')');
-        if p.missing {
-            line.push_str(" · folder gone: its store is kept (/knowledge status)");
-        }
-        lines.push(line);
+    if let Some(team) = team {
+        crate::team_links::add_to_me(&*team.store(), &mut view);
     }
-    let name = |hash: &str| {
-        (view.projects.iter())
-            .find(|p| p.hash == hash)
-            .map_or(hash.to_owned(), |p| visible(&p.name))
-    };
-    for r in &view.repositories {
-        let on: Vec<String> = r.projects.iter().map(|h| name(h)).collect();
-        let mut line = format!("  {}: {}", visible(&r.label), on.join(", "));
-        if !r.branches.is_empty() {
-            let branches: Vec<String> = r.branches.iter().map(|b| visible(b)).collect();
-            line.push_str(&format!(" (branches {})", branches.join(", ")));
-        }
-        lines.push(line);
-    }
-    for l in &view.links {
-        lines.push(format!(
-            "  {} ↔ {}: {} {} ({})",
-            name(&l.from),
-            name(&l.to),
-            l.why,
-            visible(&l.label),
-            l.count
-        ));
-    }
-    for c in &view.cards {
-        lines.push(format!(
-            "  card {} · {} · {} · {} session(s)",
-            visible(&c.key),
-            visible(&c.title),
-            c.lane,
-            c.sessions
-        ));
-    }
+    let mut lines = me_lines(&view);
     if view.projects.len() < 2 {
         lines.push("one project so far: the others join as you open them".into());
     }
     lines.push("search them all: /knowledge find --all <words>".into());
     let data = serde_json::to_value(&view).unwrap_or_default();
     Reply::plain(lines.join("\n")).with_data(data)
+}
+
+/// `/knowledge me` and `hae knowledge me` as text: one entry per repository with its folders
+/// under it (T101-003), then the folders without one, the links and the cards.
+pub fn me_lines(view: &MeView) -> Vec<String> {
+    let folder = |p: &hae_knowledge::MeProject| {
+        let last = (p.last_session_at)
+            .map_or_else(String::new, |at| format!(", last {}", crate::run::date(at)));
+        let gone = match p.missing {
+            true => " · folder gone (store kept)",
+            false => "",
+        };
+        format!("{} ({} nodes{last}){gone}", visible(p.shown()), p.nodes)
+    };
+    let mut lines = vec![format!(
+        "your projects: {} · repositories: {} · cards: {}",
+        view.projects.len(),
+        view.repositories.len(),
+        view.cards.len()
+    )];
+    for r in &view.repositories {
+        let mut line = format!("  {}", visible(&r.label));
+        if !r.branches.is_empty() {
+            let branches: Vec<String> = r.branches.iter().map(|b| visible(b)).collect();
+            line.push_str(&format!(" (branches {})", branches.join(", ")));
+        }
+        lines.push(line);
+        for hash in &r.projects {
+            if let Some(p) = view.projects.iter().find(|p| p.hash == *hash) {
+                lines.push(format!("  · {}", folder(p)));
+            }
+        }
+    }
+    for p in view.projects.iter().filter(|p| p.repository.is_none()) {
+        lines.push(format!("  {}", folder(p)));
+    }
+    for l in hae_knowledge::query::me_link_lines(view) {
+        lines.push(format!("  {l}"));
+    }
+    for c in &view.cards {
+        lines.push(format!(
+            "  card {} · {} · {} · {}",
+            visible(&c.key),
+            visible(&c.title),
+            c.lane,
+            counted(c.sessions, "session")
+        ));
+    }
+    lines
 }
 
 /// Files, nodes, edges, sessions, model nodes, size, last build, budget, the tier (§5.6, F9, F14).

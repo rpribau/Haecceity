@@ -235,25 +235,45 @@ pub fn isolation_rows(
     use SetupCheckLevel::*;
     use hae_config::child::{Mode, Reason};
     let what = "isolation";
-    let fix = |why: &Reason| match why {
+    let fix = |why: &Reason| {
+        match why {
         Reason::Disabled => {
             Some("remove \"isolation\": {\"children\": \"off\"} from your config".into())
         }
         Reason::Env => Some("start hae without HAE_ISOLATION=off".into()),
+        Reason::Root if cfg!(target_os = "linux") => Some(
+            "run hae as a normal user (in a container: a user of its own, not root)".into(),
+        ),
+        Reason::OldKernel(_) => Some(
+            "use a system with Linux 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9)"
+                .into(),
+        ),
+        Reason::NoPtrace => Some(
+            "an administrator can set kernel.yama.ptrace_scope to 1, for the whole system".into(),
+        ),
+        Reason::NoSeccomp => Some(
+            "let the container's seccomp profile allow seccomp, ptrace and process_vm_readv (Docker's own does)"
+                .into(),
+        ),
+        Reason::AlreadySandboxed if cfg!(target_os = "linux") => Some(
+            "start hae outside the other sandbox; in WSL use networkingMode=NAT in .wslconfig"
+                .into(),
+        ),
         _ => None,
+    }
     };
     let mut rows = vec![match mode {
         Some(Mode::Full) => row(
             Ok,
             what,
-            "on: the commands the agent runs cannot read your stored keys or change Haecceity's settings",
+            "on: the commands the agent runs cannot read your stored keys or .env files, or change Haecceity's settings",
             None,
         ),
         Some(Mode::ProcessOnly(why)) => row(
             Warn,
             what,
             format!(
-                "partly on: {}; the commands the agent runs cannot reach other processes, but can read your stored keys",
+                "partly on: {}; the commands the agent runs cannot reach other processes, but can read your stored keys and .env files",
                 why.sentence()
             ),
             fix(why),
@@ -262,7 +282,7 @@ pub fn isolation_rows(
             Warn,
             what,
             format!(
-                "off: {}; the commands the agent runs can read your stored keys and change Haecceity's settings",
+                "off: {}; the commands the agent runs can read your stored keys and .env files and change Haecceity's settings",
                 why.sentence()
             ),
             fix(why),

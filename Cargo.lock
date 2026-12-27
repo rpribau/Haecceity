@@ -1885,6 +1885,7 @@ dependencies = [
  "hae-fixture-forge",
  "hae-forge",
  "hae-host",
+ "hae-isolation",
  "hae-knowledge",
  "hae-protocol",
  "hae-provider",
@@ -2084,6 +2085,14 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "hae-isolation"
+version = "0.3.1-prerelease-5"
+dependencies = [
+ "hae-config",
+ "libc",
 ]
 
 [[package]]

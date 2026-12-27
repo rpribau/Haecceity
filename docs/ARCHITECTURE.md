@@ -383,7 +383,10 @@ a concept the project aligns to; not muted, not held for a `suspicious` title, n
 first; `team.directives_tokens`; none in `yolo`/`auto` without `team.directives_unattended`) and frozen for the turn;
 `build_request` places it after the memory snapshot and before `<knowledge_map>`. With a team the `knowledge` tool is
 `TeamKnowledgeTool` (map or not): team-prefixed keys and `find` with `scope: "team"` go to the team store, answers
-framed by `TEAM_FRAME`. After each top-level turn a spawned task waits for the knowledge worker, runs the proposer
+framed by `TEAM_FRAME`. The tool, `/knowledge` and `hae knowledge` all ask through `team_read::TeamRead::answer`
+(T100): it resolves the names of cards, joins teammates' records to the project's files, symbols, commits and cards at
+query time (nothing is copied between the stores), and fills `NodeRef.team` (`state`, `link`, `by`) and
+`Opened.records`. After each top-level turn a spawned task waits for the knowledge worker, runs the proposer
 (never for a session with a structural or confirmed link), writes its proposed `links` into the project store and,
 after the first turn, sends one `CardProposed` through the outbox; `Op::CardLink` writes a confirmed link (author the
 person). A session's end (`NewSession`, `LoadSession`, shutdown, `team.idle_minutes`) builds its packet where a person
@@ -402,6 +405,9 @@ packet is built after the knowledge worker has stored the last turn (`session_en
 network commands when the remote is `https` and a token is held (`askpass`). Every git write on a clone
 (`repo::write_with_retry`: a verb, a publish, the outbox) and every sync takes one process-wide lock
 (`repo::clone_lock`, WE14): a publish while the session-end sync merged failed on `.git/index.lock` before it.
+Several engines (one per web chat) and processes share `<data_dir>/team/<hash>/` (T102-001): `state.json` is written under
+that lock; `engine.json` is never held in memory, each change is read, made and written under `engine.lock`
+(`change_local`); a kept forge write (`outbox/forge-*.json`) is locked while it is sent.
 
 **Web engine** (WE0-WE14, docs/design/WEB-ENGINE.md; user guide [`WEB.md`](WEB.md), notes `docs/design/notes/WE*.md`).
 `hae-core/src/web.rs` builds one `WebStack` per process from the `web` config section (`engine_config`: limits,
@@ -447,7 +453,9 @@ The engine is a tokio task (`hae_core::spawn`). Front ends hold an `EngineHandle
   and LSP servers, the permission mode and the ledger stay. `Interrupt`, `PermissionReply`, `SetMode`
   and a `Command` whose registry entry is `Busy::Now` act immediately (`route`);
   so do, while a turn runs, the forms of `Busy::Wait` commands the web page asks for (`commands::reads_only`:
-  `/config`, `/config set`, `/mcp`, `/skills`, `/memory`, `/memory pending`; T74-001);
+  `/config`, `/config set`, `/mcp`, `/skills`, `/memory`, `/memory pending`; T74-001), and the Team place's reads;
+  its writes (`commands::beside`: `/card`, `/directive`, `/ontology` verbs, `/team` verbs but `share`) run on their own
+  thread over a copy of the context, during a turn and, where a person drives the engine, between turns too (T93-003);
   the rest are queued and run one at a time. `Command{name, args}` (protocol 5) is answered by exactly one
   `CommandReply{name, format, text, is_error, data}`; a built-in that is a turn (`/learn`) runs as
   `RunCommand`. A handler's reply may carry follow-up ops (`Reply::then`, CM1+CM2) that the engine runs right after the
@@ -492,7 +500,7 @@ The engine is a tokio task (`hae_core::spawn`). Front ends hold an `EngineHandle
   model (a `pre_tool` block, a `post_tool` note, a `turn_end` continuation).
 - Protocol 4 (v0.2 V2): `TurnVerdict{verdict}` carries the turn's evidence verdict (`Verdict{evidence, flags, gaps,
   last_change, last_run, check, changed_files, flagged_paths, backoff_ms, tool_timeout_ms, wall_ms, summary}`,
-  `hae-protocol/src/verdict.rs`), to be sent right before `TurnFinished{Completed | MaxSteps}` and wrapped in
+  `hae-protocol/src/verdict.rs`), sent right before `TurnFinished{Completed | MaxSteps}`, and before `PermissionRejected` when the turn had changed or run something (T99-003), wrapped in
   `Subagent` for a child; `ReminderKind::Verdict` marks the optional advisory reminder. Since V3 the engine
   emits `TurnVerdict` (computed by `hae-core/src/verdict.rs::judge` from the turn's trace records) unless
   `verify.report` is false; `hae run --format text` prints it as one `[verdict] <summary>` stderr line after the
@@ -562,28 +570,31 @@ plan run's question) is the model's text as written; every stderr note shows mod
 through `hae_tui::visible` (one line per field, multi-line messages line by line), so no escape sequence, control or
 bidi mark reaches the terminal from it (T40-009). A prompt `/name args` (`first_op`, CMD-P0) is looked up in the
 slash-command registry first (name or alias, any case, `_` = `-`): an engine command is sent as `Op::Command` and its
-`CommandReply` ends the run (exit 0, 1 when `is_error`; text on stdout, an error on stderr, both with every control, bidi and invisible character escaped one by one, T43-008), `/learn` as
+`CommandReply` ends the run (where no person drives the engine, `/card close|comment`, `/team sync` and `/knowledge
+rebuild` finish first and the reply says how it went, `commands/finish.rs`, T99-001; exit 0, 1 when `is_error`; text on stdout, an error on stderr, both with every control, bidi and invisible character escaped one by one, T43-008), `/learn` as
 `Op::RunCommand`; a TUI-only command, `/learn` without its agent, and a name neither the registry nor `command.*`
 knows exit **2** with `unknown command /x; did you mean /y?` and no request. A configured command is sent as
 `Op::RunCommand`; a `/path` (a name with another `/`) is a prompt. Permission policy:
 
-- without `--auto`: every `PermissionRequested` is answered `Reject{feedback: None}` (the turn ends
-  `PermissionRejected`);
+- a refusal is told to the model and the turn goes on (T103-002): every ask that is not approved is answered
+  `Reject{feedback}` with `refused: nobody is at the keyboard in this run …` (`responder::REFUSED`), in every mode;
+  without `--auto` that is every ask. Nothing is loosened: each later call meets the same guards. 30 refusals with no
+  call that succeeded between them (`REFUSED_STOP`) end the turn, exit 3;
 - trust items are never decided headless (they open no ask): a pending one stays pending, `--format text` prints
   `[trust] pending <kind> <id> (approve it in the TUI: /trust, or allow it in a non-project config)` and its detail
   lines on stderr, `--format json` the `trust_pending` event (F1, T24-001; approve such code with an `allow` in a
   non-project layer, e.g. `HAE_CONFIG_CONTENT`, or remember it in the TUI); a `project_code` or
   `mcp_project_server` ask that still reaches the responder is rejected `[permission] rejected <key> <patterns>`;
-- with `--auto`: `Once`, except a `doom_loop` request whose call already failed ≥ 2 times, which is rejected **with
-  feedback** (the last error and advice); the 5th such rejection of one call signature (`DOOM_STOP`) is sent without
-  feedback and ends the turn; and except a **forced ask** (T47-001), which `--auto` rejects like a plain run. What
+- a `doom_loop` request whose call already failed ≥ 2 times is rejected with the last error and advice, in every mode;
+  the 5th such rejection of one call signature (`DOOM_STOP`) is sent without feedback and ends the turn;
+- with `--auto`: `Once`, except a **forced ask** (T47-001), which `--auto` rejects like a plain run. What
   `--auto` answers is one table, `hae-core/src/permission.rs::UNATTENDED`, read through
   `responder::unattended(permission, patterns)` (first matching row; a key with no row, an MCP tool, is `Once`):
-  `project_code`/`mcp_project_server` reject; `memory_file`, `knowledge_file`, `team_file` reject **with feedback**
-  in every unattended mode (the turn goes on); `bound_file`, `exit_plan`, `ask_user`, an all-projects
+  `project_code`/`mcp_project_server` reject; `memory_file`, `knowledge_file`, `team_file` reject with their own
+  words in every unattended mode; `bound_file`, `exit_plan`, `ask_user`, an all-projects
   `session_search`, an `edit` of the trust store or a config file (`permission.rs::guarded_edit`: `in_store` or
   `CONFIG_FILES`, any case), a `read` the built-in rules ask (`guarded_read`: `*.env`, `*.env.*`, not
-  `*.env.example`) reject without feedback, so the turn ends `PermissionRejected` and `--format text` prints
+  `*.env.example`), or an `edit` of such a file (T95-003), are refused, and `--format text` prints
   `[permission] rejected <key> <patterns> (--auto never approves this; answer it in the TUI)`; ordinary `edit`,
   `bash` (marked ones too: under `--auto` any command runs, so the marker adds nothing), `external_directory`, reads
   and every other key stay `Once`. The unit test `permission.rs::unattended_table_covers_every_key` reads every key of
@@ -594,16 +605,19 @@ knows exit **2** with `unknown command /x; did you mean /y?` and no request. A c
   policy without `--auto` and never approves;
 - `allow`/`deny` rules from the config apply either way;
 - start mode `--permission-mode` or `auto` (`tui.permission_mode` is ignored); in plan mode (`--permission-mode plan`,
-  `--agent plan` or the user's `default_agent: plan`; each exits 2 with `--auto`) every ask is rejected **with
-  feedback** `not available in a headless plan run; use read, grep, glob, list` (trust items open no ask), and
-  `exit_plan` and `ask_user` without feedback, so the turn ends `PermissionRejected` (exit 0) and `--format text`
+  `--agent plan` or the user's `default_agent: plan`) every ask is rejected with feedback: `not available in a headless
+  plan run; use read, grep, glob, list`, or for one of those four what was refused (trust items open no ask). With
+  `--auto` a plan run may also read outside the project (`external_directory` is answered `Once`, nothing else;
+  T103-003); it stays a plan: edits and commands that write are denied before any ask.
+  `exit_plan` and `ask_user` are rejected without feedback, so the turn ends `PermissionRejected` (exit 0, as the plan or
+  the question was delivered) and `--format text`
   prints the plan (`metadata.plan`), or `[question] <question>` and one `  - <option>` line per option, on stdout.
   Neither is ever answered `Once`, `--auto` included (v0.2.1 W3, P3).
 
-**Exit codes of `hae run`** (`after_help` of `Command::Run`): `0` turn finished (`Completed`, `PermissionRejected`,
-`Interrupted`, `MaxSteps`); `1` turn `Failed` (includes no answer after the reminders), engine stopped without
-`TurnFinished`, or a startup error (config, API key, model id, session); `2` invalid command line (clap); `3` the
-`--auto` doom stop; `4` the declared check failed (a `verify.command` or `--check` `Check` in the `TurnVerdict`
+**Exit codes of `hae run`** (`after_help` of `Command::Run`): `0` turn finished (`Completed`,
+`Interrupted`, `MaxSteps`, a plan run that ended with its plan or question); `1` a rejection that delivered nothing, turn `Failed` (includes no answer after the reminders), engine stopped without
+`TurnFinished`, or a startup error (config, API key, model id, session); `2` invalid command line (clap), an empty prompt, or `hae` alone without a terminal; `3` the
+doom stop, or 30 refusals in a row; `141` standard output was closed (`hae … | head`, T103-007); `4` the declared check failed (a `verify.command` or `--check` `Check` in the `TurnVerdict`
 that did not exit 0; V6; a hook's check never changes the exit code), or, with `verify.strict` (V5), the verdict is
 `failing`, `unchecked` or `no_change` (3 wins over 4; a turn without a verdict never exits 4). After the turn, `shutdown` sends `Op::Shutdown`, waits up to 5 s, then
 `stop_background_jobs` (SIGTERM, then SIGKILL after 500 ms, to process groups `bash` left running).
@@ -1039,7 +1053,7 @@ ones, so no configuration widens it: `edit * deny`, `edit .hae/learned.md ask`, 
 matches. `default_ruleset()` (`crates/hae-core/src/permission.rs`) starts with `* * allow`, so everything is
 allowed unless a later rule says otherwise; it then asks for `doom_loop *`, `external_directory *`,
 `mcp_project_server *`, `read *.env`, `read *.env.*`, allows `read *.env.example`, asks for `project_code *`, and asks
-`edit` for the files that shape future sessions: `hae.json`, `hae.jsonc`, `.hae/*` and the
+`edit` for the files that shape future sessions (a `read` rule may name a project file by its absolute path): `hae.json`, `hae.jsonc`, `.hae/*` and the
 same under any subdirectory (`*/…`; edit patterns are project-relative). On a file system that ignores case (probed
 on the project root, as the loader's `is_file` lookup behaves), an `edit` of a case variant (`Haecceity.json`,
 `.Haecceity/x`) is also asked under the loader's spelling (`config_spelling`, T25-005). `bash` can still write
@@ -1313,7 +1327,9 @@ go through `external_directory` as usual.
   used to drop such a path, so a first `write` into a memory, knowledge or team folder not created yet asked only
   `external_directory` (T47-002). The same walker (`memory::named`) serves `CallGate::guarded_paths` (T47-001): a
   `bash` command naming the trust store or a config file (when not provably read-only) asks that path's `edit`, and
-  one naming a `.env` file its `read`, before the `bash` ask; both are forced asks `--auto` rejects.
+  one naming a `.env` file its `read`, before the `bash` ask; both are forced asks `--auto` rejects. Once that `read` is
+  through, the files it named are the only `.env` files the command's policy lets it read (`PermissionGate::env_reads`,
+  T95-001); a command that names none is held by the kernel, not by this check, and with the isolation off by nothing.
   `pending.md` is changed under `pending.lock` (`staging::locked`).
 
 - **Knowledge core, engine side (KC4, 0.3.0 alpha):** the store opened at start, the map/tool/sentence decided once,
@@ -1340,20 +1356,40 @@ go through `external_directory` as usual.
   `hae acp` (editors), both on `hae-host`'s slots; guide `docs/WEB-UI.md`, manual test
   `docs/UI-MANUAL-TEST.md`.
 
-- **Isolation of the commands the agent runs (0.3.1, macOS):** every child the engine starts goes through the
+- **Isolation of the commands the agent runs (0.3.1, macOS and Linux):** every child the engine starts goes through the
   launcher `hae __session --iso=<off | policy>` (`crates/hae/src/launch.rs`); on macOS a policy is a Seatbelt
   profile applied through `/usr/bin/sandbox-exec`, with paths passed only as `-D` parameters and inherited
-  descriptors closed. `hae_core::isolation` builds the policy from the same table as the credential gate
+  descriptors closed; on Linux the same policy is judged by `hae_isolation::Judge` in a supervisor of the program (the
+  next entry). `hae_core::isolation` builds the policy from the same table as the credential gate
   (`permission::credentials_in`; the config, data and state folders and the running binary unwritable, no folder
   above them renamed, up to `/`), decides the mode once per process (`isolation.children`, then `HAE_ISOLATION` from the process
   environment, then the system) and runs a start-up probe under the real policy; a mode that is not full is said at
   start, in `hae doctor`, the TUI's status line and the page's header (`InitializeResult::isolation_warning`). The
+  `.env` files (T95-001; `hae_config::guarded_read`, the built-in `read` rules, is the one definition) are closed to every
+  child but the team clone's git by name: `Policy::env` (the built-in rules, and at each spawn `child::env_rules`: the
+  target of a `.env` link at a project's top, the person's own `permission.read` rules, what this command was allowed),
+  denies the read, write, rename, removal and hard link of a regular file whose real path matches. `read` rules match in any
+  case, in the ask as in the kernel (`permission.rs::covers`, T95-002), and an `edit` of such a file asks unless `read` is
+  allowed (T95-003). The same rules go to each child's git as attributes (`child::git_attributes`, one file per content in
+  `<state_dir>/git-attributes/`, set through `GIT_CONFIG_COUNT`), so git prints no line of one it keeps; what prints
+  objects raw asks (`run.rs::kept_env_files`, T95-004). The engine's own readers of
+  project files refuse one under any name (`opened::read_in`). The
   lexical gates (`run.rs::credentials`, `guarded_edit`, `PERSON_VERBS`) are kept and still apply under a full
   policy. User guide: `docs/PROVIDERS.md` §3, "The isolation of the agent's commands".
 
+- **The isolation on Linux (T104, `crates/hae-isolation`, `docs/bugs/T104-001.md`):** the launcher becomes three processes.
+  The one the engine started waits and ends as the program does; the supervisor, in a session of its own, starts the
+  program; the program puts a seccomp filter on itself (no new privileges, no root, no namespace) and gives the
+  supervisor its listener (`run.rs`). The kernel then sends every call that turns a path into content, a second name or a
+  connection to the supervisor (`filter.rs::CALLS`), which holds the file open, reads its real name from the kernel, asks
+  `Judge`, and does the call itself on that file, handing the descriptor over (`serve.rs`, `walk.rs`): what the program's
+  memory or the folder says a moment later changes nothing. Calls that would go round it (`io_uring`, mounts, handles,
+  numbers newer than the list) are refused. Needs Linux 5.14; `isolation::system` names what is missing and the start-up
+  probe tries the rest. One policy, two backends: `crates/hae/tests/t104.rs` compares both systems with `Judge`.
+
 ### Not implemented
 
-- Isolation on Linux (a mount namespace and Landlock) and Windows: the mode is `off: not built`. Also not built: the
+- Isolation on Windows: the mode is `off: not built`. Also not built: the
   engine's own environment and memory kept from children (a key variable of `hae` itself is readable through `ps`),
   the model's request to run one command outside the isolation, and skipping the `bash` credential gate under a
   full policy.
@@ -1410,7 +1446,8 @@ go through `external_directory` as usual.
 - **Errors:** library crates use `thiserror`; only the binary uses `anyhow`. Tool failures are data (`ToolError`
   text goes to the model).
 - **Logging:** `tracing` to `<state_dir>/log/hae.log` in every mode, never to stderr. The key is never logged.
-- **Lints:** `unsafe_code = "forbid"` workspace-wide (`Cargo.toml`).
+- **Lints:** `unsafe_code = "forbid"` workspace-wide (`Cargo.toml`), but for `crates/hae-isolation`, whose `src/linux/sys.rs`
+  is the one file with `unsafe` (the seccomp calls have no safe binding without a C library).
 - **Gate:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test
   --workspace`. There is no CI; the gate is run by hand.
 - **Tests and the network:** HTTP tests use `wiremock` or a local listener (unverified as a blanket rule: not every

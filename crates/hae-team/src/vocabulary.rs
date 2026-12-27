@@ -114,6 +114,10 @@ pub enum OntologyVerb {
     Retire {
         slug: String,
     },
+    /// Undo of `Retire` and of `Merge` (T98-009).
+    Restore {
+        slug: String,
+    },
     Lock {
         slug: String,
     },
@@ -275,8 +279,13 @@ impl Vocabulary {
                 if from == into {
                     return bad("a concept is not merged into itself".into());
                 }
-                self.concept_mut(into)?;
+                if self.concept_mut(into)?.status == ConceptStatus::Retired {
+                    return bad(format!("{into} is retired: merge into an active concept"));
+                }
                 let c = self.concept_mut(from)?;
+                if let Some(other) = &c.replaced_by {
+                    return bad(format!("{from} is already merged into {other}"));
+                }
                 c.status = ConceptStatus::Retired;
                 c.replaced_by = Some(into.clone());
                 let mut names = vec![c.label.clone()];
@@ -291,10 +300,35 @@ impl Vocabulary {
                 }
             }
             OntologyVerb::Retire { slug } => {
-                self.concept_mut(slug)?.status = ConceptStatus::Retired
+                let c = self.concept_mut(slug)?;
+                if c.status == ConceptStatus::Retired {
+                    return bad(format!("{slug} is already retired"));
+                }
+                c.status = ConceptStatus::Retired;
             }
-            OntologyVerb::Lock { slug } => self.concept_mut(slug)?.locked = true,
-            OntologyVerb::Unlock { slug } => self.concept_mut(slug)?.locked = false,
+            OntologyVerb::Restore { slug } => {
+                let c = self.concept_mut(slug)?;
+                if c.status == ConceptStatus::Active {
+                    return bad(format!("{slug} is not retired"));
+                }
+                c.status = ConceptStatus::Active;
+                c.replaced_by = None;
+                // A merge gave its names to another concept (and that one's merge to a third).
+                let mut names = vec![c.label.clone()];
+                names.extend(c.aliases.iter().cloned());
+                for other in self.concepts.iter_mut().filter(|o| o.slug != *slug) {
+                    other.aliases.retain(|a| !names.contains(a));
+                }
+            }
+            OntologyVerb::Lock { slug } | OntologyVerb::Unlock { slug } => {
+                let lock = matches!(verb, OntologyVerb::Lock { .. });
+                let c = self.concept_mut(slug)?;
+                if c.locked == lock {
+                    let is = if lock { "already" } else { "not" };
+                    return bad(format!("{slug} is {is} locked"));
+                }
+                c.locked = lock;
+            }
             OntologyVerb::Propose { .. } | OntologyVerb::Reject { .. } => {
                 return bad("proposals are files of their own".into());
             }

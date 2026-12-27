@@ -66,11 +66,12 @@ impl Tool for WriteTool {
                 &opened.read(u64::MAX).unwrap_or_default(),
             ));
             let new = args.content.replace("\r\n", "\n");
-            let diff = super::unified_diff(&rel, &old.text, &new);
+            let patterns = super::opened_patterns(&ctx, &path, &opened.real);
+            let diff = super::unified_diff(&rel, &patterns, &old.text, &new);
             super::ask(
                 &ctx,
                 keys::EDIT,
-                super::opened_patterns(&ctx, &path, &opened.real),
+                patterns,
                 vec!["*".into()],
                 json!({ "filepath": path, "diff": diff }),
             )

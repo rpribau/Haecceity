@@ -288,6 +288,9 @@ impl Tool for BashTool {
                 output.push('\n');
                 output.push_str(hint);
             }
+            if under_policy && env_refused(&output) {
+                output.push_str(ENV_HINT);
+            }
             Ok(ToolOutput {
                 title: args.description.unwrap_or_else(|| args.command.clone()),
                 output,
@@ -318,7 +321,8 @@ async fn run(
 ) -> Result<RunResult, ToolError> {
     let (shell, flag) = shell();
     let child_env = ctx.permissions.child_env();
-    let mut cmd = CommandWrap::from(hae_config::child::command(&shell));
+    let reads = ctx.permissions.env_reads();
+    let mut cmd = CommandWrap::from(hae_config::child::command_reading(&shell, &reads));
     {
         let c = cmd.command_mut();
         c.arg(flag)
@@ -605,6 +609,9 @@ fn always_pattern(command: &str) -> Option<String> {
 /// found" (measured, Swift 6.4: `swift test` inside, the same package passing outside).
 fn self_sandbox_hint(output: &str, under_policy: bool) -> Option<&'static str> {
     let sandboxed = output.contains("sandbox_apply: Operation not permitted")
+        // T104, Linux: bubblewrap and `unshare -m`, at their first mount.
+        || output.contains("bwrap: Failed to make / slave: Operation not permitted")
+        || output.contains("filesystem propagation: Operation not permitted")
         || (output.contains("external macro implementation type")
             && output.contains("could not be found"));
     (under_policy && sandboxed).then_some(
@@ -613,9 +620,43 @@ fn self_sandbox_hint(output: &str, under_policy: bool) -> Option<&'static str> {
     )
 }
 
+/// T95-001: what a command that ran into a closed `.env` file tells the model. T95-008: in a run
+/// with nobody to ask, asking ends the turn, so it says that first.
+const ENV_HINT: &str = "\nCommands cannot read or change .env files here unless the person allows it. \
+    Go on without it and say in your answer what you needed. Only if the person is here to answer: a \
+    command that names the file asks them; in an unattended run that is refused and ends the turn. Do \
+    not try to reach it another way.";
+
+/// Whether a line of `output` says a `.env` file was refused, as the usual programs word it.
+fn env_refused(output: &str) -> bool {
+    output
+        .lines()
+        .filter(|l| l.to_ascii_lowercase().contains("operation not permitted"))
+        .flat_map(|l| l.split(|c: char| c.is_whitespace() || "'\"`:,()".contains(c)))
+        .any(hae_config::guarded_read)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_env_file_is_told_from_any_other_refusal() {
+        for refused in [
+            "grep: ./.env: Operation not permitted",
+            "PermissionError: [Errno 1] Operation not permitted: '.env'",
+            "Error: EPERM: operation not permitted, open '/w/app/.env.local'",
+        ] {
+            assert!(env_refused(refused), "{refused}");
+        }
+        for other in [
+            "cat: /x/keys.json: Operation not permitted",
+            "wrote .env\nps: Operation not permitted",
+            "see .env.example",
+        ] {
+            assert!(!env_refused(other), "{other}");
+        }
+    }
 
     #[test]
     fn a_program_that_sandboxes_itself_gets_the_hint_only_under_the_policy() {

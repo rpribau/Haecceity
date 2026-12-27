@@ -810,6 +810,13 @@ button.ev:hover .go {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ref .rw {
+  display: block;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+}
 .ref .rk {
   flex: none;
   color: var(--ink-3);

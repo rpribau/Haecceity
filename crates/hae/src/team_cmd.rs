@@ -13,6 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use hae_config::LoadedConfig;
+use hae_core::knowledge::extract_config;
+use hae_core::team::{Waiting, before_record, no_card};
 use hae_knowledge::{SqliteStore, store_dir};
 use hae_protocol::text::{safe_url, visible};
 use hae_team::packet::{self, Level, PacketInput};
@@ -62,7 +64,7 @@ pub enum TeamCommand {
     /// Build a session's work record from this project's knowledge store, show it, and publish
     /// it after you say yes (headless runs never publish by themselves).
     Publish {
-        /// The session id (`hae sessions`).
+        /// The chat's id (`hae knowledge chats` lists this project's).
         #[arg(long)]
         session: String,
         /// Publish without asking.
@@ -74,7 +76,8 @@ pub enum TeamCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Withdraw one of your packets: every reader's store expires its rows (it stays in git's
+    /// Withdraw one of your records, pieces or team cards by its id (a lead: any, and a
+    /// directive): every reader's store expires its rows (it stays in git's
     /// history).
     Withdraw {
         packet: String,
@@ -124,7 +127,8 @@ pub enum TeamCommand {
 
 #[derive(Subcommand)]
 pub enum OntologyCommand {
-    /// A concept from a model topic (`topic:<slug>` or the label members' packets carry).
+    /// A concept from a topic some work record carries (`topic:<slug>` or its label); `new` makes
+    /// any other.
     Approve {
         topic: String,
     },
@@ -136,14 +140,20 @@ pub enum OntologyCommand {
         slug: String,
         label: String,
     },
-    /// `merge <a> <b>`: `a` retired into `b`.
+    /// `merge <a> <b>`: `a` retired into `b`, which takes its names. `restore <a>` undoes it.
     Merge {
         from: String,
         into: String,
     },
+    /// No longer offered; the sessions that carry it keep it. `restore` undoes it.
     Retire {
         slug: String,
     },
+    /// Undo `retire` or `merge`: the concept is active again, with its own names.
+    Restore {
+        slug: String,
+    },
+    /// Mark the concept as settled (a mark the lists show; a lead's verbs still work on it).
     Lock {
         slug: String,
     },
@@ -178,7 +188,8 @@ pub enum DirectiveCommand {
         valid_from: Option<String>,
         #[arg(long = "valid-to")]
         valid_to: Option<String>,
-        #[arg(long)]
+        /// The id of the directive this one replaces: agents stop following that one.
+        #[arg(long, value_name = "ID")]
         supersedes: Option<String>,
     },
 }
@@ -249,6 +260,32 @@ fn team_store(team: &TeamPaths, now: u64) -> Result<SqliteStore> {
         .with_context(|| format!("opening the team store in {}", dir.display()))
 }
 
+/// The team map's links and names, from what the store now holds, as the engine works them out.
+fn connect(store: &SqliteStore, now: u64) -> Result<()> {
+    hae_core::team_links::connect(store, now)?;
+    hae_core::team_links::name_commits(store, &data_dir()?, now)?;
+    Ok(())
+}
+
+/// `verb` as this machine's person; what was pushed is in this machine's team store at once, as
+/// the engine's commands leave it (T98-007).
+fn write(team: &TeamPaths, verb: &Verb, now: u64) -> Result<VerbOutcome> {
+    let o = run_verb(team, &me(team)?, verb, now)?;
+    applied(team, &o, now);
+    Ok(o)
+}
+
+fn applied(team: &TeamPaths, o: &VerbOutcome, now: u64) {
+    if let VerbOutcome::Pushed { .. } = o
+        && let Err(e) = team_store(team, now).and_then(|s| {
+            apply_written(team, &s, now)?;
+            connect(&s, now)
+        })
+    {
+        eprintln!("hae: pushed; this machine shows it after the next `hae team sync` ({e:#})");
+    }
+}
+
 fn lines(lines: &[String], json: bool) {
     if json {
         println!("{}", serde_json::json!({ "lines": lines }));
@@ -259,16 +296,24 @@ fn lines(lines: &[String], json: bool) {
     }
 }
 
-fn report(r: &SyncReport, json: bool) {
+/// `writes`: the kept forge writes sent now, and those still waiting.
+fn report(r: &SyncReport, writes: &Waiting, json: bool) -> ExitCode {
+    let code = match writes.refused.is_empty() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    };
     if json {
         println!(
             "{}",
             serde_json::json!({
                 "head": r.head, "applied": r.applied, "withheld": r.withheld,
                 "offline": r.offline, "offline_reason": r.offline_reason, "new_directives": r.new_directives,
+                "forge_writes": {
+                    "sent": writes.sent, "waiting": writes.left, "refused": writes.refused,
+                },
             })
         );
-        return;
+        return code;
     }
     let head = r
         .head
@@ -280,6 +325,15 @@ fn report(r: &SyncReport, json: bool) {
         _ => String::new(),
     };
     println!("synced {head}: {} files applied{offline}", r.applied);
+    if (writes.sent, writes.left) != (0, 0) {
+        println!(
+            "closes and comments kept here: {} sent to the forge, {} still waiting",
+            writes.sent, writes.left
+        );
+    }
+    for refused in &writes.refused {
+        eprintln!("{refused}");
+    }
     if r.new_directives > 0 {
         println!("{} new team directive(s)", r.new_directives);
     }
@@ -291,6 +345,7 @@ fn report(r: &SyncReport, json: bool) {
             visible(&w.reason)
         );
     }
+    code
 }
 
 fn outcome(o: &VerbOutcome, json: bool, done: &str) -> ExitCode {
@@ -392,16 +447,10 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
             let who = account(&who);
             let (_, login) = repo::account_parts(&who)?;
             if !lead_key.is_empty() {
-                let mut state = State::load(&team)?;
-                for fp in lead_key {
-                    if !fp.starts_with("SHA256:") {
-                        bail!("--lead-key takes a SHA256:… fingerprint");
-                    }
-                    if !state.anchors.contains(&fp) {
-                        state.anchors.push(fp);
-                    }
+                if !lead_key.iter().all(|fp| fp.starts_with("SHA256:")) {
+                    bail!("--lead-key takes a SHA256:… fingerprint");
                 }
-                state.save(&team)?;
+                anchor_leads(&team, &lead_key)?;
             }
             let out = repo::join(
                 &team,
@@ -425,14 +474,20 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
             .map(|t| t.with_project(&loaded.project_root));
             match real {
                 Some(real) => {
-                    let r = tokio::task::block_in_place(|| {
-                        hae_core::team::TeamStore::sync(&real, now)
+                    let (r, writes) = tokio::task::block_in_place(|| {
+                        let r = hae_core::team::TeamStore::sync(&real, now)?;
+                        // T99-001: the closes and comments kept for "the next sync": this one.
+                        let writes = hae_core::team::send_waiting(&real);
+                        let writes = tokio::runtime::Handle::current().block_on(writes);
+                        Ok::<_, hae_team::TeamError>((r, writes))
                     })?;
-                    report(&r, json);
+                    return Ok(report(&r, &writes, json));
                 }
                 None => {
                     let store = team_store(&team, now)?;
-                    report(&sync(&team, &store, now)?, json);
+                    let synced = sync(&team, &store, now)?;
+                    connect(&store, now)?;
+                    report(&synced, &Waiting::default(), json);
                 }
             }
         }
@@ -440,7 +495,9 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
             let team = configured(loaded)?;
             remember_config(&team, loaded)?;
             let store = team_store(&team, now)?;
-            report(&rebuild(&team, &store, now)?, json);
+            let rebuilt = rebuild(&team, &store, now)?;
+            connect(&store, now)?;
+            report(&rebuilt, &Waiting::default(), json);
         }
         TeamCommand::Status { json } => {
             let status = status(loaded, now)?;
@@ -460,7 +517,7 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
         }
         TeamCommand::Withdraw { packet, json } => {
             let team = configured(loaded)?;
-            let o = run_verb(&team, &me(&team)?, &Verb::Withdraw { packet }, now)?;
+            let o = write(&team, &Verb::Withdraw { packet }, now)?;
             return Ok(outcome(&o, json, "withdrawn"));
         }
         TeamCommand::Ontology { verb, json } => {
@@ -472,6 +529,7 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 OntologyCommand::Rename { slug, label } => OntologyVerb::Rename { slug, label },
                 OntologyCommand::Merge { from, into } => OntologyVerb::Merge { from, into },
                 OntologyCommand::Retire { slug } => OntologyVerb::Retire { slug },
+                OntologyCommand::Restore { slug } => OntologyVerb::Restore { slug },
                 OntologyCommand::Lock { slug } => OntologyVerb::Lock { slug },
                 OntologyCommand::Unlock { slug } => OntologyVerb::Unlock { slug },
                 OntologyCommand::Propose { label, definition } => {
@@ -480,7 +538,11 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 OntologyCommand::Reject { proposal } => OntologyVerb::Reject { proposal },
             };
             let team = configured(loaded)?;
-            let o = run_verb(&team, &me(&team)?, &Verb::Ontology(verb), now)?;
+            if let OntologyVerb::Approve { topic } = &verb {
+                hae_core::commands::known_topic(&team_store(&team, now)?, topic)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            let o = write(&team, &Verb::Ontology(verb), now)?;
             return Ok(outcome(&o, json, "vocabulary updated"));
         }
         TeamCommand::Directive {
@@ -514,7 +576,7 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 valid_to,
                 supersedes,
             };
-            let o = run_verb(&team, &me(&team)?, &Verb::Directive(new), now)?;
+            let o = write(&team, &Verb::Directive(new), now)?;
             return Ok(outcome(&o, json, "directive published"));
         }
         TeamCommand::Roster { verb, json } => {
@@ -546,19 +608,19 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 },
             };
             let team = configured(loaded)?;
-            let o = run_verb(&team, &me(&team)?, &Verb::Roster(verb), now)?;
+            let o = write(&team, &Verb::Roster(verb), now)?;
             return Ok(outcome(&o, json, "roster updated"));
         }
         TeamCommand::Remove { login, json } => {
             let team = configured(loaded)?;
             let verb = Verb::Roster(roster::RosterVerb::Remove { login });
-            let o = run_verb(&team, &me(&team)?, &verb, now)?;
+            let o = write(&team, &verb, now)?;
             return Ok(outcome(&o, json, "marked as left"));
         }
         TeamCommand::RotateKey { json } => {
             let team = configured(loaded)?;
             let verb = Verb::Roster(roster::RosterVerb::RotateKey);
-            let o = run_verb(&team, &me(&team)?, &verb, now)?;
+            let o = write(&team, &verb, now)?;
             if let VerbOutcome::Pushed { .. } = o
                 && let Some(key) = sign::load_key(&team.publish_key())?
                 && !json
@@ -622,6 +684,7 @@ fn hint(loaded: &LoadedConfig, remote: &str, json: bool) {
 
 /// The person's `team.*` numbers the sync reads (it takes no config).
 fn remember_config(team: &TeamPaths, loaded: &LoadedConfig) -> Result<()> {
+    let _one = hae_team::lock_clone(team);
     let mut state = State::load(team)?;
     state.configure(&loaded.config.team);
     state.save(team)?;
@@ -649,6 +712,7 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
         evaluation: None,
         people: Vec::new(),
         repositories: Vec::new(),
+        links: Vec::new(),
     };
     let Some(remote) = config.repository.as_deref() else {
         return Ok(empty);
@@ -676,7 +740,8 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
         account: state.account.clone(),
         last_sync: state.last_sync,
         offline: state.offline,
-        packets_published: state.published,
+        pending_publish: hae_core::team::pending(&team),
+        packets_published: (state.account.as_deref()).map_or(0, |me| build::published(&team, me)),
         outbox,
         withheld: state.withheld.clone(),
         people: views::people(roster.as_ref()),
@@ -720,6 +785,14 @@ fn print_status(s: &TeamStatus) {
         None => println!("last sync   never"),
     }
     println!("published   {} · outbox {}", s.packets_published, s.outbox);
+    for p in &s.pending_publish {
+        println!(
+            "waits       {} (hae team publish --session {}{})",
+            visible(&p.title),
+            visible(&p.session),
+            (p.folder.as_deref()).map_or(String::new(), |f| format!(", in {}", visible(f)))
+        );
+    }
     if s.merged {
         println!("history     {}", views::MERGED_NOTE);
     }
@@ -742,6 +815,8 @@ fn publish_session(
     now: u64,
 ) -> Result<ExitCode> {
     let config = &loaded.config.team;
+    // As `hae knowledge chats` prints it.
+    let session = session.strip_prefix("ses:").unwrap_or(session);
     if config.publish == "off" {
         println!("team.publish is off: nothing is built");
         return Ok(ExitCode::SUCCESS);
@@ -755,11 +830,22 @@ fn publish_session(
     let root = &loaded.project_root;
     let project = SqliteStore::open(&store_dir(&data, root), root, now)
         .context("opening this project's knowledge store")?;
+    // T99-009: a mistyped id is not an empty chat.
+    let known = hae_knowledge::Store::node(&project, &format!("ses:{session}"))?.is_some();
     let scope = build::roster(&team, now)?
         .map(|r| r.scope)
         .unwrap_or_default();
     let vocabulary = build::vocabulary(&team, now)?;
     let secrets = hae_core::commands::secrets_of(loaded);
+    let history = extract_config(&loaded.config.knowledge, root, secrets.clone());
+    before_record(
+        &project,
+        &team_store(&team, now)?,
+        &team,
+        &history,
+        &scope,
+        session,
+    );
     let input = PacketInput {
         session,
         team_hash: &team.hash,
@@ -777,20 +863,35 @@ fn publish_session(
         scope: &scope,
         now,
     };
-    let built = packet::build(&project, &input);
+    let mut built = packet::build(&project, &input);
+    if let Ok(packet) = &mut built
+        && no_card(&team, session)
+    {
+        (packet.cards).retain(|c| c.trust != hae_knowledge::Trust::Proposed);
+    }
     drop(project);
     let packet = match built {
         Ok(p) => p,
         Err(refusal @ (packet::Refusal::OutOfScope | packet::Refusal::Empty)) => {
+            let refusal = match known {
+                true => refusal.to_string(),
+                false => format!(
+                    "no chat {session} in this project's knowledge (hae knowledge chats lists them)"
+                ),
+            };
             if json {
                 println!(
                     "{}",
-                    serde_json::json!({"outcome": "none", "reason": refusal.to_string()})
+                    serde_json::json!({"outcome": "none", "reason": refusal})
                 );
             } else {
-                println!("no packet: {refusal}");
+                println!("no packet: {}", visible(&refusal));
             }
-            return Ok(ExitCode::SUCCESS);
+            // a chat with nothing to publish is no error; one that is not there is (T103-010)
+            return Ok(match known {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            });
         }
         Err(refusal) => {
             if json {
@@ -826,6 +927,9 @@ fn publish_session(
         }
     }
     let o = publish(&team, &packet, now)?;
+    applied(&team, &o, now);
+    // The chat no longer waits for an answer, in the engine's list too (T102-001).
+    hae_core::team::published(&team, session);
     let done = format!(
         "published {} ({} files{})",
         packet.id,
@@ -835,6 +939,15 @@ fn publish_session(
             .first()
             .map_or(String::new(), |c| format!(", {}", c.key))
     );
+    // A packet is kept when the push fails, unlike the other writes (T93-004).
+    if let (VerbOutcome::Queued { reason }, false) = (&o, json) {
+        println!(
+            "not published yet: the packet is kept on this machine and the next `hae team sync` \
+             sends it ({})",
+            visible(reason)
+        );
+        return Ok(ExitCode::from(2));
+    }
     Ok(outcome(&o, json, &done))
 }
 

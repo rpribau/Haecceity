@@ -161,7 +161,7 @@ struct Live {
     /// Last attach or detach; the idle clock.
     touched: Instant,
     /// The engine sent `SessionStarted`; `open` waits for it.
-    started: Option<tokio::sync::oneshot::Sender<()>>,
+    started: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     /// Set by `close_slot`: the reason `session/closed` gives.
     closing: Option<CloseReason>,
 }
@@ -496,12 +496,16 @@ impl Slots {
         lock(&self.table).slots.insert(id.clone(), slot.clone());
         let reader = tokio::spawn(self.clone().read(slot.clone(), handle.events, handle.task));
         *lock(&slot.reader) = Some(reader);
-        if started_rx.await.is_err() {
+        if let Err(why) = started_rx
+            .await
+            .unwrap_or_else(|_| Err("engine exit".into()))
+        {
             lock(&self.table).slots.remove(&id);
+            let why = visible(&why);
             return Err(error(
                 codes::INTERNAL_ERROR,
-                "the engine stopped before it started",
-                Some(json!({ "message": "engine exit" })),
+                format!("the engine stopped before it started: {why}"),
+                Some(json!({ "message": why })),
             ));
         }
         let (snapshot, rx) = self.subscribe(&slot, conn, None);
@@ -708,12 +712,19 @@ impl Slots {
     fn receive(&self, slot: &Slot, event: AgentEvent) {
         let loaded = matches!(event, AgentEvent::SessionLoaded { .. });
         let started = matches!(event, AgentEvent::SessionStarted { .. });
+        // An error before `SessionStarted` is why the engine will not start (T94-001).
+        let failed = match &event {
+            AgentEvent::Error { message } => Some(message.clone()),
+            _ => None,
+        };
         {
             let mut live = lock(&slot.live);
             let seq = live.state.seq + 1;
             self.publish(slot, &mut live, Notice::Event { seq, event });
-            if started && let Some(tx) = live.started.take() {
-                let _ = tx.send(());
+            if (started || failed.is_some())
+                && let Some(tx) = live.started.take()
+            {
+                let _ = tx.send(failed.map_or(Ok(()), Err));
             }
         }
         if loaded {

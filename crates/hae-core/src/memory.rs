@@ -451,6 +451,9 @@ pub(crate) fn named(words: &[String], cwd: &Path) -> Vec<(String, Vec<PathBuf>)>
             .collect();
         let mut bases = vec![cwd.to_path_buf()];
         for (i, token) in tokens.iter().enumerate() {
+            if left_out(text, &tokens, i) {
+                continue;
+            }
             let expanded = expand(token);
             let mut paths = Vec::new();
             for path in bases.iter().flat_map(|base| glob(&base.join(&expanded))) {
@@ -467,6 +470,32 @@ pub(crate) fn named(words: &[String], cwd: &Path) -> Vec<(String, Vec<PathBuf>)>
         }
     }
     out
+}
+
+/// T95-006: the word at `i` says what the command leaves alone, so the command does not name it:
+/// `--exclude <it>`, `find … -not -path <it>`, and `find <folder> -path <it> -prune -o …`. Anything
+/// that could turn the test round (`-o`, a group, a second `-not`, a test before it) and it counts.
+fn left_out(text: &str, tokens: &[&str], i: usize) -> bool {
+    let at = |n: usize| i.checked_sub(n).map_or("", |at| tokens[at]);
+    let not = |word: &str| matches!(word, "-not" | "!" | "\\!");
+    match at(1) {
+        "--exclude" | "--exclude-dir" => true,
+        "-path" | "-ipath" | "-wholename" | "-iwholename" | "-name" | "-iname" => {
+            let find = tokens[..i]
+                .iter()
+                .any(|t| t.rsplit('/').next() == Some("find"));
+            let or = |word: &str| matches!(word, "-o" | "-or");
+            let alone = !text.contains(['(', ',']);
+            let negated = not(at(2)) && !not(at(3)) && !tokens.iter().any(|t| or(t));
+            let next = |n: usize| tokens.get(i + n).copied().unwrap_or_default();
+            let pruned = next(1) == "-prune"
+                && or(next(2))
+                && !at(2).starts_with(['-', '!', '\\'])
+                && !at(3).starts_with('-');
+            find && alone && (negated || pruned)
+        }
+        _ => false,
+    }
 }
 
 fn lower(path: &Path) -> String {
@@ -642,6 +671,41 @@ impl Tool for MemoryTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T95-006: what a command leaves alone it does not name; anything that may turn that round, and
+    /// it does.
+    #[test]
+    fn what_a_command_leaves_out_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/config"), "").unwrap();
+        let names_it = |command: &str| {
+            named(&[command.to_owned()], dir.path())
+                .iter()
+                .any(|(_, paths)| paths.iter().any(|p| p.ends_with(".git/config")))
+        };
+        for left_out in [
+            "find . -type f -not -path \"./.git/*\" -exec wc -l {} +",
+            "find . ! -path './.git/*' -exec wc -l {} +",
+            "find . -path './.git/*' -prune -o -type f -exec wc -l {} +",
+            "tar cf ../x.tar --exclude=.git/config .",
+        ] {
+            assert!(!names_it(left_out), "{left_out}");
+        }
+        for named in [
+            "find . -path './.git/*' -exec rm {} +",
+            "find . -not -path './.git/*' -o -exec rm {} +",
+            "find . ! \\( -not -path './.git/*' \\) -exec rm {} +",
+            "find . -not -not -path './.git/*' -exec rm {} +",
+            "find . -path './.git/*' -prune -exec rm {} +",
+            "find . -not -path './.git/*' -prune -o -exec rm {} +",
+            "find . -name x -path './.git/*' -prune -o -exec rm {} +",
+            "find . -not -path './.git/*'; rm .git/config",
+            "rm -not -path .git/config",
+        ] {
+            assert!(names_it(named), "{named}");
+        }
+    }
 
     fn change(action: &str, target: Target, content: &str, old: &str) -> Change {
         Change {

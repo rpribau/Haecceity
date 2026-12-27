@@ -297,12 +297,43 @@ impl Project {
     }
 }
 
+/// Whether this machine offers the isolation; `false` skips the test with its reason. With
+/// `HAE_TEST_EXPECT_ISOLATION=full` (CI) a missing mechanism is a failure, never a skip.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn mechanism() -> bool {
+    use hae_config::child::{Mode, Policy, WATCHED, encode};
+    let nothing_closed = encode(&Policy::default()).unwrap();
+    let out = Command::new(BIN)
+        .args(["__session", &format!("--iso={nothing_closed}")])
+        .args(["/bin/sh", "-c", ":"])
+        .output()
+        .unwrap();
+    let mut why = String::from_utf8_lossy(&out.stderr).into_owned();
+    if let Mode::Off(reason) = hae_core::isolation::decide(&Default::default(), None) {
+        why = reason.sentence();
+    } else if out.status.success() {
+        return true;
+    } else {
+        // Any other words are a fault of the launcher, not a system without the mechanism.
+        let absent = ["sandbox_apply", WATCHED, "seccomp user notification"];
+        assert!(absent.iter().any(|a| why.contains(a)), "{out:?}");
+    }
+    assert_ne!(
+        std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
+        Ok("full"),
+        "HAE_TEST_EXPECT_ISOLATION=full but there is no isolation here: {why}"
+    );
+    eprintln!("skipped: {why}");
+    false
+}
+
 /// Whether `hae run --format json` starts with the isolation notice on this system: the
-/// isolation is built only on macOS (SANDBOX-CHILDREN.md, SB1), so elsewhere every front end
-/// says `isolation: off: <reason>` first; `HAE_ISOLATION=off` in the test process (a way to
-/// check the Linux shape on a Mac) says it too.
+/// isolation is on on macOS (SB1) and Linux (T104). Where it is off every front end says
+/// `isolation: off: <reason>` first: `HAE_ISOLATION=off` in the test process is a way to check that
+/// shape, and to run the suite on a Linux that cannot hold it (root, a kernel before 5.14).
 pub fn isolation_notice_expected() -> bool {
-    cfg!(not(target_os = "macos")) || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+    !cfg!(any(target_os = "macos", target_os = "linux"))
+        || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
 }
 
 /// `events` without the isolation notice: where the notice is expected it must be exactly one,

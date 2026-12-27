@@ -2476,11 +2476,17 @@ fn substitute_str(
             };
             let content = match read {
                 Ok((_, text)) => text,
-                Err(err) if err.to_string() == crate::opened::OUTSIDE => {
+                Err(err)
+                    if [crate::opened::OUTSIDE, crate::opened::ENV_FILE]
+                        .contains(&err.to_string().as_str()) =>
+                {
                     if let Some(limit) = limit.as_mut() {
+                        let why = match err.to_string() == crate::opened::OUTSIDE {
+                            true => "outside the project",
+                            false => crate::opened::ENV_FILE,
+                        };
                         limit.warnings.push(format!(
-                            "{}: substitution {placeholder} is outside the project; replaced by \
-                             nothing",
+                            "{}: substitution {placeholder} is {why}; replaced by nothing",
                             base_dir.display()
                         ));
                     }

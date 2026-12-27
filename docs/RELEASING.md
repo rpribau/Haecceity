@@ -9,7 +9,7 @@ object of this repository's history is ever pushed there.
 A release is a tag `vX.Y.Z` on the public `main`. Pushing the tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds four binaries on GitHub's runners
 and leaves them on a **draft** release; the owner tries one and only then publishes it. Pushes to the public `main`
-run [`ci.yml`](../.github/workflows/ci.yml) (format, clippy, tests, and the tests of `install.sh` and of the export, on
+and to a `dev/` branch run [`ci.yml`](../.github/workflows/ci.yml) (format, clippy, tests, and the tests of `install.sh` and of the export, on
 Linux and macOS).
 
 **Manual tests do not block a tag.** For 0.3.0 the owner decided that the manual test sessions are not a condition

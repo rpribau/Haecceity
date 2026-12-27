@@ -3,7 +3,9 @@
 //! `for_model` (per-group lines, whole groups dropped from the end, §6) and the `for_human` tree.
 
 use crate::types::{Evidence, Node, NodeKind, Origin, Relation};
+use hae_protocol::visible;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const DEFAULT_LIMIT: u32 = 10;
 pub const MAX_LIMIT: u32 = 30;
@@ -122,15 +124,18 @@ pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, Answer)>)
 }
 
 /// `/knowledge me` (§4.3, TK1) from the registry's rows and each store's facts (`None`: the
-/// store did not open; the row's own count is shown). Links between projects (§4 point 3):
-/// `repository` (two roots on one remote), `dependency` (shared dependency names) and `symbol`
-/// (symbol names both define, only between projects that share a repository or a dependency);
-/// one link per pair and kind, its label the first three shared names, its count all of them.
+/// store did not open; the row's own count is shown). The unit is the repository: its folders are
+/// one entry (T101-003), and a folder outside git is one by itself. What links two is the rule of
+/// docs/KNOWLEDGE.md "What links two projects" (T97-002), one link per pair, kind and direction,
+/// its label the first three names, its count all of them: `uses` (one depends on, or imports
+/// from, what the other defines), `mentions` (a document of the one names the other's
+/// repository), `dependency` (a library both declare) and `symbol` (a file both hold). A program
+/// both ran and a name both happen to use link nothing.
 pub fn me_view(
     rows: &[(crate::registry::Row, Option<crate::registry::ProjectFacts>)],
 ) -> crate::MeView {
     use crate::{MeLink, MeProject, MeRepository};
-    let projects = rows
+    let mut projects: Vec<MeProject> = rows
         .iter()
         .map(|(r, f)| MeProject {
             hash: r.hash.clone(),
@@ -140,75 +145,110 @@ pub fn me_view(
             default_branch: r.default_branch.clone(),
             last_session_at: r.last_session_at,
             nodes: f.as_ref().map_or(r.nodes, |f| f.nodes),
+            display: None,
             missing: !std::path::Path::new(&r.root).exists(),
             pending_drop_at: r.pending_drop_at(),
         })
         .collect();
+    name_apart(&mut projects);
+    let mut units: Vec<Unit> = Vec::new();
+    for (i, (r, _)) in rows.iter().enumerate() {
+        let id = r.repository.as_ref().unwrap_or(&r.hash);
+        match units.iter_mut().find(|u| u.id == *id) {
+            Some(u) => u.folders.push(i),
+            None => units.push(Unit {
+                id: id.clone(),
+                names: BTreeSet::new(),
+                folders: vec![i],
+            }),
+        }
+    }
     let mut repositories: Vec<MeRepository> = Vec::new();
-    for (r, f) in rows {
-        let Some(key) = &r.repository else { continue };
-        let at = match repositories.iter().position(|m| &m.key == key) {
-            Some(at) => at,
-            None => {
-                let id = key.strip_prefix("repo:").unwrap_or(key);
-                let label = match id.strip_prefix("local/") {
-                    Some(_) => r.name(),
-                    None => id.split_once('/').map_or(id, |(_, p)| p).to_owned(),
-                };
-                repositories.push(MeRepository {
-                    key: key.clone(),
-                    label,
-                    projects: Vec::new(),
-                    branches: Vec::new(),
-                });
-                repositories.len() - 1
-            }
+    for u in &mut units {
+        // The folder last worked in first.
+        u.folders.sort_by(|a, b| {
+            let at = |i: &usize| rows[*i].0.last_session_at;
+            (at(b).cmp(&at(a))).then_with(|| projects[*a].shown().cmp(projects[*b].shown()))
+        });
+        let repository = rows[u.folders[0]].0.repository.as_deref();
+        u.names = (repository.and_then(|r| r.rsplit('/').next()).into_iter())
+            .map(str::to_owned)
+            .chain(u.folders.iter().map(|i| rows[*i].0.name()))
+            .map(|n| plain(&n))
+            .collect();
+        let Some(key) = repository else { continue };
+        let id = key.strip_prefix("repo:").unwrap_or(key);
+        let prefix = format!("branch:{id}@");
+        let mut repo = MeRepository {
+            key: key.to_owned(),
+            label: match id.strip_prefix("local/") {
+                Some(_) => projects[u.folders[0]].shown().to_owned(),
+                None => id.split_once('/').map_or(id, |(_, p)| p).to_owned(),
+            },
+            projects: u.folders.iter().map(|i| rows[*i].0.hash.clone()).collect(),
+            branches: Vec::new(),
         };
-        let repo = &mut repositories[at];
-        repo.projects.push(r.hash.clone());
-        let prefix = format!("branch:{}@", key.strip_prefix("repo:").unwrap_or(key));
-        for (k, label) in f.iter().flat_map(|f| &f.branches) {
+        for (k, label) in (u.folders.iter())
+            .filter_map(|i| rows[*i].1.as_ref())
+            .flat_map(|f| &f.branches)
+        {
             if k.starts_with(&prefix) && !repo.branches.contains(label) {
                 repo.branches.push(label.clone());
             }
         }
+        repositories.push(repo);
     }
-    let shared = |a: &std::collections::BTreeSet<String>,
-                  b: &std::collections::BTreeSet<String>| {
-        a.intersection(b).cloned().collect::<Vec<_>>()
+    // One `owner/name` on two hosts.
+    let labels: Vec<String> = repositories.iter().map(|r| r.label.clone()).collect();
+    for r in &mut repositories {
+        if labels.iter().filter(|l| **l == r.label).count() > 1 {
+            r.label = r.key.strip_prefix("repo:").unwrap_or(&r.key).to_owned();
+        }
+    }
+    repositories.sort_by(|a, b| a.label.cmp(&b.label));
+
+    let units = units.as_slice();
+    let holders = Holders { rows, units };
+    let link = |from: usize, to: usize, why: &str, names: &BTreeSet<String>| {
+        (!names.is_empty()).then(|| MeLink {
+            from: units[from].id.clone(),
+            to: units[to].id.clone(),
+            why: why.to_owned(),
+            label: names.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+            count: names.len() as u64,
+        })
     };
-    let link = |from: &str, to: &str, why: &str, names: &[String]| MeLink {
-        from: from.to_owned(),
-        to: to.to_owned(),
-        why: why.to_owned(),
-        label: names.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
-        count: names.len() as u64,
+    // Every pair of a folder of `a` and one of `b`.
+    let pairs = move |a: usize, b: usize| {
+        (units[a].folders.iter())
+            .flat_map(move |i| units[b].folders.iter().map(move |j| (*i, *j)))
+            .filter_map(|(i, j)| Some((rows[i].1.as_ref()?, &rows[j].0, rows[j].1.as_ref()?)))
     };
     let mut links = Vec::new();
-    for (i, (a, fa)) in rows.iter().enumerate() {
-        for (b, fb) in &rows[i + 1..] {
-            let same_repo = a.repository.is_some() && a.repository == b.repository;
-            if same_repo && let Some(key) = &a.repository {
-                links.push(link(
-                    &a.hash,
-                    &b.hash,
-                    "repository",
-                    std::slice::from_ref(key),
-                ));
+    for a in 0..units.len() {
+        for b in a + 1..units.len() {
+            for (x, y) in [(a, b), (b, a)] {
+                let uses = pairs(x, y).flat_map(|(fx, _, fy)| used(fx, y, fy, &holders));
+                links.extend(link(x, y, "uses", &uses.collect()));
+                let names = pairs(x, y).flat_map(|(fx, ry, _)| named_in(fx, ry));
+                links.extend(link(x, y, "mentions", &names.collect()));
             }
-            let (Some(fa), Some(fb)) = (fa, fb) else {
-                continue;
-            };
-            let deps = shared(&fa.dependencies, &fb.dependencies);
-            if !deps.is_empty() {
-                links.push(link(&a.hash, &b.hash, "dependency", &deps));
-            }
-            if same_repo || !deps.is_empty() {
-                let symbols = shared(&fa.symbols, &fb.symbols);
-                if !symbols.is_empty() {
-                    links.push(link(&a.hash, &b.hash, "symbol", &symbols));
-                }
-            }
+            let deps = pairs(a, b)
+                .flat_map(|(fa, _, fb)| fa.dependencies.intersection(&fb.dependencies).cloned());
+            links.extend(link(a, b, "dependency", &deps.collect()));
+            let both = pairs(a, b).flat_map(|(fa, _, fb)| {
+                (fa.symbols.iter())
+                    .filter_map(|(name, paths)| Some((name, paths, fb.symbols.get(name)?)))
+                    .filter(|(name, xs, ys)| {
+                        one_file(fa, xs, fb, ys, |path| {
+                            // a copy of a third repository's file says nothing of these two
+                            (holders.home(name, path)).is_none_or(|home| home == a || home == b)
+                        })
+                    })
+                    .map(|(name, ..)| name.clone())
+                    .collect::<Vec<_>>()
+            });
+            links.extend(link(a, b, "symbol", &both.collect()));
         }
     }
     crate::MeView {
@@ -217,6 +257,206 @@ pub fn me_view(
         cards: Vec::new(),
         links,
     }
+}
+
+type Facts = crate::registry::ProjectFacts;
+
+/// One entry of [`me_view`]: a repository with its folders, or a folder without one.
+struct Unit {
+    /// The repository's key, or the project hash.
+    id: String,
+    /// What it is called ([`plain`]): the repository's name and its folders'.
+    names: BTreeSet<String>,
+    /// The places of its rows.
+    folders: Vec<usize>,
+}
+
+/// A name as an import or a package may write it.
+fn plain(name: &str) -> String {
+    name.to_lowercase().replace(['-', '.'], "_")
+}
+
+/// Which units hold a name, to tell where a shape copied into several repositories comes from
+/// (T101-003): the one a copy's folder is named after.
+struct Holders<'a> {
+    rows: &'a [(crate::registry::Row, Option<Facts>)],
+    units: &'a [Unit],
+}
+
+impl Holders<'_> {
+    /// The units with a folder whose facts `has`.
+    fn holding(&self, has: impl Fn(&Facts) -> bool) -> impl Iterator<Item = usize> {
+        (self.units.iter().enumerate())
+            .filter(move |(_, u)| {
+                (u.folders.iter()).any(|i| self.rows[*i].1.as_ref().is_some_and(&has))
+            })
+            .map(|(u, _)| u)
+    }
+
+    /// The unit that defines `name` and that a folder or the file of `path` is named after.
+    fn home(&self, name: &str, path: &str) -> Option<usize> {
+        let parts: BTreeSet<String> = (path.split('/'))
+            .map(|p| plain(p.split('.').next().unwrap_or(p)))
+            .collect();
+        self.holding(|f| f.symbols.contains_key(name) || f.packages.contains(name))
+            .find(|u| !self.units[*u].names.is_disjoint(&parts))
+    }
+
+    /// `name`, written as `path`, is the unit `at`'s: it is the one the path is named after, or
+    /// else the only one that `has` it.
+    fn own(&self, at: usize, name: &str, path: &str, has: impl Fn(&Facts) -> bool) -> bool {
+        match self.home(name, path) {
+            Some(home) => home == at,
+            None => self.holding(has).eq([at]),
+        }
+    }
+}
+
+/// Whether the file `path` is the Python module `module`, or in it.
+fn of_module(module: &str, path: &str) -> bool {
+    let module = module.replace('.', "/");
+    [path, path.strip_prefix("src/").unwrap_or(path)]
+        .iter()
+        .filter_map(|p| p.strip_prefix(module.as_str()))
+        .any(|rest| rest == ".py" || rest.starts_with('/'))
+}
+
+/// What a folder with the facts `x` takes from the folder `fy` of the unit `at`: a declared
+/// dependency that is a package of it, a name imported from a Python module it has, and a whole
+/// module when it is the unit's own name (any other module of that name may be anybody's). When
+/// several units hold the same package or name, it is taken from the one it is named after
+/// (T101-003), and from none when no name says which.
+fn used(x: &Facts, at: usize, fy: &Facts, holders: &Holders) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = (x.dependencies.intersection(&fy.packages))
+        .filter(|p| {
+            let name = p.rsplit(':').next().unwrap_or(p);
+            holders.own(at, p, name, |f| f.packages.contains(*p))
+        })
+        .cloned()
+        .collect();
+    for (module, name) in &x.imports {
+        if name == "*" {
+            let first = module.split('.').next().unwrap_or_default();
+            if holders.units[at].names.contains(&plain(first))
+                && fy.files.keys().any(|p| of_module(module, p))
+            {
+                out.insert(module.clone());
+            }
+            continue;
+        }
+        let has = |f: &Facts| {
+            (f.symbols.get(name)).is_some_and(|ps| ps.iter().any(|p| of_module(module, p)))
+        };
+        if has(fy) && holders.own(at, name, &module.replace('.', "/"), has) {
+            out.insert(format!("{module}.{name}"));
+        }
+    }
+    out
+}
+
+/// The documents of `x` that name `y`'s repository.
+fn named_in(x: &Facts, y: &crate::registry::Row) -> BTreeSet<String> {
+    let Some(id) = (y.repository.as_deref())
+        .and_then(|r| r.strip_prefix("repo:"))
+        .filter(|id| !id.starts_with("local/"))
+        .map(str::to_ascii_lowercase)
+    else {
+        return BTreeSet::new();
+    };
+    let short = id.split_once('/').map_or("", |(_, path)| path);
+    [id.as_str(), short]
+        .iter()
+        .filter_map(|n| x.repositories.get(*n))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// One of `xs` in `x` and one of `ys` in `y`, of the paths that `count`, are the same file, byte
+/// for byte.
+fn one_file(
+    x: &Facts,
+    xs: &BTreeSet<String>,
+    y: &Facts,
+    ys: &BTreeSet<String>,
+    count: impl Fn(&str) -> bool,
+) -> bool {
+    let sums = |f: &'_ Facts, paths: &BTreeSet<String>| -> BTreeSet<String> {
+        (paths.iter())
+            .filter(|p| count(p))
+            .filter_map(|p| f.files.get(p).cloned())
+            .collect()
+    };
+    !sums(x, xs).is_disjoint(&sums(y, ys))
+}
+
+/// `display` for each project whose folder name another one has: the shortest end of its path
+/// that only it has (`lab/orders`, `lab-b/orders`).
+fn name_apart(projects: &mut [crate::MeProject]) {
+    let ends: Vec<Vec<String>> = (projects.iter())
+        .map(|p| {
+            let mut end = String::new();
+            (p.root.split(['/', '\\']).rev())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    end = match end.is_empty() {
+                        true => s.to_owned(),
+                        false => format!("{s}/{end}"),
+                    };
+                    end.clone()
+                })
+                .collect()
+        })
+        .collect();
+    for (i, p) in projects.iter_mut().enumerate() {
+        let others =
+            |end: &String| (ends.iter().enumerate()).any(|(j, e)| j != i && e.contains(end));
+        if ends[i].first().is_some_and(others) {
+            p.display = ends[i].iter().find(|e| !others(e)).cloned();
+        }
+    }
+}
+
+/// The links of `/knowledge me` as a person reads them, one line each, for the command and the
+/// CLI alike.
+pub fn me_link_lines(view: &crate::MeView) -> Vec<String> {
+    let name = |id: &str| {
+        let repo = view.repositories.iter().find(|r| r.key == id);
+        let folder = || view.projects.iter().find(|p| p.hash == id);
+        visible(repo.map_or_else(
+            || folder().map_or(id, crate::MeProject::shown),
+            |r| r.label.as_str(),
+        ))
+    };
+    (view.links.iter())
+        .map(|l| {
+            let (from, to, label) = (name(&l.from), name(&l.to), visible(&l.label));
+            let more = match l.count.saturating_sub(3) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            match l.why.as_str() {
+                "uses" => format!("{from} → {to}: uses {label}{more}"),
+                "mentions" => format!("{from} → {to}: named in {label}{more}"),
+                "dependency" => format!("{from} ↔ {to}: both depend on {label}{more}"),
+                _ => format!("{from} ↔ {to}: the same file defines {label}{more}"),
+            }
+        })
+        .collect()
+}
+
+/// `1 turn`, `2 turns`.
+pub fn counted(n: impl Into<u64>, word: &str) -> String {
+    let n = n.into();
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `name` as the start of a commit's key when it is a commit id by itself (7 to 40 hex digits,
+/// `commit:` before it or not): people write `made 4f2c91a` (T97-005).
+pub fn commit_key(name: &str) -> Option<String> {
+    let id = name.strip_prefix("commit:").unwrap_or(name);
+    ((7..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("commit:{}", id.to_ascii_lowercase()))
 }
 
 /// The current turn's anchors for personalised PageRank: paths and symbol names touched so far.
@@ -260,6 +500,53 @@ pub struct NodeRef {
     /// folder, `lib.rs (src/net)`; see [`disambiguate`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
+    /// In a group of `open`: what the edge rests on, when it says it (`extra.why`, T101-001):
+    /// `its title says "Money"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What a team store adds to a row ([`Team`]); absent without a team.
+    #[serde(default, flatten, skip_serializing_if = "Team::is_empty")]
+    pub team: Team,
+}
+
+/// What the team store knows of a row (T100): the engine fills it, no store does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    /// A card or a pull request: its lane, whether it and its pull requests are open, closed or
+    /// merged, and how old that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// A member of a `links` group that is not a link that counts: `proposed` (nobody confirmed
+    /// it), `unlinked` or `rejected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// A published chat: whose (`acct:<host>/<login>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+impl Team {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `extra.why` of an edge, for [`NodeRef::why`].
+pub(crate) fn why_of(e: &crate::Edge) -> Option<String> {
+    e.extra.get("why")?.as_str().map(str::to_owned)
+}
+
+/// `extra.hidden` of an edge the store keeps and `open` does not list (T101-002, T101-004):
+/// `true` for a word taken back, or the key of the one end that still lists it.
+pub const HIDDEN: &str = "hidden";
+
+/// Whether `open` of the node `from` leaves this edge out; `None` asks for a walk over it.
+pub(crate) fn hidden(e: &crate::Edge, from: Option<&str>) -> bool {
+    match e.extra.get(HIDDEN) {
+        Some(serde_json::Value::String(only)) => from.is_some_and(|key| key != only),
+        Some(v) => v == &serde_json::Value::Bool(true),
+        None => false,
+    }
 }
 
 impl NodeRef {
@@ -273,6 +560,8 @@ impl NodeRef {
             evidence: node.evidence.clone(),
             score,
             display: None,
+            team: Team::default(),
+            why: None,
         }
     }
 }
@@ -369,6 +658,71 @@ pub struct Opened {
     /// its word. Absent for every other node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<crate::types::MadeCommit>,
+    /// What the team store adds to the opened node itself (T100-003).
+    #[serde(default, skip_serializing_if = "Team::is_empty")]
+    pub team: Team,
+    /// The work records that say what was done (T100-007): of a published chat its own; of a
+    /// card, a file, a symbol or a commit the newest [`RECORDS_MAX`] about it. What a person or
+    /// a model needs to continue the work. Absent without a team.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<Record>,
+}
+
+impl Opened {
+    /// The opened node as a row.
+    pub fn this(&self) -> NodeRef {
+        NodeRef {
+            team: self.team.clone(),
+            ..NodeRef::of(&self.node, 0.0)
+        }
+    }
+}
+
+/// Work records shown with one opened node.
+pub const RECORDS_MAX: usize = 3;
+/// Files named per record.
+pub const RECORD_FILES: usize = 30;
+
+/// A teammate's work record as `open` tells it: only what the record holds (docs/TEAM.md "What
+/// leaves your machine").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub chat: NodeRef,
+    pub day: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The branch it started from, and the commit checked out when the record was built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    /// The files it changed, then the files it only read; at most [`RECORD_FILES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<RecordFile>,
+    /// Files past [`RECORD_FILES`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub files_more: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<NodeRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordFile {
+    pub path: String,
+    /// `created`, `edited`, `deleted` or `read`.
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -565,8 +919,50 @@ pub fn is_said(kind: NodeKind, key: &str) -> bool {
             && (key.starts_with("mem:note/") || key.starts_with("mem:team/")))
 }
 
+impl Answer {
+    /// Every row the answer names, to fill in ([`Team`]).
+    pub fn rows_mut(&mut self) -> Vec<&mut NodeRef> {
+        let mut out: Vec<&mut NodeRef> = Vec::new();
+        match self {
+            Answer::Opened(o) => {
+                out.extend(&mut o.parents);
+                out.extend(o.groups.iter_mut().flat_map(|g| &mut g.nodes));
+                out.extend(&mut o.notes);
+                out.extend(o.commits.iter_mut().map(|c| &mut c.commit));
+                for r in &mut o.records {
+                    out.push(&mut r.chat);
+                    out.extend(&mut r.cards);
+                }
+            }
+            Answer::Found(f) => {
+                out.extend(&mut f.hits);
+                out.extend(f.chats.iter_mut().map(|c| &mut c.chat));
+            }
+            Answer::Path(p) => {
+                out.extend([&mut p.from, &mut p.to]);
+                out.extend(p.hops.iter_mut().map(|h| &mut h.0));
+            }
+            Answer::Recent(r) => {
+                out.extend(&mut r.items);
+                out.extend(r.chats.iter_mut().map(|c| &mut c.session));
+            }
+            Answer::More(m) => {
+                out.push(&mut m.node);
+                out.extend(&mut m.group.nodes);
+            }
+            Answer::Made(m) => {
+                out.push(&mut m.subject);
+                out.extend(m.chats.iter_mut().map(|c| &mut c.session));
+            }
+            Answer::Ambiguous { candidates, .. } => out.extend(candidates),
+            Answer::NotFound { .. } => {}
+        }
+        out
+    }
+}
+
 /// Every row an answer names.
-fn refs(a: &Answer) -> Vec<&NodeRef> {
+pub fn rows(a: &Answer) -> Vec<&NodeRef> {
     let mut out: Vec<&NodeRef> = Vec::new();
     match a {
         Answer::Opened(o) => {
@@ -574,6 +970,10 @@ fn refs(a: &Answer) -> Vec<&NodeRef> {
             out.extend(o.groups.iter().flat_map(|g| &g.nodes));
             out.extend(&o.notes);
             out.extend(o.commits.iter().map(|c| &c.commit));
+            for r in &o.records {
+                out.push(&r.chat);
+                out.extend(&r.cards);
+            }
         }
         Answer::Found(f) => {
             out.extend(&f.hits);
@@ -604,7 +1004,7 @@ fn refs(a: &Answer) -> Vec<&NodeRef> {
 /// Whether `a` holds a row of said text (and so needs [`SAID`]).
 pub fn holds_said(a: &Answer) -> bool {
     matches!(a, Answer::Opened(o) if is_said(o.node.kind, &o.node.key))
-        || refs(a).iter().any(|n| is_said(n.kind, &n.key))
+        || rows(a).iter().any(|n| is_said(n.kind, &n.key))
 }
 
 /// At most `max` characters of `text` around the first of `words` (lower-cased whole words,
@@ -655,6 +1055,7 @@ fn how_said(h: crate::How) -> String {
         crate::How::Made => format!("{} in the {}", words::MADE, words::CHAT),
         crate::How::Carried => format!("{} (committed later)", words::CARRIED),
         crate::How::Probable => format!("{} (a guess)", words::PROBABLE),
+        crate::How::Listed => format!("{} in its record", words::LISTED),
     }
 }
 
@@ -676,7 +1077,7 @@ fn hunk_said(h: &crate::types::MadeHunk) -> String {
 /// Text for the model: [`frame`], then the sanitized answer (every label and text checked by
 /// `suspicious`: a failing label becomes its key, a failing text is dropped; F6) as lines whose
 /// every stored string is JSON-quoted, so no node can end its entry or forge a header. An
-/// `opened` answer puts its groups last and drops whole groups from the end, saying
+/// `opened` answer puts its work records and groups last and drops whole ones from the end, saying
 /// `… N groups omitted`, until it fits (§6); anything still over `max_chars` characters is cut
 /// with `… (cut)`.
 pub fn for_model(answer: &Answer, max_chars: usize) -> String {
@@ -694,8 +1095,17 @@ pub fn for_model(answer: &Answer, max_chars: usize) -> String {
     loop {
         let mut text = out.clone();
         groups[..kept].iter().for_each(|g| text.push_str(g));
-        if kept < groups.len() {
-            text.push_str(&format!("… {} groups omitted\n", groups.len() - kept));
+        let records = match &clean {
+            Answer::Opened(o) => o.records.len(),
+            _ => 0,
+        };
+        for (n, what) in [
+            (records.saturating_sub(kept), "work records"),
+            (groups.len() - kept.max(records), "groups"),
+        ] {
+            if n > 0 {
+                text.push_str(&format!("… {n} {what} omitted\n"));
+            }
         }
         if fits(&text) || kept == 0 {
             out = text;
@@ -743,7 +1153,11 @@ struct Item<'a> {
     #[serde(skip_serializing_if = "String::is_empty")]
     at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     score: Option<f32>,
+    #[serde(flatten)]
+    team: &'a Team,
 }
 
 fn is_det(o: &Origin) -> bool {
@@ -758,7 +1172,9 @@ fn item(n: &NodeRef, scored: bool) -> String {
         label: &n.label,
         origin: n.origin,
         at: at(&n.evidence),
+        why: n.why.as_deref(),
         score: scored.then_some((n.score * 1000.0).round() / 1000.0),
+        team: &n.team,
     })
     .unwrap_or_default()
 }
@@ -820,8 +1236,7 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
     match a {
         Answer::Opened(o) => {
             let n = &o.node;
-            let node = NodeRef::of(n, 0.0);
-            head.push_str(&format!("opened {}\n", item(&node, false)));
+            head.push_str(&format!("opened {}\n", item(&o.this(), false)));
             if !n.text.is_empty() {
                 // [A19]: no more of one turn's said text than a hit's quote.
                 let text = match is_said(n.kind, &n.key) {
@@ -830,6 +1245,8 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                 };
                 head.push_str(&format!("text {}\n", json(&text)));
             }
+            // Before the groups, so they go last when the answer must shrink.
+            groups.extend(o.records.iter().map(record_for_model));
             if !o.commits.is_empty() {
                 head.push_str("commits\n");
                 for c in &o.commits {
@@ -855,10 +1272,11 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
             }
             for g in &o.groups {
                 groups.push(format!(
-                    "{} {} of {}\n{}",
+                    "{} {} of {}{}\n{}",
                     group_name(g),
                     g.nodes.len(),
                     g.total,
+                    not_links(g),
                     list(&g.nodes, false)
                 ));
             }
@@ -866,12 +1284,13 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
         Answer::More(m) => {
             let g = &m.group;
             head.push_str(&format!(
-                "more of {}\n{} {} from {} of {}\n{}",
+                "more of {}\n{} {} from {} of {}{}\n{}",
                 item(&m.node, false),
                 group_name(g),
                 g.nodes.len(),
                 m.offset,
                 g.total,
+                not_links(g),
                 list(&g.nodes, false)
             ));
         }
@@ -939,6 +1358,9 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
             ));
             for c in &m.chats {
                 head.push_str(&format!("  {} {}\n", json(&c.day), item(&c.session, false)));
+                if let Some(change) = &c.change {
+                    head.push_str(&format!("    {} the file\n", json(change)));
+                }
                 for t in &c.turns {
                     head.push_str(&format!(
                         "    turn {} {}{}\n",
@@ -980,6 +1402,9 @@ fn chat_tail(c: &crate::types::MadeIn) -> String {
     let mut out = String::new();
     if !turns.is_empty() {
         out.push_str(&format!(" turns {}", turns.join(", ")));
+    }
+    if let Some(change) = &c.change {
+        out.push_str(&format!(" {}", json(change)));
     }
     let mut words: Vec<&str> = c.commits.iter().map(|m| crate::words::how(m.how)).collect();
     words.dedup();
@@ -1064,8 +1489,17 @@ pub fn for_human(answer: &Answer) -> String {
         } else {
             format!("  {}", v(&ev))
         };
+        let team: String = [("", &n.team.state), ("by ", &n.team.by)]
+            .iter()
+            .filter_map(|(word, said)| Some(format!("  · {word}{}", v(said.as_deref()?))))
+            .collect();
+        let link = match n.team.link.as_deref() {
+            Some(l) => format!(" [{}]", v(link_said(l))),
+            None => String::new(),
+        };
+        let why = (n.why.as_deref()).map_or_else(String::new, |w| format!("  {}", v(w)));
         format!(
-            "{} {} ({}){origin}{ev}",
+            "{} {} ({}){origin}{link}{ev}{why}{team}",
             n.kind.as_str(),
             v(n.display.as_deref().unwrap_or(&n.label)),
             v(&n.key)
@@ -1074,16 +1508,18 @@ pub fn for_human(answer: &Answer) -> String {
     let mut out = String::new();
     match answer {
         Answer::Opened(o) => {
-            out.push_str(&format!(
-                "{}  #{}\n",
-                line(&NodeRef::of(&o.node, 0.0)),
-                o.node.id
-            ));
+            out.push_str(&format!("{}  #{}\n", line(&o.this()), o.node.id));
             if !o.node.text.is_empty() {
                 out.push_str(&format!("  {}\n", v(&o.node.text)));
             }
             for p in &o.parents {
                 out.push_str(&format!("  in {}\n", line(p)));
+            }
+            for r in &o.records {
+                out.push_str(&format!("  worked on  {}  {}\n", v(&r.day), line(&r.chat)));
+                for l in record_lines(r) {
+                    out.push_str(&format!("  · {}\n", v(&l)));
+                }
             }
             for g in &o.groups {
                 let shown = if g.total as usize > g.nodes.len() {
@@ -1091,7 +1527,7 @@ pub fn for_human(answer: &Answer) -> String {
                 } else {
                     g.total.to_string()
                 };
-                out.push_str(&format!("  {} ({shown})\n", group_name(g)));
+                out.push_str(&format!("  {} ({shown}{})\n", group_name(g), not_links(g)));
                 for n in &g.nodes {
                     out.push_str(&format!("  · {}\n", line(n)));
                 }
@@ -1189,6 +1625,9 @@ pub fn for_human(answer: &Answer) -> String {
                     let mut words: Vec<&str> =
                         c.commits.iter().map(|m| crate::words::how(m.how)).collect();
                     words.dedup();
+                    let change = (c.change.iter())
+                        .map(|k| format!(" · {}", v(k)))
+                        .collect::<String>();
                     let tail = match (turns.is_empty(), words.is_empty()) {
                         (true, true) => String::new(),
                         (false, true) => format!(" · turns {}", turns.join(", ")),
@@ -1197,7 +1636,11 @@ pub fn for_human(answer: &Answer) -> String {
                             format!(" · turns {} · {}", turns.join(", "), words.join(", "))
                         }
                     };
-                    out.push_str(&format!("  · {}  {}{tail}\n", v(&c.day), line(&c.session)));
+                    out.push_str(&format!(
+                        "  · {}  {}{change}{tail}\n",
+                        v(&c.day),
+                        line(&c.session)
+                    ));
                 }
             }
             for n in &r.items {
@@ -1220,12 +1663,18 @@ pub fn for_human(answer: &Answer) -> String {
                 words::chats(m.chats.len())
             ));
             for c in &m.chats {
+                let by = (c.session.team.by.iter())
+                    .map(|by| format!(" by {}", v(by)))
+                    .collect::<String>();
                 out.push_str(&format!(
-                    "  {}  \"{}\" ({})\n",
+                    "  {}  \"{}\" ({}){by}\n",
                     v(&c.day),
                     v(&c.session.label),
                     v(&c.session.key)
                 ));
+                if let Some(change) = &c.change {
+                    out.push_str(&format!("  · {} the file\n", v(change)));
+                }
                 for t in &c.turns {
                     let lines: Vec<String> = t.hunks.iter().map(hunk_said).collect();
                     let what = match (t.kind.as_str(), lines.is_empty()) {
@@ -1262,6 +1711,76 @@ pub fn for_human(answer: &Answer) -> String {
                 }
             }
         }
+    }
+    out
+}
+
+/// What a person reads for [`Team::link`].
+fn link_said(link: &str) -> &str {
+    match link {
+        "proposed" => "proposed, nobody confirmed it",
+        "unlinked" => "taken back",
+        "rejected" => "refused",
+        other => other,
+    }
+}
+
+/// `; 1 of the shown is not a link: …` for a group's shown members a proposal, a refusal or a
+/// taken-back link reached (T100-004).
+fn not_links(g: &Group) -> String {
+    match g.nodes.iter().filter(|n| n.team.link.is_some()).count() {
+        0 => String::new(),
+        n => format!(
+            "; {n} of the shown {} not a link: proposed, taken back or refused",
+            if n == 1 { "is" } else { "are" }
+        ),
+    }
+}
+
+/// A record's lines for a person: where, the commits, each file with what was done to it, the
+/// cards.
+fn record_lines(r: &Record) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at: Vec<String> = Vec::new();
+    for (word, said) in [
+        ("repository", &r.repository),
+        ("branch", &r.branch),
+        ("from", &r.base),
+        ("at", &r.head),
+        ("ended", &r.verdict),
+    ] {
+        at.extend(said.iter().map(|s| format!("{word} {s}")));
+    }
+    if !at.is_empty() {
+        out.push(at.join(" · "));
+    }
+    if !r.commits.is_empty() {
+        out.push(format!("commits {}", r.commits.join(", ")));
+    }
+    for f in &r.files {
+        let symbols = match f.symbols.is_empty() {
+            true => String::new(),
+            false => format!(": {}", f.symbols.join(", ")),
+        };
+        out.push(format!("{} {}{symbols}", f.change, f.path));
+    }
+    if r.files_more > 0 {
+        out.push(format!("… and {} more files", r.files_more));
+    }
+    for c in &r.cards {
+        let state = (c.team.state.iter())
+            .map(|s| format!(" · {s}"))
+            .collect::<String>();
+        out.push(format!("card {} ({}){state}", c.label, c.key));
+    }
+    out
+}
+
+/// A record as the model reads it, every stored string a JSON string.
+fn record_for_model(r: &Record) -> String {
+    let mut out = format!("work record of {} {}\n", json(&r.day), item(&r.chat, false));
+    for l in record_lines(r) {
+        out.push_str(&format!("  {}\n", json(&l)));
     }
     out
 }
@@ -1319,11 +1838,18 @@ pub fn sanitize(answer: &mut Answer) {
         {
             n.display = None;
         }
+        if n.why.as_deref().is_some_and(|w| suspicious(w).is_some()) {
+            n.why = None;
+        }
     }
     fn node(n: &mut Node) {
         names(&mut n.key, &mut n.label, &mut n.evidence);
         if suspicious(&n.text).is_some() {
-            n.text.clear();
+            // T100-005: a card's text that goes missing is said to; the forge still has it.
+            match n.kind {
+                NodeKind::Card => n.text = WITHHELD.to_owned(),
+                _ => n.text.clear(),
+            }
         }
         if is_said(n.kind, &n.key) {
             n.label = hae_protocol::text::hide_credentials(&n.label);
@@ -1345,6 +1871,25 @@ pub fn sanitize(answer: &mut Answer) {
                 .for_each(r);
             o.notes.iter_mut().for_each(r);
             o.commits.iter_mut().for_each(|m| r(&mut m.commit));
+            for rec in &mut o.records {
+                r(&mut rec.chat);
+                rec.cards.iter_mut().for_each(r);
+                rec.files
+                    .retain(|f| suspicious(&f.path).is_none() && suspicious(&f.change).is_none());
+                (rec.files.iter_mut()).for_each(|f| f.symbols.retain(|s| suspicious(s).is_none()));
+                rec.commits.retain(|c| suspicious(c).is_none());
+                for said in [
+                    &mut rec.verdict,
+                    &mut rec.repository,
+                    &mut rec.branch,
+                    &mut rec.base,
+                    &mut rec.head,
+                ] {
+                    if said.as_deref().is_some_and(|s| suspicious(s).is_some()) {
+                        *said = None;
+                    }
+                }
+            }
         }
         Answer::Found(f) => {
             f.hits.iter_mut().for_each(r);
@@ -1405,7 +1950,8 @@ pub fn disambiguate(answer: &mut Answer) {
     }
 }
 
-/// `display` for every node of `list` whose label another node of `list` has.
+/// `display` for every node of `list` whose label another node of `list` has, and for every file
+/// and symbol a teammate published: its repository is not the place one stands in (T101-006).
 pub fn label_folders(list: &mut [NodeRef]) {
     let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for n in list.iter() {
@@ -1415,11 +1961,33 @@ pub fn label_folders(list: &mut [NodeRef]) {
         .filter(|(_, c)| *c > 1)
         .map(|(l, _)| l.to_owned())
         .collect();
-    for n in list.iter_mut().filter(|n| twice.contains(&n.label)) {
-        if let Some(folder) = folder(n) {
+    for n in list.iter_mut() {
+        if let Some(place) = published_in(&n.key) {
+            n.display = Some(format!("{} ({place})", n.label));
+        } else if twice.contains(&n.label)
+            && let Some(folder) = folder(n)
+        {
             n.display = Some(format!("{} ({folder})", n.label));
         }
     }
+}
+
+/// Where a published file or symbol is: `file:<host>/<owner>/<repo>:src/a/mod.rs` → `repo/src/a`,
+/// `sym:<host>/<owner>/<repo>:src/a.rs::run` → `repo/src/a.rs`. `None` for this project's own.
+fn published_in(key: &str) -> Option<String> {
+    let (kind, rest) = key.split_once(':')?;
+    // `sym:crates/core/src/store.rs::open` is this project's own
+    let (id, path) = (rest.split_once(':')).filter(|(_, path)| !path.starts_with(':'))?;
+    let repo = match id.split('/').collect::<Vec<_>>()[..] {
+        [host, _, .., repo] if !host.is_empty() => repo,
+        _ => return None,
+    };
+    let within = match kind {
+        "file" => path.rsplit_once('/').map(|(dir, _)| dir),
+        "sym" => path.split("::").next(),
+        _ => return None,
+    };
+    Some(within.map_or_else(|| repo.to_owned(), |w| format!("{repo}/{w}")))
 }
 
 /// The folder a node lives in: the directory of a package, module or document area; the parent

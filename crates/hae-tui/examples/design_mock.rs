@@ -3472,7 +3472,6 @@ fn card(p: &P, w: u16, h: u16) -> Vec<L> {
         Verdict::Checked,
         "cargo test passed after the last edit; 1 file changed",
     ));
-    let dot = p.gl(SEP);
     let mut ask = field(
         p,
         g,
@@ -3503,7 +3502,7 @@ fn card(p: &P, w: u16, h: u16) -> Vec<L> {
         g,
         &[
             ("enter", "yes, link it"),
-            ("n", "no card"),
+            ("ctrl+n", "no card"),
             ("esc", "later"),
         ],
         false,
@@ -3513,7 +3512,7 @@ fn card(p: &P, w: u16, h: u16) -> Vec<L> {
         p,
         g,
         None,
-        &format!("on an empty line {dot} a letter types into the message"),
+        "a letter types into the message",
         true,
         "",
     ));

@@ -327,13 +327,35 @@ fn join_error(e: tokio::task::JoinError) -> ToolError {
     ToolError::Failed(format!("tool task failed: {e}"))
 }
 
-/// Unified diff between two texts, as shown in permission dialogs and the TUI.
-fn unified_diff(path: &str, old: &str, new: &str) -> String {
+/// Unified diff between two texts, as shown in permission dialogs and the TUI and kept in the
+/// session file. T95-003: a `.env` file (`patterns`, its names) that has content gives its counts
+/// only, no line of it: this is where every dialog, session file, export, stream and trace takes a
+/// change from.
+fn unified_diff(path: &str, patterns: &[String], old: &str, new: &str) -> String {
+    if !old.is_empty() && patterns.iter().any(|p| hae_config::guarded_read(p)) {
+        let (added, removed) = changed_lines(old, new);
+        return format!(
+            "--- {path}\n+++ {path}\n@@ a .env file: its lines are not shown; {added} added, {removed} removed @@\n"
+        );
+    }
     similar::TextDiff::from_lines(old, new)
         .unified_diff()
         .context_radius(3)
         .header(path, path)
         .to_string()
+}
+
+/// How many lines a change adds and removes.
+fn changed_lines(old: &str, new: &str) -> (usize, usize) {
+    let (mut added, mut removed) = (0, 0);
+    for change in similar::TextDiff::from_lines(old, new).iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (added, removed)
 }
 
 /// Serialises `edit`/`write` calls on the same file (the model may issue parallel calls).

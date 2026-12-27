@@ -297,6 +297,7 @@ fn team_status_json() {
         (DirectiveState::Live, "live"),
         (DirectiveState::Muted, "muted"),
         (DirectiveState::Expired, "expired"),
+        (DirectiveState::Replaced, "replaced"),
         (DirectiveState::Held, "held"),
     ] {
         assert_eq!(serde_json::to_value(state).unwrap(), json!(name));

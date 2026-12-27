@@ -12,7 +12,7 @@ use crate::roster::{MemberStatus, ROSTER_FILE, Roster};
 use crate::sign;
 use crate::state::State;
 use crate::vocabulary::{ConceptStatus, PROPOSALS_DIR, VOCABULARY_FILE, Vocabulary};
-use crate::{SyncReport, TeamPaths, Withheld};
+use crate::{CardLineKind, SyncReport, TeamPaths, Withheld};
 use hae_knowledge::{
     Batch, Evidence, NewEdge, NewNode, Node, NodeKind, Origin, Relation, Store, Trust,
 };
@@ -815,6 +815,20 @@ pub(crate) fn apply(
     }
     paths.extend(state.withheld.iter().map(|w| w.file.clone()));
     paths.extend(unconnected_cards(team, store, reader)?);
+    // T98-003: a card line may be about a record this sync brings (a lead's word on a branch
+    // is about every session of it), so the lines are read again after the records.
+    // T98-002: a directive held until now may be the one another replaces.
+    let any = |k: fn(&Kind) -> bool| (paths.iter()).any(|p| classify(p).is_some_and(|p| k(&p)));
+    let (records, directives) = (
+        any(|k| matches!(k, Kind::Packet { .. })),
+        any(|k| matches!(k, Kind::Directive { .. })),
+    );
+    let again = |p: &&String| match classify(p) {
+        Some(Kind::Cards { .. }) => records,
+        Some(Kind::Directive { .. }) => directives,
+        _ => false,
+    };
+    paths.extend(reader.files.iter().filter(again).cloned());
     // A signature's change is its file's change.
     let paths: BTreeSet<String> = paths
         .into_iter()
@@ -894,6 +908,16 @@ pub(crate) fn apply(
             report.applied += 1;
         }
     }
+    // T102-007: a pin or a link still names a withdrawn card, and writes its row again.
+    let cards = state
+        .withdrawn
+        .iter()
+        .filter_map(|w| w.strip_prefix("card:"));
+    for key in cards.map(|id| format!("card:{}/{id}", team.hash)) {
+        if store.node(&key)?.is_some_and(|n| n.live()) {
+            expire(store, key, now)?;
+        }
+    }
     // A deferred roster is accepted again (and every file re-applied) by the next sync.
     if !roster_deferred {
         state.roster = trusted.roster.clone();
@@ -903,6 +927,17 @@ pub(crate) fn apply(
     note_day(state, reader, now);
     out.sort_by(|a, b| a.file.cmp(&b.file));
     out.dedup_by(|a, b| a.file == b.file);
+    // The withdrawals apply after what they withdraw: nobody has to read about it (T98-010).
+    out.retain(|w| {
+        !state.withdrawn.contains(&match classify(&w.file) {
+            Some(Kind::Directive { id }) => format!("directive:{id}"),
+            Some(Kind::TeamCard { id }) => format!("card:{id}"),
+            Some(Kind::Packet { id, login } | Kind::ChatPiece { id, login }) => {
+                format!("{login}/{id}")
+            }
+            _ => return true,
+        })
+    });
     state.withheld = out.clone();
     report.withheld = out;
     Ok(report)
@@ -1096,12 +1131,21 @@ fn apply_vocabulary(
             e.origin = Origin::User;
             e.trust = Trust::Confirmed;
             e.author = Some(lead.clone());
+            e.packet = Some(merged_mark(&c.slug));
             b.edges.push(e);
+        } else {
+            // A merge undone (T98-009).
+            store.expire_packet(&merged_mark(&c.slug), now)?;
         }
     }
     store.apply(b, now)?;
     state.vocabulary_version = Some(vocab.version);
     Ok(true)
+}
+
+/// What names the edge a merge of `slug` makes, so that its undo finds it.
+fn merged_mark(slug: &str) -> String {
+    format!("merged:{slug}")
 }
 
 /// The verified vocabulary at this head (for packets and the CLI), if any.
@@ -1173,6 +1217,22 @@ pub fn vocabulary(team: &TeamPaths, _now: u64) -> crate::Result<Option<Vocabular
     with_trusted(team, |reader, trusted| Ok(read_vocabulary(reader, trusted)))
 }
 
+/// How many work records of `account` the team repository holds, withdrawn ones left out: the one
+/// number every screen says (T98-007).
+pub fn published(team: &TeamPaths, account: &str) -> u64 {
+    let Ok(files) = repo::ls_tree(&team.clone_dir(), "HEAD") else {
+        return 0;
+    };
+    let withdrawn = State::load(team).unwrap_or_default().withdrawn;
+    let mine = |login: &str| Some(login) == login_of(account);
+    (files.iter())
+        .filter(|f| {
+            matches!(classify(f), Some(Kind::Packet { login, id })
+                if mine(&login) && !withdrawn.contains(&format!("{login}/{id}")))
+        })
+        .count() as u64
+}
+
 /// The accepted roster at the clone's head (scope, role), if any.
 pub fn roster(team: &TeamPaths, _now: u64) -> crate::Result<Option<Roster>> {
     with_trusted(team, |_, trusted| Ok(trusted.roster.clone()))
@@ -1226,7 +1286,8 @@ fn apply_directive(
     let front = &directive.front;
     let created = crate::directive::created_at(front).unwrap_or(0);
     let key = format!("directive:{id}");
-    let was_live = matches!(store.node(&key), Ok(Some(n)) if n.expired_at.is_none());
+    let was_live = state.known_directives.contains(&key)
+        || matches!(store.node(&key), Ok(Some(n)) if n.expired_at.is_none());
     let mut b = Batch::default();
     let mut n = node(
         &key,
@@ -1692,6 +1753,11 @@ fn folder_login(path: &str) -> &str {
     path.split('/').nth(1).unwrap_or_default()
 }
 
+/// The rows [`packet_batch`] and its neighbours write. Raise it when they write more from the
+/// same file: a store an older build filled applies every file once more at its next sync.
+/// 1 (T100): a session's commits, its symbols, its base and head.
+pub(crate) const ROWS: u32 = 1;
+
 /// The rows of one packet (§5.5 retention: `File`/`Symbol` rows and `touches` edges only when
 /// `detail`). Rows only this packet makes carry its id (`expire_packet` withdraws them); shared
 /// rows (repository, branch, commit, file, topic, card) do not.
@@ -1705,15 +1771,24 @@ fn packet_batch(store: &dyn Store, p: &Packet, detail: bool) -> Batch {
         e.evidence.session = Some(p.id.clone());
         e
     };
-    let mut s = node(&ses, NodeKind::Session, &p.session.title, at);
+    // A record with no card has no title (T98-005); the row still needs a name.
+    let label = match (p.session.title.trim(), &p.repository.branch) {
+        ("", Some(branch)) => format!("Work on {branch}"),
+        ("", None) => format!("Work of {}", p.session.day),
+        (title, _) => title.to_owned(),
+    };
+    let mut s = node(&ses, NodeKind::Session, &label, at);
     s.packet = Some(p.id.clone());
     s.author = Some(p.author.clone());
     s.evidence.session = Some(p.id.clone());
     s.extra = json!({
+        "title": p.session.title,
         "day": p.session.day,
         "verdict": p.session.verdict,
         "repository": p.repository.key,
         "branch": p.repository.branch,
+        "base": p.repository.base,
+        "head": p.repository.head,
         "author": p.author,
         "level": p.level,
     });
@@ -1756,6 +1831,10 @@ fn packet_batch(store: &dyn Store, p: &Packet, detail: bool) -> Batch {
         b.edges.push(edge(&key, repo, Relation::InRepository, at));
         b.edges
             .push(mine(edge(&p.author, &key, Relation::Authored, at)));
+        // T100-002: the session's own commits, or no reader gets from one to the other.
+        let mut e = mine(edge(&ses, &key, Relation::Produced, at));
+        e.extra = json!({"how": hae_knowledge::How::Listed.as_str()});
+        b.edges.push(e);
     }
     for card in &p.cards {
         placeholder(store, &mut b, &card.key, NodeKind::Card, &card.key, at);
@@ -1827,6 +1906,8 @@ fn packet_batch(store: &dyn Store, p: &Packet, detail: bool) -> Batch {
                 let sym = format!("sym:{repo_id}:{}::{symbol}", t.path);
                 b.nodes.push(node(&sym, NodeKind::Symbol, symbol, at));
                 b.edges.push(edge(&key, &sym, Relation::Defines, at));
+                // T100-001: whose work the symbol's change was.
+                b.edges.push(mine(edge(&ses, &sym, Relation::Touches, at)));
             }
         }
     }
@@ -1961,7 +2042,9 @@ fn signed_lines(
 
 /// Every `cards.<key8>.jsonl` of `login`, merged by time (two machines, one person; audit F11).
 /// A line about a session counts when the session is the person's own (its row's author) or
-/// the person is a lead; a line about a branch only from a lead (§8.1, §6.3; T48-006).
+/// the person is a lead; a line about a branch only from a lead (§8.1, §6.3; T48-006). T98-003: a
+/// lead's line about a branch is their word on each session the branch had that day and no card
+/// of its own (what `/team triage` showed), and "no card" is read back too.
 fn apply_cards(
     store: &dyn Store,
     trusted: &Trusted,
@@ -1978,7 +2061,7 @@ fn apply_cards(
             Ok(Some(n)) if n.live() && n.author.as_deref() == Some(identity.primary.as_str()))
     };
     let prefix = format!("people/{login}/cards.");
-    let mut lines: Vec<crate::CardLine> = Vec::new();
+    let mut lines: Vec<(crate::CardLine, bool)> = Vec::new();
     for path in reader
         .files
         .iter()
@@ -1993,30 +2076,59 @@ fn apply_cards(
                     (None, None) => true,
                 }
             {
-                lines.push(l);
+                lines.push((l, lead));
             }
         });
     }
-    lines.sort_by_key(|l| l.at);
-    // The last word per link and per pin.
+    lines.sort_by_key(|(l, _)| l.at);
+    // A lead's word on a branch is one on each session it is about (T98-003).
+    let mut words: Vec<(crate::CardLine, bool)> = Vec::new();
+    for (l, lead) in lines {
+        let (None, Some(branch), true) = (&l.session, &l.branch, l.kind != CardLineKind::Unpin)
+        else {
+            words.push((l, lead));
+            continue;
+        };
+        for reference in branch_sessions(store, branch, l.at)? {
+            let linked = (words.iter().rev())
+                .find(|(w, _)| w.session.as_ref() == Some(&reference))
+                .is_some_and(|(w, _)| w.kind == CardLineKind::Link);
+            if !linked {
+                let session = Some(reference);
+                words.push((
+                    crate::CardLine {
+                        session,
+                        ..l.clone()
+                    },
+                    lead,
+                ));
+            }
+        }
+        words.push((l, lead));
+    }
+    let lines = words;
+    // The last word per link and per pin, and the sessions whose last word is "no card".
+    let mut no_card: BTreeSet<String> = BTreeSet::new();
     let mut links: BTreeMap<(String, String), &crate::CardLine> = BTreeMap::new();
-    let mut pins: BTreeMap<String, &crate::CardLine> = BTreeMap::new();
-    for l in &lines {
+    let mut pins: BTreeMap<String, (&crate::CardLine, bool)> = BTreeMap::new();
+    for (l, lead) in &lines {
         let src = l
             .session
             .as_ref()
             .map(|s| format!("ses:{s}"))
             .or_else(|| l.branch.as_ref().map(|b| format!("branch:{b}")));
+        if let Some(src) = &src {
+            match l.kind {
+                CardLineKind::NoCard => _ = no_card.insert(src.clone()),
+                CardLineKind::Link => _ = no_card.remove(src),
+                _ => {}
+            }
+        }
         match (l.kind, src) {
-            (crate::CardLineKind::Pin, _) => {
-                pins.insert(l.card.clone(), l);
+            (CardLineKind::Pin, _) | (CardLineKind::Unpin, None) => {
+                pins.insert(l.card.clone(), (l, *lead));
             }
-            (crate::CardLineKind::Unpin, None) => {
-                pins.insert(l.card.clone(), l);
-            }
-            (crate::CardLineKind::Link | crate::CardLineKind::Unpin, Some(src))
-                if !l.card.is_empty() =>
-            {
+            (CardLineKind::Link | CardLineKind::Unpin, Some(src)) if !l.card.is_empty() => {
                 links.insert((src, l.card.clone()), l);
             }
             _ => {}
@@ -2033,24 +2145,73 @@ fn apply_cards(
     for ((src, card), l) in &links {
         placeholder(store, &mut b, card, NodeKind::Card, card, l.at);
         let mut e = confirmed(edge(src, card, Relation::Links, l.at));
-        e.extra =
-            json!({"by": "person", "at": l.at, "unlinked": l.kind == crate::CardLineKind::Unpin});
+        e.extra = json!({"by": "person", "at": l.at, "unlinked": l.kind == CardLineKind::Unpin});
         b.edges.push(e);
     }
     if !pins.is_empty() {
         b.nodes.push(node(account, NodeKind::Account, login, now));
     }
-    for (card, l) in &pins {
+    for (card, (l, lead)) in &pins {
         placeholder(store, &mut b, card, NodeKind::Card, card, l.at);
         let mut e = confirmed(edge(account, card, Relation::Pinned, l.at));
-        let lane = (l.kind == crate::CardLineKind::Pin)
+        let lane = (l.kind == CardLineKind::Pin)
             .then(|| l.lane.clone())
             .flatten();
-        e.extra = json!({"lane": lane, "at": l.at});
+        // The signer's role when it was signed: what `kanban` ranks a pin by (T96-004).
+        let role = if *lead { "lead" } else { "member" };
+        e.extra = json!({"lane": lane, "at": l.at, "role": role});
         b.edges.push(e);
+    }
+    for key in no_card.iter().filter(|k| k.starts_with("ses:")) {
+        if let Some(mut n) = store.node(key)?.filter(Node::live) {
+            n.extra["no_card"] = true.into();
+            b.nodes.push(again(n));
+        }
     }
     store.apply(b, now)?;
     Ok(true)
+}
+
+/// A stored row as it would be written again.
+pub fn again(n: Node) -> NewNode {
+    NewNode {
+        key: n.key,
+        kind: n.kind,
+        label: n.label,
+        text: n.text,
+        origin: n.origin,
+        source: n.source,
+        confidence: n.confidence,
+        evidence: n.evidence,
+        valid_from: n.valid_from,
+        extra: n.extra,
+        trust: n.trust,
+        author: n.author,
+        packet: n.packet,
+    }
+}
+
+/// The `session.ref`s of the branch `<repo id>@<name>` a lead's word given `at` is about: recorded
+/// by then (or begun that day: a record made again is newer than the word), and with no card
+/// their own record states.
+fn branch_sessions(store: &dyn Store, branch: &str, at: u64) -> crate::Result<Vec<String>> {
+    let Some(node) = (store.node(&format!("branch:{branch}"))?).filter(Node::live) else {
+        return Ok(Vec::new());
+    };
+    let day = crate::day_of(at);
+    let mut out = Vec::new();
+    for (_, s) in crate::kanban::neighbours(store, &node, Relation::WorksOn, false)? {
+        let Some(reference) = s.key.strip_prefix("ses:") else {
+            continue;
+        };
+        let begun = s.extra.get("day").and_then(Value::as_str);
+        let own_card = (crate::kanban::neighbours(store, &s, Relation::Links, true)?.iter())
+            .any(|(e, _)| e.packet.is_some() && e.trust != Trust::Proposed);
+        if !own_card && (s.valid_from <= at || begun.is_some_and(|d| d <= day.as_str())) {
+            out.push(reference.to_owned());
+        }
+    }
+    Ok(out)
 }
 
 /// The team card at `path` (T48-015): its owner is its creator, the author of its first verified

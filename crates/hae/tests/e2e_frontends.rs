@@ -623,3 +623,61 @@ async fn hae_setup_not_on_a_terminal_exits_2() {
     assert!(run.stderr.contains("hae key set"), "{run:?}");
     assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
 }
+
+/// T93-001: a fake `claude` (never a real one) that names a model the pinned table lacks.
+fn fake_claude_env(p: &Project) -> Vec<(&'static str, String)> {
+    use std::os::unix::fs::PermissionsExt;
+    let claude = p.home.path().join("claude");
+    let script = format!(
+        "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::write(
+        &claude,
+        format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    vec![
+        (
+            "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",
+            claude.display().to_string(),
+        ),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake".to_owned()),
+        ("FAKE_INIT_DELAY", "1".to_owned()),
+        (
+            "FAKE_MODELS",
+            r#"[{"value": "opus", "resolvedModel": "claude-opus-9-9", "displayName": "Opus 9.9"}]"#
+                .to_owned(),
+        ),
+    ]
+}
+
+/// T93-001: the TUI's picker offers the account's live model once the handshake answered,
+/// without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_picker_offers_the_live_claude_list_once_it_answered() {
+    let p = Project::new();
+    let server = MockNvidia::start(Vec::new()).await;
+    let cfg = config(&server, json!({"knowledge": {"model": {"mode": "off"}}}));
+    let env = fake_claude_env(&p);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    tokio::task::block_in_place(|| {
+        let mut t = Pty::start(&p, &cfg, &[], &env);
+        t.wait_for("nemotron-3-ultra");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            t.send("/model");
+            t.send("\r");
+            t.send("9.9");
+            if t.screen().contains("Opus 9.9") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "never offered:\n{}", t.screen());
+            t.send("\x1b");
+        }
+        t.send("\x1b");
+        t.send("\x04");
+        t.wait_exit();
+    });
+}

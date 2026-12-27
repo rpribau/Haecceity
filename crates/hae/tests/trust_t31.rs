@@ -270,7 +270,8 @@ async fn t31_an_approved_hook_does_not_run_a_script_changed_after_approval() {
                 (Gate::After(Duration::from_millis(500)), "go\r"),
                 // approves the write's ask once it is drawn: the model edits a file the approved
                 // hook runs (T32-003); an ordinary one-key ask since TR2 (§4.5)
-                (Gate::Asked("edit of"), "o"),
+                (Gate::Asked("edit of"), "\t"),
+                (Gate::After(Duration::from_millis(1200)), "o"),
             ],
             turn_over,
             Duration::from_secs(90),

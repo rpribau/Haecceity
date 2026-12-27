@@ -727,13 +727,13 @@ async fn planted_secrets_are_hidden_in_the_store_the_index_and_the_journal() {
     );
 }
 
-// --- The work record (`[A10]`, audit blocker 10) -----------------------------------------------
+// --- The work record (`[A10]`, as the owner changed it on 2026-12-27, T98-004) ------------------
 
-/// With every chat key off, the work record a person may publish is the same bytes with and
-/// without the rows CH2 adds (changes with lines and blobs, `made`, a page, a server, a child,
-/// `carried`): `packet.rs` reads none of them.
+/// Which of the rows CH2 adds may enter the work record, with every chat key off: the commits
+/// `made` and `carried`, and the word `created`. Every other byte is the one built without them,
+/// so no page, server, child chat, line range, blob or `probable` commit leaves.
 #[test]
-fn the_work_record_is_the_same_bytes_before_and_after() {
+fn the_work_record_takes_these_facts_of_the_chat_and_no_other() {
     use hae_team::packet::{Level, PacketInput, build, view};
     let store = MemStore::new();
     let sha = "3f9c1a2e00000000000000000000000000000001";
@@ -762,13 +762,23 @@ fn the_work_record_is_the_same_bytes_before_and_after() {
         "fix the export",
         150,
     ));
-    history.nodes.push(NewNode {
-        evidence: Evidence {
-            path: Some("src/a.rs".into()),
-            ..Evidence::default()
-        },
-        ..node("file:src/a.rs", NodeKind::File, "a.rs", 100)
-    });
+    // The first commit of `src/b.rs` after the chat, with other content: `probable`.
+    let guess = "3f9c1a2e00000000000000000000000000000003";
+    history.nodes.push(node(
+        &format!("commit:{guess}"),
+        NodeKind::Commit,
+        "someone else's",
+        250,
+    ));
+    for file in ["a.rs", "b.rs"] {
+        history.nodes.push(NewNode {
+            evidence: Evidence {
+                path: Some(format!("src/{file}")),
+                ..Evidence::default()
+            },
+            ..node(&format!("file:src/{file}"), NodeKind::File, file, 100)
+        });
+    }
     let edge = |src: &str, dst: &str, relation: Relation, extra: serde_json::Value| NewEdge {
         src_key: src.into(),
         dst_key: dst.into(),
@@ -794,6 +804,18 @@ fn the_work_record_is_the_same_bytes_before_and_after() {
         "file:src/a.rs",
         Relation::Touches,
         json!({"blob": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"}),
+    ));
+    history.edges.push(edge(
+        "history:.",
+        &format!("commit:{guess}"),
+        Relation::Contains,
+        json!({}),
+    ));
+    history.edges.push(edge(
+        &format!("commit:{guess}"),
+        "file:src/b.rs",
+        Relation::Touches,
+        json!({"blob": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"}),
     ));
     let ident = hae_knowledge::extract::git::Identity {
         repository: "repo:github.com/acme/billing".into(),
@@ -822,6 +844,13 @@ fn the_work_record_is_the_same_bytes_before_and_after() {
             "tool": "edit", "class": "change", "paths": ["src/a.rs"], "changed": [],
             "refused": [], "programs": [], "command": null, "exit": "", "is_error": false,
             "at": 120, "child": null,
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "observation": "call", "session": "s1", "turn": 1, "step": 1, "seq": 2,
+            "tool": "write", "class": "change", "paths": ["src/b.rs"], "changed": [],
+            "refused": [], "programs": [], "command": null, "exit": "", "is_error": false,
+            "at": 121, "child": null,
         }))
         .unwrap(),
         Observation::TurnFinished {
@@ -859,16 +888,16 @@ fn the_work_record_is_the_same_bytes_before_and_after() {
         scope: &scope,
         now: 300,
     };
-    // The packet's id is new at every build; every other byte must hold.
-    let bytes = |store: &MemStore| {
+    // The packet's id is new at every build.
+    let record = |store: &MemStore| {
         let text = view(&build(store, &input).unwrap());
-        let id = serde_json::from_str::<serde_json::Value>(&text).unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        text.replacen(&id, "<id>", 1)
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["id"] = json!("<id>");
+        v
     };
-    let before = bytes(&store);
+    let before = record(&store);
+    assert_eq!(before["commits"], json!([sha]), "dated inside the chat");
+    let made = "3f9c1a2e00000000000000000000000000000002";
     let rows = [
         Observation::Change {
             session: "s1".into(),
@@ -886,10 +915,21 @@ fn the_work_record_is_the_same_bytes_before_and_after() {
             bytes: Some(900),
             at: 120,
         },
+        Observation::Change {
+            session: "s1".into(),
+            turn: 1,
+            seq: 2,
+            path: "src/b.rs".into(),
+            kind: ChangeKind::Created,
+            hunks: vec![],
+            blob: Some("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2".into()),
+            bytes: Some(900),
+            at: 121,
+        },
         Observation::Head {
             session: "s1".into(),
             turn: 1,
-            made: vec!["3f9c1a2e00000000000000000000000000000002".into()],
+            made: vec![made.into()],
             at: 200,
         },
         Observation::Used {
@@ -935,10 +975,21 @@ fn the_work_record_is_the_same_bytes_before_and_after() {
         .filter(|e| e.relation == Relation::Produced && e.valid_to.is_none())
         .map(|e| e.extra["how"].as_str().unwrap_or_default().to_owned())
         .collect();
-    assert_eq!(produced.len(), 2, "{produced:?}");
-    assert!(produced.contains(&"carried".to_owned()) && produced.contains(&"made".to_owned()));
-    let after = bytes(&store);
-    assert_eq!(before, after);
+    assert_eq!(produced.len(), 3, "{produced:?}");
+    for how in ["carried", "made", "probable"] {
+        assert!(produced.contains(&how.to_owned()), "{produced:?}");
+    }
+    let after = record(&store);
+    let mut expected = before;
+    let mut commits: Vec<&str> = (after["commits"].as_array().unwrap().iter())
+        .filter_map(|c| c.as_str())
+        .collect();
+    commits.sort_unstable();
+    assert_eq!(commits, [sha, made]);
+    expected["commits"] = after["commits"].clone();
+    assert_eq!(expected["touched"][1]["path"], "src/b.rs");
+    expected["touched"][1]["change"] = json!("created");
+    assert_eq!(expected, after);
 }
 
 // --- `made` only for commits a turn created (`[A6]`) --------------------------------------------

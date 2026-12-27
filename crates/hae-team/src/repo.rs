@@ -1095,6 +1095,7 @@ pub fn init_scoped(
             "the push landed, but this machine's copy could not be made ({e}): run /team join <address> to finish"
         ))
     };
+    let one = clone_lock(team);
     let mut state = crate::state::State::load(team).map_err(after)?;
     state.branch = Some(branch.clone());
     state.account = Some(lead.to_owned());
@@ -1103,6 +1104,7 @@ pub fn init_scoped(
         state.anchors.push(fingerprint.clone());
     }
     state.save(team).map_err(after)?;
+    drop(one);
     // A clone of an empty repository tracks no branch (no fetch refspec, no `origin/HEAD`):
     // clone again now that the remote has one, so this clone fetches like every member's.
     std::fs::remove_dir_all(&clone)
@@ -1324,10 +1326,12 @@ pub fn join(
         .to_openssh()
         .map_err(|e| crate::TeamError::Invalid(format!("key: {e}")))?;
     let display: String = display.chars().take(crate::identity::DISPLAY_MAX).collect();
+    let one = clone_lock(team);
     let mut state = crate::state::State::load(team)?;
     state.branch = Some(branch);
     state.account = Some(account.to_owned());
     state.save(team)?;
+    drop(one);
     let path = format!("people/{login}/{}", crate::identity::IDENTITY_FILE);
     let outcome = write_with_retry(team, "hae team join", |clone, head| {
         let mut identity = match show(clone, head, &path) {
@@ -1442,14 +1446,30 @@ pub(crate) fn write_signed(
     Ok(())
 }
 
-/// One git writer on a team clone at a time in this process: a sync's fetch and merge and a verb's add, commit, push
-/// or reset on the same working tree at once collide on `.git/index.lock` (WE14: a publish failed with "Unable to
-/// create … index.lock: File exists" while the session's sync merged). Held by [`write_with_retry`] and
-/// [`crate::sync_within`]; neither calls the other.
-/// shortcut: one lock for every clone of the process, not one per clone; per clone if a process ever syncs teams in parallel.
-pub(crate) fn clone_lock() -> std::sync::MutexGuard<'static, ()> {
+/// The one writer of a team clone and its `state.json`, on this machine: a sync's fetch and merge and a verb's add,
+/// commit, push or reset on the same working tree at once collide on `.git/index.lock` (WE14: a publish failed with
+/// "Unable to create … index.lock: File exists" while the session's sync merged), and another process's
+/// `reset --hard` takes back the commit this one is about to apply (T96-007). Held by [`write_with_retry`],
+/// [`crate::sync_within`], [`crate::apply_written`] and [`crate::rebuild`]; none calls another.
+/// shortcut: the threads of one process share one lock for every clone; per clone if a process ever syncs teams in parallel.
+pub struct CloneLock {
+    _thread: std::sync::MutexGuard<'static, ()>,
+    /// Closing it releases the lock, also when the process dies.
+    _file: Option<std::fs::File>,
+}
+
+/// Waits for the clone of `team` to be free: every holder's git calls have deadlines.
+pub(crate) fn clone_lock(team: &crate::TeamPaths) -> CloneLock {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let thread = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = std::fs::File::create(team.dir.join("clone.lock"))
+        .and_then(|f| f.lock().map(|()| f))
+        .inspect_err(|e| tracing::warn!(error = %e, "team: the clone is not locked"))
+        .ok();
+    CloneLock {
+        _thread: thread,
+        _file: file,
+    }
 }
 
 /// One write to the team repository (§5.2 "Conflicts", audit F11): fetch → `merge --ff-only`
@@ -1471,7 +1491,7 @@ where
     if !clone.join(".git").is_dir() {
         return Err(crate::TeamError::NoTeam);
     }
-    let _one = clone_lock();
+    let _one = clone_lock(team);
     let branch = default_branch(&clone)?;
     let mut reason = String::from("the push was refused");
     for _ in 0..PUSH_RETRIES {

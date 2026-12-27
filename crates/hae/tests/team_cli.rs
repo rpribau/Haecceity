@@ -180,15 +180,40 @@ async fn two_people_init_join_vouch_sync_and_a_directive() {
     assert!(run.success, "{run:?}");
     assert!(run.stdout.contains("1 new team directive(s)"), "{run:?}");
 
-    // A session this project's store does not hold builds nothing, and says so.
+    // A session this project's store does not hold builds nothing, and says so (T103-010).
     let run = team(
         &alice,
         &configured,
         &["publish", "--session", "nope", "--json"],
     )
     .await;
-    assert!(run.success, "{run:?}");
+    assert_eq!(run.code, Some(1), "{run:?}");
     assert_eq!(json_line(&run)["outcome"], "none", "{run:?}");
+    // Nor is a withdraw or a replacement of what the team does not have (T98-001, T98-002).
+    let run = team(&alice, &configured, &["withdraw", "nope"]).await;
+    assert!(
+        !run.success && run.stderr.contains("has no record nope"),
+        "{run:?}"
+    );
+    let run = team(
+        &lead,
+        &configured,
+        &[
+            "directive",
+            "new",
+            "--title",
+            "T",
+            "--body",
+            "B",
+            "--supersedes",
+            "nope",
+        ],
+    )
+    .await;
+    assert!(
+        !run.success && run.stderr.contains("no directive nope"),
+        "{run:?}"
+    );
 
     let run = team(&alice, &configured, &["rebuild", "--json"]).await;
     assert!(run.success, "{run:?}");

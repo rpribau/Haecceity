@@ -5,6 +5,168 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Security: Linux now protects your keys and `.env` files as macOS does.** Every command, hook, MCP server and language
+  server the agent starts is kept from Haecceity's stored keys, sign-ins and settings, and from `.env` files you did not
+  allow, whatever the command's text. Before, `grep -r KEY .` in automatic mode showed them to the model with no question.
+  Nothing to install or set: Linux 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9), x86_64 or aarch64, not as
+  root. Elsewhere Haecceity says at start that the isolation is off, and `hae doctor` says why and what to do. Programs that
+  mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside
+  ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-on-linux)) (T104-001).
+- **A finished web chat's work record is no longer lost when the next chat opens**, and `/team distrust`, a mute or a card
+  answer saved by one `hae` is no longer undone by another one running beside it. Close older versions: they still do
+  it (T102-001).
+- `/team publish` in a chat publishes that chat, or the last finished one of the same folder; it took a chat of another
+  folder and said "nothing to publish". `/team publish <chat id>` names one, and `/team` says where a chat of another
+  folder is published. A chat published with `hae team publish` no longer waits in the list (T102-001, T102-003).
+- A chat's work record keeps its files and commits after you check out another branch. A file the chat touched is
+  now named also when it was deleted later (T102-004).
+- **A `/card comment` or `/card close` the forge refuses is no longer kept and tried for ever**, and one for a number that
+  does not exist yet can no longer land on a later issue. `/team outbox` lists what is kept, `/team outbox drop <id>`
+  drops it; `hae team sync` fails when a kept write was refused (T102-005).
+- `/kanban` says when the forge was last read, and reads it again when that is more than 30 seconds ago, also in
+  `hae run` (T102-008).
+- A withdrawn team card that was pinned no longer comes back without a name; `hae team rebuild` no longer calls old
+  directives new; **No card** also clears the "maybe"; a card pinned to Done is no longer proposed (T102-007, T102-010
+  to T102-012).
+- **Security: a `.env` file with capitals in its name asks too.** `cat PROD.ENV`, `cat .ENV` or `cat app.Env` gave the
+  file to the model with no question, also under `--auto`; only small letters were asked about (T95-002).
+- **Security: changing a `.env` file asks, as reading it does**, by `write`, `edit` or a command that does not name it (the
+  last with the isolation on). The old lines are no longer kept: the session file, the JSON export and the
+  question say how many lines changed. Sessions saved before keep theirs: delete those that hold a key (T95-003).
+- **Security: git no longer prints the `.env` files it keeps.** `git show`, `git log -p`, `git diff`, `git stash show -p` and
+  `git grep` run by the agent call them binary; commands that print git's store raw ask. This hides, it does not lock: see
+  [docs/PROVIDERS.md](docs/PROVIDERS.md#env-files-and-the-agents-commands) (T95-004).
+- Commands like `x=$(date); git show HEAD` and `git log | awk '{print $1}'` are no longer refused as a read of your keys,
+  and `find . -not -path "./.git/*"` no longer asks to edit `.git/config` (T95-005, T95-006).
+- `/diff` and `/review` name the `.env` files they leave out. A question names the file as it is (`UP.ENV`, not `UP.env`;
+  `.env`, not `HEAD:.env`), reading a file the agent wrote is no longer said to run it, and a headless run is not advised
+  to ask nobody (T95-007 to T95-010).
+- **Privacy: a work record no longer carries the start of your prompt.** Its title was the chat's own, which is made of
+  the first prompt; it is now the title of the card the chat is linked to, or empty. Files outside the project no longer
+  leave an `<outside>` row. Records already published keep their old title: `/team withdraw <record>` (T98-005).
+- Work records name the session's commits (they were always empty), say `created` for a file the session made, and list
+  only the symbols it edited.
+- `hae team directive new --supersedes` works: the replaced directive is no longer told to the agent, and is shown as
+  replaced. A directive every member's `hae` would withhold is refused when it is written.
+- `hae team withdraw` of an id no record has is refused instead of "withdrawn".
+- A lead's Triage answer survives `hae team rebuild` and reaches members who join later.
+- `/ontology restore <concept>` (and **Restore** on the page) undoes a retire or a merge.
+- `/team publish --view` prints the record on readable lines in the terminal, the page and `hae run`; `/ontology` lists
+  the proposals with their ids; the number of published records is the same everywhere.
+- Team and ontology commands about something that is not there (mute, unmute, trust, approve, retire, lock) say so instead of reporting success.
+- `hae run "/card comment …"`, `/card close`, `/team sync` and `/knowledge rebuild` now finish before the run ends and
+  say what happened; `hae team sync` also sends the closes and comments kept on this machine; a headless turn links
+  its session to the card its branch names.
+- `/team people --forge` answers in the terminal with a team open, and lists the people of a Gitea organisation.
+- `/card unlink [<n>]` takes a session's link to a card back, and your own board's mark of it.
+- **`hae run` goes on after a refused permission ask.** Before, one ask nobody could approve ended the turn with no
+  answer and exit 0, `/review` and plan runs included. Now the model is told what was refused and finishes its work;
+  nothing refused is run. A turn of refusals only is stopped (30 in a row, exit 3), and a turn a rejection does end
+  exits 1, or 0 when it delivered its plan or its question. No message speaks of "the user" where there was none.
+- **Terminal: an ask no longer takes your keys by itself.** Typing `/card` while an edit waited answered it "always".
+  What you type now always goes into your message; press Tab to answer the ask. The card question takes Ctrl+N instead
+  of `n`.
+- `hae run --permission-mode plan --auto` works: a plan that may read outside the project, and still changes nothing.
+  Plan mode runs `git remote -v`, `git branch`, `git stash list`, and commands with `2>/dev/null` or a `>` in quotes.
+- `/review main` works in a fresh clone that has only `origin/main`; `/review A..B` and `/review A...B` review a range.
+- `/review` is told your team's directives, in `hae run` too, and reports a change that breaks one. An unattended review
+  is offered no MCP tool.
+- More harmless commands are no longer refused as a read of `hae`'s keys: `echo "exit $?"`, and `git -C "$C"` with `C` set
+  in the same command. `git stash list` no longer counts as a restore in the verdict.
+- `hae … | head` ends quietly (exit 141) instead of a panic.
+- `/kanban orders` and `/kanban acme/orders` find the repository in the team's map, and say so when it has none.
+  `hae team publish` of an unknown chat exits 1.
+- `/compact` with an empty summary no longer says it compacted.
+- A resumed chat shows its last verdict (`/trace`) and context (`/context`); `/usage` and `/export` answer on a new
+  chat; `/usage` no longer says there is no Claude login when you signed in with a token.
+- `/team status` works, `--json` prints JSON in `hae run`, `/export <file> json` writes JSON, and `/tools`, `/doctor`
+  and `hae team publish --help` name what exists.
+- `claude-subscription`: the model's scratch folder is now in the temporary folder, where it may write without an ask.
+- A command that walks through a folder with `cd` and reads only projects with `git -C` is no longer refused as a
+  recursive read of `hae`'s keys.
+- Bad input is answered at once: an empty prompt, `hae` without a terminal (both exit 2); `hae team publish` says when
+  it does not know the chat. `hae models` lists your model's provider.
+- Terminal: the keys place no longer cuts its lines, the model picker separates provider and context and marks a
+  provider with no key, an untitled session shows its id, and a command's time leaves out the wait for your approval.
+- **Security: a command no longer shows the model a `.env` file you did not allow.** Before, only a command that named the
+  file asked; in automatic mode `grep -r KEY .`, a script or a copy printed it with no question. The isolation
+  now closes `.env` files (`.env`, `prod.env`, `.env.local`; not `.env.example`) to every command, hook and server the
+  agent starts, whatever the command's text. Your yes to a command that names one opens that file to that command. **On
+  Windows and wherever the isolation is off, a command that does not name the file can still show it.**
+  - What you may notice: a program that loads `.env` by itself (docker compose, `dotenv`, an MCP server) does not get it
+    under the agent. Have the agent name the file, or allow it in your own config:
+    `"permission": {"read": {"/path/to/project/*.env": "allow"}}`
+    ([docs/PROVIDERS.md](docs/PROVIDERS.md#env-files-and-the-agents-commands)). git commands stop at a changed `.env.*`
+    file that git tracks.
+  - Closed on every system: `edit` quoted the closest lines of a `.env` file when its text did not match, `/review` sent
+    the changes of one git tracks, and `AGENTS.md`, learned notes, project agents, commands and `{file:}` in a project's
+    config could carry one to the model under another name. The `read` and `grep` tools now ask for `UP.ENV` too. `/diff`,
+    `/review` and the knowledge map leave these files out.
+  - A `permission.read` rule with the absolute path of a project's file now also covers it in the `read` and `grep` tools.
+- Team map: published sessions, branches, pull requests, accounts and organizations open instead of "not found", down
+  to the files a session touched and their symbols; in the terminal, the web page, `/knowledge open` and for the model.
+- Team map: people are joined to the cards assigned to them, cards to the cards their text names (`hae-lab/contracts#1`,
+  `Closes #7`), repositories to the repositories their cards name, and concepts to where they were worked on. A retired
+  concept is no longer drawn. A person's page lists their cards, files and decisions, not only repositories.
+- **What a teammate publishes now answers your questions.** `/knowledge made`, `recent` and `open` on your own file,
+  symbol, commit or card name the teammates' chats that worked on it, with their branch, commits, files and symbols;
+  the agent, the web page and the terminal map show the same. Nothing more leaves anyone's machine
+  ([docs/TEAM.md](docs/TEAM.md#what-a-teammate-gets)).
+- A card says where it stands to the agent too: its lane, whether the issue and its pull request are open, closed or
+  merged, and how old that is.
+- A card opens by the name `hae` prints (`acme/billing#4`), and a method by its qualified name
+  (`StockStore::add_product`).
+- A link nobody confirmed is no longer shown as a linked session: it is marked `proposed`, stands last and counts for
+  nothing. A teammate's chat no longer says "recorded before 0.3.1".
+- An issue's text is kept up to 4,000 characters (it was 300) on each member's machine, and a cut says so with the
+  issue's address.
+- `/knowledge me` links projects by what one uses of the other (packages, Python imports) and by documents and cards
+  that name the other; no longer by shell programs both ran or names both happen to define. Projects are shown by name
+  and the Me map draws the links. A project's Python and Markdown files are read once more to find them.
+- `/knowledge made <commit id>` takes a bare id (7 or more characters) and no longer says a commit it does not know is
+  "older" than the ones read. `/knowledge chats` says "1 turn".
+- Team board: the web page's Board and Map now show every repository in the team's scope, and each card says which one
+  it belongs to; `/kanban --all` does too.
+- Team board: a card moves to Doing on your own board as soon as you work on it (a branch named for it, also with
+  `hae run`, or a link you confirm), and a published record moves it without another sync. Nothing more leaves your
+  machine.
+- Team board: a pull request that closes an issue is a chip on the issue's card, not a second card.
+- Team board: an open pull request now moves a pinned card to Review, a lead's pin really beats a newer one of a
+  member, and a pin can be taken back: `/card unpin <n>`, or **Unpin** on the card.
+- `/card` and `/card pin` refuse a card that does not exist, and name the issue when you give its pull request.
+- `hae team rebuild` keeps the issues, titles and lane history the board had, instead of dropping them until the next
+  sync.
+- Two `hae` processes of one team no longer write its local copy at the same time: a card just added could be missing
+  from the board.
+- `/kanban --json` prints the board as JSON with `hae run` too.
+- Team board: a team-only card pinned to Done no longer says its issue is open, a confirmed session no longer counts
+  as a "maybe", and the card question names a team-only card by its title with a command that works.
+- `hae serve` started in your home folder: the folder is no longer read into the knowledge graph, and the terminal
+  and the page say at once to start in a project folder. A chat that cannot open, or a server that does not answer,
+  is now said on the page instead of "Connecting…" for good.
+- `hae run` with a team no longer ends with a tokio panic, and a forge write still being sent when `hae` ends is
+  kept for the next sync.
+- Team: a write that the repository did not take (offline, push refused) now says it was not done and why, instead of
+  "queued" as a success; a work record, which is kept, says it waits for the next sync and is counted when it leaves.
+- Team place: every action (Sync now, Publish, triage, directives, ontology, `/card`, the start page) now answers
+  while the agent works, a slow one no longer holds a card move, and the pressed button shows it is working.
+- Team board: a moved card is shown in its new lane at once (and goes back, saying why, if the pin is refused), and
+  moving a card or adding one no longer waits for the agent's turn to end.
+- `claude-subscription`: the model picker of the terminal and of the web page now shows the account's live list once
+  it has answered, without a restart or a reload (close and open the picker).
+- Team map: a concept is joined to the cards, directives, files, symbols and sessions whose own words name it (its label
+  or an alias), and each link says which words. Before, a concept had links only when a model had named a session's
+  topics. Worked out on each machine; records are unchanged and nothing more leaves yours (T101-001).
+- Team map: a directive is joined to the cards and repositories it names, and a person to the repositories of the cards
+  assigned to them. A pull request that is a chip on its issue is no longer a second card. A pin taken back, an unlinked
+  session and the proposals of a session marked **No card** are gone from a card's page, and an unlinked session no
+  longer keeps its card in Doing.
+- Team map: files and symbols say their repository and folder, commits show their subject when your own map has it, and
+  the team's own repository is no longer drawn as a repository of work.
+- `/knowledge me` (terminal, page, command) lists each repository once with its folders under it. A shape copied into
+  several repositories is linked to the one it is named after, not to every copy. In `--json`, a link's `from` and `to`
+  are now repository keys (a folder's hash when it has no repository), and there are no `repository` links.
+
 ## [0.3.1-prerelease-5] - 2026-12-25
 
 **This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
