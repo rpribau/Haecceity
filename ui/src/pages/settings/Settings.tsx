@@ -257,7 +257,9 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   // T53-002: New chat or a switch changes the slot under an open Settings: load again from the chat that is open.
   const slotId = useStore(slot, (s) => s.slot);
   useEffect(() => {
-    if (ready) reload();
+    if (!ready) return;
+    reload();
+    void controller?.refreshModels();
   }, [ready, slotId]);
   // Land on a row: scroll it into view, give it the focus and highlight it for a moment.
   useEffect(() => {

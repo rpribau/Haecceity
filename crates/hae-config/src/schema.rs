@@ -496,6 +496,76 @@ pub fn default_rules() -> Vec<PermissionRule> {
     .collect()
 }
 
+/// Wildcard match: `*` → any run, `?` → one char, `\` normalised to `/`, anchored; a pattern
+/// ending in ` *` also matches without the suffix (`git *` matches `git`).
+pub fn wildcard_match(input: &str, pattern: &str) -> bool {
+    let input: Vec<char> = input.replace('\\', "/").chars().collect();
+    let pattern = pattern.replace('\\', "/");
+    if let Some(bare) = pattern.strip_suffix(" *")
+        && glob(&input, &bare.chars().collect::<Vec<_>>())
+    {
+        return true;
+    }
+    glob(&input, &pattern.chars().collect::<Vec<_>>())
+}
+
+/// Iterative glob with single-star backtracking (linear in practice, no regex).
+fn glob(input: &[char], pattern: &[char]) -> bool {
+    let (mut i, mut p) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while i < input.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, i));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == input[i] => {
+                i += 1;
+                p += 1;
+            }
+            _ => match star {
+                Some((sp, si)) => {
+                    p = sp + 1;
+                    i = si + 1;
+                    star = Some((sp, si + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
+/// A path the built-in rules ask for before its content is read (a `.env` file: `*.env`, `*.env.*`,
+/// not `*.env.example`), in any case. The one definition of a `.env` file: the `read` ask, the
+/// engine's own readers ([`crate::opened::read_in`]) and the isolation's rows
+/// ([`crate::child::EnvRule`]) all come from [`default_rules`].
+pub fn guarded_read(path: &str) -> bool {
+    static RULES: std::sync::LazyLock<Vec<(String, bool)>> =
+        std::sync::LazyLock::new(|| read_rules(""));
+    let path = path.to_lowercase();
+    RULES
+        .iter()
+        .rev()
+        .find(|(pattern, _)| wildcard_match(&path, pattern))
+        .is_some_and(|(_, open)| !open)
+}
+
+/// The built-in `read` rules in order (the last match decides), each pattern after `prefix`, and
+/// whether it lets the file be read unasked.
+pub fn read_rules(prefix: &str) -> Vec<(String, bool)> {
+    default_rules()
+        .into_iter()
+        .filter(|r| r.permission == keys::READ)
+        .map(|r| {
+            (
+                format!("{prefix}{}", r.pattern),
+                r.action == PermissionAction::Allow,
+            )
+        })
+        .collect()
+}
+
 /// Project-relative `edit` patterns of the config and extension files hae loads at the next
 /// start (written unasked, the model could persist its own rules or instructions), and of the
 /// git files that make a later `git` command run code.

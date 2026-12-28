@@ -8,7 +8,7 @@ import { showTeam } from "./state";
 import { PersonLink } from "./Team";
 import { useAct } from "./useAct";
 
-type Act = (e: Event, name: string, args: string, done?: string) => boolean;
+type Act = (e: Event, name: string, args: string, done?: string, settled?: (ok: boolean) => void) => boolean;
 /** A label or definition the verb's parser would split (` -- `) or a line break. */
 const bad = (s: string) => /(^|\s)--(\s|$)|[\r\n]/.test(s);
 
@@ -42,6 +42,11 @@ export function Ontology({
       <div className="team-live visually-hidden" aria-live="polite">
         {act.said}
       </div>
+      {act.busy && (
+        <p className="row-meta" role="status">
+          Working…
+        </p>
+      )}
       {act.error && (
         <p className="page-error" role="alert">
           {visible(act.error)}
@@ -64,6 +69,19 @@ export function Ontology({
               <li key={c.slug} className="team-row is-quiet">
                 <span className="row-main">{visible(c.label)}</span>
                 <span className="row-meta">{c.replaced_by ? `merged into ${visible(c.replaced_by)}` : "retired"}</span>
+                {lead && (
+                  <span className="row-acts">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={act.busy}
+                      aria-label={`Restore ${visible(c.label)}`}
+                      onClick={(e) => act.act(e.nativeEvent, "ontology", `restore ${c.slug}`, "Restored.")}
+                    >
+                      Restore
+                    </button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -130,7 +148,7 @@ export function Ontology({
 }
 
 function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean; others: ConceptRow[]; act: Act; busy: boolean }) {
-  const [doing, setDoing] = useState<null | "rename" | "merge" | "retire">(null);
+  const [doing, setDoing] = useState<null | "rename" | "names" | "merge" | "retire">(null);
   const [label, setLabel] = useState(c.label);
   const [into, setInto] = useState(others[0]?.slug ?? "");
   const done = (ok: boolean) => ok && setDoing(null);
@@ -157,6 +175,16 @@ function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean;
           >
             Rename
           </button>
+          {c.aliases.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-expanded={doing === "names"}
+              onClick={() => setDoing(doing === "names" ? null : "names")}
+            >
+              Other names
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -201,6 +229,22 @@ function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean;
           </button>
         </form>
       )}
+      {doing === "names" && (
+        <div className="team-confirm" role="group" aria-label={`Other names of ${visible(c.label)}`}>
+          <span className="row-meta">A session, a card or a file that says one of these is linked to {visible(c.label)}.</span>
+          {c.aliases.map((a) => (
+            <button
+              key={a}
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={(e) => done(act(e.nativeEvent, "ontology", `unalias ${c.slug} ${a}`, "Removed."))}
+            >
+              Remove {visible(a)}
+            </button>
+          ))}
+        </div>
+      )}
       {doing === "merge" && (
         <form className="team-confirm" onSubmit={(e) => e.preventDefault()}>
           <label>
@@ -213,6 +257,7 @@ function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean;
               ))}
             </select>
           </label>
+          <span className="row-meta">{visible(c.label)} is retired by it. You can restore it later.</span>
           <button
             type="submit"
             onClick={(e) => {
@@ -227,7 +272,7 @@ function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean;
       )}
       {doing === "retire" && (
         <form className="team-confirm" onSubmit={(e) => e.preventDefault()}>
-          <span>Retire {visible(c.label)}? Sessions keep their links; it is no longer offered.</span>
+          <span>Retire {visible(c.label)}? Sessions keep their links; it is no longer offered. You can restore it later.</span>
           <button
             type="submit"
             onClick={(e) => {
@@ -268,16 +313,18 @@ function Propose({ act, busy, lead }: { act: Act; busy: boolean; lead: boolean }
           type="submit"
           onClick={(e) => {
             if (ok) {
-              const sent = act(
+              act(
                 e.nativeEvent,
                 "ontology",
                 `${verb} ${label.trim()}${definition.trim() ? ` -- ${definition.trim()}` : ""}`,
                 lead ? "Concept added." : "Proposed. A lead decides.",
+                // What was typed stays when the engine refuses (T93-004).
+                (ok) => {
+                  if (!ok) return;
+                  setLabel("");
+                  setDefinition("");
+                },
               );
-              if (sent) {
-                setLabel("");
-                setDefinition("");
-              }
             }
           }}
           className="btn btn-secondary"

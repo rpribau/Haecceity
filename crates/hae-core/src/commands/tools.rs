@@ -39,6 +39,8 @@ const ENGINE_TOOLS: &[(&str, &str)] = &[
         keys::TASK,
         "delegate to a subagent (when the agent has subagents)",
     ),
+    (keys::WEB_SEARCH, "search the web (while /web is on)"),
+    (keys::WEBFETCH, "read a page of the web (while /web is on)"),
 ];
 
 fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
@@ -107,6 +109,8 @@ mod tests {
             "  edit  ",
             "  bash  ",
             "  task  delegate",
+            "  web_search  search the web",
+            "  webfetch  read a page",
             "  knowledge  look things up in the project's knowledge map",
         ] {
             assert!(text.contains(line), "{line:?} in {text}");

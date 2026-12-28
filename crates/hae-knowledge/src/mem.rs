@@ -6,9 +6,10 @@
 
 use crate::map::{DocAreaFact, Labelled, MapFacts, PackageFact};
 use crate::query::{
-    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT, MADE_MAX,
-    MAX_LIMIT, NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, Recent, Seeds,
-    disambiguate, group_of, more_of, overview_of, path_keys, sort_groups, terms,
+    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT, MAX_LIMIT,
+    NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, RECENT_CHATS, Recent, Seeds,
+    commit_key, disambiguate, group_of, hidden, more_of, overview_of, path_keys, sort_groups,
+    terms, why_of,
 };
 use crate::store::{Result, Store};
 use crate::types::{
@@ -111,13 +112,21 @@ impl Inner {
     }
 
     fn expire_node(&mut self, id: i64, now: u64) -> u64 {
+        self.expire_node_but(id, now, false)
+    }
+
+    /// The rule of `SqliteStore`'s `expire_node_but` (T102-004).
+    fn expire_node_but(&mut self, id: i64, now: u64, keep_chats: bool) -> u64 {
         let Some(node) = self.nodes.get_mut(&id).filter(|n| n.live()) else {
             return 0;
         };
         node.valid_to = Some(now);
         node.expired_at = Some(now);
-        for (e, _) in self.edges.values_mut() {
-            if e.valid_to.is_none() && (e.src == id || e.dst == id) {
+        for (e, source) in self.edges.values_mut() {
+            let of_chat = source == crate::observe::SOURCE
+                && e.relation == Relation::Touches
+                && e.evidence.session.is_some();
+            if e.valid_to.is_none() && (e.src == id || e.dst == id) && !(keep_chats && of_chat) {
                 e.valid_to = Some(now);
             }
         }
@@ -156,7 +165,10 @@ impl Inner {
             .map(|(e, _)| e.id)
             .collect();
         edges.into_iter().for_each(|e| self.expire_edge(e, now));
-        nodes.into_iter().map(|n| self.expire_node(n, now)).sum()
+        let gone = keep_nodes.is_empty();
+        (nodes.into_iter())
+            .map(|n| self.expire_node_but(n, now, gone))
+            .sum()
     }
 
     /// The batch edge's identity when both ends exist (live or not).
@@ -509,8 +521,10 @@ impl Inner {
                 ))
             })
             .collect();
-        let commits: Vec<CommitRow> = (self.live_edges())
+        let commits: Vec<CommitRow> = (self.edges.values())
+            .map(|(e, _)| e)
             .filter(|e| e.relation == Relation::Touches)
+            .filter(|e| e.valid_to.is_none() || !self.nodes[&e.dst].live())
             .filter_map(|e| {
                 let src = self
                     .nodes
@@ -685,6 +699,46 @@ impl Inner {
                 .map(|n| NodeRef::of(n, 0.0))
                 .collect());
         }
+        if name.contains("::") {
+            // T100-008: `StockStore::add_product`, as a key and a work record write it.
+            if let Some(n) = self.live(&format!("sym:{name}")) {
+                return Ok(n);
+            }
+            let tail = format!("::{name}#");
+            let mut found: Vec<&Node> = (self.nodes.values())
+                .filter(|n| n.live() && n.kind == NodeKind::Symbol)
+                .filter(|n| format!("{}#", n.key).contains(&tail))
+                .collect();
+            found.sort_by(|a, b| a.key.cmp(&b.key));
+            match found.as_slice() {
+                [] => {}
+                [one] => return Ok(one),
+                many => {
+                    return Err(many
+                        .iter()
+                        .take(AMBIGUOUS_MAX)
+                        .map(|n| NodeRef::of(n, 0.0))
+                        .collect());
+                }
+            }
+        }
+        if let Some(key) = commit_key(name) {
+            let mut commits: Vec<&Node> = (self.nodes.values())
+                .filter(|n| n.live() && n.key.starts_with(&key))
+                .collect();
+            commits.sort_by(|a, b| a.key.cmp(&b.key));
+            match commits.as_slice() {
+                [] => {}
+                [one] => return Ok(one),
+                many => {
+                    return Err(many
+                        .iter()
+                        .take(AMBIGUOUS_MAX)
+                        .map(|n| NodeRef::of(n, 0.0))
+                        .collect());
+                }
+            }
+        }
         let hits = self.ranked(name, &[], false);
         match hits.as_slice() {
             [] => Err(Vec::new()),
@@ -741,7 +795,7 @@ impl Inner {
                         how,
                     });
                 }
-                (NodeKind::Card, NodeKind::Session, Relation::Links) => {
+                (NodeKind::Card, NodeKind::Session, Relation::Links) if e.counts() => {
                     if let Some(session) = src.key.strip_prefix("ses:") {
                         chats.entry(session.to_owned()).or_default();
                     }
@@ -812,16 +866,19 @@ impl Inner {
                     day,
                     turns,
                     commits,
+                    change: None,
                     unknown: None,
                 },
             ));
         }
         out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.session.key.cmp(&b.1.session.key)));
+        let more = out.len().saturating_sub(limit.max(1) as usize) as u32;
         let chats: Vec<MadeIn> = (out.into_iter())
-            .take(limit.clamp(1, MADE_MAX) as usize)
+            .take(limit.max(1) as usize)
             .map(|(_, c)| c)
             .collect();
         Made {
+            more,
             subject: NodeRef::of(subject, 0.0),
             unknown: chats
                 .is_empty()
@@ -921,10 +978,20 @@ impl Inner {
     fn open(&self, node: &Node, limit: u32) -> Opened {
         let mut groups: BTreeMap<(Relation, bool, Option<NodeKind>), Vec<i64>> = BTreeMap::new();
         let mut notes: Vec<NodeRef> = Vec::new();
+        let mut whys: HashMap<(Relation, bool, i64), String> = HashMap::new();
         for e in self.edges_of(node.id) {
+            if hidden(&e, Some(&node.key)) {
+                continue;
+            }
             let outgoing = e.src == node.id;
             let other = if outgoing { e.dst } else { e.src };
             let other = &self.nodes[&other];
+            if !other.live() {
+                continue;
+            }
+            if let Some(why) = why_of(&e) {
+                whys.insert((e.relation, outgoing, other.id), why);
+            }
             groups
                 .entry(group_of(e.relation, outgoing, other.kind))
                 .or_default()
@@ -960,12 +1027,15 @@ impl Inner {
                     nodes: nodes
                         .into_iter()
                         .take(limit as usize)
-                        .map(|(d, n)| NodeRef::of(n, d as f32))
+                        .map(|(d, n)| NodeRef {
+                            why: whys.remove(&(relation, outgoing, n.id)),
+                            ..NodeRef::of(n, d as f32)
+                        })
                         .collect(),
                 }
             })
             .collect();
-        sort_groups(&mut groups);
+        sort_groups(node.kind, &mut groups);
         let mut evidence: Vec<Evidence> = Vec::new();
         let candidates = std::iter::once(&node.evidence).chain(
             groups
@@ -984,6 +1054,8 @@ impl Inner {
             evidence,
             notes,
             commits: Vec::new(),
+            team: Default::default(),
+            records: Vec::new(),
         }
     }
 
@@ -999,13 +1071,13 @@ impl Inner {
             if depth[&at] == PATH_DEPTH {
                 continue;
             }
-            for e in self.edges_of(at) {
+            for e in self.edges_of(at).into_iter().filter(|e| !hidden(e, None)) {
                 let (next, forward) = if e.src == at {
                     (e.dst, true)
                 } else {
                     (e.src, false)
                 };
-                if depth.contains_key(&next) {
+                if depth.contains_key(&next) || !self.nodes[&next].live() {
                     continue;
                 }
                 depth.insert(next, depth[&at] + 1);
@@ -1033,7 +1105,7 @@ impl Inner {
         for _ in 0..2 {
             let mut next = Vec::new();
             for at in frontier {
-                for e in self.edges_of(at) {
+                for e in self.edges_of(at).into_iter().filter(|e| !hidden(e, None)) {
                     let other = if e.src == at { e.dst } else { e.src };
                     if seen.insert(other) {
                         next.push(other);
@@ -1381,17 +1453,21 @@ impl Store for MemStore {
                 },
             },
             Query::Recent { name, limit: l } => match s.resolve(name) {
-                Ok(node) => Answer::Recent(Recent {
-                    name: name.clone(),
-                    items: s.recent(node.id, limit(*l, DEFAULT_LIMIT)),
+                Ok(node) => {
                     // CH3: the chats that changed it come first (the model's "which chat made this").
-                    chats: match node.kind {
+                    let made = match node.kind {
                         NodeKind::File | NodeKind::Symbol | NodeKind::Commit | NodeKind::Card => {
-                            s.made(node, MADE_LIMIT).chats
+                            Some(s.made(node, RECENT_CHATS))
                         }
-                        _ => Vec::new(),
-                    },
-                }),
+                        _ => None,
+                    };
+                    Answer::Recent(Recent {
+                        name: name.clone(),
+                        items: s.recent(node.id, limit(*l, DEFAULT_LIMIT)),
+                        chats_more: made.as_ref().map_or(0, |m| m.more),
+                        chats: made.map(|m| m.chats).unwrap_or_default(),
+                    })
+                }
                 Err(c) => Inner::not_resolved(name, c),
             },
             Query::Made { name, limit: l } => match s.resolve(name) {
@@ -1537,6 +1613,13 @@ impl Store for MemStore {
         // T49-005: the mark is the rejection itself, never `origin = user` (the person's).
         s.nodes.get_mut(&id).expect("checked").extra["rejected"] = serde_json::json!(true);
         Ok(true)
+    }
+
+    fn unlink(&self, id: i64, now: u64) -> Result<bool> {
+        let mut s = self.lock();
+        let live = (s.edges.get(&id)).is_some_and(|(e, _)| e.valid_to.is_none());
+        s.expire_edge(id, now);
+        Ok(live)
     }
 
     fn clear(&self, all: bool) -> Result<()> {

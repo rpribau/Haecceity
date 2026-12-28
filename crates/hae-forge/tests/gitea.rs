@@ -11,7 +11,7 @@ use hae_fixture_forge::{
     GITEA_REFRESH_TOKEN, GITEA_ROOT_URL, Grant,
 };
 use hae_forge::gitea::Gitea;
-use hae_forge::{BODY_HEAD_MAX, Forge, ForgeError, ForgeRole, ItemState, RepoSlug, auth};
+use hae_forge::{BODY_HEAD_MAX, BODY_MAX, Forge, ForgeError, ForgeRole, ItemState, RepoSlug, auth};
 use serde_json::json;
 
 const HOST: &str = "git.home.arpa";
@@ -439,7 +439,10 @@ async fn a_hostile_title_comes_out_capped() {
         .unwrap();
     let item = page.items.iter().find(|i| i.number == 77).unwrap();
     assert_eq!(item.title.chars().count(), BODY_HEAD_MAX);
-    assert_eq!(item.body_head.chars().count(), BODY_HEAD_MAX);
+    // T100-005: cut, and said to be.
+    let kept = item.body_head.trim_start_matches('y');
+    assert_eq!(item.body_head.len() - kept.len(), BODY_MAX);
+    assert!(kept.starts_with("… (cut at 4000 characters"), "{kept}");
     assert_eq!(item.labels[0].chars().count(), BODY_HEAD_MAX);
     // What a person or the board sees passes `visible`: one line, no control character.
     let shown = hae_protocol::visible(&item.title);
@@ -860,6 +863,22 @@ async fn the_cache_is_pruned_on_write() {
         .map(|e| e.metadata().unwrap().len())
         .sum();
     assert!(total <= 32 << 20, "{total} bytes cached");
+}
+
+/// T99-002: an organisation's people push through its teams: they are no collaborators, and Gitea
+/// names them only as assignees. Nobody is listed twice.
+#[tokio::test]
+async fn an_organisation_s_teams_are_among_the_people_who_can_push() {
+    let forge = FakeForge::start_gitea().await;
+    let alice = adapter(&forge, Some(GITEA_ALICE_TOKEN), None);
+    let logins = |page: hae_forge::Page<hae_forge::Collaborator>| -> Vec<String> {
+        page.items.into_iter().map(|c| c.login).collect()
+    };
+    let both = alice.collaborators(&slug("acme/billing"), None).await;
+    assert_eq!(logins(both.unwrap()), ["alice", "bob"]);
+    forge.with(|s| s.roles.remove(&("acme/billing".into(), "bob".into())));
+    let teams = alice.collaborators(&slug("acme/billing"), None).await;
+    assert_eq!(logins(teams.unwrap()), ["alice", "bob"]);
 }
 
 /// TS1 (V0.3.1 §12.4): a repository's collaborators (no role on Gitea); a caller who is no

@@ -38,6 +38,8 @@ fn input() -> ModelInput {
             evidence: Evidence::default(),
             score: 0.0,
             display: None,
+            team: Team::default(),
+            why: None,
         }],
         now: 1_000,
     }

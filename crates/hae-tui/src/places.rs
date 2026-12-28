@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::AppState;
 use crate::app::{ModelChoice, level_word, levels, shown};
-use crate::chrome::{self, Grid, L, MARGIN, cut, lead, lr, pad, pad_to, place, styled, title};
+use crate::chrome::{
+    self, Grid, L, MARGIN, cut, lead, lr, pad, pad_to, place, styled, title, width,
+};
 use crate::keymap::Action;
 use crate::render::{model_label, tokens, visible};
 use crate::theme::{self, Role};
@@ -254,7 +256,8 @@ impl AppState {
         Some(None)
     }
 
-    /// The keys, grouped by what a person is doing; each one works where the place says, and
+    /// The keys, grouped by what a person is doing; each one works where the place says (33
+    /// characters at most: what a column has at 60 and at 120 columns, T99-011), and
     /// a key the person unbound in `tui.keybinds` is not listed.
     fn key_rows(&self) -> Vec<(&'static str, String, &'static str)> {
         let k = |a: Action| self.keymap.name(a);
@@ -272,15 +275,11 @@ impl AppState {
             (
                 "steer",
                 k(Action::ModeCycle),
-                "next mode: manual, edits, auto, plan",
+                "mode: manual, edits, auto, plan",
             ),
             ("steer", k(Action::AgentCycle), "next agent"),
             ("steer", k(Action::ThinkingToggle), "thinking on or off"),
-            (
-                "steer",
-                k(Action::InputClear),
-                "clear the message; quit when it is empty",
-            ),
+            ("steer", k(Action::InputClear), "clear the message, or quit"),
             ("steer", k(Action::Exit), "quit"),
         ];
         let page = match (k(Action::PageUp), k(Action::PageDown)) {
@@ -294,12 +293,12 @@ impl AppState {
             (
                 "read",
                 Some("[ ]".into()),
-                "previous, next turn, on an empty message",
+                "previous, next turn (no message)",
             ),
             (
                 "read",
                 k(Action::DisplayThinking),
-                "open or fold the turn at the focus; else the thinking",
+                "open, fold the turn or thinking",
             ),
             (
                 "decide",
@@ -449,7 +448,7 @@ impl AppState {
             .map(|m| visible(&m.provider).chars().count())
             .max())
         .unwrap_or(0)
-        .min(12);
+        .min(20);
         // the rows get what the rest of the place leaves (title, blank, thinking, keys, status)
         let room = h.saturating_sub(body.len() + 9).max(1);
         let mut model_rows = Vec::new();
@@ -461,7 +460,7 @@ impl AppState {
             } else {
                 left.push(styled(pad_to(&cut(&id(m), name_w), name_w + 2), Role::Ink));
                 left.push(styled(
-                    pad_to(&visible(&m.provider), prov_w + 2),
+                    pad_to(&cut(&visible(&m.provider), prov_w), prov_w + 2),
                     Role::Quiet,
                 ));
                 if m.context_window > 0 {
@@ -477,11 +476,24 @@ impl AppState {
             }
             notes.extend(m.note.as_deref().map(visible));
             let dot = format!(" {} ", theme::glyph(theme::SEP));
-            let right = if notes.is_empty() {
+            let mut right = if notes.is_empty() {
                 Vec::new()
             } else {
                 vec![styled(notes.join(&dot), Role::Quiet)]
             };
+            // T108-007: "no key" stays on a line too short for all of it; the name is cut last.
+            let no_key = "no key";
+            if m.note.as_deref().is_some_and(|n| n.starts_with(no_key)) {
+                let fits = |left: &[_], right: &[_]| width(left) + width(right) + MARGIN < g.w;
+                if !fits(&left, &right) {
+                    right = vec![styled(no_key.to_owned(), Role::Quiet)];
+                }
+                if !fits(&left, &right) {
+                    let room = g.inner().saturating_sub(no_key.len() + 2);
+                    left = lead(i == selected);
+                    left.push(styled(cut(&id(m), room), Role::Ink));
+                }
+            }
             model_rows.push(lr(left, right, g.w));
         }
         if rows.is_empty() {
@@ -820,10 +832,7 @@ mod tests {
         }
         typed(&mut s, "think");
         let frame = draw(&mut s, 80, 24);
-        assert!(
-            frame.contains("open or fold the turn at the focus; else the thinking"),
-            "{frame}"
-        );
+        assert!(frame.contains("open, fold the turn or thinking"), "{frame}");
         assert!(frame.contains("thinking on or off"), "{frame}");
         assert!(!frame.contains("new line"), "{frame}");
         assert!(frame.contains("▌ think"), "{frame}");

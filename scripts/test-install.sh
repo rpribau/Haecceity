@@ -58,7 +58,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
     -addext subjectAltName=IP:127.0.0.1 -keyout "$W/key.pem" -out "$W/cert.pem" >/dev/null 2>&1
 
 cat >"$W/serve.py" <<'EOF'
-import http.server, os, ssl, sys
+import http.server, os, socketserver, ssl, sys
 root, cert, key, portfile = sys.argv[1:5]
 class H(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
@@ -81,7 +81,10 @@ class H(http.server.SimpleHTTPRequestHandler):
         return False
     def log_message(self, *a):
         pass
-s = http.server.HTTPServer(("127.0.0.1", 0), H)
+class Server(http.server.HTTPServer):
+    # Without HTTPServer's reverse look-up of 127.0.0.1, which can take longer than the wait below (macOS runner).
+    server_bind = socketserver.TCPServer.server_bind
+s = Server(("127.0.0.1", 0), H)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(cert, key)
 s.socket = ctx.wrap_socket(s.socket, server_side=True)

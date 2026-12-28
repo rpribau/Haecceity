@@ -29,6 +29,10 @@ pub const ISO_ARG: &str = "--iso=";
 /// The launcher's exit code when the isolation was not decided or cannot be read.
 pub const NOT_DECIDED: u8 = 126;
 
+/// T104, Linux: what the launcher says when another program already answers this process's system
+/// calls (the kernel allows one), which the start-up probe tells from any other failure.
+pub const WATCHED: &str = "another program already answers the system calls of this process";
+
 static LAUNCHER: OnceLock<PathBuf> = OnceLock::new();
 
 /// This process's launcher: the running `hae` binary (`main` sets it once).
@@ -53,11 +57,42 @@ pub enum Place {
     Named { under: PathBuf, name: String },
 }
 
+/// T95-001: one rule for the content of the files it covers; the last rule that covers a file
+/// decides. The names come from [`crate::read_rules`], the one definition of a `.env` file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EnvRule {
+    pub files: EnvFiles,
+    /// Read (and written, renamed, linked, removed) as any file; `false`: none of these.
+    pub open: bool,
+}
+
+/// The files of an [`EnvRule`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EnvFiles {
+    /// Every path the wildcard covers (`*` and `?`, as a permission rule's pattern), in any case.
+    Named(String),
+    /// One file, resolved.
+    File(PathBuf),
+}
+
+/// Which `.env` files one `bash` command may read (T95-001).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvReads {
+    /// These, which the person or their rules allowed for this command, and what every child may.
+    Allowed(Vec<PathBuf>),
+    /// All of them: yolo, where nothing asks.
+    All,
+}
+
 /// What a child may not touch. Built once per process by `hae_core::isolation::policies`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Policy {
     /// Neither read nor written.
     pub no_read: Vec<Place>,
+    /// T95-001, T95-003: whose content is not read or changed, under any name a command gives the
+    /// file. Listing them and making one stay possible. The built-in rules; each spawn adds its own ([`env_rules`]).
+    #[serde(default)]
+    pub env: Vec<EnvRule>,
     /// Read, never written (create, change, delete, rename).
     pub no_write: Vec<PathBuf>,
     /// Places below a `no_write` folder that stay writable (the team clone's git only).
@@ -66,7 +101,7 @@ pub struct Policy {
     /// Folders of sockets that run commands for whoever connects: no read, write or connect.
     pub brokers: Vec<PathBuf>,
     /// Folders that must keep their name: every ancestor of the places above up to `/`, as
-    /// spelled and as resolved (macOS only, M5).
+    /// spelled and as resolved (M5).
     pub anchors: Vec<PathBuf>,
 }
 
@@ -91,16 +126,19 @@ pub enum Reason {
     Disabled,
     /// `HAE_ISOLATION=off` in this process's environment.
     Env,
-    /// Not built for this system (Windows; Linux and, until SB1, macOS).
+    /// Not built for this system (Windows; Linux on a processor other than x86_64 and aarch64).
     NotBuilt,
-    /// macOS: this process already runs in a sandbox, which cannot sandbox again.
+    /// This process already runs in a sandbox, which cannot sandbox again. Linux: in one that
+    /// answers its system calls ([`WATCHED`]).
     AlreadySandboxed,
     /// macOS: `/usr/bin/sandbox-exec` is missing.
     NoSandboxExec,
-    /// Linux: the kernel has no Landlock.
-    NoLandlock,
-    /// Linux: user and mount namespaces are refused (a container, Ubuntu's restriction).
-    NoNamespaces,
+    /// Linux: the kernel (its release) is older than 5.14, the first that hands a file over.
+    OldKernel(String),
+    /// Linux: the kernel, or the container it runs in, refuses seccomp user notification.
+    NoSeccomp,
+    /// Linux: `kernel.yama.ptrace_scope` is 2 or 3, so no process may read what its own child asks.
+    NoPtrace,
     /// The process runs as root, whose children can undo the policy.
     Root,
     /// The start-up probe did not see the policy hold; the text says what failed.
@@ -114,10 +152,16 @@ impl Reason {
             Self::Disabled => "turned off in your config (isolation.children)".into(),
             Self::Env => "turned off for this process (HAE_ISOLATION=off)".into(),
             Self::NotBuilt => "not built for this system".into(),
+            Self::AlreadySandboxed if cfg!(target_os = "linux") => {
+                "Haecceity already runs inside a sandbox, or WSL's mirrored networking is on".into()
+            }
             Self::AlreadySandboxed => "Haecceity already runs inside a sandbox".into(),
             Self::NoSandboxExec => "/usr/bin/sandbox-exec is missing".into(),
-            Self::NoLandlock => "the kernel has no Landlock".into(),
-            Self::NoNamespaces => "user namespaces are not allowed here".into(),
+            Self::OldKernel(release) => format!("Linux {release} is too old, it needs 5.14"),
+            Self::NoSeccomp => {
+                "this kernel or container does not allow seccomp user notification".into()
+            }
+            Self::NoPtrace => "kernel.yama.ptrace_scope is 2 or 3 on this system".into(),
             Self::Root => "Haecceity runs as root".into(),
             Self::ProbeFailed(why) => format!("the start-up check failed ({why})"),
         }
@@ -129,7 +173,8 @@ impl Reason {
 pub enum Mode {
     /// Files and processes: the policy holds for every child.
     Full,
-    /// Linux without namespaces: children cannot reach other processes; files are as today.
+    /// Children cannot reach other processes; files are as without it. No system uses it now
+    /// (T104: Linux has all of it or none).
     ProcessOnly(Reason),
     /// No policy: children run as before, behind the lexical gates.
     Off(Reason),
@@ -142,12 +187,12 @@ impl Mode {
             Self::Full => None,
             Self::ProcessOnly(why) => Some(format!(
                 "isolation: partly on: {}. Commands the agent runs cannot reach other processes, \
-                 but can read your stored keys.",
+                 but can read your stored keys and .env files.",
                 why.sentence()
             )),
             Self::Off(why) => Some(format!(
-                "isolation: off: {}. Commands the agent runs can read your stored keys and change \
-                 Haecceity's settings; hae doctor says more.",
+                "isolation: off: {}. Commands the agent runs can read your stored keys and .env \
+                 files and change Haecceity's settings; hae doctor says more.",
                 why.sentence()
             )),
         }
@@ -173,6 +218,79 @@ pub fn set_secret_files(files: Vec<PathBuf>) {
     *SECRET_FILES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = files;
+}
+
+/// T95-001: the person's own `read` rules (never a project's), which let every child read a
+/// `.env` file they allow (`hae_core`'s `note_secret_files`, at each load).
+static PERSON_READS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// The person's own `read` rules now (replaces the last list): absolute patterns or ones that
+/// start with a wildcard, in order, and whether each allows.
+pub fn set_person_reads(rules: Vec<(String, bool)>) {
+    *PERSON_READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = rules;
+}
+
+/// The built-in `read` rules as [`Policy::env`].
+pub fn built_in_env_rules() -> Vec<EnvRule> {
+    (crate::read_rules("").into_iter())
+        .map(|(pattern, open)| EnvRule {
+            files: EnvFiles::Named(pattern),
+            open,
+        })
+        .collect()
+}
+
+/// What a [`Class::Model`] child adds to the built-in rules of its [`Policy::env`]: the target of
+/// a `.env` link at the top of an open project (the content is the same, its name is not), the
+/// person's rules, then what this one command was `allowed`.
+fn env_rules(allowed: &[PathBuf]) -> Vec<EnvRule> {
+    let named = |(pattern, open): (String, bool)| EnvRule {
+        files: EnvFiles::Named(pattern),
+        open,
+    };
+    let file = |path: PathBuf, open| EnvRule {
+        files: EnvFiles::File(path),
+        open,
+    };
+    let mut rules = Vec::new();
+    let projects: Vec<PathBuf> = (PROJECTS.lock().unwrap_or_else(|e| e.into_inner()).iter())
+        .flat_map(|(root, trees)| std::iter::once(root).chain(trees))
+        .cloned()
+        .collect();
+    for root in &projects {
+        // `~/sites/app.env.dev`: a folder's name above the project says nothing about its files.
+        let folder = format!("{}/", root.display());
+        if crate::guarded_read(&folder) {
+            rules.push(named((format!("{folder}*"), true)));
+            rules.extend(crate::read_rules(&folder).into_iter().map(named));
+        }
+    }
+    // shortcut: links at the top of a project only; a deeper `.env` link to a file of another name
+    // leaves that file readable by its own name. A walk per command when that must close.
+    for entry in (projects.iter()).flat_map(|root| std::fs::read_dir(root).into_iter().flatten()) {
+        let Ok(entry) = entry else { continue };
+        if crate::guarded_read(&entry.file_name().to_string_lossy())
+            && entry.file_type().is_ok_and(|t| t.is_symlink())
+            && let Ok(target) = entry.path().canonicalize()
+        {
+            rules.push(file(target, false));
+        }
+    }
+    let person = PERSON_READS.lock().unwrap_or_else(|e| e.into_inner());
+    for (pattern, open) in person.iter().cloned() {
+        // A rule that asks or denies closes only the `.env` files among what it covers.
+        if open || crate::guarded_read(&pattern) {
+            rules.push(named((pattern, open)));
+        } else if let Some(prefix) = pattern.strip_suffix('*') {
+            rules.extend(crate::read_rules(prefix).into_iter().map(named));
+        }
+    }
+    rules.extend(allowed.iter().cloned().map(|path| file(path, true)));
+    // A name that is not UTF-8 cannot be written in the launcher's argument.
+    rules.retain(|r| !matches!(&r.files, EnvFiles::File(path) if path.to_str().is_none()));
+    rules
 }
 
 static ISOLATION: OnceLock<Decided> = OnceLock::new();
@@ -236,7 +354,7 @@ pub fn decode(arg: &OsStr) -> Option<Iso> {
 
 /// The `--iso=` argument of a child of `class`; `None` before [`set_isolation`] (the launcher
 /// then refuses the child).
-fn iso_arg(class: Class) -> Option<String> {
+fn iso_arg(class: Class, reads: &EnvReads) -> Option<String> {
     let decided = ISOLATION.get()?;
     let value = match class {
         Class::Model => &decided.model,
@@ -249,7 +367,14 @@ fn iso_arg(class: Class) -> Option<String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    if let (Some((model, git)), false) = (&decided.policies, secret.is_empty()) {
+    // T95-001: and says which `.env` files this child reads after all.
+    let (env, all) = match (class, reads) {
+        (Class::Model, EnvReads::Allowed(files)) => (env_rules(files), false),
+        (Class::Model, EnvReads::All) => (Vec::new(), true),
+        _ => (Vec::new(), false),
+    };
+    let as_built = secret.is_empty() && env.is_empty() && !all;
+    if let (Some((model, git)), false) = (&decided.policies, as_built) {
         let policy = match class {
             Class::Model => Some(model),
             Class::EngineGit => Some(git),
@@ -257,6 +382,10 @@ fn iso_arg(class: Class) -> Option<String> {
         };
         if let Some(policy) = policy.filter(|p| !p.no_read.is_empty()) {
             let mut policy = policy.clone();
+            if all {
+                policy.env.clear();
+            }
+            policy.env.extend(env);
             for file in secret {
                 let place = Place::File(file.canonicalize().unwrap_or(file));
                 if !policy.no_read.contains(&place) {
@@ -278,25 +407,41 @@ fn launched(
     program: &OsStr,
     class: Class,
     cwd: Option<&Path>,
+    reads: &EnvReads,
 ) -> Option<(&'static PathBuf, Vec<OsString>, bool)> {
     let launcher = LAUNCHER.get()?;
     // T60-002, T84-003: a program [`outside_program`] refuses starts inside (the engine says so
     // at start, `isolation::outside_warnings`).
     let (class, outside) = match (class, ISOLATION.get().map(|d| &d.mode)) {
-        (Class::Outside, Some(Mode::Full | Mode::ProcessOnly(_))) => match outside_program(program)
-        {
-            Ok(path) => (class, Some(path.into_os_string())),
-            Err(_) => (Class::Model, None),
-        },
+        (Class::Outside, Some(Mode::Full | Mode::ProcessOnly(_))) => {
+            match outside_server(program) {
+                Ok(path) => (class, Some(path.into_os_string())),
+                Err(_) => (Class::Model, None),
+            }
+        }
         _ => (class, None),
     };
     let mut args = vec![OsString::from(LAUNCH_ARG)];
-    args.extend(iso_arg(class).map(OsString::from));
+    args.extend(iso_arg(class, reads).map(OsString::from));
     let starts_outside = outside.is_some();
     args.push(
         outside.unwrap_or_else(|| found(program, cwd, None).unwrap_or_else(|| program.to_owned())),
     );
     Some((launcher, args, starts_outside))
+}
+
+/// T91-001: [`outside_program`] for a listed server's program: `git` starts inside too, since it
+/// runs what the project's settings and hooks name (a listed hook's `git` runs outside with those
+/// switched off instead, `hae_core::isolation::outside_git`).
+pub fn outside_server(program: &OsStr) -> Result<PathBuf, String> {
+    if Path::new(program).file_name().is_some_and(|n| n == "git") {
+        return Err(
+            "git runs the programs the project's git settings and hooks name, which the \
+                    agent can write"
+                .into(),
+        );
+    }
+    outside_program(program)
 }
 
 /// The system folders: the `PATH` of a child outside when nothing of the person's is left.
@@ -572,18 +717,13 @@ pub fn command_in_as(
     cwd: Option<&Path>,
     class: Class,
 ) -> tokio::process::Command {
-    let program = program.as_ref();
-    match launched(program, class, cwd) {
-        Some((launcher, args, outside)) => {
-            let mut cmd = tokio::process::Command::new(launcher);
-            cmd.args(args);
-            if outside {
-                cmd.env("PATH", outside_path());
-            }
-            cmd
-        }
-        None => tokio::process::Command::new(program),
-    }
+    let reads = EnvReads::Allowed(Vec::new());
+    std_command_in(program.as_ref(), cwd, class, &reads).into()
+}
+
+/// [`command`] for a `bash` command, which reads the `.env` files `reads` names (T95-001).
+pub fn command_reading(program: impl AsRef<OsStr>, reads: &EnvReads) -> tokio::process::Command {
+    std_command_in(program.as_ref(), None, Class::Model, reads).into()
 }
 
 /// [`command`] as a `std::process::Command`, for the engine's synchronous children (probes, openers,
@@ -595,8 +735,21 @@ pub fn std_command(program: impl AsRef<OsStr>) -> std::process::Command {
 
 /// [`command_as`] as a `std::process::Command`.
 pub fn std_command_as(program: impl AsRef<OsStr>, class: Class) -> std::process::Command {
-    let program = program.as_ref();
-    match launched(program, class, None) {
+    std_command_in(
+        program.as_ref(),
+        None,
+        class,
+        &EnvReads::Allowed(Vec::new()),
+    )
+}
+
+fn std_command_in(
+    program: &OsStr,
+    cwd: Option<&Path>,
+    class: Class,
+    reads: &EnvReads,
+) -> std::process::Command {
+    let mut cmd = match launched(program, class, cwd, reads) {
         Some((launcher, args, outside)) => {
             let mut cmd = std::process::Command::new(launcher);
             cmd.args(args);
@@ -606,7 +759,162 @@ pub fn std_command_as(program: impl AsRef<OsStr>, class: Class) -> std::process:
             cmd
         }
         None => std::process::Command::new(program),
+    };
+    if class == Class::Model
+        && let Some(file) = git_attributes(reads)
+    {
+        // After what the environment already sets this way.
+        let count = std::env::var(GIT_CONFIG_COUNT).ok();
+        let at: usize = count.and_then(|n| n.parse().ok()).unwrap_or(0);
+        for (name, value) in git_attributes_env(at, &file) {
+            cmd.env(name, value);
+        }
     }
+    cmd
+}
+
+/// How many `GIT_CONFIG_KEY_<n>` git reads from its environment (git 2.31 and later).
+pub const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+
+/// The environment that makes `file` git's global attributes, as its setting number `at`.
+pub fn git_attributes_env(at: usize, file: &Path) -> [(OsString, OsString); 3] {
+    [
+        (
+            format!("GIT_CONFIG_KEY_{at}").into(),
+            "core.attributesFile".into(),
+        ),
+        (format!("GIT_CONFIG_VALUE_{at}").into(), file.into()),
+        (GIT_CONFIG_COUNT.into(), (at + 1).to_string().into()),
+    ]
+}
+
+/// T95-004: the attributes file a child's git reads so that it does not print the `.env` files it
+/// keeps (a commit, a stash): to git they are binary, so `show`, `log -p`, `diff`, `stash show -p`
+/// and `grep` say that they differ or match and show no line. The same rules as [`Policy::env`],
+/// after the person's own global attributes. `None` in yolo, and when it cannot be written.
+// shortcut: a repository's own `.gitattributes` outranks it, and git's objects can be decoded
+// without git; docs/PROVIDERS.md says so.
+pub fn git_attributes(reads: &EnvReads) -> Option<PathBuf> {
+    let EnvReads::Allowed(files) = reads else {
+        return None;
+    };
+    let mut tops: Vec<PathBuf> = (PROJECTS.lock().unwrap_or_else(|e| e.into_inner()).iter())
+        .flat_map(|(root, trees)| std::iter::once(root).chain(trees))
+        .filter_map(|dir| dir.ancestors().find(|a| a.join(".git").exists()))
+        .map(Path::to_owned)
+        .collect();
+    tops.dedup();
+    let rules = (built_in_env_rules().into_iter()).chain(env_rules(files));
+    let lines: String = rules
+        .flat_map(|rule| attribute_lines(&rule, &tops))
+        .collect();
+    static PERSONS: OnceLock<String> = OnceLock::new();
+    let text = format!("{}\n{lines}", PERSONS.get_or_init(persons_attributes));
+    // Named by what it says: a command that is allowed more has a file of its own.
+    let hash = (text.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let dir = crate::state_dir()?.join("git-attributes");
+    let path = dir.join(format!("{hash:016x}"));
+    if std::fs::read_to_string(&path).is_ok_and(|now| now == text) {
+        return Some(path);
+    }
+    let new = dir.join(format!("{hash:016x}.{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(&new, &text).ok()?;
+    std::fs::rename(&new, &path).ok()?;
+    Some(path)
+}
+
+/// The person's own global attributes (`core.attributesFile`, else git's default place), which
+/// ours would hide.
+fn persons_attributes() -> String {
+    let none = EnvReads::Allowed(Vec::new());
+    let set = std_command_in("git".as_ref(), None, Class::EngineGit, &none)
+        .args(["config", "--type=path", "--get", "core.attributesFile"])
+        // No repository: its own setting is not the person's.
+        .env("GIT_DIR", "/nonexistent")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let set = (set.ok())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|path| !path.is_empty());
+    let file = set.map(PathBuf::from).or_else(|| {
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty());
+        let config = config.map(PathBuf::from);
+        let config = config.or_else(|| Some(std::env::home_dir()?.join(".config")))?;
+        Some(config.join("git/attributes"))
+    });
+    file.and_then(|f| std::fs::read_to_string(f).ok())
+        .unwrap_or_default()
+}
+
+/// `rule` in git's attribute language, for the repositories at `tops`.
+fn attribute_lines(rule: &EnvRule, tops: &[PathBuf]) -> Vec<String> {
+    let value = if rule.open { "!diff" } else { "-diff" };
+    let line = |pattern: &str| {
+        let quoted = pattern.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{quoted}\" {value}\n")
+    };
+    let below = |path: &str| -> Vec<String> {
+        (tops.iter())
+            .filter_map(|top| path.strip_prefix(&format!("{}/", top.display())))
+            .map(str::to_owned)
+            .collect()
+    };
+    match &rule.files {
+        EnvFiles::File(path) => below(&path.to_string_lossy())
+            .iter()
+            .map(|path| line(&format!("/{}", attribute_pattern(path, false))))
+            .collect(),
+        EnvFiles::Named(pattern) => {
+            // Said of everything in a folder: of its `.env` files, the only ones closed here.
+            let patterns = match pattern.strip_suffix('*') {
+                Some(prefix) if rule.open && !crate::guarded_read(pattern) => {
+                    let named = crate::read_rules(prefix).into_iter();
+                    named.map(|(pattern, _)| pattern).collect()
+                }
+                _ => vec![pattern.clone()],
+            };
+            let lines = patterns.iter().flat_map(|pattern| {
+                let relative = if pattern.starts_with('/') {
+                    below(pattern)
+                } else {
+                    vec![pattern.clone()]
+                };
+                relative.into_iter().map(|p| {
+                    // A rule's `*` crosses folders; git's does so alone in a pattern, or as `**/`.
+                    let p = attribute_pattern(&p, true);
+                    match p.rsplit_once('/') {
+                        Some((dir, name)) if name.starts_with('*') => {
+                            line(&format!("/{dir}/**/{name}"))
+                        }
+                        None if p.starts_with('*') => line(&p),
+                        _ => line(&format!("/{p}")),
+                    }
+                })
+            });
+            lines.collect()
+        }
+    }
+}
+
+/// `path` as a pattern: a `wild` one keeps `*` and `?` and matches letters in any case, as the
+/// rule does; everything else stands for itself.
+fn attribute_pattern(path: &str, wild: bool) -> String {
+    let mut out = String::new();
+    for c in path.chars() {
+        match c {
+            '*' | '?' if wild => out.push(c),
+            '*' | '?' | '[' | ']' | '\\' => out.extend(['\\', c]),
+            c if wild && c.is_ascii_alphabetic() => {
+                out.extend(['[', c.to_ascii_lowercase(), c.to_ascii_uppercase(), ']']);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `xdg-open` from `/usr/bin` or `/bin`, never from a `PATH` folder a command could write (the
@@ -713,6 +1021,10 @@ mod tests {
     #[test]
     fn the_iso_argument_reads_back_and_refuses_anything_else() {
         let policy = Policy {
+            env: vec![EnvRule {
+                files: EnvFiles::Named("*.env".into()),
+                open: false,
+            }],
             no_read: vec![
                 Place::Folder("/d/model-keys".into()),
                 Place::File("/d/mcp-catalog.key".into()),
@@ -731,6 +1043,81 @@ mod tests {
         assert_eq!(decode("--iso=off".as_ref()), Some(Iso::Off));
         for bad in ["", "--iso=", "--iso=on", "--iso={", "off", "/bin/sh"] {
             assert_eq!(decode(bad.as_ref()), None, "{bad}");
+        }
+    }
+
+    /// T95-001: the person's rules in their order, each `ask` or `deny` closing only the `.env`
+    /// files it covers; what one command was allowed comes last.
+    #[test]
+    fn the_env_rules_are_the_built_in_ones_then_the_persons_then_the_commands() {
+        let rule = |pattern: &str, open| EnvRule {
+            files: EnvFiles::Named(pattern.into()),
+            open,
+        };
+        assert_eq!(
+            built_in_env_rules(),
+            [
+                rule("*.env", false),
+                rule("*.env.*", false),
+                rule("*.env.example", true)
+            ]
+        );
+        set_person_reads(vec![
+            ("/w/app/*.env".into(), true),
+            ("/w/app/prod.env".into(), false),
+            ("/w/secrets/*".into(), false),
+            ("*.pem".into(), false),
+        ]);
+        let one = PathBuf::from("/w/app/prod.env");
+        let mut rules = env_rules(std::slice::from_ref(&one));
+        set_person_reads(Vec::new());
+        assert_eq!(rules.pop().unwrap().files, EnvFiles::File(one));
+        let person = &rules[rules.len() - 5..];
+        assert_eq!(
+            person,
+            [
+                rule("/w/app/*.env", true),
+                rule("/w/app/prod.env", false),
+                rule("/w/secrets/*.env", false),
+                rule("/w/secrets/*.env.*", false),
+                rule("/w/secrets/*.env.example", true),
+            ]
+        );
+    }
+
+    /// T95-004: the isolation's rules as git attributes, each for the repository it is below.
+    #[test]
+    fn the_env_rules_read_as_git_attributes() {
+        let tops = [PathBuf::from("/w/a b"), PathBuf::from("/w/c")];
+        let named = |pattern: &str, open| EnvRule {
+            files: EnvFiles::Named(pattern.into()),
+            open,
+        };
+        let file = |path: &str, open| EnvRule {
+            files: EnvFiles::File(path.into()),
+            open,
+        };
+        for (rule, lines) in [
+            (named("*.e", false), &["\"*.[eE]\" -diff\n"][..]),
+            (named("/w/c/*.e", true), &["\"*.[eE]\" !diff\n"]),
+            (named("/w/c/s/*.e", true), &["\"/[sS]/**/*.[eE]\" !diff\n"]),
+            (named("/w/c/x.e", true), &["\"/[xX].[eE]\" !diff\n"]),
+            (named("/other/*.env", true), &[]),
+            (
+                named("*", true),
+                &[
+                    "\"*.[eE][nN][vV]\" !diff\n",
+                    "\"*.[eE][nN][vV].*\" !diff\n",
+                    "\"*.[eE][nN][vV].[eE][xX][aA][mM][pP][lL][eE]\" !diff\n",
+                ],
+            ),
+            (
+                file("/w/a b/d [x]/.env", true),
+                &["\"/d \\\\[x\\\\]/.env\" !diff\n"],
+            ),
+            (file("/w/elsewhere/.env", true), &[]),
+        ] {
+            assert_eq!(attribute_lines(&rule, &tops), lines, "{rule:?}");
         }
     }
 
@@ -897,9 +1284,7 @@ mod tests {
                 && off.ends_with("hae doctor says more."),
             "{off}"
         );
-        let partly = Mode::ProcessOnly(Reason::NoNamespaces)
-            .start_line()
-            .unwrap();
+        let partly = Mode::ProcessOnly(Reason::NoSeccomp).start_line().unwrap();
         assert!(partly.starts_with("isolation: partly on: "), "{partly}");
     }
 }

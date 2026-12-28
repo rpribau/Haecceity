@@ -225,7 +225,11 @@ async fn tui_always_on_one_config_file_does_not_cover_another() {
         tui(
             &p,
             &cfg,
-            &[(&["nemotron-3-ultra"], "go\r"), (&["say why"], "a")],
+            &[
+                (&["nemotron-3-ultra"], "go\r"),
+                (&["say why"], "\t"),
+                (&["say why"], "a"),
+            ],
             // the second write's own ask
             &[".hae/agents/x.md", "say why"],
         )

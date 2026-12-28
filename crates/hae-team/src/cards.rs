@@ -177,11 +177,13 @@ pub fn build_card(draft: &CardDraft<'_>, id: &str, created: &str) -> Result<Card
             "a card's title is at most {CARD_TITLE_MAX} characters"
         ));
     }
-    let body: String = clean(draft.body)
-        .trim()
-        .chars()
-        .take(CARD_BODY_MAX)
-        .collect();
+    let whole = clean(draft.body);
+    let mut body: String = whole.trim().chars().take(CARD_BODY_MAX).collect();
+    // T100-005: a cut is said to be one, within the cap every reader checks.
+    if whole.trim().chars().count() > CARD_BODY_MAX {
+        body.pop();
+        body.push('…');
+    }
     for (what, text) in [("title", &title), ("body", &body)] {
         if hae_protocol::text::hide_credentials(text) != *text {
             return Err(format!(
@@ -270,6 +272,8 @@ fn card_hash(card: &CardFile) -> String {
 mod tests {
     use super::*;
 
+    include!("../../hae-protocol/tests/fixtures/shapes.rs");
+
     fn draft<'a>(title: &'a str, body: &'a str, scope: &'a crate::Scope) -> CardDraft<'a> {
         CardDraft {
             title,
@@ -297,6 +301,7 @@ mod tests {
         let view = build_card(&draft("  Retry   the export ", &body, &scope), "id1", "t").unwrap();
         assert_eq!(view.file.title, "Retry the export");
         assert_eq!(view.file.body.chars().count(), CARD_BODY_MAX);
+        assert!(view.file.body.ends_with('…'));
         assert!(view.bytes.contains("\"id\": \"id1\""), "{}", view.bytes);
         assert!(!view.bytes.contains("from_session"), "absent when off");
         // the id and the time are not part of what the person confirms
@@ -326,6 +331,56 @@ mod tests {
             ..draft("ok", "", &scope)
         };
         assert!(refused(out).contains("outside the team's scope"));
+    }
+
+    /// T107-006: in the title or the body, slashes in the secret or not.
+    #[test]
+    fn t107_006_a_secret_with_slashes_is_refused_and_a_path_is_not() {
+        let scope = scope();
+        let build = |title: &str, body: &str| build_card(&draft(title, body, &scope), "i", "t");
+        for secret in SECRETS {
+            let why = build("ok", &format!("use {secret} now")).unwrap_err();
+            assert!(why.contains("shaped like a credential"), "{secret}: {why}");
+            if secret.chars().count() <= CARD_TITLE_MAX {
+                let why = build(secret, "").unwrap_err();
+                assert!(why.contains("title holds"), "{secret}: {why}");
+            }
+        }
+        // A URL's user and password are taken out of the text before the person reads it.
+        for (url, password) in URLS {
+            let bytes = build(url, url).map(|v| v.bytes).unwrap_or_default();
+            for part in password.split(['/', '@', '?']).filter(|p| p.len() > 1) {
+                assert!(!bytes.contains(part), "{part}: {bytes}");
+            }
+        }
+        for path in PATHS {
+            let view = build(path, &format!("read {path} now")).unwrap();
+            assert_eq!(view.file.title, *path);
+            assert!(view.file.body.contains(path), "{path}");
+        }
+    }
+
+    /// T107-017: a secret in a link's path is refused, its query is taken out, a plain link stays.
+    #[test]
+    fn t107_017_a_secret_in_a_link_does_not_leave() {
+        let scope = scope();
+        let build = |title: &str, body: &str| build_card(&draft(title, body, &scope), "i", "t");
+        for (link, _) in PATH_LINKS {
+            let why = build("ok", &format!("see {link} now")).unwrap_err();
+            assert!(why.contains("body holds"), "{link}: {why}");
+            if link.len() <= CARD_TITLE_MAX {
+                let why = build(link, "").unwrap_err();
+                assert!(why.contains("title holds"), "{link}: {why}");
+            }
+        }
+        for (link, secret) in QUERY_LINKS {
+            let bytes = build(link, link).unwrap().bytes;
+            assert!(!bytes.contains(secret), "{bytes}");
+        }
+        for link in PLAIN_LINKS {
+            let view = build("ok", &format!("see {link} now")).unwrap();
+            assert!(view.file.body.contains(link), "{link}");
+        }
     }
 
     #[test]

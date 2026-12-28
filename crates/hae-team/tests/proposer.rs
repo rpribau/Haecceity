@@ -572,3 +572,30 @@ fn triage_groups_the_unlinked_sessions_by_branch() {
             .is_empty()
     );
 }
+
+/// T98-005: a record carries no word of the chat, so where the team store has nothing to say
+/// triage shows the card the record itself proposes.
+#[test]
+fn triage_falls_back_to_the_card_the_record_proposes() {
+    let team = fixture();
+    let mut b = Batch::default();
+    session(
+        &mut b,
+        &Ses {
+            key: "ses:s:lonely",
+            title: "Work on chore-bump",
+            branch: Some("chore-bump"),
+            files: &["Cargo.toml"],
+            symbols: &[],
+            links: &[(3, Trust::Proposed)],
+        },
+        0,
+    );
+    team.apply(b, AT).unwrap();
+    let t = proposer::triage(&team, None, AT).unwrap();
+    let g = (t.groups.iter())
+        .find(|g| g.branch.as_deref() == Some("chore-bump"))
+        .unwrap();
+    assert_eq!(g.proposals.len(), 1);
+    assert_eq!(g.proposals[0].card, "card:github.com/acme/billing#3");
+}

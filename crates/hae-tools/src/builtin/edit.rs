@@ -3,10 +3,9 @@ use hae_protocol::{ToolDefinition, keys};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use similar::ChangeTag;
 
 use super::FileText;
-use crate::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::{PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
 
 /// `edit`: exact string replacement with the OpenCode fallback cascade (Unicode-normalised,
 /// trailing-whitespace-insensitive), uniqueness check, CRLF/BOM preservation,
@@ -164,13 +163,28 @@ impl Tool for EditTool {
             let (mut new_text, mut replacements, mut warnings) = (file.text.clone(), 0, Vec::new());
             for (i, edit) in edits.iter().enumerate() {
                 let created = i == 0 && !exists;
-                let applied = apply(&new_text, edit, created).map_err(|msg| {
-                    ToolError::Failed(if batch {
-                        format!("edits[{i}] failed, so none of the {} edits were applied and the file is unchanged.\n\n{msg}", edits.len())
-                    } else {
-                        msg
-                    })
-                })?;
+                let applied = match apply(&new_text, edit, created) {
+                    Ok(applied) => applied,
+                    Err(msg) => {
+                        // T95-001: the text of a miss quotes the file, so it is a read of it, asked
+                        // as `read` asks (a `.env` file, a stored key).
+                        let read = PermissionAsk {
+                            permission: keys::READ.into(),
+                            patterns: super::opened_patterns(&ctx, &path, &opened.real),
+                            always: vec!["*".into()],
+                            metadata: json!({}),
+                        };
+                        ctx.permissions.ask_quote(read).await?;
+                        return Err(ToolError::Failed(if batch {
+                            format!(
+                                "edits[{i}] failed, so none of the {} edits were applied and the file is unchanged.\n\n{msg}",
+                                edits.len()
+                            )
+                        } else {
+                            msg
+                        }));
+                    }
+                };
                 new_text = applied.0;
                 replacements += applied.1;
                 if let Some(warning) = applied.2 {
@@ -182,11 +196,12 @@ impl Tool for EditTool {
                 }
             }
 
-            let diff = super::unified_diff(&rel, &file.text, &new_text);
+            let patterns = super::opened_patterns(&ctx, &path, &opened.real);
+            let diff = super::unified_diff(&rel, &patterns, &file.text, &new_text);
             super::ask(
                 &ctx,
                 keys::EDIT,
-                super::opened_patterns(&ctx, &path, &opened.real),
+                patterns,
                 vec!["*".into()],
                 json!({ "filepath": path, "diff": diff }),
             )
@@ -196,14 +211,7 @@ impl Tool for EditTool {
                 .write_async(&path, file.encode(&new_text).into_bytes())
                 .await?;
 
-            let (mut additions, mut deletions) = (0, 0);
-            for change in similar::TextDiff::from_lines(&file.text, &new_text).iter_all_changes() {
-                match change.tag() {
-                    ChangeTag::Insert => additions += 1,
-                    ChangeTag::Delete => deletions += 1,
-                    ChangeTag::Equal => {}
-                }
-            }
+            let (additions, deletions) = super::changed_lines(&file.text, &new_text);
             let mut output = if batch {
                 format!("Applied {} edits successfully.", edits.len())
             } else {

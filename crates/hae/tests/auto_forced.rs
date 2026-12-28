@@ -77,7 +77,7 @@ async fn a_write_tool_call_into_the_trust_store_is_refused() {
     .await;
     assert!(refused(&run, "edit"), "{run:?}");
     assert!(!file.exists(), "{run:?}");
-    // Text format: one line says why, and the turn ends.
+    // Text format: one line says why, and the turn goes on to its answer (T103-002).
     let server = MockNvidia::start(vec![
         calls(&[("w", "write", json!({"filePath": file, "content": "{}"}))]),
         answer("ok"),
@@ -89,7 +89,8 @@ async fn a_write_tool_call_into_the_trust_store_is_refused() {
             && run
                 .stderr
                 .contains("(--auto never approves this; answer it in the TUI)")
-            && run.stderr.contains("[turn ended] PermissionRejected"),
+            && run.stdout.trim() == "ok"
+            && run.success,
         "{}",
         run.stderr
     );

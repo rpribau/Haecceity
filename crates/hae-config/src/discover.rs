@@ -180,9 +180,9 @@ pub(crate) fn markdown_layer(
     let skip = |message: String| format!("{shown}: {message}; file ignored");
     let read = match project_root {
         Some(root) => crate::opened::read_text_in(root, &file.path).map(|(_, text)| text),
-        None => crate::opened::open_regular(&file.path)
-            .and_then(|(f, _)| crate::opened::read_at_most(&f, u64::MAX))
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+        // fix-T91r: the person's own (links followed), never a no-read place.
+        None => crate::opened::read_judged(&file.path)
+            .map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned()),
     };
     let text = read.map_err(|e| skip(e.to_string()))?;
     let (front, body) = crate::frontmatter::parse(&text).map_err(|e| skip(e.to_string()))?;

@@ -208,7 +208,8 @@ fn every_rule_and_override() {
             }),
         ),
         (
-            "pin over an inferred review",
+            // T96-004: a pin holds until the forge is past it (docs/TEAM.md).
+            "an open pull request over an earlier pin",
             case(open.clone(), |b| {
                 pin(b, "bob", false, "next", old);
                 link(
@@ -218,6 +219,55 @@ fn every_rule_and_override() {
                     Trust::Structural,
                     recent,
                     json!({"state": "open", "number": 88}),
+                );
+            }),
+        ),
+        (
+            "a later pin over an open pull request",
+            case(open.clone(), |b| {
+                pin(b, "bob", false, "done", old);
+                link(
+                    b,
+                    NodeKind::PullRequest,
+                    "pr:github.com/acme/billing#88",
+                    Trust::Structural,
+                    recent,
+                    json!({"state": "open", "number": 88}),
+                );
+            }),
+        ),
+        (
+            "own unpublished work on the card's branch",
+            case(open.clone(), |b| {
+                let me = "acct:github.com/bob";
+                link(
+                    b,
+                    NodeKind::Account,
+                    me,
+                    Trust::Structural,
+                    recent,
+                    json!({}),
+                );
+            }),
+        ),
+        (
+            "own unpublished work, quiet",
+            case(open.clone(), |b| {
+                let me = "acct:github.com/bob";
+                link(b, NodeKind::Account, me, Trust::Structural, old, json!({}));
+            }),
+        ),
+        (
+            "own unpublished session, confirmed",
+            case(open.clone(), |b| {
+                let me = "acct:github.com/bob";
+                link(
+                    b,
+                    NodeKind::Account,
+                    me,
+                    Trust::Confirmed,
+                    recent,
+                    json!({}),
                 );
             }),
         ),
@@ -514,5 +564,180 @@ fn me_cards_are_the_cards_of_my_sessions() {
         kanban::me_cards(&store, "acct:github.com/carol", STALLED, NOW)
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Card `#n` of the repository with the forge's `extra`, on the board.
+fn mirrored(b: &mut Batch, n: u64, title: &str, extra: serde_json::Value) {
+    let mut extra = extra;
+    extra["number"] = json!(n);
+    b.nodes
+        .push(node(&card_key(n), NodeKind::Card, title, extra, NOW - DAY));
+    b.edges.push(edge(
+        &card_key(n),
+        REPO,
+        Relation::InRepository,
+        Trust::Structural,
+        NOW - DAY,
+    ));
+}
+
+/// Pull request `#n` as the mirror writes it: its own card, and a link to each issue it closes.
+fn pull(b: &mut Batch, n: u64, state: serde_json::Value, closes: &[u64]) {
+    let mut card = state.clone();
+    card["is_pull"] = json!(true);
+    mirrored(b, n, "Fix it", card);
+    let key = format!("pr:github.com/acme/billing#{n}");
+    let mut extra = state;
+    extra["number"] = json!(n);
+    b.nodes.push(node(
+        &key,
+        NodeKind::PullRequest,
+        "Fix it",
+        extra,
+        NOW - DAY,
+    ));
+    for to in closes.iter().chain([&n]) {
+        b.edges.push(edge(
+            &key,
+            &card_key(*to),
+            Relation::Links,
+            Trust::Structural,
+            NOW - DAY,
+        ));
+    }
+}
+
+/// Each card on the board: its lane, number and pull requests.
+fn shown(store: &MemStore) -> Vec<String> {
+    let board = kanban::board(store, None, STALLED, NOW).unwrap();
+    (board.lanes.iter())
+        .flat_map(|l| &l.cards)
+        .map(|c| {
+            format!(
+                "{} #{} {:?}",
+                c.lane.as_str(),
+                c.number.unwrap(),
+                c.pull_requests
+            )
+        })
+        .collect()
+}
+
+/// T96-003: a pull request that closes an issue is a chip on the issue's card.
+#[test]
+fn a_pull_request_is_no_second_card_beside_its_issue() {
+    let open = json!({"state": "open"});
+    let store = case(open.clone(), |b| {
+        pull(b, 50, open.clone(), &[42]);
+        pull(b, 51, open.clone(), &[]);
+        // an issue the forge never listed says nothing, so its pull request stays
+        pull(b, 52, open.clone(), &[999]);
+        b.nodes.push(node(
+            &card_key(999),
+            NodeKind::Card,
+            "#999",
+            json!({"number": 999}),
+            NOW,
+        ));
+        // closed by hand while the pull request is open: the review is still to do
+        mirrored(b, 60, "Closed early", json!({"state": "closed"}));
+        pull(b, 61, open.clone(), &[60]);
+    });
+    let seen = shown(&store);
+    assert_eq!(
+        seen,
+        [
+            "review #42 [50]",
+            "review #51 [51]",
+            "review #52 [52]",
+            "review #61 [61]",
+            "review #999 [52]",
+            "done #60 [61]",
+        ]
+    );
+    assert_eq!(kanban::cards(&store).unwrap().len(), seen.len());
+    // merged: one card, done
+    let merged = json!({"state": "closed", "merged": true});
+    let store = case(json!({"state": "closed"}), |b| pull(b, 50, merged, &[42]));
+    assert_eq!(shown(&store), ["done #42 [50]"]);
+}
+
+/// T96-010: a session with a confirmed card is no longer a "maybe", here or on another card;
+/// the rest count once each.
+#[test]
+fn maybe_counts_the_sessions_nobody_decided() {
+    let store = case(json!({"state": "open"}), |b| {
+        mirrored(b, 7, "Other", json!({"state": "open"}));
+        for ses in ["ses:s:1", "ses:s:2", "ses:s:3"] {
+            link(b, NodeKind::Session, ses, Trust::Proposed, NOW, json!({}));
+            let mut other = edge(ses, &card_key(7), Relation::Links, Trust::Proposed, NOW);
+            other.evidence.session = Some("again".into());
+            b.edges.push(other);
+        }
+        let mut again = edge(
+            "ses:s:2",
+            &card_key(42),
+            Relation::Links,
+            Trust::Proposed,
+            NOW,
+        );
+        again.evidence.session = Some("again".into());
+        b.edges.push(again);
+        let mut yes = edge(
+            "ses:s:1",
+            &card_key(42),
+            Relation::Links,
+            Trust::Confirmed,
+            NOW,
+        );
+        yes.evidence.session = Some("person".into());
+        b.edges.push(yes);
+        b.nodes.push(node(
+            "ses:s:3",
+            NodeKind::Session,
+            "ses:s:3",
+            json!({"no_card": true}),
+            NOW,
+        ));
+    });
+    let board = kanban::board(&store, None, STALLED, NOW).unwrap();
+    let maybe: Vec<(Option<u64>, u64, u64)> = (board.lanes.iter())
+        .flat_map(|l| &l.cards)
+        .map(|c| (c.number, c.sessions, c.maybe))
+        .collect();
+    assert_eq!(maybe, [(Some(7), 0, 1), (Some(42), 1, 1)]);
+}
+
+/// T96-009: a team-only card has no issue, so a pin to done leaves none open.
+#[test]
+fn a_team_only_card_pinned_done_has_no_open_issue() {
+    let key = "card:0123456789abcdef/019b-x";
+    let store = case(json!({"state": "open"}), |b| {
+        pin(b, "bob", false, "done", NOW);
+        b.nodes.push(node(
+            key,
+            NodeKind::Card,
+            "Team only",
+            json!({"state": "open"}),
+            NOW,
+        ));
+        let mut e = edge(
+            "acct:github.com/bob",
+            key,
+            Relation::Pinned,
+            Trust::Confirmed,
+            NOW,
+        );
+        e.extra = json!({"lane": "done"});
+        b.edges.push(e);
+    });
+    let board = kanban::board(&store, None, STALLED, NOW).unwrap();
+    let done: Vec<(&str, bool)> = (board.lanes[4].cards.iter())
+        .map(|c| (c.title.as_str(), c.pinned_open))
+        .collect();
+    assert_eq!(
+        done,
+        [("Team only", false), ("Invoice export timeout", true)]
     );
 }

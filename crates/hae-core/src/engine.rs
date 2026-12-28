@@ -79,6 +79,7 @@ pub fn spawn(deps: EngineDeps) -> EngineHandle {
 /// `Op::SetMode`. `yolo` (`hae --yolo`) lets yolo be entered: without it `mode: Yolo` starts in
 /// manual with a warning and `Op::SetMode { mode: Yolo }` is refused.
 pub fn spawn_with_mode(deps: EngineDeps, mode: PermissionMode, yolo: bool) -> EngineHandle {
+    crate::run::install_door();
     let (ops, ops_rx) = mpsc::channel(64);
     let (events_tx, events) = mpsc::channel(1024);
     let task = tokio::spawn(crate::run::run(deps, mode, yolo, ops_rx, events_tx));

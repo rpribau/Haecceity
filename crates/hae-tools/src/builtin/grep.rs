@@ -147,7 +147,7 @@ fn search_files(
             keys::READ,
             super::opened_patterns(ctx, &shown, &opened.real),
             vec!["*".into()],
-            json!({}),
+            opened.ask_metadata(),
         )) {
             Ok(()) => {}
             Err(ToolError::PermissionDenied { .. }) => continue,

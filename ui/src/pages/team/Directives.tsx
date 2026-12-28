@@ -10,8 +10,8 @@ import { teamCommand } from "./state";
 import { PersonLink } from "./Team";
 import { useAct } from "./useAct";
 
-const STATE_WORDS: Record<DirectiveState, string> = { new: "New", live: "Live", muted: "Muted", expired: "Expired", held: "Held: suspicious text" };
-const ORDER: DirectiveState[] = ["held", "new", "live", "muted", "expired"];
+const STATE_WORDS: Record<DirectiveState, string> = { new: "New", live: "Live", muted: "Muted", expired: "Expired", replaced: "Replaced by a newer one", held: "Held: suspicious text" };
+const ORDER: DirectiveState[] = ["held", "new", "live", "muted", "expired", "replaced"];
 const TITLE_MAX = 80;
 const BODY_MAX = 1200;
 
@@ -26,6 +26,11 @@ export function Directives({ status, reload }: { status: TeamStatus; reload: () 
       <div className="team-live visually-hidden" aria-live="polite">
         {act.said}
       </div>
+      {act.busy && (
+        <p className="row-meta" role="status">
+          Working…
+        </p>
+      )}
       {act.error && (
         <p className="page-error" role="alert">
           {visible(act.error)}
@@ -58,8 +63,9 @@ function Row({ d, act, busy }: { d: DirectiveRow; act: (e: Event, name: string, 
     );
   };
   const muted = d.state === "muted";
+  const past = d.state === "expired" || d.state === "replaced";
   return (
-    <li className={`team-row dir-row${d.state === "expired" || muted ? " is-quiet" : ""}`}>
+    <li className={`team-row dir-row${past || muted ? " is-quiet" : ""}`}>
       <span className="row-main">
         {visible(d.title)}
         {d.priority === "important" && <span className="chip chip-warn">important</span>}
@@ -78,7 +84,7 @@ function Row({ d, act, busy }: { d: DirectiveRow; act: (e: Event, name: string, 
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={(e) => act(e.nativeEvent, "team", `allow ${id}`, "Allowed.")}>
             Allow
           </button>
-        ) : d.state !== "expired" ? (
+        ) : !past ? (
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -142,6 +148,11 @@ function NewDirective({ reload }: { reload: () => void }) {
       <label className="field-check">
         <input type="checkbox" checked={important} onChange={(e) => setImportant(e.target.checked)} /> Important
       </label>
+      {act.busy && (
+        <p className="row-meta" role="status">
+          Working…
+        </p>
+      )}
       {(problem ?? act.error) && (
         <p className="page-error" role="alert">
           {visible(problem ?? act.error ?? "")}

@@ -96,7 +96,8 @@ struct Team {
 #[derive(Debug, Clone, PartialEq)]
 struct Card {
     key: String,
-    number: Option<u64>,
+    /// `#42`; `owner/name#42` on the board of every repository; empty for a team-only card.
+    number: String,
     title: String,
     who: Vec<String>,
     since: Option<u64>,
@@ -171,6 +172,11 @@ impl TeamPlace {
             open: Vec::new(),
             now,
         })
+    }
+
+    /// The start place is open: the only place that draws the forge's people (T99-002).
+    pub(crate) fn is_start(&self) -> bool {
+        matches!(self.view, View::Start(_))
     }
 
     /// TD7: the same view, read again: the selection and the opened lanes stay.
@@ -440,10 +446,9 @@ impl TeamPlace {
     /// `#51   Store compaction on startup   Ana   2d   ! stalled 9 days`; narrow: number and
     /// title. The title is cut, never the number.
     fn card_row(&self, g: Grid, c: &Card, lit: bool) -> L {
-        let number = c.number.map_or_else(String::new, |n| format!("#{n}"));
         let mut spans = lead(lit);
         spans.push(styled(
-            pad_to(&number, 4),
+            pad_to(&c.number, 4),
             if lit { Role::Strong } else { Role::Quiet },
         ));
         spans.push(pad(2));
@@ -512,7 +517,10 @@ fn team(d: &Value) -> Option<Team> {
         merged: d["merged"].as_bool().unwrap_or(false),
         people,
         directives,
-        pending: d["pending_publish"].as_array().map_or(0, Vec::len),
+        pending: d["pending_publish"].as_array().map_or(0, |rows| {
+            // One of another folder is published there.
+            rows.iter().filter(|p| p["folder"].is_null()).count()
+        }),
     })
 }
 
@@ -526,7 +534,13 @@ fn board(d: &Value) -> Option<Board> {
             .filter_map(|c| {
                 Some(Card {
                     key: c["key"].as_str()?.to_owned(),
-                    number: c["number"].as_u64(),
+                    number: match (c["number"].as_u64(), d["repository"].as_str()) {
+                        (None, _) => String::new(),
+                        (Some(n), Some(_)) => format!("#{n}"),
+                        (Some(n), None) => {
+                            clean(&format!("{}#{n}", repo_name(&s(&c["repository"]))))
+                        }
+                    },
                     title: clean(&s(&c["title"])),
                     who: (c["assignees"].as_array().into_iter().flatten())
                         .filter_map(|a| a.as_str().map(login))
@@ -566,7 +580,7 @@ impl AppState {
         key: &KeyEvent,
         action: Option<Action>,
     ) -> Option<Option<Op>> {
-        let is_start = matches!(self.team_place.as_ref()?.view, View::Start(_));
+        let is_start = self.team_place.as_ref()?.is_start();
         if action == Some(Action::Exit) {
             return Some(self.shutdown());
         }

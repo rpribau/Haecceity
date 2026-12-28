@@ -265,8 +265,18 @@ async fn the_forge_mirror_makes_cards_that_move() {
     // the board reaches the repository with no packet yet
     let board =
         hae_team::kanban::board(&*store, Some("repo:github.com/acme/billing"), 7, now()).unwrap();
-    let count: usize = board.lanes.iter().map(|l| l.cards.len()).sum();
-    assert!(count >= 5, "{board:?}");
+    // T96-003: the issues, each with its pull request as a chip; no card for the pull request
+    let mut cards: Vec<(Option<u64>, &[u64])> = (board.lanes.iter().flat_map(|l| &l.cards))
+        .map(|c| (c.number, c.pull_requests.as_slice()))
+        .collect();
+    cards.sort();
+    let expected: [(Option<u64>, &[u64]); 4] = [
+        (Some(1), &[3]),
+        (Some(2), &[]),
+        (Some(4), &[5]),
+        (Some(7), &[3]),
+    ];
+    assert_eq!(cards, expected, "{board:?}");
     // PR #5 merges on the forge: #4 moves to done at the next sync
     f.with(|s| {
         let issues = s.issues.get_mut("acme/billing").unwrap();
@@ -552,6 +562,56 @@ fn a_branch_named_for_a_card_links_the_session() {
             .unwrap()
             .is_empty()
     );
+    // T96-002: `hae team publish --session` links by the branch the session worked on, whatever
+    // is checked out now
+    let mut b = hae_knowledge::Batch::default();
+    let row = |key: &str, kind| hae_knowledge::NewNode {
+        key: key.into(),
+        kind,
+        label: key.into(),
+        text: String::new(),
+        origin: hae_knowledge::Origin::Det,
+        source: "t".into(),
+        confidence: 1.0,
+        evidence: Default::default(),
+        valid_from: 1,
+        extra: json!({}),
+        trust: hae_knowledge::Trust::Structural,
+        author: None,
+        packet: None,
+    };
+    let branch = "branch:github.com/acme/billing@feat/42-export-timeout";
+    b.nodes
+        .push(row("ses:s1", hae_knowledge::NodeKind::Session));
+    b.nodes.push(row(branch, hae_knowledge::NodeKind::Branch));
+    b.edges.push(hae_knowledge::NewEdge {
+        src_key: "ses:s1".into(),
+        dst_key: branch.into(),
+        relation: hae_knowledge::Relation::WorksOn,
+        origin: hae_knowledge::Origin::Det,
+        source: "t".into(),
+        confidence: 1.0,
+        evidence: Default::default(),
+        valid_from: 1,
+        trust: hae_knowledge::Trust::Structural,
+        author: None,
+        packet: None,
+        extra: json!({}),
+    });
+    other.apply(b, 3).unwrap();
+    // T99-008: not a card the person unlinked from the session
+    let paths = TeamPaths::new(tmp.path(), "https://github.com/acme/team.git");
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    let engine = paths.dir.join("engine.json");
+    let unlinked = json!({"unlinked": [["s1", "card:github.com/acme/billing#42"]]});
+    std::fs::write(&engine, unlinked.to_string()).unwrap();
+    hae_core::team::recorded_branch_link(&other, &team, &paths, "s1", 4);
+    let links = other.card_links("card:github.com/acme/billing#42").unwrap();
+    assert!(links.is_empty(), "{links:?}");
+    std::fs::remove_file(&engine).unwrap();
+    hae_core::team::recorded_branch_link(&other, &team, &paths, "s1", 4);
+    let links = other.card_links("card:github.com/acme/billing#42").unwrap();
+    assert_eq!(links.len(), 1, "{links:?}");
 }
 
 /// T48-002: the first roster's lead comes from the forge role on the team repository (§8.1:

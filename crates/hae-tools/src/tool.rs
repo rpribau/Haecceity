@@ -55,8 +55,9 @@ pub enum ToolError {
     /// A `deny` rule matched.
     #[error("Permission denied: {permission} {pattern}")]
     PermissionDenied { permission: String, pattern: String },
-    /// The user rejected the request. Without feedback the turn stops.
-    #[error("{}", feedback.as_deref().unwrap_or("The user rejected this tool call."))]
+    /// The request was rejected, by the person or because nobody is there to approve it: the words
+    /// say neither (T103-008). Without feedback the turn stops.
+    #[error("{}", feedback.as_deref().unwrap_or("This tool call was rejected, which ended the turn."))]
     Rejected { feedback: Option<String> },
     #[error("[Tool execution was interrupted]")]
     Cancelled,
@@ -86,10 +87,27 @@ pub trait PermissionGate: Send + Sync {
         false
     }
 
-    /// Environment changes for every process the call starts once its asks are through
-    /// (`None`: removed): plan mode's git hardening (T49-009), the session mark (T49-014).
-    fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    /// Environment changes for a process the call starts in `dir` once its asks are through
+    /// (`None`: removed): plan mode's git hardening, which pins git to the repository of that
+    /// folder (T49-009, T108-001), and the session mark (T49-014).
+    fn child_env(
+        &self,
+        _dir: &std::path::Path,
+    ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         Vec::new()
+    }
+
+    /// The `.env` files the command this call starts may read once its asks are through (T95-001);
+    /// with the isolation on, the kernel keeps every other one from it.
+    fn env_reads(&self) -> hae_config::child::EnvReads {
+        hae_config::child::EnvReads::Allowed(Vec::new())
+    }
+
+    /// Asked with [`Self::ask`]'s `read` request before an error quotes a file the call opened
+    /// for something else (T95-001); an ordinary file raises no question. The engine's gate judges
+    /// it; a gate without rules has nothing to say.
+    fn ask_quote(&self, _read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async { Ok(()) })
     }
 }
 

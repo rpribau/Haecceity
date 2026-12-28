@@ -19,6 +19,7 @@
 mod buildfiles;
 mod code;
 mod config;
+pub(crate) mod elsewhere;
 pub mod git;
 mod lang;
 mod manifest;
@@ -26,6 +27,7 @@ mod markdown;
 mod memory;
 mod swiftpm;
 mod walk;
+pub use walk::home_or_above;
 
 use crate::types::{
     Batch, Derive, Evidence, FileSeen, KnowledgeError, NewEdge, NewNode, NodeKind, Origin,
@@ -178,6 +180,18 @@ pub fn extract_project_with(
         git::commits(cfg, &walked, &mut batch);
     }
     Ok(finish(batch))
+}
+
+/// The git history only, as [`extract_project`] reads it: a work record names the commits made
+/// up to now, not up to the last build (T98-004). Empty with `cfg.git` off.
+pub fn extract_history(cfg: &ExtractConfig) -> Batch {
+    let mut batch = Batch::default();
+    if cfg.git {
+        let files = walk::walk(cfg);
+        let walked: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        git::commits(cfg, &walked, &mut batch);
+    }
+    finish(batch)
 }
 
 /// The named project-relative paths only (after a tool call changed them). Sorted. A path the

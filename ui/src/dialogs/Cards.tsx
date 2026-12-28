@@ -8,7 +8,7 @@ import "./cards.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PermissionMode, PermissionReply, PermissionRequest } from "../gen";
 import { Diff } from "../render/Diff";
-import { app, MODE_WORDS, modeCycle, toast } from "../state/app";
+import { app, cardWords, MODE_WORDS, modeCycle, toast } from "../state/app";
 import { askKind, askRuns, markMine, metaText, pages, questionOptions, refusalText } from "../state/dialogs";
 import type { CardProposed } from "../state/slot";
 import { slot, useStore } from "../state/store";
@@ -549,18 +549,15 @@ export function CardHost({ pending, busy }: { pending: PermissionRequest[]; busy
   return null;
 }
 
-/** The card's number from its key (`card:github.com/acme/billing#42` → `42`; a team-only card keeps its key). */
-export function cardNumber(card: string): string {
-  return card.includes("#") ? card.slice(card.lastIndexOf("#") + 1) : card;
-}
-
 /** TKL, the proposer's question at the work line (KNOWLEDGE-CORE-2 §6.3): Yes links this chat to the card, No card
  * says none, Later leaves it a "maybe". The ask's rules hold: never focused by itself, no global key; inside it (Tab
  * reaches it) Enter on the card itself is Yes, `n` is No card, Esc is Later, each only on a person's trusted key. */
 export function CardQuestion({ ask, offline }: { ask: CardProposed; offline: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const n = visible(cardNumber(ask.card));
+  const words = cardWords(ask.card, ask.title);
+  const name = visible(words.name);
+  const command = visible(words.command);
   const answer = (card: string | null, confirmed: boolean) => {
     if (busy || offline || !controller) return;
     setBusy(true);
@@ -568,7 +565,7 @@ export function CardQuestion({ ask, offline }: { ask: CardProposed; offline: boo
     controller.send({ type: "card_link", request_id: ask.request_id, card, confirmed }).then(
       () => {
         slot.setState((s) => (s.card?.request_id === ask.request_id ? { ...s, card: null } : s));
-        toast(card ? `Linked this chat to card #${n}.` : confirmed ? `No card for this chat. /card ${n} links it after all.` : `Later: /card ${n} links this chat at any time.`);
+        toast(card ? `Linked this chat to card ${name}.` : confirmed ? `No card for this chat. ${command} links it after all.` : `Later: ${command} links this chat at any time.`);
       },
       (e) => {
         setBusy(false);
@@ -596,7 +593,7 @@ export function CardQuestion({ ask, offline }: { ask: CardProposed; offline: boo
     >
       <div className="ask-head">
         <h2 className="ask-q" id={id}>
-          On card #{n} “{visible(ask.title.replace(/\s+/g, " "))}”?
+          On card {words.number ? `${name} ` : ""}“{visible(ask.title.replace(/\s+/g, " "))}”?
         </h2>
         <span className="ask-n">{Math.round(ask.share * 100)}% of the vote</span>
       </div>

@@ -1394,3 +1394,129 @@ async fn settings_commands_answer_while_a_turn_runs() {
     }
     child.kill().await.unwrap();
 }
+
+/// T93-001: a second `models/list` on one connection has the account's live rows once the
+/// handshake of the fake CLI answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let server = MockNvidia::start(Vec::new()).await;
+    let cfg = config(&server, json!({"knowledge": {"model": {"mode": "off"}}}));
+    let claude = p.home.path().join("claude");
+    let script = format!(
+        "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::write(
+        &claude,
+        format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = claude.display().to_string();
+    let env = [
+        ("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND", claude.as_str()),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake"),
+        ("HAE_NO_REAL_CLAUDE", "1"),
+        (
+            "FAKE_MODELS",
+            r#"[{"value": "opus", "resolvedModel": "claude-opus-9-9", "displayName": "Opus 9.9"}]"#,
+        ),
+    ];
+    let mut c = Stdio2::new(serve(&p, &cfg, &["--stdio"], &env));
+    let init = golden().0[0].clone();
+    assert_eq!(init["method"], "initialize");
+    c.send(&init).await;
+    c.until(|v| v["id"] == init["id"]).await;
+    for id in 100..300 {
+        c.send(&json!({"jsonrpc": "2.0", "id": id, "method": "models/list", "params": {}}))
+            .await;
+        let reply = c.until(|v| v["id"] == id).await;
+        let rows = reply["result"]["models"].as_array().unwrap();
+        if rows
+            .iter()
+            .any(|m| m["id"] == "claude-subscription/claude-opus-9-9")
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the live row never came");
+}
+
+/// T105-001: the page's `/compact` (op `compact` on the wire) on a Claude model that refuses
+/// thinking off.
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_over_the_wire_works_on_a_claude_model_that_always_thinks() {
+    let p = Project::new();
+    let env = fake_claude(&p);
+    let env = as_str(&env);
+    let server = claude_api(|body| match is_compaction(body) {
+        true => claude_answer("the summary", None, 5),
+        false => claude_answer("Hello.", None, 5),
+    })
+    .await;
+    let cfg = claude_config(&server, "claude-subscription/claude-sonnet-5-6");
+    let mut child = serve(&p, &cfg, &["--port", "0"], &env);
+    let (port, secret, _) = pairing_link(&mut child).await;
+    let token = pair(port, &secret).await;
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut slot = Value::Null;
+    for (id, method, params, end) in [
+        (
+            1,
+            "initialize",
+            json!({"wire": 1, "token": token, "client": {"name": "e2e", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}),
+            "",
+        ),
+        (2, "session/open", json!({}), ""),
+        (
+            3,
+            "session/op",
+            json!({"op": {"type": "user_input", "text": "hi"}}),
+            "turn_finished",
+        ),
+        (
+            4,
+            "session/op",
+            json!({"op": {"type": "compact"}}),
+            "compaction_finished",
+        ),
+    ] {
+        let mut params = params;
+        if method == "session/op" {
+            params["slot"] = slot.clone();
+        }
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        ws.send(Message::text(line.to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("no {method} {end} within 30 s"))
+                .unwrap()
+                .unwrap();
+            let Message::Text(t) = frame else { continue };
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            assert!(!t.contains("thinking.type.disabled"), "{v}");
+            match end.is_empty() {
+                true if v["id"] == id => {
+                    slot = v["result"]["slot"].clone();
+                    break;
+                }
+                false if event_type(&v) == end => break,
+                _ => {}
+            }
+        }
+    }
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 2, "{sent:#?}");
+    assert!(is_compaction(&sent[1]), "{sent:#?}");
+}

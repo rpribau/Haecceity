@@ -23,11 +23,16 @@ const NO_COST: &str = "cost not available (no price table for the provider yet)"
 fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
     // The saved session holds the total (with subagents and earlier runs of a resumed session);
     // it is saved after every step, so it can lag a step that is still running.
-    let session = saved_session(ctx)?;
+    let session = match saved_session(ctx) {
+        // The plan limits below are the account's: shown before the first turn too.
+        Err(e) if e == super::NO_TURN_YET => Default::default(),
+        other => other?,
+    };
     let mut text = format!(
-        "session: {}\nlast step: {}\n{NO_COST}",
+        "session: {}\nlast step: {}\ncontext: {}\n{NO_COST}",
         tokens(&session.total_usage),
-        tokens(&session.last_usage)
+        tokens(&session.last_usage),
+        super::context::line(ctx)
     );
     // CS1: the Claude plan limits, asked of Claude Code itself (`get_usage`, no Messages request).
     let c = &ctx.loaded.config;
@@ -96,10 +101,15 @@ mod tests {
         ctx.live.session_id = session.id.clone();
         let (text, error) = reply(&ctx, "/cost");
         assert!(!error);
+        ctx.live.session_id = "ses_new".into();
+        let (new, error) = reply(&ctx, "/usage");
+        assert!(!error, "T99-005: a chat with no turn yet: {new}");
+        assert!(new.starts_with("session: 0 in, 0 out"), "{new}");
         assert_eq!(
             text,
             "session: 100 in, 20 out (5 reasoning), 120 total\n\
              last step: 0 in, 0 out (0 reasoning), 0 total\n\
+             context: no model step yet\n\
              cost not available (no price table for the provider yet)"
         );
     }

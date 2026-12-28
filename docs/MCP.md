@@ -128,16 +128,19 @@ before it expires, and sent only to that server's exact URL, by a client that fo
 - **Changed settings**: a sign-in is tied to the server's `oauth` client and scope; after you change them, sign in
   again (the old token is not used).
 
-## Servers and the isolation (macOS)
+## Servers and the isolation (macOS and Linux)
 
-On macOS a local server runs, like every command the agent runs, inside the isolation
+On macOS and Linux a local server runs, like every command the agent runs, inside the isolation
 ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)): it cannot read the sign-in tokens in
 `<data_dir>/mcp-auth/`, the stored model keys or the other sign-ins, and cannot write `mcp.json`, `hae.jsonc` or
 the trust store. The server's program is looked up on Haecceity's own `PATH` (only the check that it exists uses the
 server's `PATH` and `cwd`), and it starts inside the isolation however it is found. Remote servers and `hae mcp
-login` are not affected: the sign-in runs in Haecceity itself. The browser is opened by `/usr/bin/open` outside the
+login` are not affected: the sign-in runs in Haecceity itself. The browser is opened by the system's own opener (`/usr/bin/open`, `xdg-open`) outside the
 isolation, or, with `$BROWSER` set, by the program it names, when its file and folders are ones your own commands cannot
 write; any other `$BROWSER` is started inside the isolation.
+
+A server that loads a `.env` file of its own does not get it inside unless your own `permission.read` rules allow the file:
+[PROVIDERS.md](PROVIDERS.md#env-files-and-the-agents-commands).
 
 A local server that must sign in through a browser by itself, or keep a token in a folder of Haecceity's, fails
 inside. Name it in `isolation.outside` in your settings file, by hand (`"isolation": {"outside": ["mcp:<name>"]}`) and it
@@ -151,8 +154,8 @@ and empty entries, the open projects, their worktrees and the temporary folders,
 what it starts by name itself is not checked ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands), Known
 limits). Wherever they are installed, `npx`, `uvx` and `node server.js` act on files the
 agent can edit: outside, they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
-that session with `HAE_ISOLATION=off`. On Linux and Windows there is no isolation in this release: servers run as
-they did.
+that session with `HAE_ISOLATION=off`. On Windows, and wherever Haecceity says the isolation is off, servers run
+as they did.
 
 ## Importing servers from another tool
 

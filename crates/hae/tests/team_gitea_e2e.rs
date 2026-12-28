@@ -24,6 +24,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 const BILLING: &str = "repo:localhost/acme/billing";
+const LEDGER: &str = "repo:localhost/acme/ledger";
 
 fn card(n: u64) -> String {
     format!("card:localhost/acme/billing#{n}")
@@ -145,6 +146,51 @@ impl Person {
         let run = self.cli(&self.config(true), &args).await;
         assert!(run.success, "team {args:?}: {run:?}");
         run
+    }
+
+    /// `hae knowledge open <key>`: the text.
+    async fn shown(&self, key: &str) -> String {
+        let run = self
+            .cli(&self.config(true), &["knowledge", "open", key])
+            .await;
+        assert!(run.success, "{key}: {run:?}");
+        run.stdout
+    }
+
+    /// `hae knowledge open --json <key>` through a pipe: the node's kind, and `(relation,
+    /// member's key)` of its outgoing links. An answer that holds a session is framed text there
+    /// (T61-001), read line by line.
+    async fn opened(&self, key: &str) -> (String, Vec<(String, String)>) {
+        let run = self
+            .cli(&self.config(true), &["knowledge", "open", "--json", key])
+            .await;
+        assert!(run.success, "{key}: {run:?}");
+        let v = json_of(&run);
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let mut out = Vec::new();
+        let Some(framed) = v["framed"].as_str() else {
+            for g in v["groups"].as_array().into_iter().flatten() {
+                for n in g["nodes"].as_array().into_iter().flatten() {
+                    if g["outgoing"] == true {
+                        out.push((text(&g["relation"]), text(&n["key"])));
+                    }
+                }
+            }
+            return (text(&v["node"]["kind"]), out);
+        };
+        let (mut kind, mut relation) = (String::new(), None);
+        for line in framed.lines() {
+            if let Some(node) = line.strip_prefix("opened ") {
+                kind = text(&serde_json::from_str::<Value>(node).unwrap()["kind"]);
+            } else if let Some(member) = line.strip_prefix("  ") {
+                let member: Value = serde_json::from_str(member).unwrap();
+                out.extend(relation.clone().map(|r| (r, text(&member["key"]))));
+            } else {
+                relation = (line.strip_prefix('-').and_then(|l| l.split_once("->")))
+                    .map(|(r, _)| r.to_owned());
+            }
+        }
+        (kind, out)
     }
 
     async fn sync(&self) -> Value {
@@ -398,11 +444,29 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     let opened = gitea_time(now() - 600);
     f.with(|s| {
         s.issues.get_mut("acme/billing").unwrap().push(json!({
-            "id": 1009, "number": 9, "title": "Fix it", "body": "Rounding again.",
+            "id": 1009, "number": 9, "title": "Fix it",
+            "body": "Rounding again.\n\nBuilds on acme/ledger#1 (`acme/ledger#7` is no card).",
             "state": "open", "labels": [], "assignees": [{"login": "bob", "id": 2}],
             "milestone": null, "created_at": opened, "updated_at": opened,
             "user": {"login": "alice", "id": 1}, "comments": 0,
         }));
+        // T97-002: a second repository of the organisation, named by the issue above.
+        let mut ledger = s.repos["acme/billing"].clone();
+        ledger["id"] = json!(902);
+        ledger["name"] = json!("ledger");
+        ledger["full_name"] = json!("acme/ledger");
+        s.repos.insert("acme/ledger".into(), ledger);
+        for (login, role) in [("alice", "admin"), ("bob", "write")] {
+            s.roles
+                .insert(("acme/ledger".into(), login.into()), role.into());
+        }
+        let mut first = s.issues["acme/billing"].last().unwrap().clone();
+        first["id"] = json!(1101);
+        first["number"] = json!(1);
+        first["title"] = json!("Amounts in cents");
+        first["body"] = json!("Closes nothing yet.");
+        first["assignees"] = json!([]);
+        s.issues.insert("acme/ledger".into(), vec![first]);
     });
     let alice = Person::new(&f, "main-work");
     let bob = Person::new(&f, "9-fix-it");
@@ -502,6 +566,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     );
     let lead_fp = fingerprint(&run, "your lead key");
     alice.team(&["roster", "scope", "add", BILLING]).await;
+    alice.team(&["roster", "scope", "add", LEDGER]).await;
 
     // ---- join with the compared lead key; the roster vouches bob's key (no key on Gitea)
     let run = bob
@@ -646,6 +711,76 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     assert_eq!(session.extra["branch"], "9-fix-it");
     assert_eq!(alice.lane(9), Lane::Doing);
 
+    // ---- T97-001: what bob published opens on alice's machine, from the binary, before her
+    // project has a store and after
+    let bobs = "person:localhost/bob";
+    for built in [false, true] {
+        if built {
+            let run = alice
+                .cli(&alice.config(true), &["knowledge", "build"])
+                .await;
+            assert!(run.success, "{run:?}");
+        }
+        for (key, kind) in [
+            (session.key.as_str(), "session"),
+            ("branch:localhost/acme/billing@9-fix-it", "branch"),
+            ("acct:localhost/bob", "account"),
+            ("file:localhost/acme/billing:src/fix.rs", "file"),
+            ("sym:localhost/acme/billing:src/fix.rs::fix", "symbol"),
+            (bobs, "person"),
+        ] {
+            assert_eq!(alice.opened(key).await.0, kind, "{key} (built: {built})");
+        }
+    }
+
+    // ---- T97-002: the issue names a card of another repository: card to card, repository to
+    // repository; T97-003: bob is on his card, his file
+    let link = |relation: &str, to: &str| (relation.to_owned(), to.to_owned());
+    let (_, nine) = alice.opened(&card(9)).await;
+    assert!(
+        nine.contains(&link("references", "card:localhost/acme/ledger#1")),
+        "{nine:?}"
+    );
+    let (_, billing) = alice.opened(BILLING).await;
+    assert!(billing.contains(&link("references", LEDGER)), "{billing:?}");
+    let (_, bob_links) = alice.opened(bobs).await;
+    for (relation, to) in [
+        ("works_on", card(9).as_str()),
+        ("works_on", BILLING),
+        ("touches", "file:localhost/acme/billing:src/fix.rs"),
+        ("authored", session.key.as_str()),
+    ] {
+        assert!(bob_links.contains(&link(relation, to)), "{bob_links:?}");
+    }
+
+    // ---- T101-001, T101-005: a concept is joined to what names it, a directive to the card and
+    // the repository it names; the page, the terminal and the command say with which words
+    alice.team(&["ontology", "new", "Rounding"]).await;
+    let body = "Rounding is settled in acme/ledger; see billing#9.";
+    alice
+        .team(&["directive", "new", "--title", "Ask first", "--body", body])
+        .await;
+    // framed as data when the answer holds a session (T61-001): JSON lines
+    let rounding = alice.shown("concept:rounding").await;
+    assert!(
+        rounding.contains(r#""why":"its text says \"Rounding\"""#),
+        "{rounding}"
+    );
+    let directive = rounding.split(r#""key":"directive:"#).nth(1);
+    let id = directive.and_then(|d| d.split('"').next()).unwrap();
+    let directive = format!("directive:{id}");
+    let (_, names) = alice.opened(&directive).await;
+    for to in [card(9).as_str(), LEDGER] {
+        assert!(names.contains(&link("references", to)), "{names:?}");
+    }
+
+    // ---- T101-006: a file says its repository and folder
+    // (`more`: with T100-007 `open` of the symbol holds bob's record, so a pipe gets it framed)
+    let sym = "sym:localhost/acme/billing:src/fix.rs::fix";
+    let more = ["knowledge", "more", sym, "defines", "--in"];
+    let published = alice.cli(&alice.config(true), &more).await.stdout;
+    assert!(published.contains("fix.rs (billing/src)"), "{published}");
+
     // ---- bob opens a pull request "Closes #9": Review; the fake merges it: Done
     let t = gitea_time(now());
     f.with(|s| {
@@ -657,6 +792,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
         pr["id"] = json!(1010);
         pr["number"] = json!(10);
         pr["title"] = json!("Fix the rounding");
+        pr["body"] = json!("Closes #9");
         pr["created_at"] = json!(t);
         pr["updated_at"] = json!(t);
         pr["pull_request"] = json!({"merged": false, "merged_at": null, "draft": false});
@@ -671,6 +807,14 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     });
     alice.sync().await;
     assert_eq!(alice.lane(9), Lane::Review);
+    let (kind, _) = alice.opened("pr:localhost/acme/billing#10").await;
+    assert_eq!(kind, "pull_request");
+    let (_, ten) = alice.opened(&card(10)).await;
+    assert!(ten.contains(&link("closes", &card(9))), "{ten:?}");
+    // T101-002: the repository lists the issue, not the pull request's card beside it.
+    let billing = alice.shown(BILLING).await;
+    assert!(billing.contains(&card(9)), "{billing}");
+    assert!(!billing.contains(&card(10)), "{billing}");
     let t = gitea_time(now());
     f.with(|s| {
         for i in s.issues.get_mut("acme/billing").unwrap() {
@@ -850,5 +994,417 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
                 }
             }
         }
+    }
+}
+
+/// T96: one person's board follows their work with no extra sync, and tells one story per issue:
+/// a headless run on the branch named for the issue, its record published from the shell, the
+/// pull request that closes it, pins made and taken back, and a rebuild.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_follows_the_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = FakeForge::start_tls().await;
+    gitea_repo(&f, &tmp.path().join("srv"), "alice", "team-knowledge");
+    let item = |n: u64, title: &str, pull: Option<Value>| {
+        let t = gitea_time(now());
+        let mut v = json!({
+            "id": 1000 + n, "number": n, "title": title, "body": "", "state": "open",
+            "labels": [], "assignees": [], "milestone": null, "created_at": t, "updated_at": t,
+            "user": {"login": "alice", "id": 1}, "comments": 0,
+        });
+        if let Some(pull) = pull {
+            v["pull_request"] = pull;
+        }
+        v
+    };
+    f.with(|s| {
+        let issues = s.issues.get_mut("acme/billing").unwrap();
+        issues.push(item(9, "Fix it", None));
+    });
+    let alice = Person::new(&f, "9-fix-it");
+    assert!(alice.login(&f, "alice").await.success);
+    let run = alice
+        .cli(
+            &alice.config(false),
+            &["team", "init", &alice.remote, "--as", "localhost/alice"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    // the whole organization, as the owner's team has it
+    alice
+        .team(&["roster", "scope", "add", "localhost/acme"])
+        .await;
+    assert_eq!(reasons(&alice.sync().await), vec![]);
+    let idle = MockNvidia::start(vec![]).await;
+    // `hae run` for the read, one open session for the rest
+    let said = async |args: &str| {
+        let cfg = config(&idle, alice.config(true));
+        let run = alice.cli(&cfg, &["run", args]).await;
+        run.stdout
+    };
+    /// The card's lane, sessions, "maybe" and pull requests; `None`: not on the board.
+    fn row(p: &Person, n: u64) -> Option<(Lane, u64, u64, Vec<u64>)> {
+        let board = hae_team::kanban::board(&p.store(), Some(BILLING), 7, now()).unwrap();
+        (board.lanes.into_iter().flat_map(|l| l.cards))
+            .find(|c| c.number == Some(n))
+            .map(|c| (c.lane, c.sessions, c.maybe, c.pull_requests))
+    }
+    assert_eq!(row(&alice, 9), Some((Lane::Backlog, 0, 0, vec![])));
+
+    // ---- T96-002: the work moves the card on this person's board, and nothing was published
+    let model = MockNvidia::start(vec![
+        calls(&[(
+            "w1",
+            "write",
+            json!({"filePath": alice.p.path("src/fix.rs").display().to_string(),
+                   "content": "pub fn fix() { /* round half even */ }\n"}),
+        )]),
+        answer("Fixed the rounding."),
+    ])
+    .await;
+    let cfg = config(&model, alice.config(true));
+    let run = alice
+        .cli(
+            &cfg,
+            &["run", "--auto", "--format", "json", "fix the rounding"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    let session = (run.stdout.split('"'))
+        .find(|w| w.starts_with("ses_"))
+        .unwrap_or_else(|| panic!("{run:?}"))
+        .to_owned();
+    assert_eq!(
+        row(&alice, 9),
+        Some((Lane::Doing, 0, 0, vec![])),
+        "a headless run on 9-fix-it"
+    );
+    let clone = alice.paths().clone_dir();
+    assert!(!git(&clone, &["ls-files"]).contains("/packets/"));
+
+    // ---- the record from the shell names the card, and the board has it at once
+    git(&alice.p.dir, &["checkout", "-q", "main"]);
+    let run = alice
+        .cli(&cfg, &["team", "publish", "--session", &session, "--yes"])
+        .await;
+    assert!(run.success && run.stdout.contains(&card(9)), "{run:?}");
+    assert_eq!(row(&alice, 9), Some((Lane::Doing, 1, 0, vec![])));
+
+    // ---- T96-003, T96-004: its pull request is a chip on it, in review, whatever was pinned
+    let mut engine = Engine::start(&alice, &config(&idle, alice.config(true))).await;
+    let (text, _, _) = engine.command("card", "pin 9 next").await;
+    assert!(text.contains("pinned") && text.contains("pushed"), "{text}");
+    assert_eq!(row(&alice, 9).unwrap().0, Lane::Next);
+    let t = gitea_time(now());
+    f.with(|s| {
+        let pull = json!({"merged": false, "merged_at": null, "draft": false});
+        let issues = s.issues.get_mut("acme/billing").unwrap();
+        issues.push(item(10, "Fix the rounding (#9)", Some(pull)));
+        s.pulls.insert(
+            ("acme/billing".into(), 10),
+            json!({"number": 10, "state": "open", "merged": false, "merged_at": null,
+                   "draft": false, "body": "Closes #9",
+                   "head": {"ref": "9-fix-it", "sha": "7f7f7f7", "label": "9-fix-it"},
+                   "base": {"ref": "main", "label": "main"}, "updated_at": t}),
+        );
+    });
+    alice.sync().await;
+    let review = Some((Lane::Review, 1, 0, vec![10]));
+    assert_eq!(row(&alice, 9), review);
+    assert_eq!(row(&alice, 10), None, "no second card");
+    let (text, error, _) = engine.command("card", "pin 9 next").await;
+    assert!(error && text.contains("open pull request"), "{text}");
+
+    // ---- T96-005: only a card that exists
+    for (args, why) in [
+        ("pin 999 next", "no card acme/billing#999"),
+        ("pin card:0123456789abcdef/made-up next", "no card"),
+        ("999", "no card acme/billing#999"),
+        ("pin 10 next", "the pull request of acme/billing#9"),
+        ("unpin 4", "acme/billing#4 is not pinned"),
+    ] {
+        let (text, error, _) = engine.command("card", args).await;
+        assert!(error && text.contains(why), "{args}: {text}");
+    }
+    assert_eq!(row(&alice, 999), None);
+
+    // ---- T96-004: a pin is taken back
+    let text = engine.command("card", "pin 4 done").await.0;
+    assert!(text.contains("pushed"), "{text}");
+    assert_eq!(row(&alice, 4).unwrap().0, Lane::Done);
+    assert!(alice.shown(&card(4)).await.contains("pinned"));
+    let text = engine.command("card", "unpin 4").await.0;
+    assert!(
+        text.contains("unpinned") && text.contains("pushed"),
+        "{text}"
+    );
+    let shown = alice.shown(&card(4)).await;
+    assert!(!shown.contains("pinned"), "T101-004: {shown}");
+    assert_eq!(row(&alice, 4).unwrap().0, Lane::Review);
+
+    engine.stop().await;
+
+    // ---- T96-006: a rebuild keeps the board
+    let before = said("/kanban").await;
+    assert!(before.contains("#9 Fix it [PR #10]"), "{before}");
+    alice.team(&["rebuild"]).await;
+    // The first line says how long ago the forge was read.
+    let cards = |board: &str| board.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(cards(&said("/kanban").await), cards(&before));
+
+    // ---- T96-008: the text names each card's repository, and --json is the board
+    let all = said("/kanban --all").await;
+    assert!(all.contains("  acme/billing#9 Fix it [PR #10]"), "{all}");
+    let json = alice
+        .cli(
+            &config(&idle, alice.config(true)),
+            &["run", "/kanban --json"],
+        )
+        .await;
+    let board: hae_team::views::Board =
+        serde_json::from_str(json.stdout.trim()).unwrap_or_else(|e| panic!("{e}: {json:?}"));
+    assert_eq!(board.repository.as_deref(), Some(BILLING));
+}
+
+/// T100: what one person publishes serves the other. Bob works on issue #9 and publishes the
+/// record; Alice, on her own clone of the code, gets from the file, the method and the commit to
+/// his session, reads the whole issue with its state, and has what she needs to continue.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_one_person_publishes_serves_the_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = FakeForge::start_tls().await;
+    gitea_repo(&f, &tmp.path().join("srv"), "alice", "team-knowledge");
+    let opened = gitea_time(now() - 600);
+    let body = format!(
+        "Products are counted.\n\n{}\n\nAcceptance: a negative count is refused.",
+        "The count is kept per warehouse. ".repeat(40)
+    );
+    let issue = json!({
+        "id": 1009, "number": 9, "title": "Count the stock", "body": body,
+        "state": "open", "labels": [], "assignees": [], "milestone": null,
+        "created_at": opened, "updated_at": opened,
+        "user": {"login": "alice", "id": 1}, "comments": 0,
+    });
+    f.with(|s| {
+        s.issues
+            .get_mut("acme/billing")
+            .unwrap()
+            .push(issue.clone())
+    });
+    let (alice, bob) = (Person::new(&f, "reading"), Person::new(&f, "9-count-stock"));
+    for (p, login) in [(&alice, "alice"), (&bob, "bob")] {
+        assert!(p.login(&f, login).await.success);
+    }
+    let run = alice
+        .cli(
+            &alice.config(false),
+            &["team", "init", &alice.remote, "--as", "localhost/alice"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    let lead = fingerprint(&run, "your lead key");
+    alice.team(&["roster", "scope", "add", BILLING]).await;
+    let run = bob
+        .cli(
+            &bob.config(false),
+            &[
+                "team",
+                "join",
+                &bob.remote,
+                "--as",
+                "localhost/bob",
+                "--lead-key",
+                &lead,
+            ],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    let key = fingerprint(&run, "your publishing key");
+    alice.team(&["roster", "add", "bob", "--key", &key]).await;
+    assert_eq!(reasons(&bob.sync().await), vec![]);
+
+    // ---- bob's work: a file, its commit, the record
+    let code = "pub struct StockStore;\n\nimpl StockStore {\n    pub fn add_product(&self, count: i64) -> bool {\n        count >= 0\n    }\n}\n";
+    let model = MockNvidia::start(vec![
+        calls(&[(
+            "w1",
+            "write",
+            json!({"filePath": bob.p.path("src/stock.rs").display().to_string(), "content": code}),
+        )]),
+        answer("Products are counted."),
+    ])
+    .await;
+    let cfg = config(&model, bob.config(true));
+    let run = bob
+        .cli(
+            &cfg,
+            &["run", "--auto", "--format", "json", "count the stock"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    let session = (run.stdout.split('"'))
+        .find(|w| w.starts_with("ses_"))
+        .unwrap()
+        .to_owned();
+    git(&bob.p.dir, &["add", "src/stock.rs"]);
+    git(&bob.p.dir, &["commit", "-q", "-m", "Count the stock"]);
+    let sha = git(&bob.p.dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    let run = bob
+        .cli(&cfg, &["team", "publish", "--session", &session, "--yes"])
+        .await;
+    assert!(run.success && run.stdout.contains(&sha), "{run:?}");
+
+    // ---- alice has the code and the record
+    let from = bob.p.dir.display().to_string();
+    git(&alice.p.dir, &["fetch", "-q", &from, "9-count-stock"]);
+    let cfg = alice.config(true);
+    assert_eq!(reasons(&alice.sync().await), vec![]);
+
+    // ---- T107-002: in a clone with no map built and a branch without the file, by any name
+    for (verb, name) in [
+        ("open", "stock.rs"),
+        ("open", "src/stock.rs"),
+        ("open", "add_product"),
+        ("open", "sym:src/stock.rs::StockStore::add_product"),
+        ("made", "add_product"),
+        ("find", "add_product"),
+        ("open", "9-count-stock"),
+    ] {
+        let run = alice.cli(&cfg, &["knowledge", verb, name]).await;
+        assert!(
+            run.success && (verb == "find" || run.stdout.contains("Count the stock")),
+            "{verb} {name}: {run:?}"
+        );
+        assert!(
+            run.stdout.contains("localhost/acme/billing"),
+            "{verb} {name}: {run:?}"
+        );
+    }
+    let run = alice.cli(&cfg, &["knowledge", "open", "bob"]).await;
+    assert!(run.stdout.contains("person:localhost/bob"), "{run:?}");
+
+    git(&alice.p.dir, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    assert!(alice.cli(&cfg, &["knowledge", "build"]).await.success);
+    let idle = MockNvidia::start(vec![]).await;
+    let ask = async |verb: &str, name: &str| {
+        // `/`: the command of a session (`recent` is one only).
+        let run = match verb.strip_prefix('/') {
+            Some(verb) => {
+                let cfg = config(&idle, cfg.clone());
+                let ask = format!("/knowledge {verb} {name}");
+                alice.cli(&cfg, &["run", &ask]).await
+            }
+            _ => alice.cli(&cfg, &["knowledge", verb, name]).await,
+        };
+        assert!(run.success, "{verb} {name}: {run:?}");
+        run.stdout
+    };
+
+    // ---- T100-001, T100-008: from her own file, method and commit to his session
+    for name in [
+        "src/stock.rs",
+        "StockStore::add_product",
+        "src/stock.rs::StockStore::add_product",
+        &sha,
+        &sha[..8],
+    ] {
+        for verb in ["made", "/recent", "open"] {
+            let said = ask(verb, name).await;
+            assert!(
+                said.contains("Count the stock") && said.contains("acct:localhost/bob"),
+                "{verb} {name}: {said}"
+            );
+        }
+        let said = ask("made", name).await;
+        assert!(said.contains("in 1 chat"), "{name}: {said}");
+    }
+
+    // ---- T100-002: the session has its commit, and no reason that is not so
+    for verb in ["made", "/made"] {
+        let said = ask(verb, &card(9)).await;
+        assert!(said.contains(&sha[..12]), "{verb}: {said}");
+        assert!(!said.contains("0.3.1"), "{verb}: {said}");
+    }
+
+    // ---- T100-006, T100-005: the card by the names hae prints, with its whole text
+    for name in ["acme/billing#9", "localhost/acme/billing#9", "#9"] {
+        let said = ask("open", name).await;
+        assert!(
+            said.contains("Acceptance: a negative count is refused."),
+            "{name}: {said}"
+        );
+    }
+
+    // ---- T100-003: its lane and its pull request's state, as of the last sync, for the model
+    let t = gitea_time(now());
+    f.with(|s| {
+        let mut pr = issue.clone();
+        pr["id"] = json!(1010);
+        pr["number"] = json!(10);
+        pr["title"] = json!("Count the stock (#9)");
+        pr["body"] = json!("Closes #9");
+        pr["state"] = json!("closed");
+        pr["created_at"] = json!(t);
+        pr["updated_at"] = json!(t);
+        pr["pull_request"] = json!({"merged": true, "merged_at": t, "draft": false});
+        s.issues.get_mut("acme/billing").unwrap().push(pr);
+        s.pulls.insert(
+            ("acme/billing".into(), 10),
+            json!({"number": 10, "state": "closed", "merged": true, "merged_at": t,
+                   "draft": false, "body": "Closes #9",
+                   "head": {"ref": "9-count-stock", "sha": sha, "label": "9-count-stock"},
+                   "base": {"ref": "main", "label": "main"}, "updated_at": t}),
+        );
+    });
+    alice.sync().await;
+    let model = MockNvidia::start(vec![
+        calls(&[(
+            "k1",
+            "knowledge",
+            json!({"action": "open", "name": "acme/billing#9"}),
+        )]),
+        answer("It is merged."),
+    ])
+    .await;
+    let run = alice
+        .cli(&config(&model, cfg.clone()), &["run", "is #9 merged?"])
+        .await;
+    assert!(run.success, "{run:?}");
+    let got = model.requests()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str())
+        .collect::<String>();
+    assert!(
+        got.contains("lane done") && got.contains("#10 merged"),
+        "{got}"
+    );
+    assert!(got.contains("the forge as of"), "{got}");
+    assert!(got.contains("a negative count is refused."), "{got}");
+    // T107-003: what a person asks a card for comes first
+    assert!(
+        got.find("<-links-").unwrap() < got.find("-in_repository->").unwrap(),
+        "{got}"
+    );
+    // T107-015: the pull request by its number is the pull request
+    // (T109-003: its title is a teammate's words, so a pipe gets it framed)
+    let ten = ask("open", "#10").await;
+    let opened = ten.lines().find_map(|l| l.strip_prefix("opened "));
+    let opened: Value = serde_json::from_str(opened.expect("framed")).unwrap();
+    assert_eq!(opened["kind"], "pull_request", "{ten}");
+    assert_eq!(opened["label"], "Count the stock (#9)", "{ten}");
+
+    // ---- T100-007: what she needs to continue: branch, commit, files and their symbols
+    for part in [
+        "9-count-stock",
+        &sha,
+        "src/stock.rs",
+        "created",
+        "StockStore::add_product",
+        "acct:localhost/bob",
+    ] {
+        assert!(got.contains(part), "{part}: {got}");
     }
 }

@@ -210,3 +210,68 @@ fn normalise_and_slugs() {
     );
     assert_eq!(slug_of("!!"), None);
 }
+
+/// T98-009: a retire and a merge are undone, and the names a merge gave away come home.
+#[test]
+fn a_retired_or_merged_concept_is_restored() {
+    let mut v = Vocabulary::empty();
+    for label in ["Errors", "Error model"] {
+        edit(
+            &mut v,
+            OntologyVerb::New {
+                label: label.into(),
+                definition: None,
+            },
+        );
+    }
+    let first = v.clone();
+    let slug = || "errors".to_owned();
+    let into = || "error-model".to_owned();
+    let merge = || OntologyVerb::Merge {
+        from: slug(),
+        into: into(),
+    };
+    for undone in [merge(), OntologyVerb::Retire { slug: slug() }] {
+        edit(&mut v, undone);
+        assert_eq!(v.concept("errors").unwrap().status, ConceptStatus::Retired);
+        edit(&mut v, OntologyVerb::Restore { slug: slug() });
+        assert_eq!(v.resolve("Errors").unwrap().slug, "errors");
+        assert_eq!(
+            serde_json::to_value(&v.concepts).unwrap(),
+            serde_json::to_value(&first.concepts).unwrap()
+        );
+    }
+}
+
+/// T98-010: a verb that would change nothing is refused, so it is never signed and pushed.
+#[test]
+fn a_verb_that_changes_nothing_is_refused() {
+    let mut v = Vocabulary::empty();
+    for label in ["a", "b", "c"] {
+        edit(
+            &mut v,
+            OntologyVerb::New {
+                label: label.into(),
+                definition: None,
+            },
+        );
+    }
+    let refuse = |v: &Vocabulary, verb: OntologyVerb, why: &str| {
+        let err = v.clone().apply(&verb, LEAD, "x").unwrap_err().to_string();
+        assert!(err.contains(why), "{err}");
+    };
+    let s = |s: &str| s.to_owned();
+    refuse(&v, OntologyVerb::Restore { slug: s("a") }, "not retired");
+    refuse(&v, OntologyVerb::Unlock { slug: s("a") }, "not locked");
+    edit(&mut v, OntologyVerb::Lock { slug: s("a") });
+    refuse(&v, OntologyVerb::Lock { slug: s("a") }, "already locked");
+    edit(&mut v, OntologyVerb::Retire { slug: s("b") });
+    refuse(&v, OntologyVerb::Retire { slug: s("b") }, "already retired");
+    let merge = |from: &str, into: &str| OntologyVerb::Merge {
+        from: s(from),
+        into: s(into),
+    };
+    refuse(&v, merge("a", "b"), "is retired");
+    edit(&mut v, merge("c", "a"));
+    refuse(&v, merge("c", "a"), "already merged into a");
+}

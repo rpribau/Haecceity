@@ -33,6 +33,11 @@ export function Triage({ triage, board, error, reload }: { triage: TriageData | 
       <div className="team-live visually-hidden" aria-live="polite">
         {act.said}
       </div>
+      {act.busy && (
+        <p className="row-meta" role="status">
+          Working…
+        </p>
+      )}
       {act.error && (
         <p className="page-error" role="alert">
           {visible(act.error)}

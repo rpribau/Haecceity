@@ -29,6 +29,7 @@ fn packet(m: &Machine, login: usize, j: usize, base: u64) -> Packet {
             } else {
                 vec![]
             },
+            more_symbols: 0,
         })
         .collect();
     Packet {

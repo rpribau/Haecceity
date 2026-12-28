@@ -124,7 +124,7 @@ async fn items_pages_pull_requests_and_since() {
     assert_eq!(issue.assignees, vec!["alice"]);
     assert_eq!(issue.updated_at, 1_796_893_200); // 2026-12-10T09:00:00Z
     let long = by(10);
-    assert_eq!(long.body_head.chars().count(), 300);
+    assert_eq!(long.body_head, "x".repeat(400), "whole (T100-005)");
     assert_eq!(long.labels, vec!["plain", "obj"]);
     assert_eq!(long.milestone.as_deref(), Some("Q1"));
     assert_eq!(

@@ -275,6 +275,7 @@ export function layout(input: LayoutInput): View {
     const linked = new Set(tree.mapLinks.filter(([a, b]) => a === id || b === id).flat());
     for (const [oid, op] of at) {
       if (op.parent === id || oid === id || chain.includes(oid) || op.openConcept || tree.isConcept(oid) || op.member === undefined) continue;
+      if (t.kind !== "package" && linked.has(oid)) op.neighbour = true;
       if (t.kind === "package" && op.member === "concept:code") {
         if (linked.has(oid)) op.neighbour = true;
         else {
@@ -507,8 +508,14 @@ export function labelSpots(v: View, P: ReadonlyMap<string, Pt>, c: Cam, t: Label
     const rb = v.at.get(b)?.r ?? 0;
     const len = Math.hypot(pb.x - pa.x, pb.y - pa.y) || 1;
     const f = Math.min(0.8, Math.max(0.2, (ra + (len - ra - rb) / 2) / len));
-    const m = screen({ x: pa.x + (pb.x - pa.x) * f, y: pa.y + (pb.y - pa.y) * f });
+    const on = (f: number) => ({ x: pa.x + (pb.x - pa.x) * f, y: pa.y + (pb.y - pa.y) * f });
     const isPath = i >= v.concepts.length;
+    // Not on a third concept the line passes (the team's People, in the middle of the others).
+    const passes = v.placed.some((o) => {
+      const p = P.get(o.key);
+      return p && o.key !== a && o.key !== b && Math.hypot(p.x - on(f).x, p.y - on(f).y) < o.r + 40;
+    });
+    const m = screen(on(passes && !isPath ? 0.3 : f));
     // A line's words that found no room come back with a hover or selection on either end.
     tiers[t.first(a) || t.first(b) ? 0 : 4]!.push({ id: `link:${i}`, text: t.link(i), size: LABEL_SIZE.link, anchor: isPath ? "end" : "middle", x: m.x - (isPath ? 12 : 0), y: m.y + (isPath ? 4 : -6) });
   });

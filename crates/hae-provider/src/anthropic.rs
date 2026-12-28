@@ -20,7 +20,10 @@ use hae_config::ProviderConfig;
 use hae_protocol::{FinishReason, Message, ToolCall, Usage};
 use serde_json::{Map, Value, json};
 
-use crate::{ApiKey, ChatRequest, EventStream, Provider, ProviderError, ProviderEvent, ToolChoice};
+use crate::{
+    ApiKey, ChatRequest, Effort, EventStream, Provider, ProviderError, ProviderEvent,
+    ReasoningKind, ToolChoice,
+};
 
 /// `anthropic-version` header. `2026-10-21` rejects `temperature`, `top_p` and `top_k` on every
 /// model, so the body never carries them.
@@ -103,8 +106,21 @@ fn request_body(req: &ChatRequest, turns: &HashMap<String, Turn>) -> Value {
         }
         body.insert("tool_choice".into(), choice);
     }
-    if let Some(thinking) = thinking(req) {
-        body.insert("thinking".into(), thinking);
+    let always_thinks = crate::claude_code::catalog::always_thinks(&req.model);
+    // Off where the model always thinks: no `thinking` field and the lowest effort (T105-001).
+    let effort = match req.reasoning.on {
+        Some(false) if always_thinks => Some(Effort::Low),
+        _ => {
+            if let Some(thinking) = thinking(req) {
+                body.insert("thinking".into(), thinking);
+            }
+            (req.reasoning.kind == ReasoningKind::Anthropic)
+                .then_some(req.reasoning.effort)
+                .flatten()
+        }
+    };
+    if let Some(effort) = effort {
+        body.insert("output_config".into(), json!({ "effort": effort.as_str() }));
     }
     body.extend(req.extra.clone());
     Value::Object(body)
@@ -112,7 +128,8 @@ fn request_body(req: &ChatRequest, turns: &HashMap<String, Turn>) -> Value {
 
 /// `thinking` from the request's reasoning (PV3; any kind, this dialect has one way): a budget
 /// → manual `enabled` (models before 4.7 only; later ones answer 400), on without a budget →
-/// `adaptive`, off → `disabled`, unset → omitted (model default). `display: "summarized"`
+/// `adaptive`, off → `disabled` (but see [`request_body`] for a model that always thinks), unset
+/// → omitted (model default). `display: "summarized"`
 /// because the TUI shows reasoning and newer models default to `"omitted"`.
 fn thinking(req: &ChatRequest) -> Option<Value> {
     match (req.reasoning.on, req.reasoning.budget) {
@@ -297,7 +314,7 @@ fn error_for(status: u16, body: &str, model: &str, retry_after: Option<Duration>
         400 if message.to_lowercase().contains("prompt is too long") => {
             ProviderError::ContextOverflow { message }
         }
-        400 => ProviderError::BadRequest { message },
+        400 => crate::error::bad_request(message),
         402 | 407 => ProviderError::Refused { status, message },
         _ => ProviderError::BadRequest {
             message: format!("HTTP {status}: {message}"),

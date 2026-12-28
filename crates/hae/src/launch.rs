@@ -26,7 +26,7 @@ pub(crate) fn run() -> ExitCode {
     let _ = nix::unistd::setsid();
     let argv = match iso {
         Iso::Off => argv,
-        Iso::Policy(policy) => match platform::under(&policy, argv) {
+        Iso::Policy(policy) => match platform::under(policy, argv) {
             Ok(argv) => argv,
             Err(e) => {
                 eprintln!("hae: isolation: {e}");
@@ -51,14 +51,14 @@ use macos as platform;
 pub(crate) mod macos {
     use std::ffi::CString;
 
-    use hae_config::child::{Place, Policy};
+    use hae_config::child::{EnvFiles, Place, Policy};
 
     /// The one `sandbox-exec` the launcher runs.
     pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
-    pub(super) fn under(policy: &Policy, argv: Vec<CString>) -> Result<Vec<CString>, String> {
+    pub(super) fn under(policy: Policy, argv: Vec<CString>) -> Result<Vec<CString>, String> {
         close_inherited();
-        let (profile, params) = profile(policy);
+        let (profile, params) = profile(&policy);
         let mut out = vec![arg(SANDBOX_EXEC)?, arg("-p")?, arg(&profile)?];
         for (key, value) in params {
             out.push(arg("-D")?);
@@ -101,6 +101,38 @@ pub(crate) mod macos {
             params.push((key.clone(), value.to_string_lossy().into_owned()));
             key
         };
+        // T95-001: `.env` files, before every other row, so what these open opens no protected
+        // place. The kernel judges the opened file, so the name a command uses does not matter; a
+        // rename, a removal and a hard link are refused with the read, since each leads to the same
+        // content under another name; T95-003: a write to one that is there too (it asks as a read
+        // does). Listing the file and making one stay possible.
+        for rule in &policy.env {
+            let (filter, folders) = match &rule.files {
+                EnvFiles::File(file) => {
+                    (format!("(literal (param \"{}\"))", param("E", file)), false)
+                }
+                EnvFiles::Named(pattern) => {
+                    let regex = param("E", std::path::Path::new(&wildcard_regex(pattern)));
+                    // `*.env.*` covers what a folder `x.env.d` holds: it keeps its name too. A
+                    // folder named `.env` (a Python environment) is as any other.
+                    (
+                        format!("(regex (param \"{regex}\"))"),
+                        pattern.ends_with('*'),
+                    )
+                }
+            };
+            let action = if rule.open { "allow" } else { "deny" };
+            p += &format!(
+                "({action} file-read-data file-write-data file-write-unlink file-link \
+                 (require-all (vnode-type REGULAR-FILE) {filter}))\n"
+            );
+            if folders {
+                p += &format!(
+                    "({action} file-write-unlink \
+                     (require-all (vnode-type DIRECTORY) {filter}))\n"
+                );
+            }
+        }
         for row in &policy.no_write {
             let w = param("W", row);
             p += &format!("(deny file-write* (subpath (param \"{w}\")))\n");
@@ -154,6 +186,33 @@ pub(crate) mod macos {
         (p, params)
     }
 
+    /// A wildcard pattern (`*`, `?`) as the profile's regular expression, letters in any case. A
+    /// leading `*` leaves the start open, so a line break in a folder's name hides nothing.
+    fn wildcard_regex(pattern: &str) -> String {
+        let (open, rest) = match pattern.strip_prefix('*') {
+            Some(rest) => ("", rest),
+            None => ("^", pattern),
+        };
+        let (rest, end) = match rest.strip_suffix('*') {
+            Some(rest) => (rest, ""),
+            None => (rest, "$"),
+        };
+        let mut regex = open.to_owned();
+        for c in rest.chars() {
+            match c {
+                '*' => regex.push_str(".*"),
+                '?' => regex.push('.'),
+                c if c.is_ascii_alphabetic() => {
+                    let (low, up) = (c.to_ascii_lowercase(), c.to_ascii_uppercase());
+                    regex.push_str(&format!("[{low}{up}]"));
+                }
+                c if c.is_ascii_punctuation() => regex.extend(['\\', c]),
+                c => regex.push(c),
+            }
+        }
+        regex + end
+    }
+
     /// `<T>/<one folder>/<N>` followed by `end` (`$`: the path itself; `/`: below it).
     fn named(t: &str, n: &str, end: &str) -> String {
         format!(
@@ -163,14 +222,15 @@ pub(crate) mod macos {
     }
 }
 
-/// SB2 applies the namespace and Landlock steps here. SB0: not built, as [`macos`].
+/// T104: Linux runs the program itself, behind the supervisor of `hae-isolation`.
 #[cfg(not(target_os = "macos"))]
 mod linux {
-    #[allow(dead_code)]
+    use std::ffi::CString;
+
     pub(super) fn under(
-        _policy: &hae_config::child::Policy,
-        argv: Vec<std::ffi::CString>,
-    ) -> Result<Vec<std::ffi::CString>, String> {
-        Ok(argv)
+        policy: hae_config::child::Policy,
+        argv: Vec<CString>,
+    ) -> Result<Vec<CString>, String> {
+        hae_isolation::run(policy, &argv).map(|never| match never {})
     }
 }

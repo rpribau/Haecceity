@@ -24,7 +24,8 @@ use hae_protocol::{ToolDefinition, keys};
 
 pub use bash::{
     BashArgs, BashTool, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT, UNPARSED as BASH_UNPARSED,
-    command_patterns as bash_command_patterns, shell_words, stop_background_jobs,
+    command_patterns as bash_command_patterns, shell_words, stop_background_jobs, without_messages,
+    without_text,
 };
 pub use edit::{EditArgs, EditTool};
 pub use glob::{GlobArgs, GlobTool};
@@ -145,7 +146,11 @@ async fn did_you_mean(ctx: &ToolContext, written: &str, path: &Path) -> String {
         return String::new();
     }
     let mut shown = Vec::new();
-    for candidate in found {
+    // T91-003: a name found by the walk is kept only below the folder walked, as it is now.
+    for candidate in found
+        .into_iter()
+        .filter(|f| hae_config::opened::name_below(&ctx.cwd, f))
+    {
         // Asked like grep asks per file: a denied (or refused) candidate is never named.
         let patterns = file_patterns(ctx, &candidate);
         if ask(
@@ -327,13 +332,38 @@ fn join_error(e: tokio::task::JoinError) -> ToolError {
     ToolError::Failed(format!("tool task failed: {e}"))
 }
 
-/// Unified diff between two texts, as shown in permission dialogs and the TUI.
-fn unified_diff(path: &str, old: &str, new: &str) -> String {
+/// Unified diff between two texts, as shown in permission dialogs and the TUI and kept in the
+/// session file. T95-003: a `.env` file (`patterns`, its names) that has content gives its counts
+/// only, no line of it: this is where every dialog, session file, export, stream and trace takes a
+/// change from.
+fn unified_diff(path: &str, patterns: &[String], old: &str, new: &str) -> String {
+    if !old.is_empty() && patterns.iter().any(|p| hae_config::guarded_read(p)) {
+        let (added, removed) = changed_lines(old, new);
+        // T95-015: one line for each, so whatever counts a diff's lines counts these.
+        return format!(
+            "--- {path}\n+++ {path}\n@@ a .env file: its lines are not shown; {added} added, {removed} removed @@\n{}{}",
+            "-[not shown]\n".repeat(removed),
+            "+[not shown]\n".repeat(added),
+        );
+    }
     similar::TextDiff::from_lines(old, new)
         .unified_diff()
         .context_radius(3)
         .header(path, path)
         .to_string()
+}
+
+/// How many lines a change adds and removes.
+fn changed_lines(old: &str, new: &str) -> (usize, usize) {
+    let (mut added, mut removed) = (0, 0);
+    for change in similar::TextDiff::from_lines(old, new).iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (added, removed)
 }
 
 /// Serialises `edit`/`write` calls on the same file (the model may issue parallel calls).
@@ -412,6 +442,22 @@ impl FileText {
 
 #[cfg(test)]
 mod tests {
+    /// T95-015: the lines of a `.env` file's diff are counted right by whatever counts lines.
+    #[test]
+    fn a_redacted_diff_counts_its_lines_and_shows_none() {
+        let names = [".env".to_owned()];
+        let diff = super::unified_diff(".env", &names, "A=1\nB=2\n", "A=1\nB=3\nC=4\n");
+        let count = |c: char| {
+            let body = diff.lines().skip_while(|l| !l.starts_with("@@"));
+            body.filter(|l| l.starts_with(c)).count()
+        };
+        assert_eq!((count('+'), count('-')), (2, 1), "{diff}");
+        assert!(
+            diff.contains("2 added, 1 removed") && !diff.contains('='),
+            "{diff}"
+        );
+    }
+
     /// T84-002: `write` and `edit` are the in-engine tools that change a file the model names, and
     /// both ask `edit` with it, which is where a protected place is judged (`hae-core`
     /// `permission::protected_edit`). A new tool here must be judged too, and tested in

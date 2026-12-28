@@ -123,6 +123,18 @@ impl Provider for ProviderSet {
         async move { self.get("")?.list_models().await }.boxed()
     }
 
+    fn scratch(&self, provider: &str, chat: &str) -> Option<PathBuf> {
+        let config = self.config.provider_config(provider)?;
+        (config.dialect == Dialect::ClaudeCode)
+            .then(|| self.get(provider).ok()?.scratch(provider, chat))?
+    }
+
+    fn chat_ended(&self, chat: &str) {
+        // One that was never built gave no folder.
+        let built: Vec<_> = self.built.lock().unwrap().values().cloned().collect();
+        built.iter().for_each(|provider| provider.chat_ended(chat));
+    }
+
     fn discover(&self, provider: &str, model: &str) -> BoxFuture<'_, Option<ModelProfile>> {
         let config = self.config.provider_config(provider);
         let (provider, model) = (provider.to_owned(), model.to_owned());
@@ -180,7 +192,7 @@ async fn discover(provider: &str, base: &str, model: &str) -> Option<ModelProfil
             }
         }
         // `GET /models`: `context_length`, `top_provider.max_completion_tokens`,
-        // `supported_parameters`.
+        // `supported_parameters`, `reasoning.mandatory` (the model refuses effort `none`).
         "openrouter" => {
             let v = get(format!("{base}/models")).await?;
             let row = v["data"].as_array()?.iter().find(|m| m["id"] == model)?;
@@ -192,6 +204,7 @@ async fn discover(provider: &str, base: &str, model: &str) -> Option<ModelProfil
                 tools: row["supported_parameters"]
                     .as_array()
                     .map(|p| p.iter().any(|x| x == "tools")),
+                effort_none: (row["reasoning"]["mandatory"] == true).then_some(false),
                 ..ModelProfile::default()
             }
         }

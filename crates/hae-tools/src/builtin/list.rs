@@ -98,9 +98,11 @@ impl Tool for ListTool {
                 .map(|g| format!("!{g}"))
                 .collect();
             let walk_root = real.clone();
-            let files = tokio::task::spawn_blocking(move || search::files(&walk_root, &globs))
-                .await
-                .map_err(super::join_error)??;
+            let files = tokio::task::spawn_blocking(move || {
+                search::files(&walk_root, &globs).map(|f| search::below(&walk_root, f))
+            })
+            .await
+            .map_err(super::join_error)??;
             let truncated = files.len() > LIMIT;
             let relative: Vec<PathBuf> = files
                 .iter()

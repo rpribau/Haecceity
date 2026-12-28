@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use hae_config::TuiConfig;
 use hae_protocol::{
     AgentEvent, McpStatus, Message, Op, PermissionMode, PermissionReply, PermissionRequest, Todo,
@@ -253,6 +253,7 @@ pub struct AppState {
     pub(crate) show_thinking: bool,
     agents: Vec<String>,
     pub(crate) models: Vec<ModelChoice>,
+    models_of: Option<Box<dyn Fn() -> Vec<ModelChoice> + Send>>,
     /// Agents that pin a model in their config: name → model id.
     pub(crate) pinned: BTreeMap<String, String>,
     /// The open model picker.
@@ -367,6 +368,7 @@ impl AppState {
             show_thinking: config.show_thinking,
             agents: PRIMARY_AGENTS.map(str::to_owned).to_vec(),
             models: Vec::new(),
+            models_of: None,
             pinned: BTreeMap::new(),
             picker: None,
             resume: None,
@@ -503,6 +505,7 @@ impl AppState {
                 if self.front_request().is_some_and(|r| r.id == *request_id) {
                     self.feedback = None;
                 }
+                let now = (self.clock)();
                 let call = (self.pending.iter())
                     .find(|r| r.id == *request_id)
                     .and_then(|r| r.tool_call_id.clone());
@@ -510,6 +513,8 @@ impl AppState {
                     && let Some((row, cache)) = self.tool_row(&call)
                 {
                     row.allowed = Some(reply.clone());
+                    // the command starts now: the person's thinking is not its time (T99-011)
+                    row.started = Some(now);
                     *cache = None;
                 }
                 self.pending.retain(|r| r.id != *request_id);
@@ -636,8 +641,11 @@ impl AppState {
                     self.web_log = Some(log);
                     return;
                 }
-                // TD6: `/team` and `/kanban` as places when their reply carries the view
+                // TD6: `/team` and `/kanban` as places when their reply carries the view; the
+                // forge's people are a notice unless the start place asked for them (T99-002)
+                let start = self.team_place.as_ref().is_some_and(|p| p.is_start());
                 if !is_error
+                    && (start || data.get("collaborators").is_none())
                     && let Some(mut place) =
                         crate::team::TeamPlace::from_reply(name, data, crate::team::unix_now())
                 {
@@ -876,6 +884,13 @@ impl AppState {
         self.models = models;
     }
 
+    /// [`Self::set_models`] from a source read again each time the picker opens (T93-001: a
+    /// provider's live list can arrive after the start).
+    pub fn set_model_source(&mut self, models: Box<dyn Fn() -> Vec<ModelChoice> + Send>) {
+        self.models = models();
+        self.models_of = Some(models);
+    }
+
     /// The agents that pin a model: the picker says the pin wins (`docs/design/V0.2-UX.md` §C).
     pub fn set_pinned_models(&mut self, pinned: BTreeMap<String, String>) {
         self.pinned = pinned;
@@ -902,6 +917,9 @@ impl AppState {
     /// `/model` or `/models` alone: the picker on the model in use and the current level, or
     /// the plain notice when the last frame's transcript area is too small for it.
     pub(crate) fn open_picker(&mut self) {
+        if let Some(models) = &self.models_of {
+            self.models = models();
+        }
         if self
             .transcript_size
             .is_some_and(|(w, h)| w < PICKER_MIN_WIDTH || h < PICKER_MIN_ROWS)
@@ -1276,8 +1294,8 @@ impl AppState {
             let id = request.id.clone();
             let plan = is_plan(request);
             let question = is_question(request);
-            // TD3 (§4.5): Tab moves the keys between the ask and the composer. A move restarts
-            // the approve wait from the next frame, so the keys that follow it are deliberate.
+            // TD3 (§4.5), T103-001: an ask leaves the keys in the composer; Tab moves them to it
+            // and back. A move restarts the approve wait from the next frame, so the keys that follow it are deliberate.
             if key.code == KeyCode::Tab && key.modifiers.is_empty() && self.feedback.is_none() {
                 if let Some(f) = self.ask_focus.as_mut() {
                     f.keys = !f.keys;
@@ -1293,6 +1311,21 @@ impl AppState {
                 // does not change under an open ask.
                 if action == Some(Action::ModeCycle) {
                     return None;
+                }
+                // Not text: a tall ask is read from here too.
+                let room = self.front_view().map_or(0, |v| v.room);
+                if room > 0 && key.modifiers.is_empty() {
+                    match key.code {
+                        KeyCode::PageDown => {
+                            self.dialog_scroll += room;
+                            return None;
+                        }
+                        KeyCode::PageUp => {
+                            self.dialog_scroll = self.dialog_scroll.saturating_sub(room);
+                            return None;
+                        }
+                        _ => {}
+                    }
                 }
             } else {
                 let room = self
@@ -1472,9 +1505,9 @@ impl AppState {
             // `?` on an empty message opens the keys (§4.13); in a message it is a `?`
             None if key.code == KeyCode::Char('?')
                 && self.input.is_empty()
-                && !key.modifiers.intersects(
-                    crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT,
-                ) =>
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 self.open_help();
                 None
@@ -1486,14 +1519,13 @@ impl AppState {
         }
     }
 
-    /// TKL, the card question (§6.3): Enter links the session to the card, `n` says no card, Esc
-    /// leaves it for later; only on an empty editor with nothing over it, no turn running, and no
-    /// modifier, so typing a message is never taken for an answer past its first key.
+    /// TKL, the card question (§6.3): Enter links the session to the card, Ctrl+N says no card, Esc
+    /// leaves it for later; only on an empty editor with nothing over it and no turn running. No
+    /// key of it is text, so a message is never taken for an answer (T103-001).
     fn card_key(&mut self, key: &KeyEvent) -> Option<Op> {
         if self.card_ask.is_none()
             || self.busy
             || !self.input.is_empty()
-            || !key.modifiers.is_empty()
             || self.front_request().is_some()
             || self.picker.is_some()
             || self.resume.is_some()
@@ -1502,21 +1534,23 @@ impl AppState {
             return None;
         }
         let (card, confirmed) = match key.code {
-            KeyCode::Enter => (self.card_ask.as_ref().map(|a| a.card.clone()), true),
-            KeyCode::Char('n') => (None, true),
-            KeyCode::Esc => (None, false),
+            KeyCode::Enter if key.modifiers.is_empty() => {
+                (self.card_ask.as_ref().map(|a| a.card.clone()), true)
+            }
+            KeyCode::Char('n') if key.modifiers == KeyModifiers::CONTROL => (None, true),
+            KeyCode::Esc if key.modifiers.is_empty() => (None, false),
             _ => return None,
         };
         let ask = self.card_ask.take()?;
-        let n = hae_protocol::visible(ask.number());
+        let (name, command) = (ask.name(), ask.command());
         if card.is_some() {
-            self.linked_card = Some(format!("#{n}"));
+            self.linked_card = Some(name.clone());
         }
         self.notice(
             &match (&card, confirmed) {
-                (Some(_), _) => format!("Linked this session to card #{n}."),
-                (None, true) => format!("No card for this session. /card {n} links it after all."),
-                (None, false) => format!("Later: /card {n} links this session at any time."),
+                (Some(_), _) => format!("Linked this session to card {name}."),
+                (None, true) => format!("No card for this session. {command} links it after all."),
+                (None, false) => format!("Later: {command} links this session at any time."),
             },
             false,
         );
@@ -1939,19 +1973,36 @@ pub(crate) struct CardAsk {
 }
 
 impl CardAsk {
-    /// The card's number (or its key when it has none).
-    pub fn number(&self) -> &str {
-        self.card
-            .rsplit_once('#')
-            .map_or(self.card.as_str(), |(_, n)| n)
+    /// The card's number on the forge; a team-only card has none.
+    pub fn number(&self) -> Option<&str> {
+        self.card.rsplit_once('#').map(|(_, n)| n)
+    }
+
+    /// The card in a sentence, cleaned: `#42`, or a team-only card's title in quotes (its key
+    /// says nothing to a person; T96-011).
+    pub fn name(&self) -> String {
+        match self.number() {
+            Some(n) => format!("#{}", hae_protocol::visible(n)),
+            None => format!("\"{}\"", hae_protocol::visible(&self.title)),
+        }
+    }
+
+    /// The command that links the session to it.
+    pub fn command(&self) -> String {
+        let card = self.number().unwrap_or(&self.card);
+        format!("/card {}", hae_protocol::visible(card))
     }
 
     /// The notice that stays when the question goes unanswered (the typed `/card <n>`).
     pub fn fallback(&self) -> String {
-        let n = hae_protocol::visible(self.number());
+        let title = match self.number() {
+            Some(_) => format!(" \"{}\"", hae_protocol::visible(&self.title)),
+            None => String::new(),
+        };
         format!(
-            "On card #{n} \"{}\"? /card {n} links this session; otherwise it stays a \"maybe\".",
-            hae_protocol::visible(&self.title)
+            "On card {}{title}? {} links this session; otherwise it stays a \"maybe\".",
+            self.name(),
+            self.command()
         )
     }
 }

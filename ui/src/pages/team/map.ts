@@ -1,8 +1,9 @@
 // The team map (KNOWLEDGE-CORE-2 §10.3): the knowledge explorer of design 2 §9 with the team's five concepts on the
 // pentagon, People · Repositories · Cards · Concepts · Directives. Their members come from the place's views (`/team`,
 // `/kanban`, `/ontology`, `/team triage`); opening one asks `/knowledge open <key>`, which the engine answers from the
-// team store (audit F10). A person opens to repositories and cards, a repository to branches, cards and people, a card
-// to sessions, branches and pull requests.
+// team store (audit F10). A person opens to repositories and cards, a repository to branches, cards, people and the
+// repositories it is linked to, a card to sessions, branches, pull requests and the cards it names, a session to its files
+// and decisions, a file to its symbols, a concept and a directive to what they name (T101).
 import type { MapRoot } from "../knowledge/Explorer";
 import type { Link, MapData, Ref } from "../knowledge/data";
 import type { ConceptSet } from "../knowledge/tree";
@@ -18,13 +19,23 @@ export const TEAM_SET: ConceptSet = {
     { key: "set:directives", label: "Directives", text: "What the leads asked every agent to follow.", store: null, center: [270, 230] },
   ],
   home: (kind) =>
-    ({ person: "set:people", repository: "set:repositories", card: "set:cards", lead_concept: "set:concepts", directive: "set:directives" })[kind] ?? null,
+    ({ person: "set:people", repository: "set:repositories", card: "set:cards", lead_concept: "set:concepts", directive: "set:directives", team: "set:people", organization: "set:repositories" })[kind] ?? null,
   opensTo: {
     person: ["repository", "card"],
-    repository: ["branch", "card", "person"],
-    card: ["session", "branch", "pull_request"],
-    lead_concept: ["session", "directive", "card"],
-    directive: ["repository", "lead_concept", "team"],
+    repository: ["branch", "card", "person", "repository", "directive"],
+    card: ["session", "branch", "pull_request", "card", "person", "lead_concept", "directive"],
+    // T101-001: what names the concept in its own words, down to the files and symbols.
+    lead_concept: ["session", "directive", "card", "file", "symbol"],
+    directive: ["repository", "card", "lead_concept", "team"],
+    // T97-001: what a published session holds, down to the symbols of its files.
+    branch: ["session", "card"],
+    pull_request: ["card"],
+    session: ["file", "decision", "problem", "fact", "topic", "commit", "card"],
+    file: ["symbol", "session"],
+    account: ["person", "commit"],
+    topic: ["session"],
+    team: ["person", "repository", "organization"],
+    organization: ["team"],
   },
 };
 
@@ -39,6 +50,14 @@ const ref = (key: string, kind: string, label: string, origin: Ref["origin"] = "
   evidence: blank,
   score: 0,
 });
+
+/** The key of the repository at `url` (`https://host:3000/lab/x.git`, `git@host:lab/x.git`), as the engine writes it. */
+const repoKey = (url: string) =>
+  `repo:${url
+    .replace(/^[a-z+]+:\/\//i, "")
+    .replace(/^[^@/]*@/, "")
+    .replace(/^([^/:]+):(\d+\/)?/, "$1/")
+    .replace(/(\.git)?\/*$/, "")}`.toLowerCase();
 
 export interface TeamViews {
   status: TeamStatus;
@@ -70,8 +89,13 @@ export function teamMap(v: TeamViews): MapData {
     put(ref(d.key, "directive", d.title, "user"));
     if (d.author) person(d.author);
   }
-  for (const r of v.status.repositories) repo(r);
+  // The team's own repository holds the records, not the work (T101-006); with a card or a session it is drawn.
+  const own = v.status.team && repoKey(v.status.team.repository);
+  for (const r of v.status.repositories) if (r.toLowerCase() !== own) repo(r);
   for (const u of v.status.unplanned) repo(u.repository);
+  // Counted by the engine from the whole store; what the views add below is not counted twice.
+  for (const l of v.status.links) links.push({ ...l });
+  const known = new Set(links.map((l) => `${l.from} ${l.to} ${l.relation}`));
   for (const lane of v.board?.lanes ?? []) {
     for (const c of lane.cards) {
       put(ref(c.key, "card", c.title));
@@ -90,10 +114,12 @@ export function teamMap(v: TeamViews): MapData {
     repo(r);
     if (s.author) {
       person(s.author);
-      link(personOf(s.author), r, "works_on");
+      if (!known.has(`${personOf(s.author)} ${r} works_on`)) link(personOf(s.author), r, "works_on");
     }
   }
   for (const c of v.ontology?.concepts ?? []) {
+    // A word the lead retired is no longer the team's (T97-006); the Ontology view still lists it.
+    if (c.status === "retired") continue;
     put(ref(`concept:${c.slug}`, "concept", c.label, "user"));
     if (c.author) person(c.author);
   }

@@ -1,4 +1,4 @@
-//! `/export [file|json]`: write the session's transcript to a file: markdown by default, the
+//! `/export [file] [md|json]`: write the session's transcript to a file: markdown by default, the
 //! session JSON for `json` or a `.json` name. A relative name stays inside the working directory;
 //! writing elsewhere takes an absolute path. An existing file is never overwritten.
 
@@ -17,7 +17,7 @@ pub(super) const COMMAND: Builtin = Builtin {
         name: "export",
         summary: "write the conversation to a markdown or json file",
         group: Group::Session,
-        args: "[file|json]",
+        args: "[file] [md|json]",
         takes_args: true,
         ..CommandDef::DEFAULT
     },
@@ -25,11 +25,20 @@ pub(super) const COMMAND: Builtin = Builtin {
 };
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
-    let session = saved_session(ctx)?;
+    let session = saved_session(ctx).map_err(|e| format!("/export: {e}"))?;
+    // `<file> json` names the format apart from the file.
+    let (args, format) = match args.rsplit_once(char::is_whitespace) {
+        Some((file, "json")) => (file.trim_end(), Some(true)),
+        Some((file, "md" | "markdown")) => (file.trim_end(), Some(false)),
+        _ => (args, None),
+    };
     let (name, json) = match args {
         "" | "md" | "markdown" => (format!("hae-{}.md", session.id), false),
         "json" => (format!("hae-{}.json", session.id), true),
-        file => (file.to_owned(), file.to_lowercase().ends_with(".json")),
+        file => (
+            file.to_owned(),
+            format.unwrap_or_else(|| file.to_lowercase().ends_with(".json")),
+        ),
     };
     let path = target(&ctx.cwd, Path::new(&name))?;
     let body = if json {
@@ -201,6 +210,30 @@ mod tests {
             std::fs::read_to_string(ctx.cwd.join("hae-ses_1.md")).unwrap(),
             written
         );
+    }
+
+    /// T99: `<file> json` is a name and a format, not a file called `x.txt json`.
+    #[test]
+    fn a_file_and_a_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = saved(dir.path());
+        assert!(!reply(&ctx, "/export x.json json").1);
+        assert!(!reply(&ctx, "/export notes.txt json").1);
+        assert!(!reply(&ctx, "/export my chat.md").1);
+        let head = |name: &str| std::fs::read_to_string(ctx.cwd.join(name)).unwrap();
+        assert!(head("x.json").starts_with('{') && head("notes.txt").starts_with('{'));
+        assert!(head("my chat.md").starts_with("# Session"));
+    }
+
+    /// T99-005: a chat with no message has nothing to write, in those words.
+    #[test]
+    fn a_new_chat_has_nothing_to_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = saved(dir.path());
+        ctx.live.session_id = "ses_new".into();
+        let (text, error) = reply(&ctx, "/export");
+        assert!(error);
+        assert_eq!(text, "/export: this chat has no message yet");
     }
 
     #[test]

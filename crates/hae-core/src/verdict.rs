@@ -480,7 +480,8 @@ fn call_ref(call: &TraceRecord) -> CallRef {
     }
 }
 
-/// A `bash` call that ran `git checkout|restore|stash|reset`.
+/// A `bash` call that ran `git checkout|restore|stash|reset`; `stash list` and `stash show` only
+/// look (T103-006).
 fn restores_from_vcs(call: &TraceRecord) -> bool {
     let TraceRecord::Call {
         programs,
@@ -511,6 +512,7 @@ fn restores_from_vcs(call: &TraceRecord) -> bool {
                     rest.next();
                 }
                 w if w.starts_with('-') => {}
+                "stash" if matches!(rest.next(), Some(&"list" | &"show")) => return false,
                 sub => return VCS_RESTORE.contains(&sub),
             }
         }

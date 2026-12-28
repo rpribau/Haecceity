@@ -41,6 +41,8 @@ struct Double {
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     built: Mutex<Vec<String>>,
     published: Mutex<Vec<String>>,
+    /// Every push is refused from now on.
+    refuse: std::sync::atomic::AtomicBool,
     verbs: Mutex<Vec<Verb>>,
     forge: Option<Arc<hae_forge::test_support::ScriptedForge>>,
     /// The account this machine publishes as (`ME` unless a test makes it the lead).
@@ -61,6 +63,7 @@ impl Double {
             gate: Mutex::new(None),
             built: Mutex::default(),
             published: Mutex::default(),
+            refuse: Default::default(),
             verbs: Mutex::default(),
             forge: None,
             account: ME.into(),
@@ -126,8 +129,16 @@ impl TeamStore for Double {
     fn forge(&self) -> Option<Arc<dyn hae_forge::Forge>> {
         self.forge.clone().map(|f| f as Arc<dyn hae_forge::Forge>)
     }
+    fn published(&self) -> u64 {
+        self.published.lock().unwrap().len() as u64
+    }
     fn run_verb(&self, verb: &Verb, _: u64) -> hae_team::Result<VerbOutcome> {
         self.verbs.lock().unwrap().push(verb.clone());
+        if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(VerbOutcome::Queued {
+                reason: "the push was refused".into(),
+            });
+        }
         Ok(VerbOutcome::Pushed {
             commit: "fedcba9876543210".into(),
         })
@@ -384,6 +395,67 @@ async fn the_block_sits_after_memory_and_before_the_map() {
     assert!(!sys.contains("Every crate"), "{sys}");
 }
 
+/// T98-002: a directive another one replaces is not told to the agent, also when the new one is
+/// about another repository; `/team` says so; withdrawing the new one brings the old one back.
+#[tokio::test]
+async fn a_replaced_directive_is_not_told_to_the_agent() {
+    let s = setup();
+    let team = team_key(s.dir.path());
+    let store = s.team.clone();
+    let mut b = directive(&team, "01A", "Use diesel", "…", "normal", "team");
+    let elsewhere = "repo:github.com/acme/other";
+    for (id, title, target) in [("01B", "Use sqlx", "team"), ("01C", "Tabs", "team")] {
+        let d = directive(&team, id, title, "…", "normal", target);
+        b.nodes.extend(d.nodes);
+        b.edges.extend(d.edges);
+    }
+    let d = directive(&team, "01D", "Spaces", "…", "normal", elsewhere);
+    b.nodes.extend(d.nodes);
+    b.edges.extend(d.edges);
+    for (new, old) in [("01B", "01A"), ("01D", "01C")] {
+        b.edges.push(edge(
+            &format!("directive:{new}"),
+            &format!("directive:{old}"),
+            Relation::Supersedes,
+            Trust::Confirmed,
+        ));
+    }
+    store.apply(b, 1).unwrap();
+    let mut h = engine(s, vec![text("ok"), text("ok")]).await;
+    h.turn("hi").await;
+    let sys = system(&h.provider.requests()[0]);
+    assert!(sys.contains("Use sqlx"), "{sys}");
+    assert!(
+        !sys.contains("Use diesel") && !sys.contains("Tabs"),
+        "{sys}"
+    );
+    let (text, _, data) = command(&mut h, "team", "").await;
+    assert!(
+        text.contains("directive [replaced by a newer one, applies] Use diesel"),
+        "{text}"
+    );
+    let state = |data: &Value, id: &str| {
+        (data["directives"].as_array().unwrap().iter())
+            .find(|d| d["key"] == format!("directive:{id}"))
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(state(&data, "01A"), "replaced");
+    assert_eq!(state(&data, "01B"), "new");
+    store
+        .apply(
+            Batch {
+                expire: vec!["directive:01B".into()],
+                ..Batch::default()
+            },
+            2,
+        )
+        .unwrap();
+    h.turn("again").await;
+    let sys = system(&h.provider.requests()[1]);
+    assert!(sys.contains("Use diesel"), "{sys}");
+}
+
 /// T48-008: no field of team text (team name, date, key, title, body) closes or forges the
 /// block's frame or the team answer's, in any case, spacing or look-alike of the tag; a title
 /// holding it is held until `/team allow`, and even then cannot end the block.
@@ -564,6 +636,74 @@ async fn no_block_without_directives_or_in_unattended_runs_unless_asked() {
     .await;
     h.turn("hi").await;
     assert!(!system(&h.provider.requests()[0]).contains("team_directives"));
+}
+
+/// T103-005: a `/review` is told every directive that applies, unattended too, and is offered only
+/// tools that look; with one that can act (the person's own rules or tools) the block stays out.
+#[tokio::test]
+async fn an_unattended_review_is_told_the_directives() {
+    for (mode, acts, present) in [
+        (PermissionMode::Auto, false, true),
+        (PermissionMode::Yolo, false, true),
+        (PermissionMode::Manual, true, true),
+        (PermissionMode::Auto, true, false),
+    ] {
+        let s = setup();
+        let team = team_key(s.dir.path());
+        for i in 0..20 {
+            let (id, title) = (
+                format!("{i:02}A"),
+                format!("Rule {i:02} about the refusals"),
+            );
+            s.team
+                .apply(directive(&team, &id, &title, "…", "normal", "team"), 1)
+                .unwrap();
+        }
+        let project = s.dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&project)
+            .status();
+        assert!(git.unwrap().success());
+        std::fs::write(project.join("new.txt"), "x").unwrap();
+        for args in [
+            &["add", "."][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e.x",
+                "commit",
+                "-qm",
+                "1",
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status();
+            assert!(done.unwrap().success());
+        }
+        std::fs::write(project.join("new.txt"), "y").unwrap();
+        let tools = match acts {
+            true => fake_tools(),
+            false => hae_tools::ToolRegistry::with_builtins(),
+        };
+        let mut h = engine_with(s, vec![text("ok")], tools, mode, json!({}), |_| {}).await;
+        h.send(Op::Command {
+            name: "review".into(),
+            args: String::new(),
+        })
+        .await;
+        h.collect(&mut |_| Vec::new()).await;
+        let sys = system(&h.provider.requests()[0]);
+        let told = (0..20)
+            .filter(|i| sys.contains(&format!("Rule {i:02} about")))
+            .count();
+        assert_eq!(told, if present { 20 } else { 0 }, "{mode:?} {acts}: {sys}");
+        h.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -1206,12 +1346,27 @@ async fn no_card_stops_the_proposer_and_keeps_proposals_out_of_the_packet() {
     else {
         panic!("asked")
     };
+    let (text, _, _) = command(&mut h, "card", "").await;
+    assert!(
+        text.contains("maybe: card:github.com/acme/billing#42"),
+        "{text}"
+    );
     h.send(Op::CardLink {
         request_id: Some(request_id),
         card: None,
         confirmed: true,
     })
     .await;
+    // T102-011: the answer ends what was proposed (`/card` may be answered before it).
+    let mut text = String::new();
+    for _ in 0..50 {
+        text = command(&mut h, "card", "").await.0;
+        if !text.contains("maybe") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(text.contains("no card for this session"), "{text}");
     h.turn("again").await;
     assert!(
         wait_for(&mut h, Duration::from_millis(800), |e| matches!(
@@ -1234,7 +1389,15 @@ async fn no_card_stops_the_proposer_and_keeps_proposals_out_of_the_packet() {
         confirmed: true,
     })
     .await;
-    let (_, _, data) = command(&mut h, "team", "publish --view").await;
+    // As above: the command may be answered before the link.
+    let mut data = json!(null);
+    for _ in 0..50 {
+        data = command(&mut h, "team", "publish --view").await.2;
+        if data["cards"].as_array().map(Vec::len) == Some(2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(data["cards"].as_array().map(Vec::len), Some(2), "{data}");
 }
 
@@ -1266,7 +1429,8 @@ async fn the_packet_is_built_at_session_end_and_kept_pending() {
     assert_eq!(*double.built.lock().unwrap(), std::slice::from_ref(&first));
     let (text, _, data) = command(&mut h, "team", "").await;
     assert!(
-        text.contains("pending publish: Fix the export (1 files, 1 commits)"),
+        // The person's own name for the chat, on their own screen (T98-005: it is not the record's).
+        text.contains("pending publish: work (1 files, 1 commits)"),
         "{text}"
     );
     assert_eq!(data["pending_publish"][0]["session"], first);
@@ -1659,6 +1823,24 @@ async fn the_retention_pass_expires_old_packet_detail_after_a_sync() {
     );
 }
 
+/// `/card <args>`'s reply and the `Error` that follows, which may come first.
+async fn said_of(h: &mut Harness, args: &str) -> (String, String) {
+    h.send(Op::Command {
+        name: "card".into(),
+        args: args.into(),
+    })
+    .await;
+    let (mut reply, mut error) = (None, None);
+    while reply.is_none() || error.is_none() {
+        match recv(&mut h.handle).await {
+            AgentEvent::CommandReply { text, .. } => reply = Some(text),
+            AgentEvent::Error { message } => error = Some(message),
+            _ => {}
+        }
+    }
+    (reply.unwrap(), error.unwrap())
+}
+
 #[tokio::test]
 async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
     let mut s = setup();
@@ -1690,11 +1872,49 @@ async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
             .unwrap();
         assert!(ok.success());
     }
+    // The board knows issue 42; `card_fixture` holds the rest of a board.
+    let mut b = Batch::default();
+    b.nodes.push(node(
+        &team_key(s.dir.path()),
+        NodeKind::Team,
+        "t",
+        json!({}),
+    ));
+    let card = "card:github.com/acme/billing#42";
+    b.nodes.push(node(
+        card,
+        NodeKind::Card,
+        "Invoice export",
+        json!({"state": "open"}),
+    ));
+    b.edges.push(edge(
+        card,
+        &team_key(s.dir.path()),
+        Relation::MemberOf,
+        Trust::Structural,
+    ));
+    s.team.apply(b, 10).unwrap();
+    let outbox = s.double.paths.outbox();
+    let kept = || std::fs::read_dir(&outbox).map_or(0, |d| d.count());
     let mut h = engine(s, vec![]).await;
+    // The engine's own sync at its start ends first: a sync asked for beside it is refused.
+    let mut synced = false;
+    for _ in 0..200 {
+        let (_, _, data) = command(&mut h, "team", "").await;
+        synced = data["last_sync"].is_u64() && data["syncing"] == false;
+        if synced {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(synced, "the sync at the start did not end");
     let (text, error, _) = command(&mut h, "card", "close 42 fixed in #88").await;
     assert!(!error, "{text}");
-    let (text, error, _) = command(&mut h, "card", "comment 42 looks good").await;
+    // T107-011: named with its repository
+    let (text, error, _) = command(&mut h, "card", "comment acme/billing#42 looks good").await;
     assert!(!error, "{text}");
+    let (text, error, _) = command(&mut h, "card", "comment nope#42 looks good").await;
+    assert!(error && text.contains("no repository nope"), "{text}");
     for _ in 0..50 {
         if forge.writes().len() == 2 {
             break;
@@ -1719,16 +1939,135 @@ async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
     );
     // offline: queued in the outbox, sent at the next sync
     forge.set_offline(true);
-    command(&mut h, "card", "comment 42 later").await;
-    wait_for(&mut h, Duration::from_secs(5), |e| {
-        matches!(e, AgentEvent::Error { .. })
-    })
-    .await
-    .expect("said once");
+    let (_, said) = said_of(&mut h, "comment 42 later").await;
+    assert!(said.contains("the next sync sends it"), "{said}");
+    assert_eq!(kept(), 1);
+    // T102-005: a number the board does not know is not kept: a later issue could get it.
+    let (_, said) = said_of(&mut h, "comment 43 for whoever comes").await;
+    assert!(said.contains("not kept"), "{said}");
+    assert_eq!(kept(), 1);
     forge.set_offline(false);
+    forge.item(REPO, hae_forge::test_support::issue(43, "New", 1));
     h.send(Op::TeamSync {}).await;
-    command(&mut h, "team", "").await;
-    assert_eq!(forge.writes().len(), 3);
+    for _ in 0..100 {
+        if kept() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((kept(), forge.writes().len()), (0, 3));
+    // One the forge refuses for good is said with its words, and kept nowhere.
+    let (text, said) = said_of(&mut h, "comment 999 hello there").await;
+    assert!(text.contains("not kept if it fails"), "{text}");
+    assert!(
+        said.contains("refused") && said.contains("hello there"),
+        "{said}"
+    );
+    assert_eq!(kept(), 0);
+    // Refused at a sync too (issue 12 was on the board, and is gone), and a person can drop one.
+    for (file, number) in [
+        ("forge-1-12-0a0b0c0d.json", 12),
+        ("forge-2-42-1a1b1c1d.json", 42),
+    ] {
+        let write = json!({"repo": REPO, "number": number, "kind": "comment", "text": "old"});
+        std::fs::write(outbox.join(file), write.to_string()).unwrap();
+    }
+    let (text, _, data) = command(&mut h, "team", "outbox").await;
+    assert!(
+        text.contains("0a0b0c0d  comment acme/billing#12: \"old\""),
+        "{text}"
+    );
+    assert_eq!(data["outbox"].as_array().unwrap().len(), 2);
+    let (text, error_, _) = command(&mut h, "team", "outbox drop nope").await;
+    assert!(error_ && text.contains("nothing kept as nope"), "{text}");
+    let (text, error_, _) = command(&mut h, "team", "outbox drop 1a1b1c1d").await;
+    assert!(!error_ && text.contains("dropped 1"), "{text}");
+    h.send(Op::TeamSync {}).await;
+    let error = |e: &AgentEvent| matches!(e, AgentEvent::Error { .. });
+    let said = (wait_for(&mut h, Duration::from_secs(5), error).await).expect("said");
+    assert!(
+        format!("{said:?}").contains("the forge refused it"),
+        "{said:?}"
+    );
+    assert_eq!((kept(), forge.writes().len()), (0, 3));
+}
+
+/// T102-001: several engines of one team (a web chat each) share `engine.json`: what one saved
+/// is there for the others and outlives their own writes, a record that waits and `/team
+/// distrust` alike.
+#[tokio::test]
+async fn engines_of_one_team_do_not_erase_each_others_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let team = Arc::new(MemStore::new());
+        let double = Arc::new(Double::new(dir.path(), team.clone()));
+        // Its own project folder and sessions; the team's folder is the shared one.
+        let own = tempfile::tempdir().unwrap();
+        engine(
+            Setup {
+                dir: own,
+                team,
+                double,
+            },
+            vec![text("ok"), text("ok")],
+        )
+    };
+    let (mut old, mut new) = (open().await, open().await);
+    let account = "acct:github.com/mallory";
+    let (said, error, _) = command(&mut old, "team", &format!("distrust {account}")).await;
+    assert!(!error, "{said}");
+    // The first chat ends and its record waits; the second engine started before that.
+    old.turn("work").await;
+    // What the second engine says of its own start is over.
+    let quiet = Duration::from_millis(500);
+    while wait_for(&mut new, quiet, |_| true).await.is_some() {}
+    old.send(Op::NewSession).await;
+    let waits = |e: &AgentEvent| {
+        matches!(
+            e,
+            AgentEvent::TeamUpdated {
+                pending_publish: true,
+                ..
+            }
+        )
+    };
+    assert!(
+        wait_for(&mut old, Duration::from_secs(5), waits)
+            .await
+            .is_some()
+    );
+    // T106-007: the page on the second engine hears of it, with nothing asked.
+    let updated = |e: &AgentEvent| matches!(e, AgentEvent::TeamUpdated { .. });
+    let heard = wait_for(&mut new, Duration::from_secs(5), updated).await;
+    assert!(heard.is_some());
+    // The second saves something of its own.
+    let (said, error, _) = command(&mut new, "team", "distrust acct:github.com/eve").await;
+    assert!(!error, "{said}");
+    let (_, _, data) = command(&mut old, "team", "").await;
+    assert_eq!(data["pending_publish"].as_array().unwrap().len(), 1);
+    // It is of another folder than the second engine's, which says so and publishes nothing.
+    let (said, _, data) = command(&mut new, "team", "").await;
+    assert_eq!(
+        data["pending_publish"][0]["folder"]
+            .as_str()
+            .map(str::is_empty),
+        Some(false)
+    );
+    assert!(said.contains("open hae there to publish it"), "{said}");
+    let id = data["pending_publish"][0]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (said, error, _) = command(&mut new, "team", &format!("publish {id} --view")).await;
+    assert!(error && said.contains("open hae there"), "{said}");
+    // Both distrusts stand, for both.
+    for h in [&mut old, &mut new] {
+        for who in [account, "acct:github.com/eve"] {
+            let (said, error, _) = command(h, "team", &format!("trust {who}")).await;
+            assert!(!error, "{said}");
+            command(h, "team", &format!("distrust {who}")).await;
+        }
+    }
 }
 
 /// T48-011: a board write goes to the forge of the card's own host only. A project on
@@ -2034,6 +2373,80 @@ async fn knowledge_open_of_a_team_key_is_answered_from_the_team_store() {
     assert!(!error && text.contains("core"), "{text}");
 }
 
+/// T97-001: what a session published (its node, branch, pull request, files, symbols, account and
+/// organisation) opens from the team store, by the command and by the tool; a key both stores
+/// have stays the project's unless the team's pages ask (`--team`).
+#[tokio::test]
+async fn what_a_teammate_published_opens_from_the_team_store() {
+    let s = setup();
+    let branch = "branch:github.com/acme/billing@feature/7";
+    let file = "file:github.com/acme/billing:src/retry.rs";
+    let published = [
+        ("ses:s:0123456789abcdef", NodeKind::Session, "retry work"),
+        (branch, NodeKind::Branch, "feature/7 of the team"),
+        ("pr:github.com/acme/billing#8", NodeKind::PullRequest, "#8"),
+        ("acct:github.com/bob", NodeKind::Account, "bob"),
+        ("org:github.com/acme", NodeKind::Organization, "acme"),
+        (file, NodeKind::File, "src/retry.rs"),
+        (
+            "sym:github.com/acme/billing:src/retry.rs::backoff",
+            NodeKind::Symbol,
+            "backoff",
+        ),
+    ];
+    let mut b = Batch::default();
+    for (key, kind, label) in published {
+        b.nodes.push(node(key, kind, label, json!({})));
+    }
+    s.team.apply(b, 1).unwrap();
+    let project = Arc::new(MemStore::new());
+    let mut own = package_batch();
+    own.nodes.push(node(
+        branch,
+        NodeKind::Branch,
+        "feature/7 of this folder",
+        json!({}),
+    ));
+    project.apply(own, 1).unwrap();
+    let script = vec![
+        calls(&[(
+            "c1",
+            "knowledge",
+            &format!(r#"{{"action":"open","name":"{file}"}}"#),
+        )]),
+        text("done"),
+    ];
+    let mut h = engine_with(
+        s,
+        script,
+        fake_tools(),
+        PermissionMode::Manual,
+        json!({}),
+        |d| {
+            d.knowledge = Some(project.clone());
+        },
+    )
+    .await;
+    for (key, _, label) in published {
+        let (text, error, data) = command(&mut h, "knowledge", &format!("open {key}")).await;
+        assert!(!error, "{key}: {text}");
+        assert_eq!(data["answer"]["kind"], "opened", "{key}: {text}");
+        let want = match key == branch {
+            true => "feature/7 of this folder",
+            false => label,
+        };
+        assert_eq!(data["answer"]["node"]["label"], want, "{key}");
+        let (text, _, data) = command(&mut h, "knowledge", &format!("open --team {key}")).await;
+        assert_eq!(data["answer"]["node"]["label"], label, "{key}: {text}");
+    }
+    h.turn("go").await;
+    let requests = h.provider.requests();
+    let results = tool_results(&requests[1]);
+    let (_, output) = &results[0];
+    assert!(output.starts_with(hae_core::team::TEAM_FRAME), "{output}");
+    assert!(output.contains("src/retry.rs"), "{output}");
+}
+
 // ------------------------------------------------------------------------ TK5's follow-ups
 
 async fn as_lead() -> (Harness, Arc<Double>) {
@@ -2078,6 +2491,15 @@ async fn directive_flags_only_before_the_title_and_the_body_after_a_newline() {
 async fn card_pin_takes_a_card_key() {
     let s = setup();
     let double = s.double.clone();
+    // a card the board has (T96-005: another is refused)
+    let mut b = Batch::default();
+    b.nodes.push(node(
+        "card:0123456789abcdef/019b-x",
+        NodeKind::Card,
+        "Plan the week",
+        json!({"state": "open"}),
+    ));
+    s.team.apply(b, 1).unwrap();
     let mut h = engine(s, vec![]).await;
     let (text, error, _) = command(&mut h, "card", "pin card:0123456789abcdef/019b-x next").await;
     assert!(!error, "{text}");
@@ -2169,6 +2591,34 @@ async fn leaving_the_chat_ends_the_session_for_the_team() {
     h.send(Op::SessionLeft {}).await;
     command(&mut h, "team", "").await;
     assert_eq!(double.built.lock().unwrap().len(), 1);
+}
+
+/// T106-001: a chat published from inside does not wait again when it ends, and goes on ending
+/// after each later turn (its end is not once for all).
+#[tokio::test]
+async fn a_published_chat_does_not_wait_again() {
+    let s = setup();
+    let double = s.double.clone();
+    let mut h = engine(s, vec![text("ok"), text("ok"), text("ok")]).await;
+    h.turn("work").await;
+    let (said, error, _) = command(&mut h, "team", "publish").await;
+    assert!(!error && !said.contains("replaces"), "{said}");
+    for _ in 0..2 {
+        let built = double.built.lock().unwrap().len();
+        h.send(Op::SessionLeft {}).await;
+        for _ in 0..250 {
+            if double.built.lock().unwrap().len() > built {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(double.built.lock().unwrap().len() > built, "it ended");
+        let (said, _, data) = command(&mut h, "team", "").await;
+        assert_eq!(data["pending_publish"], json!([]), "{said}");
+        h.turn("talk").await;
+    }
+    let (said, error, _) = command(&mut h, "team", "publish").await;
+    assert!(!error && said.contains("it replaces the record"), "{said}");
 }
 
 /// T44-013 (retest of T44-008): the web row's Approve sends `/ontology accept <id>`, and `<id>` is
@@ -2651,4 +3101,213 @@ async fn forget_names_the_team_stores_set_aside_copy() {
             .contains("core.sqlite.corrupt-1"),
         "{data}"
     );
+}
+
+/// T93-004: a withdrawal that was not pushed is kept nowhere: forget says the copy is still
+/// shared and how to take it back, not that it is withdrawn or queued.
+#[tokio::test]
+async fn forget_says_a_copy_it_could_not_withdraw_is_still_shared() {
+    let s = setup();
+    let double = s.double.clone();
+    let team = s.team.clone();
+    let reference = |chat: &str| hae_team::packet::session_ref(&double.paths.hash, chat);
+    let project = Arc::new(MemStore::new());
+    let mut h = engine_with(
+        s,
+        vec![text("ok")],
+        fake_tools(),
+        PermissionMode::Manual,
+        json!({}),
+        |d| d.knowledge = Some(project.clone()),
+    )
+    .await;
+    let chat = h.session_id.clone();
+    h.turn("work").await;
+    let record = "019b0000-0000-7000-8000-00000000c0de";
+    let mut row = node(
+        &format!("ses:{}", reference(&chat)),
+        NodeKind::Session,
+        "Fix the export",
+        json!({}),
+    );
+    row.author = Some(ME.into());
+    row.packet = Some(record.into());
+    row.evidence.session = Some(record.into());
+    team.apply(
+        Batch {
+            nodes: vec![row],
+            ..Batch::default()
+        },
+        2,
+    )
+    .unwrap();
+    double
+        .refuse
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    h.send(Op::NewSession).await;
+    wait_for(&mut h, Duration::from_secs(5), |e| {
+        matches!(e, AgentEvent::SessionStarted { .. })
+    })
+    .await
+    .expect("a new chat");
+    let (done, _, _) = command(&mut h, "knowledge", &format!("forget {chat} --yes")).await;
+    assert!(
+        done.contains("still shared") && done.contains(&format!("/team withdraw {record}")),
+        "{done}"
+    );
+    assert!(!done.contains("items withdrawn"), "{done}");
+}
+
+/// T98-010: a verb about something the team does not have says so and changes nothing.
+#[tokio::test]
+async fn a_verb_about_what_is_not_there_is_refused() {
+    let mut s = setup();
+    Arc::get_mut(&mut s.double).unwrap().account = LEAD.into();
+    let double = s.double.clone();
+    let team = team_key(s.dir.path());
+    let mut b = directive(&team, "01A", "Use sqlx", "…", "normal", "team");
+    b.nodes
+        .push(node("topic:retries", NodeKind::Topic, "retries", json!({})));
+    s.team.apply(b, 1).unwrap();
+    let mut h = engine(s, vec![]).await;
+    for (name, args, why) in [
+        ("team", "mute nope", "the team has no directive:nope"),
+        ("team", "allow nope", "the team has no directive:nope"),
+        ("team", "unmute 01A", "directive:01A is not muted"),
+        ("team", "trust acct:github.com/x", "is not distrusted"),
+        ("team", "distrust someone", "is not an account"),
+        (
+            "ontology",
+            "approve nope",
+            "no work record carries the topic nope",
+        ),
+    ] {
+        let (text, error, _) = command(&mut h, name, args).await;
+        assert!(error && text.contains(why), "{name} {args}: {text}");
+    }
+    assert!(double.verbs.lock().unwrap().is_empty());
+    for (name, args) in [
+        ("team", "mute 01A"),
+        ("team", "unmute directive:01A"),
+        ("team", "distrust acct:github.com/x"),
+        ("team", "trust acct:github.com/x"),
+        ("ontology", "approve retries"),
+        ("ontology", "restore errors"),
+    ] {
+        let (text, error, _) = command(&mut h, name, args).await;
+        assert!(!error, "{name} {args}: {text}");
+    }
+    assert_eq!(double.verbs.lock().unwrap().len(), 2);
+}
+
+/// T96-002: a confirmed link moves the card on this person's own board at once, from a row that
+/// is not a published session (sharing a piece reads those), and forgetting the chat takes it
+/// back. T96-005, T96-008: the refusals and the JSON text of `/kanban`.
+#[tokio::test]
+async fn a_linked_chat_moves_the_card_here_until_it_is_forgotten() {
+    let s = setup();
+    let (store, double) = (s.team.clone(), s.double.clone());
+    let team = team_key(s.dir.path());
+    let hash = double.paths.hash.clone();
+    let project = Arc::new(MemStore::new());
+    let mut h = engine_with(
+        s,
+        vec![text("ok"), text("ok")],
+        fake_tools(),
+        PermissionMode::Manual,
+        json!({}),
+        |d| d.knowledge = Some(project.clone()),
+    )
+    .await;
+    let chat = h.session_id.clone();
+    card_fixture(&project, &store, &team, &chat);
+    let mut b = Batch::default();
+    b.nodes
+        .push(node(ME, NodeKind::Account, "alice", json!({})));
+    let mut polled = node(REPO, NodeKind::Repository, "acme/billing", json!({}));
+    polled.extra = json!({"forge_polled_at": 1});
+    b.nodes.push(polled);
+    store.apply(b, 1).unwrap();
+    let seven = format!("card:{}#7", REPO.trim_start_matches("repo:"));
+    let lane = |board: &Value| {
+        (board["lanes"].as_array().unwrap().iter())
+            .find(|l| (l["cards"].as_array().unwrap().iter()).any(|c| c["key"] == seven.as_str()))
+            .map(|l| l["lane"].clone())
+    };
+    h.turn("work").await;
+    let (_, _, board) = command(&mut h, "kanban", "--all").await;
+    assert_ne!(lane(&board), None);
+    // T103-010: any end of a name the map holds, and never an empty board of a made-up one
+    let full = REPO.trim_start_matches("repo:");
+    for name in ["billing", "acme/billing", full, REPO] {
+        let (said, error, board) = command(&mut h, "kanban", name).await;
+        assert!(!error && lane(&board).is_some(), "{name}: {said}");
+        // T107-016: as a person writes it, not its key
+        assert!(said.starts_with("board of acme/billing · "), "{said}");
+    }
+    for name in ["acme/nope", "nope", "illing"] {
+        let (said, error, _) = command(&mut h, "kanban", name).await;
+        assert!(
+            error && said.contains(&format!("no repository {name}; it has: ")),
+            "{said}"
+        );
+        assert!(said.contains(full), "{said}");
+    }
+    let sessions = |store: &MemStore| {
+        hae_team::kanban::nodes_of(store, &[NodeKind::Session])
+            .unwrap()
+            .len()
+    };
+    let before = sessions(&store);
+
+    let missing = format!("{}#99", seven.trim_end_matches("#7"));
+    let (said, error, _) = command(&mut h, "card", &missing).await;
+    assert!(
+        error && said.starts_with("no card acme/billing#99"),
+        "{said}"
+    );
+    // below the newest number the board knows: an old quiet issue, never read here
+    let old = format!("{}#41", seven.trim_end_matches("#7"));
+    let (said, error, _) = command(&mut h, "card", &old).await;
+    assert!(!error, "{said}");
+
+    let (said, error, _) = command(&mut h, "card", &seven).await;
+    assert!(!error, "{said}");
+    let (said, error, board) = command(&mut h, "kanban", "--all --json").await;
+    assert!(!error, "{said}");
+    assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), board);
+    assert_eq!(lane(&board), Some(json!("doing")), "{board}");
+    assert_eq!(
+        sessions(&store),
+        before,
+        "no session row: nothing published"
+    );
+    assert!(double.published.lock().unwrap().is_empty());
+    let mine = |store: &MemStore| {
+        (store.card_links(&seven).unwrap().iter())
+            .filter(|e| e.extra["by"] == hae_team::kanban::LOCAL)
+            .map(|e| e.evidence.session.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mine(&store), [hae_team::packet::session_ref(&hash, &chat)]);
+
+    // T99-008: an unlink takes the mark off this board as well, and a new link puts it back
+    let (said, error, _) = command(&mut h, "card", &format!("unlink {seven}")).await;
+    assert!(!error, "{said}");
+    assert_eq!(mine(&store), Vec::<String>::new());
+    let (_, _, board) = command(&mut h, "kanban", "--all").await;
+    assert_ne!(lane(&board), Some(json!("doing")), "{board}");
+    let (said, error, _) = command(&mut h, "card", &seven).await;
+    assert!(!error, "{said}");
+    assert_eq!(mine(&store).len(), 1);
+
+    h.send(Op::NewSession).await;
+    wait_for(&mut h, Duration::from_secs(5), |e| {
+        matches!(e, AgentEvent::SessionStarted { .. })
+    })
+    .await
+    .expect("another chat");
+    let (done, error, _) = command(&mut h, "knowledge", &format!("forget {chat} --yes")).await;
+    assert!(!error, "{done}");
+    assert_eq!(mine(&store), Vec::<String>::new());
 }

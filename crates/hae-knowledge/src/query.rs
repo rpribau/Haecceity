@@ -3,7 +3,9 @@
 //! `for_model` (per-group lines, whole groups dropped from the end, §6) and the `for_human` tree.
 
 use crate::types::{Evidence, Node, NodeKind, Origin, Relation};
+use hae_protocol::visible;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const DEFAULT_LIMIT: u32 = 10;
 pub const MAX_LIMIT: u32 = 30;
@@ -61,7 +63,7 @@ pub enum Query {
         limit: Option<u32>,
     },
     /// CHATS-IN-ONTOLOGY.md §4.3 (CH1): which chats made a file, a symbol, a commit or a card,
-    /// newest first, at most `limit` (5 by default, 20 at most). A person's question: the
+    /// newest first, at most `limit` ([`MADE_LIMIT`] by default) and how many more there are. A person's question: the
     /// `knowledge` tool does not take it (the model asks `recent`).
     Made {
         name: String,
@@ -70,9 +72,10 @@ pub enum Query {
     },
 }
 
-/// `Query::Made`: chats by default and at most.
-pub const MADE_LIMIT: u32 = 5;
-pub const MADE_MAX: u32 = 20;
+/// `Query::Made`: chats by default. T107-001: at 5 the answer to "who changed this" lost a teammate.
+pub const MADE_LIMIT: u32 = 20;
+/// The chats `recent` puts first.
+pub const RECENT_CHATS: u32 = 5;
 
 fn yes() -> bool {
     true
@@ -97,10 +100,10 @@ impl Scope {
 /// `find --all` (KNOWLEDGE-CORE-2.md §4 point 2, TK1): the `Found` answers of several projects
 /// merged by score, each hit's label (and `display`) prefixed `<project>: `, the top `limit`
 /// kept; `searched` is the sum. Other answers are ignored.
-pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, Answer)>) -> Answer {
-    let mut hits = Vec::new();
+pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, String, Answer)>) -> Answer {
+    let mut hits: Vec<(String, NodeRef)> = Vec::new();
     let mut searched = 0;
-    for (project, answer) in parts {
+    for (project, repository, answer) in parts {
         let Answer::Found(found) = answer else {
             continue;
         };
@@ -108,10 +111,13 @@ pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, Answer)>)
         hits.extend(found.hits.into_iter().map(|mut h| {
             h.label = format!("{project}: {}", h.label);
             h.display = h.display.map(|d| format!("{project}: {d}"));
-            h
+            (repository.clone(), h)
         }));
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    let mut seen = BTreeSet::new();
+    hits.retain(|(repository, h)| seen.insert((repository.clone(), h.key.clone())));
+    let mut hits: Vec<NodeRef> = hits.into_iter().map(|(_, h)| h).collect();
     hits.truncate(limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize);
     Answer::Found(Found {
         text: text.to_owned(),
@@ -122,15 +128,18 @@ pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, Answer)>)
 }
 
 /// `/knowledge me` (§4.3, TK1) from the registry's rows and each store's facts (`None`: the
-/// store did not open; the row's own count is shown). Links between projects (§4 point 3):
-/// `repository` (two roots on one remote), `dependency` (shared dependency names) and `symbol`
-/// (symbol names both define, only between projects that share a repository or a dependency);
-/// one link per pair and kind, its label the first three shared names, its count all of them.
+/// store did not open; the row's own count is shown). The unit is the repository: its folders are
+/// one entry (T101-003), and a folder outside git is one by itself. What links two is the rule of
+/// docs/KNOWLEDGE.md "What links two projects" (T97-002), one link per pair, kind and direction,
+/// its label the first three names, its count all of them: `uses` (one depends on, or imports
+/// from, what the other defines), `mentions` (a document of the one names the other's
+/// repository), `dependency` (a library both declare) and `symbol` (a file both hold). A program
+/// both ran and a name both happen to use link nothing.
 pub fn me_view(
     rows: &[(crate::registry::Row, Option<crate::registry::ProjectFacts>)],
 ) -> crate::MeView {
     use crate::{MeLink, MeProject, MeRepository};
-    let projects = rows
+    let mut projects: Vec<MeProject> = rows
         .iter()
         .map(|(r, f)| MeProject {
             hash: r.hash.clone(),
@@ -140,75 +149,116 @@ pub fn me_view(
             default_branch: r.default_branch.clone(),
             last_session_at: r.last_session_at,
             nodes: f.as_ref().map_or(r.nodes, |f| f.nodes),
+            display: None,
             missing: !std::path::Path::new(&r.root).exists(),
             pending_drop_at: r.pending_drop_at(),
         })
         .collect();
+    name_apart(&mut projects);
+    let mut units: Vec<Unit> = Vec::new();
+    for (i, (r, _)) in rows.iter().enumerate() {
+        let id = r.repository.as_ref().unwrap_or(&r.hash);
+        match units.iter_mut().find(|u| u.id == *id) {
+            Some(u) => u.folders.push(i),
+            None => units.push(Unit {
+                id: id.clone(),
+                names: BTreeSet::new(),
+                folders: vec![i],
+            }),
+        }
+    }
     let mut repositories: Vec<MeRepository> = Vec::new();
-    for (r, f) in rows {
-        let Some(key) = &r.repository else { continue };
-        let at = match repositories.iter().position(|m| &m.key == key) {
-            Some(at) => at,
-            None => {
-                let id = key.strip_prefix("repo:").unwrap_or(key);
-                let label = match id.strip_prefix("local/") {
-                    Some(_) => r.name(),
-                    None => id.split_once('/').map_or(id, |(_, p)| p).to_owned(),
-                };
-                repositories.push(MeRepository {
-                    key: key.clone(),
-                    label,
-                    projects: Vec::new(),
-                    branches: Vec::new(),
-                });
-                repositories.len() - 1
-            }
+    for u in &mut units {
+        // The folder last worked in first.
+        u.folders.sort_by(|a, b| {
+            let at = |i: &usize| rows[*i].0.last_session_at;
+            (at(b).cmp(&at(a))).then_with(|| projects[*a].shown().cmp(projects[*b].shown()))
+        });
+        let repository = rows[u.folders[0]].0.repository.as_deref();
+        u.names = (repository.and_then(|r| r.rsplit('/').next()).into_iter())
+            .map(str::to_owned)
+            .chain(u.folders.iter().map(|i| rows[*i].0.name()))
+            .map(|n| plain(&n))
+            .collect();
+        let Some(key) = repository else { continue };
+        let id = key.strip_prefix("repo:").unwrap_or(key);
+        let prefix = format!("branch:{id}@");
+        let mut repo = MeRepository {
+            key: key.to_owned(),
+            label: match id.strip_prefix("local/") {
+                Some(_) => projects[u.folders[0]].shown().to_owned(),
+                None => id.split_once('/').map_or(id, |(_, p)| p).to_owned(),
+            },
+            projects: u.folders.iter().map(|i| rows[*i].0.hash.clone()).collect(),
+            branches: Vec::new(),
         };
-        let repo = &mut repositories[at];
-        repo.projects.push(r.hash.clone());
-        let prefix = format!("branch:{}@", key.strip_prefix("repo:").unwrap_or(key));
-        for (k, label) in f.iter().flat_map(|f| &f.branches) {
+        for (k, label) in (u.folders.iter())
+            .filter_map(|i| rows[*i].1.as_ref())
+            .flat_map(|f| &f.branches)
+        {
             if k.starts_with(&prefix) && !repo.branches.contains(label) {
                 repo.branches.push(label.clone());
             }
         }
+        repositories.push(repo);
     }
-    let shared = |a: &std::collections::BTreeSet<String>,
-                  b: &std::collections::BTreeSet<String>| {
-        a.intersection(b).cloned().collect::<Vec<_>>()
+    // One `owner/name` on two hosts.
+    let labels: Vec<String> = repositories.iter().map(|r| r.label.clone()).collect();
+    for r in &mut repositories {
+        if labels.iter().filter(|l| **l == r.label).count() > 1 {
+            r.label = r.key.strip_prefix("repo:").unwrap_or(&r.key).to_owned();
+        }
+    }
+    repositories.sort_by(|a, b| a.label.cmp(&b.label));
+
+    let units = units.as_slice();
+    let holders = Holders { rows, units };
+    let link = |from: usize, to: usize, why: &str, names: &BTreeSet<String>| {
+        (!names.is_empty()).then(|| MeLink {
+            from: units[from].id.clone(),
+            to: units[to].id.clone(),
+            why: why.to_owned(),
+            label: {
+                // `$` and `A` of a minified file say nothing of what is shared.
+                let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+                names.sort_by_key(|n| n.chars().count() < 3);
+                names.truncate(3);
+                names.join(", ")
+            },
+            count: names.len() as u64,
+        })
     };
-    let link = |from: &str, to: &str, why: &str, names: &[String]| MeLink {
-        from: from.to_owned(),
-        to: to.to_owned(),
-        why: why.to_owned(),
-        label: names.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
-        count: names.len() as u64,
+    // Every pair of a folder of `a` and one of `b`.
+    let pairs = move |a: usize, b: usize| {
+        (units[a].folders.iter())
+            .flat_map(move |i| units[b].folders.iter().map(move |j| (*i, *j)))
+            .filter_map(|(i, j)| Some((rows[i].1.as_ref()?, &rows[j].0, rows[j].1.as_ref()?)))
     };
     let mut links = Vec::new();
-    for (i, (a, fa)) in rows.iter().enumerate() {
-        for (b, fb) in &rows[i + 1..] {
-            let same_repo = a.repository.is_some() && a.repository == b.repository;
-            if same_repo && let Some(key) = &a.repository {
-                links.push(link(
-                    &a.hash,
-                    &b.hash,
-                    "repository",
-                    std::slice::from_ref(key),
-                ));
+    for a in 0..units.len() {
+        for b in a + 1..units.len() {
+            for (x, y) in [(a, b), (b, a)] {
+                let uses = pairs(x, y).flat_map(|(fx, _, fy)| used(fx, y, fy, &holders));
+                links.extend(link(x, y, "uses", &uses.collect()));
+                let names = pairs(x, y).flat_map(|(fx, ry, _)| named_in(fx, ry));
+                links.extend(link(x, y, "mentions", &names.collect()));
             }
-            let (Some(fa), Some(fb)) = (fa, fb) else {
-                continue;
-            };
-            let deps = shared(&fa.dependencies, &fb.dependencies);
-            if !deps.is_empty() {
-                links.push(link(&a.hash, &b.hash, "dependency", &deps));
-            }
-            if same_repo || !deps.is_empty() {
-                let symbols = shared(&fa.symbols, &fb.symbols);
-                if !symbols.is_empty() {
-                    links.push(link(&a.hash, &b.hash, "symbol", &symbols));
-                }
-            }
+            let deps = pairs(a, b)
+                .flat_map(|(fa, _, fb)| fa.dependencies.intersection(&fb.dependencies).cloned());
+            links.extend(link(a, b, "dependency", &deps.collect()));
+            let both = pairs(a, b).flat_map(|(fa, _, fb)| {
+                (fa.symbols.iter())
+                    .filter_map(|(name, paths)| Some((name, paths, fb.symbols.get(name)?)))
+                    .filter(|(name, xs, ys)| {
+                        one_file(fa, xs, fb, ys, |path| {
+                            // a copy of a third repository's file says nothing of these two
+                            (holders.home(name, path)).is_none_or(|home| home == a || home == b)
+                        })
+                    })
+                    .map(|(name, ..)| name.clone())
+                    .collect::<Vec<_>>()
+            });
+            links.extend(link(a, b, "symbol", &both.collect()));
         }
     }
     crate::MeView {
@@ -217,6 +267,206 @@ pub fn me_view(
         cards: Vec::new(),
         links,
     }
+}
+
+type Facts = crate::registry::ProjectFacts;
+
+/// One entry of [`me_view`]: a repository with its folders, or a folder without one.
+struct Unit {
+    /// The repository's key, or the project hash.
+    id: String,
+    /// What it is called ([`plain`]): the repository's name and its folders'.
+    names: BTreeSet<String>,
+    /// The places of its rows.
+    folders: Vec<usize>,
+}
+
+/// A name as an import or a package may write it.
+fn plain(name: &str) -> String {
+    name.to_lowercase().replace(['-', '.'], "_")
+}
+
+/// Which units hold a name, to tell where a shape copied into several repositories comes from
+/// (T101-003): the one a copy's folder is named after.
+struct Holders<'a> {
+    rows: &'a [(crate::registry::Row, Option<Facts>)],
+    units: &'a [Unit],
+}
+
+impl Holders<'_> {
+    /// The units with a folder whose facts `has`.
+    fn holding(&self, has: impl Fn(&Facts) -> bool) -> impl Iterator<Item = usize> {
+        (self.units.iter().enumerate())
+            .filter(move |(_, u)| {
+                (u.folders.iter()).any(|i| self.rows[*i].1.as_ref().is_some_and(&has))
+            })
+            .map(|(u, _)| u)
+    }
+
+    /// The unit that defines `name` and that a folder or the file of `path` is named after.
+    fn home(&self, name: &str, path: &str) -> Option<usize> {
+        let parts: BTreeSet<String> = (path.split('/'))
+            .map(|p| plain(p.split('.').next().unwrap_or(p)))
+            .collect();
+        self.holding(|f| f.symbols.contains_key(name) || f.packages.contains(name))
+            .find(|u| !self.units[*u].names.is_disjoint(&parts))
+    }
+
+    /// `name`, written as `path`, is the unit `at`'s: it is the one the path is named after, or
+    /// else the only one that `has` it.
+    fn own(&self, at: usize, name: &str, path: &str, has: impl Fn(&Facts) -> bool) -> bool {
+        match self.home(name, path) {
+            Some(home) => home == at,
+            None => self.holding(has).eq([at]),
+        }
+    }
+}
+
+/// Whether the file `path` is the Python module `module`, or in it.
+fn of_module(module: &str, path: &str) -> bool {
+    let module = module.replace('.', "/");
+    [path, path.strip_prefix("src/").unwrap_or(path)]
+        .iter()
+        .filter_map(|p| p.strip_prefix(module.as_str()))
+        .any(|rest| rest == ".py" || rest.starts_with('/'))
+}
+
+/// What a folder with the facts `x` takes from the folder `fy` of the unit `at`: a declared
+/// dependency that is a package of it, a name imported from a Python module it has, and a whole
+/// module when it is the unit's own name (any other module of that name may be anybody's). When
+/// several units hold the same package or name, it is taken from the one it is named after
+/// (T101-003), and from none when no name says which.
+fn used(x: &Facts, at: usize, fy: &Facts, holders: &Holders) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = (x.dependencies.intersection(&fy.packages))
+        .filter(|p| {
+            let name = p.rsplit(':').next().unwrap_or(p);
+            holders.own(at, p, name, |f| f.packages.contains(*p))
+        })
+        .cloned()
+        .collect();
+    for (module, name) in &x.imports {
+        if name == "*" {
+            let first = module.split('.').next().unwrap_or_default();
+            if holders.units[at].names.contains(&plain(first))
+                && fy.files.keys().any(|p| of_module(module, p))
+            {
+                out.insert(module.clone());
+            }
+            continue;
+        }
+        let has = |f: &Facts| {
+            (f.symbols.get(name)).is_some_and(|ps| ps.iter().any(|p| of_module(module, p)))
+        };
+        if has(fy) && holders.own(at, name, &module.replace('.', "/"), has) {
+            out.insert(format!("{module}.{name}"));
+        }
+    }
+    out
+}
+
+/// The documents of `x` that name `y`'s repository.
+fn named_in(x: &Facts, y: &crate::registry::Row) -> BTreeSet<String> {
+    let Some(id) = (y.repository.as_deref())
+        .and_then(|r| r.strip_prefix("repo:"))
+        .filter(|id| !id.starts_with("local/"))
+        .map(str::to_ascii_lowercase)
+    else {
+        return BTreeSet::new();
+    };
+    let short = id.split_once('/').map_or("", |(_, path)| path);
+    [id.as_str(), short]
+        .iter()
+        .filter_map(|n| x.repositories.get(*n))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// One of `xs` in `x` and one of `ys` in `y`, of the paths that `count`, are the same file, byte
+/// for byte.
+fn one_file(
+    x: &Facts,
+    xs: &BTreeSet<String>,
+    y: &Facts,
+    ys: &BTreeSet<String>,
+    count: impl Fn(&str) -> bool,
+) -> bool {
+    let sums = |f: &'_ Facts, paths: &BTreeSet<String>| -> BTreeSet<String> {
+        (paths.iter())
+            .filter(|p| count(p))
+            .filter_map(|p| f.files.get(p).cloned())
+            .collect()
+    };
+    !sums(x, xs).is_disjoint(&sums(y, ys))
+}
+
+/// `display` for each project whose folder name another one has: the shortest end of its path
+/// that only it has (`lab/orders`, `lab-b/orders`).
+fn name_apart(projects: &mut [crate::MeProject]) {
+    let ends: Vec<Vec<String>> = (projects.iter())
+        .map(|p| {
+            let mut end = String::new();
+            (p.root.split(['/', '\\']).rev())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    end = match end.is_empty() {
+                        true => s.to_owned(),
+                        false => format!("{s}/{end}"),
+                    };
+                    end.clone()
+                })
+                .collect()
+        })
+        .collect();
+    for (i, p) in projects.iter_mut().enumerate() {
+        let others =
+            |end: &String| (ends.iter().enumerate()).any(|(j, e)| j != i && e.contains(end));
+        if ends[i].first().is_some_and(others) {
+            p.display = ends[i].iter().find(|e| !others(e)).cloned();
+        }
+    }
+}
+
+/// The links of `/knowledge me` as a person reads them, one line each, for the command and the
+/// CLI alike.
+pub fn me_link_lines(view: &crate::MeView) -> Vec<String> {
+    let name = |id: &str| {
+        let repo = view.repositories.iter().find(|r| r.key == id);
+        let folder = || view.projects.iter().find(|p| p.hash == id);
+        visible(repo.map_or_else(
+            || folder().map_or(id, crate::MeProject::shown),
+            |r| r.label.as_str(),
+        ))
+    };
+    (view.links.iter())
+        .map(|l| {
+            let (from, to, label) = (name(&l.from), name(&l.to), visible(&l.label));
+            let more = match l.count.saturating_sub(3) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            match l.why.as_str() {
+                "uses" => format!("{from} → {to}: uses {label}{more}"),
+                "mentions" => format!("{from} → {to}: named in {label}{more}"),
+                "dependency" => format!("{from} ↔ {to}: both depend on {label}{more}"),
+                _ => format!("{from} ↔ {to}: the same file defines {label}{more}"),
+            }
+        })
+        .collect()
+}
+
+/// `1 turn`, `2 turns`.
+pub fn counted(n: impl Into<u64>, word: &str) -> String {
+    let n = n.into();
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `name` as the start of a commit's key when it is a commit id by itself (7 to 40 hex digits,
+/// `commit:` before it or not): people write `made 4f2c91a` (T97-005).
+pub fn commit_key(name: &str) -> Option<String> {
+    let id = name.strip_prefix("commit:").unwrap_or(name);
+    ((7..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("commit:{}", id.to_ascii_lowercase()))
 }
 
 /// The current turn's anchors for personalised PageRank: paths and symbol names touched so far.
@@ -260,6 +510,53 @@ pub struct NodeRef {
     /// folder, `lib.rs (src/net)`; see [`disambiguate`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
+    /// In a group of `open`: what the edge rests on, when it says it (`extra.why`, T101-001):
+    /// `its title says "Money"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What a team store adds to a row ([`Team`]); absent without a team.
+    #[serde(default, flatten, skip_serializing_if = "Team::is_empty")]
+    pub team: Team,
+}
+
+/// What the team store knows of a row (T100): the engine fills it, no store does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    /// A card or a pull request: its lane, whether it and its pull requests are open, closed or
+    /// merged, and how old that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// A member of a `links` group that is not a link that counts: `proposed` (nobody confirmed
+    /// it), `unlinked` or `rejected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// A published chat: whose (`acct:<host>/<login>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+impl Team {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `extra.why` of an edge, for [`NodeRef::why`].
+pub(crate) fn why_of(e: &crate::Edge) -> Option<String> {
+    e.extra.get("why")?.as_str().map(str::to_owned)
+}
+
+/// `extra.hidden` of an edge the store keeps and `open` does not list (T101-002, T101-004):
+/// `true` for a word taken back, or the key of the one end that still lists it.
+pub const HIDDEN: &str = "hidden";
+
+/// Whether `open` of the node `from` leaves this edge out; `None` asks for a walk over it.
+pub(crate) fn hidden(e: &crate::Edge, from: Option<&str>) -> bool {
+    match e.extra.get(HIDDEN) {
+        Some(serde_json::Value::String(only)) => from.is_some_and(|key| key != only),
+        Some(v) => v == &serde_json::Value::Bool(true),
+        None => false,
+    }
 }
 
 impl NodeRef {
@@ -273,6 +570,8 @@ impl NodeRef {
             evidence: node.evidence.clone(),
             score,
             display: None,
+            team: Team::default(),
+            why: None,
         }
     }
 }
@@ -299,14 +598,25 @@ pub fn group_of(
     (relation, outgoing, split.then_some(NodeKind::Dependency))
 }
 
-/// `open`'s group order: what the node contains, then its dependencies, then what contains it,
-/// then the rest by `total` descending, relation, outgoing first.
-pub fn sort_groups(groups: &mut [Group]) {
+/// What a person opens a card for (T107-003): its chats and pull request, and who works on it.
+/// They stand before its work records too ([`for_model`], [`for_human`]).
+fn asked_first(node: NodeKind, g: &Group) -> bool {
+    node == NodeKind::Card
+        && !g.outgoing
+        && matches!(g.relation, Relation::Links | Relation::WorksOn)
+}
+
+/// The group order of `open` of a `node`: what a card is opened for, what the node contains, then
+/// its dependencies, then what contains it, then the rest by `total` descending, relation,
+/// outgoing first.
+pub fn sort_groups(node: NodeKind, groups: &mut [Group]) {
     let rank = |g: &Group| match (g.relation, g.outgoing, g.kind) {
-        (Relation::Contains, true, None) => 0,
-        (Relation::Contains, true, Some(_)) => 1,
-        (Relation::Contains, false, _) => 2,
-        _ => 3,
+        (Relation::Links, ..) if asked_first(node, g) => 0,
+        _ if asked_first(node, g) => 1,
+        (Relation::Contains, true, None) => 2,
+        (Relation::Contains, true, Some(_)) => 3,
+        (Relation::Contains, false, _) => 4,
+        _ => 5,
     };
     groups.sort_by(|a, b| {
         rank(a)
@@ -369,6 +679,74 @@ pub struct Opened {
     /// its word. Absent for every other node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<crate::types::MadeCommit>,
+    /// What the team store adds to the opened node itself (T100-003).
+    #[serde(default, skip_serializing_if = "Team::is_empty")]
+    pub team: Team,
+    /// The work records that say what was done (T100-007): of a published chat its own; of a
+    /// card, a file, a symbol or a commit the newest [`RECORDS_MAX`] about it. What a person or
+    /// a model needs to continue the work. Absent without a team.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<Record>,
+}
+
+impl Opened {
+    /// The opened node as a row.
+    pub fn this(&self) -> NodeRef {
+        NodeRef {
+            team: self.team.clone(),
+            ..NodeRef::of(&self.node, 0.0)
+        }
+    }
+}
+
+/// Work records shown with one opened node.
+pub const RECORDS_MAX: usize = 3;
+/// Files named per record.
+pub const RECORD_FILES: usize = 30;
+
+/// A teammate's work record as `open` tells it: only what the record holds (docs/TEAM.md "What
+/// leaves your machine").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub chat: NodeRef,
+    pub day: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The branch it started from, and the commit checked out when the record was built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    /// The files it changed, then the files it only read; at most [`RECORD_FILES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<RecordFile>,
+    /// Files past [`RECORD_FILES`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub files_more: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<NodeRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordFile {
+    pub path: String,
+    /// `created`, `edited`, `deleted` or `read`.
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<String>,
+    /// Symbols the record counts and does not name.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_symbols: u32,
+}
+
+pub(crate) fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -399,6 +777,18 @@ pub struct ChatHit {
     pub changed: Vec<ChatChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<crate::types::MadeCommit>,
+}
+
+impl ChatHit {
+    /// Whether this is the shape of the row `n`: a row of the team's store in the same list may
+    /// have the same id (T107-002).
+    pub fn is_of(&self, n: &NodeRef) -> bool {
+        self.hit == n.id
+            && match n.kind {
+                NodeKind::Session => n.key == self.chat.key,
+                kind => kind == NodeKind::Turn,
+            }
+    }
 }
 
 /// A file a chat changed, with the lines of one change when known.
@@ -450,6 +840,9 @@ pub struct Recent {
     /// none did or the name is not a file, symbol, commit or card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<crate::types::MadeIn>,
+    /// Chats past [`RECENT_CHATS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chats_more: u32,
 }
 
 /// The query terms of `Find.text` and of an `Open.name` that is neither a key nor a label (§5.3,
@@ -458,8 +851,8 @@ pub struct Recent {
 /// joined by implicit AND, so no input is FTS5 syntax.
 /// The keys a path-shaped name may stand for, tried after the name itself as a key (KC6: a user or
 /// the model names `src/net` or `docs/guide.md`, not `mod:src/net`): `pkg:`, `mod:`, `file:`,
-/// `doc:`, `docarea:` + the name with a leading `./` and a trailing `/` removed. Empty for a name
-/// with a key prefix or with whitespace.
+/// `doc:`, `docarea:`, `ses:` + the name with a leading `./` and a trailing `/` removed. Empty for a name
+/// with a key prefix or with whitespace. And `ses:`: hae prints a chat's id alone (T107-002).
 pub fn path_keys(name: &str) -> Vec<String> {
     let path = name.trim().trim_start_matches("./").trim_end_matches('/');
     let path = if path.is_empty() && !name.trim().is_empty() {
@@ -470,7 +863,7 @@ pub fn path_keys(name: &str) -> Vec<String> {
     if path.is_empty() || path.contains(char::is_whitespace) || path.contains(':') {
         return Vec::new();
     }
-    ["pkg:", "mod:", "file:", "doc:", "docarea:"]
+    ["pkg:", "mod:", "file:", "doc:", "docarea:", "ses:"]
         .iter()
         .map(|p| format!("{p}{path}"))
         .collect()
@@ -565,8 +958,50 @@ pub fn is_said(kind: NodeKind, key: &str) -> bool {
             && (key.starts_with("mem:note/") || key.starts_with("mem:team/")))
 }
 
+impl Answer {
+    /// Every row the answer names, to fill in ([`Team`]).
+    pub fn rows_mut(&mut self) -> Vec<&mut NodeRef> {
+        let mut out: Vec<&mut NodeRef> = Vec::new();
+        match self {
+            Answer::Opened(o) => {
+                out.extend(&mut o.parents);
+                out.extend(o.groups.iter_mut().flat_map(|g| &mut g.nodes));
+                out.extend(&mut o.notes);
+                out.extend(o.commits.iter_mut().map(|c| &mut c.commit));
+                for r in &mut o.records {
+                    out.push(&mut r.chat);
+                    out.extend(&mut r.cards);
+                }
+            }
+            Answer::Found(f) => {
+                out.extend(&mut f.hits);
+                out.extend(f.chats.iter_mut().map(|c| &mut c.chat));
+            }
+            Answer::Path(p) => {
+                out.extend([&mut p.from, &mut p.to]);
+                out.extend(p.hops.iter_mut().map(|h| &mut h.0));
+            }
+            Answer::Recent(r) => {
+                out.extend(&mut r.items);
+                out.extend(r.chats.iter_mut().map(|c| &mut c.session));
+            }
+            Answer::More(m) => {
+                out.push(&mut m.node);
+                out.extend(&mut m.group.nodes);
+            }
+            Answer::Made(m) => {
+                out.push(&mut m.subject);
+                out.extend(m.chats.iter_mut().map(|c| &mut c.session));
+            }
+            Answer::Ambiguous { candidates, .. } => out.extend(candidates),
+            Answer::NotFound { .. } => {}
+        }
+        out
+    }
+}
+
 /// Every row an answer names.
-fn refs(a: &Answer) -> Vec<&NodeRef> {
+pub fn rows(a: &Answer) -> Vec<&NodeRef> {
     let mut out: Vec<&NodeRef> = Vec::new();
     match a {
         Answer::Opened(o) => {
@@ -574,6 +1009,10 @@ fn refs(a: &Answer) -> Vec<&NodeRef> {
             out.extend(o.groups.iter().flat_map(|g| &g.nodes));
             out.extend(&o.notes);
             out.extend(o.commits.iter().map(|c| &c.commit));
+            for r in &o.records {
+                out.push(&r.chat);
+                out.extend(&r.cards);
+            }
         }
         Answer::Found(f) => {
             out.extend(&f.hits);
@@ -604,7 +1043,34 @@ fn refs(a: &Answer) -> Vec<&NodeRef> {
 /// Whether `a` holds a row of said text (and so needs [`SAID`]).
 pub fn holds_said(a: &Answer) -> bool {
     matches!(a, Answer::Opened(o) if is_said(o.node.kind, &o.node.key))
-        || refs(a).iter().any(|n| is_said(n.kind, &n.key))
+        || rows(a).iter().any(|n| is_said(n.kind, &n.key))
+}
+
+/// Whether `a` holds a row whose title or text somebody wrote outside the project's files
+/// (T109-003): said text, a note, and what comes from the forge or the team. A published record
+/// is a row of kind session. The rule of [`guard`].
+fn holds_words(a: &Answer) -> bool {
+    use NodeKind as K;
+    let theirs = |kind: NodeKind| {
+        matches!(
+            kind,
+            K::Card
+                | K::Issue
+                | K::PullRequest
+                | K::Directive
+                | K::Concept
+                | K::Person
+                | K::Team
+                | K::Organization
+                | K::Decision
+                | K::Problem
+                | K::Fact
+                | K::Topic
+        )
+    };
+    holds_said(a)
+        || matches!(a, Answer::Opened(o) if theirs(o.node.kind))
+        || rows(a).iter().any(|n| theirs(n.kind))
 }
 
 /// At most `max` characters of `text` around the first of `words` (lower-cased whole words,
@@ -655,6 +1121,7 @@ fn how_said(h: crate::How) -> String {
         crate::How::Made => format!("{} in the {}", words::MADE, words::CHAT),
         crate::How::Carried => format!("{} (committed later)", words::CARRIED),
         crate::How::Probable => format!("{} (a guess)", words::PROBABLE),
+        crate::How::Listed => format!("{} in its record", words::LISTED),
     }
 }
 
@@ -676,9 +1143,9 @@ fn hunk_said(h: &crate::types::MadeHunk) -> String {
 /// Text for the model: [`frame`], then the sanitized answer (every label and text checked by
 /// `suspicious`: a failing label becomes its key, a failing text is dropped; F6) as lines whose
 /// every stored string is JSON-quoted, so no node can end its entry or forge a header. An
-/// `opened` answer puts its groups last and drops whole groups from the end, saying
-/// `… N groups omitted`, until it fits (§6); anything still over `max_chars` characters is cut
-/// with `… (cut)`.
+/// `opened` answer puts its work records and groups last and leaves out whole ones, the last
+/// first, until it fits (§6), then says which and how each is read (T107-003); a `made` answer
+/// does so with its chats. Anything still over `max_chars` characters is cut with `… (cut)`.
 pub fn for_model(answer: &Answer, max_chars: usize) -> String {
     let mut clean = answer.clone();
     sanitize(&mut clean);
@@ -687,22 +1154,33 @@ pub fn for_model(answer: &Answer, max_chars: usize) -> String {
         out.push_str(SAID);
         out.push('\n');
     }
-    let (head, groups) = model_lines(&clean);
+    let (head, parts) = model_lines(&clean);
     out.push_str(&head);
     let fits = |s: &str| s.chars().count() <= max_chars;
-    let mut kept = groups.len();
-    loop {
+    let with = |kept: &[bool], said: Said| {
         let mut text = out.clone();
-        groups[..kept].iter().for_each(|g| text.push_str(g));
-        if kept < groups.len() {
-            text.push_str(&format!("… {} groups omitted\n", groups.len() - kept));
-        }
-        if fits(&text) || kept == 0 {
-            out = text;
-            break;
-        }
-        kept -= 1;
+        (parts.iter().zip(kept))
+            .filter(|(_, k)| **k)
+            .for_each(|(p, _)| text.push_str(&p.text));
+        text + &left_out(&clean, &parts, kept, said)
+    };
+    let mut kept = vec![true; parts.len()];
+    while !fits(&with(&kept, Said::Command))
+        && let Some(last) = kept.iter().rposition(|k| *k)
+    {
+        kept[last] = false;
     }
+    // One long record does not take the short groups after it along.
+    for i in 0..kept.len() {
+        if !kept[i] {
+            kept[i] = true;
+            kept[i] = fits(&with(&kept, Said::Command));
+        }
+    }
+    out = ([Said::Command, Said::Names].into_iter())
+        .map(|said| with(&kept, said))
+        .find(|text| fits(text))
+        .unwrap_or_else(|| with(&kept, Said::Count));
     if !fits(&out) {
         let marker = "… (cut)";
         let keep = max_chars.saturating_sub(marker.chars().count());
@@ -711,14 +1189,107 @@ pub fn for_model(answer: &Answer, max_chars: usize) -> String {
     out
 }
 
+/// A part of an answer that may be left out whole.
+struct Part {
+    text: String,
+    is: Is,
+}
+
+enum Is {
+    Record,
+    /// The arguments of `more` that read it, after the node's key.
+    Group(String),
+    Chat,
+}
+
+/// What is said of the groups an answer left out, as far as there is room for it.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    Count,
+    Names,
+    Command,
+}
+
+/// The lines after an answer that left parts out: how many, and of the groups which and how each
+/// is read.
+fn left_out(a: &Answer, parts: &[Part], kept: &[bool], said: Said) -> String {
+    let gone: Vec<&Is> = (parts.iter().zip(kept))
+        .filter_map(|(p, k)| (!k).then_some(&p.is))
+        .collect();
+    let mut out = String::new();
+    for (word, n) in [
+        (
+            "work records",
+            gone.iter().filter(|i| matches!(i, Is::Record)).count(),
+        ),
+        (
+            crate::words::CHATS,
+            gone.iter().filter(|i| matches!(i, Is::Chat)).count(),
+        ),
+    ] {
+        if n > 0 {
+            out.push_str(&format!("… {n} {word} omitted\n"));
+        }
+    }
+    let groups: Vec<&str> = (gone.iter())
+        .filter_map(|i| match i {
+            Is::Group(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let (false, Answer::Opened(o)) = (groups.is_empty(), a) {
+        out.push_str(&format!("… {} groups omitted", groups.len()));
+        if said != Said::Count {
+            out.push_str(&format!(": {}", groups.join(", ")));
+        }
+        if said == Said::Command {
+            out.push_str(&format!(
+                ". Read one with `more`: hae knowledge more {} {}",
+                json(&o.node.key),
+                groups[0].split(" (").next().unwrap_or_default(),
+            ));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// T61-001: the one rule for who reads said text in which form (`[A19]`). A person gets the long
 /// form of [`for_human`]; anyone else (a model by any way in: the tool, a `hae` its `bash` ran, a
 /// `hae run` it started) gets [`for_model`]'s capped, framed text for an answer holding said
-/// text. `None` means the answer is not said text, or the reader is a person: print it as before.
+/// text or a teammate's words ([`holds_words`]). `None` means it holds neither, or the reader is
+/// a person: print it as before.
 /// T64-001: `person` is what the caller's gate says (a paired page, the terminal), and no process
 /// under the session mark is ever one, whatever flag its client sent.
 pub fn guard(answer: &Answer, person: bool) -> Option<String> {
-    (!reader_is_person(person) && holds_said(answer)).then(|| for_model(answer, READER_MAX_CHARS))
+    (!reader_is_person(person) && holds_words(answer)).then(|| for_model(answer, READER_MAX_CHARS))
+}
+
+/// [`guard`] for `me`, which is no [`Answer`] (T109-003): its `lines` framed when the view holds
+/// cards, whose titles are a teammate's words.
+pub fn guard_me(view: &crate::MeView, lines: &[String], person: bool) -> Option<String> {
+    if reader_is_person(person) || view.cards.is_empty() {
+        return None;
+    }
+    let mut out = frame();
+    for line in lines {
+        let shown = match hae_protocol::text::suspicious(line) {
+            Some(_) => WITHHELD,
+            None => line,
+        };
+        out.push_str(&format!("{}\n", json(shown)));
+    }
+    Some(out)
+}
+
+/// [`guard`] for the list of the project's chats (T109-003): rows a script reads one by one, so a
+/// card is named by its key there, not by the title somebody gave it.
+pub fn guard_chats(rows: &mut [ChatRow], person: bool) {
+    if !reader_is_person(person) {
+        for card in rows.iter_mut().flat_map(|r| &mut r.cards) {
+            card.label.clone_from(&card.key);
+        }
+    }
 }
 
 /// T65-001: the one predicate of [`guard`], for a verb that is not a knowledge answer (`/search`):
@@ -743,7 +1314,11 @@ struct Item<'a> {
     #[serde(skip_serializing_if = "String::is_empty")]
     at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     score: Option<f32>,
+    #[serde(flatten)]
+    team: &'a Team,
 }
 
 fn is_det(o: &Origin) -> bool {
@@ -758,7 +1333,9 @@ fn item(n: &NodeRef, scored: bool) -> String {
         label: &n.label,
         origin: n.origin,
         at: at(&n.evidence),
+        why: n.why.as_deref(),
         score: scored.then_some((n.score * 1000.0).round() / 1000.0),
+        team: &n.team,
     })
     .unwrap_or_default()
 }
@@ -807,10 +1384,11 @@ fn rel(relation: Relation, outgoing: bool) -> String {
     }
 }
 
-/// The head lines and (for `opened`) one line per group, each ending in `\n`.
-fn model_lines(a: &Answer) -> (String, Vec<String>) {
+/// The head lines, and the parts that may be left out: the records and groups of `opened`, the
+/// chats of `made`. Each ends in `\n`.
+fn model_lines(a: &Answer) -> (String, Vec<Part>) {
     let mut head = String::new();
-    let mut groups = Vec::new();
+    let mut groups: Vec<Part> = Vec::new();
     let list = |items: &[NodeRef], scored: bool| -> String {
         items
             .iter()
@@ -820,8 +1398,7 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
     match a {
         Answer::Opened(o) => {
             let n = &o.node;
-            let node = NodeRef::of(n, 0.0);
-            head.push_str(&format!("opened {}\n", item(&node, false)));
+            head.push_str(&format!("opened {}\n", item(&o.this(), false)));
             if !n.text.is_empty() {
                 // [A19]: no more of one turn's said text than a hit's quote.
                 let text = match is_said(n.kind, &n.key) {
@@ -853,25 +1430,43 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                     list(&o.notes, false)
                 ));
             }
-            for g in &o.groups {
-                groups.push(format!(
-                    "{} {} of {}\n{}",
+            let part = |g: &Group| Part {
+                text: format!(
+                    "{} {} of {}{}\n{}",
                     group_name(g),
                     g.nodes.len(),
                     g.total,
+                    not_links(g),
                     list(&g.nodes, false)
-                ));
-            }
+                ),
+                is: Is::Group(format!(
+                    "{}{}{} ({})",
+                    g.relation.as_str(),
+                    if g.outgoing { "" } else { " --in" },
+                    (g.kind).map_or_else(String::new, |k| format!(" --kind {}", k.as_str())),
+                    g.total
+                )),
+            };
+            // The records before the groups, so they go last when the answer must shrink.
+            let (first, rest): (Vec<_>, Vec<_>) =
+                (o.groups.iter()).partition(|g| asked_first(o.node.kind, g));
+            groups.extend(first.into_iter().map(part));
+            groups.extend(o.records.iter().map(|r| Part {
+                text: record_for_model(r),
+                is: Is::Record,
+            }));
+            groups.extend(rest.into_iter().map(part));
         }
         Answer::More(m) => {
             let g = &m.group;
             head.push_str(&format!(
-                "more of {}\n{} {} from {} of {}\n{}",
+                "more of {}\n{} {} from {} of {}{}\n{}",
                 item(&m.node, false),
                 group_name(g),
                 g.nodes.len(),
                 m.offset,
                 g.total,
+                not_links(g),
                 list(&g.nodes, false)
             ));
         }
@@ -883,7 +1478,7 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                 f.searched,
             ));
             for n in &f.hits {
-                match f.chats.iter().find(|c| c.hit == n.id) {
+                match f.chats.iter().find(|c| c.is_of(n)) {
                     Some(c) => head.push_str(&chat_hit(n, c)),
                     None => head.push_str(&format!("  {}\n", item(n, true))),
                 }
@@ -899,9 +1494,13 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
         Answer::Recent(r) => {
             if !r.chats.is_empty() {
                 head.push_str(&format!(
-                    "{} that changed {} (newest first)\n",
+                    "{} that changed {} (newest first{})\n",
                     crate::words::CHATS,
-                    json(&r.name)
+                    json(&r.name),
+                    match r.chats_more {
+                        0 => String::new(),
+                        n => format!("; {n} more, see `made`"),
+                    }
                 ));
                 for c in &r.chats {
                     head.push_str(&format!(
@@ -935,10 +1534,19 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                 "{} {} in {}\n",
                 crate::words::MADE,
                 item(&m.subject, false),
-                crate::words::chats(m.chats.len())
+                chats_shown(m.chats.len(), m.more)
             ));
+            if let Some(now) = &m.now {
+                head.push_str(&format!("now {}\n", json(now)));
+            }
+            if let Some(why) = &m.unknown {
+                head.push_str(&format!("{} {}\n", crate::words::UNKNOWN, json(why)));
+            }
             for c in &m.chats {
-                head.push_str(&format!("  {} {}\n", json(&c.day), item(&c.session, false)));
+                let mut head = format!("  {} {}\n", json(&c.day), item(&c.session, false));
+                if let Some(change) = &c.change {
+                    head.push_str(&format!("    {} the file\n", json(change)));
+                }
                 for t in &c.turns {
                     head.push_str(&format!(
                         "    turn {} {}{}\n",
@@ -961,16 +1569,22 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                         json(why)
                     ));
                 }
-            }
-            if let Some(now) = &m.now {
-                head.push_str(&format!("now {}\n", json(now)));
-            }
-            if let Some(why) = &m.unknown {
-                head.push_str(&format!("{} {}\n", crate::words::UNKNOWN, json(why)));
+                groups.push(Part {
+                    text: head,
+                    is: Is::Chat,
+                });
             }
         }
     }
     (head, groups)
+}
+
+/// `6 chats`, `26 chats, 20 shown`.
+fn chats_shown(shown: usize, more: u32) -> String {
+    match more {
+        0 => crate::words::chats(shown),
+        n => format!("{}, {shown} shown", crate::words::chats(shown + n as usize)),
+    }
 }
 
 /// `; turns 3, 5; commits made, carried` of a chat line (`recent`), or the reason it names no
@@ -980,6 +1594,9 @@ fn chat_tail(c: &crate::types::MadeIn) -> String {
     let mut out = String::new();
     if !turns.is_empty() {
         out.push_str(&format!(" turns {}", turns.join(", ")));
+    }
+    if let Some(change) = &c.change {
+        out.push_str(&format!(" {}", json(change)));
     }
     let mut words: Vec<&str> = c.commits.iter().map(|m| crate::words::how(m.how)).collect();
     words.dedup();
@@ -1064,8 +1681,17 @@ pub fn for_human(answer: &Answer) -> String {
         } else {
             format!("  {}", v(&ev))
         };
+        let team: String = [("", &n.team.state), ("by ", &n.team.by)]
+            .iter()
+            .filter_map(|(word, said)| Some(format!("  · {word}{}", v(said.as_deref()?))))
+            .collect();
+        let link = match n.team.link.as_deref() {
+            Some(l) => format!(" [{}]", v(link_said(l))),
+            None => String::new(),
+        };
+        let why = (n.why.as_deref()).map_or_else(String::new, |w| format!("  {}", v(w)));
         format!(
-            "{} {} ({}){origin}{ev}",
+            "{} {} ({}){origin}{link}{ev}{why}{team}",
             n.kind.as_str(),
             v(n.display.as_deref().unwrap_or(&n.label)),
             v(&n.key)
@@ -1074,28 +1700,43 @@ pub fn for_human(answer: &Answer) -> String {
     let mut out = String::new();
     match answer {
         Answer::Opened(o) => {
-            out.push_str(&format!(
-                "{}  #{}\n",
-                line(&NodeRef::of(&o.node, 0.0)),
-                o.node.id
-            ));
-            if !o.node.text.is_empty() {
-                out.push_str(&format!("  {}\n", v(&o.node.text)));
+            // The id only where `/knowledge reject` takes it: `#642` reads as an issue (T107-007).
+            let id = match o.node.origin {
+                Origin::Model => format!("  id {}", o.node.id),
+                _ => String::new(),
+            };
+            out.push_str(&format!("{}{id}\n", line(&o.this())));
+            let text = o.node.text.trim_end();
+            // `|` before each line of several: none can pass for a line of the answer.
+            let bar = if text.contains('\n') { "| " } else { "" };
+            for l in text.lines() {
+                out.push_str(&format!("  {bar}{}\n", v(l)));
             }
             for p in &o.parents {
                 out.push_str(&format!("  in {}\n", line(p)));
             }
-            for g in &o.groups {
+            let group = |g: &Group| {
                 let shown = if g.total as usize > g.nodes.len() {
                     format!("{} of {}", g.nodes.len(), g.total)
                 } else {
                     g.total.to_string()
                 };
-                out.push_str(&format!("  {} ({shown})\n", group_name(g)));
+                let mut out = format!("  {} ({shown}{})\n", group_name(g), not_links(g));
                 for n in &g.nodes {
                     out.push_str(&format!("  · {}\n", line(n)));
                 }
+                out
+            };
+            let (first, rest): (Vec<_>, Vec<_>) =
+                (o.groups.iter()).partition(|g| asked_first(o.node.kind, g));
+            out.extend(first.into_iter().map(group));
+            for r in &o.records {
+                out.push_str(&format!("  worked on  {}  {}\n", v(&r.day), line(&r.chat)));
+                for l in record_lines(r) {
+                    out.push_str(&format!("  · {}\n", v(&l)));
+                }
             }
+            out.extend(rest.into_iter().map(group));
             if !o.evidence.is_empty() {
                 out.push_str("  evidence\n");
                 for e in &o.evidence {
@@ -1111,7 +1752,7 @@ pub fn for_human(answer: &Answer) -> String {
             if !o.notes.is_empty() {
                 out.push_str("  notes (model-made)\n");
                 for n in &o.notes {
-                    out.push_str(&format!("  · {}  #{}\n", line(n), n.id));
+                    out.push_str(&format!("  · {}  id {}\n", line(n), n.id));
                 }
             }
         }
@@ -1124,7 +1765,7 @@ pub fn for_human(answer: &Answer) -> String {
             ));
             for n in &f.hits {
                 out.push_str(&format!("  {:.2}  {}\n", n.score, line(n)));
-                if let Some(c) = f.chats.iter().find(|c| c.hit == n.id) {
+                if let Some(c) = f.chats.iter().find(|c| c.is_of(n)) {
                     let turn = c.turn.map_or(String::new(), |t| format!(", turn {t}"));
                     out.push_str(&format!(
                         "  · in {} \"{}\" ({}{turn})\n",
@@ -1182,13 +1823,16 @@ pub fn for_human(answer: &Answer) -> String {
             if !r.chats.is_empty() {
                 out.push_str(&format!(
                     "  changed in {}\n",
-                    crate::words::chats(r.chats.len())
+                    chats_shown(r.chats.len(), r.chats_more)
                 ));
                 for c in &r.chats {
                     let turns: Vec<String> = c.turns.iter().map(|t| t.turn.to_string()).collect();
                     let mut words: Vec<&str> =
                         c.commits.iter().map(|m| crate::words::how(m.how)).collect();
                     words.dedup();
+                    let change = (c.change.iter())
+                        .map(|k| format!(" · {}", v(k)))
+                        .collect::<String>();
                     let tail = match (turns.is_empty(), words.is_empty()) {
                         (true, true) => String::new(),
                         (false, true) => format!(" · turns {}", turns.join(", ")),
@@ -1197,7 +1841,11 @@ pub fn for_human(answer: &Answer) -> String {
                             format!(" · turns {} · {}", turns.join(", "), words.join(", "))
                         }
                     };
-                    out.push_str(&format!("  · {}  {}{tail}\n", v(&c.day), line(&c.session)));
+                    out.push_str(&format!(
+                        "  · {}  {}{change}{tail}\n",
+                        v(&c.day),
+                        line(&c.session)
+                    ));
                 }
             }
             for n in &r.items {
@@ -1217,15 +1865,21 @@ pub fn for_human(answer: &Answer) -> String {
             out.push_str(&format!(
                 "  {} in {}\n",
                 words::MADE,
-                words::chats(m.chats.len())
+                chats_shown(m.chats.len(), m.more)
             ));
             for c in &m.chats {
+                let by = (c.session.team.by.iter())
+                    .map(|by| format!(" by {}", v(by)))
+                    .collect::<String>();
                 out.push_str(&format!(
-                    "  {}  \"{}\" ({})\n",
+                    "  {}  \"{}\" ({}){by}\n",
                     v(&c.day),
                     v(&c.session.label),
                     v(&c.session.key)
                 ));
+                if let Some(change) = &c.change {
+                    out.push_str(&format!("  · {} the file\n", v(change)));
+                }
                 for t in &c.turns {
                     let lines: Vec<String> = t.hunks.iter().map(hunk_said).collect();
                     let what = match (t.kind.as_str(), lines.is_empty()) {
@@ -1262,6 +1916,79 @@ pub fn for_human(answer: &Answer) -> String {
                 }
             }
         }
+    }
+    out
+}
+
+/// What a person reads for [`Team::link`].
+fn link_said(link: &str) -> &str {
+    match link {
+        "proposed" => "proposed, nobody confirmed it",
+        "unlinked" => "taken back",
+        "rejected" => "refused",
+        other => other,
+    }
+}
+
+/// `; 1 of the shown is not a link: …` for a group's shown members a proposal, a refusal or a
+/// taken-back link reached (T100-004).
+fn not_links(g: &Group) -> String {
+    match g.nodes.iter().filter(|n| n.team.link.is_some()).count() {
+        0 => String::new(),
+        n => format!(
+            "; {n} of the shown {} not a link: proposed, taken back or refused",
+            if n == 1 { "is" } else { "are" }
+        ),
+    }
+}
+
+/// A record's lines for a person: where, the commits, each file with what was done to it, the
+/// cards.
+fn record_lines(r: &Record) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at: Vec<String> = Vec::new();
+    for (word, said) in [
+        ("repository", &r.repository),
+        ("branch", &r.branch),
+        ("from", &r.base),
+        ("at", &r.head),
+        ("ended", &r.verdict),
+    ] {
+        at.extend(said.iter().map(|s| format!("{word} {s}")));
+    }
+    if !at.is_empty() {
+        out.push(at.join(" · "));
+    }
+    if !r.commits.is_empty() {
+        out.push(format!("commits {}", r.commits.join(", ")));
+    }
+    for f in &r.files {
+        let symbols = match f.symbols.is_empty() {
+            true => String::new(),
+            false if f.more_symbols > 0 => {
+                format!(": {} and {} more", f.symbols.join(", "), f.more_symbols)
+            }
+            false => format!(": {}", f.symbols.join(", ")),
+        };
+        out.push(format!("{} {}{symbols}", f.change, f.path));
+    }
+    if r.files_more > 0 {
+        out.push(format!("… and {} more files", r.files_more));
+    }
+    for c in &r.cards {
+        let state = (c.team.state.iter())
+            .map(|s| format!(" · {s}"))
+            .collect::<String>();
+        out.push(format!("card {} ({}){state}", c.label, c.key));
+    }
+    out
+}
+
+/// A record as the model reads it, every stored string a JSON string.
+fn record_for_model(r: &Record) -> String {
+    let mut out = format!("work record of {} {}\n", json(&r.day), item(&r.chat, false));
+    for l in record_lines(r) {
+        out.push_str(&format!("  {}\n", json(&l)));
     }
     out
 }
@@ -1319,11 +2046,18 @@ pub fn sanitize(answer: &mut Answer) {
         {
             n.display = None;
         }
+        if n.why.as_deref().is_some_and(|w| suspicious(w).is_some()) {
+            n.why = None;
+        }
     }
     fn node(n: &mut Node) {
         names(&mut n.key, &mut n.label, &mut n.evidence);
         if suspicious(&n.text).is_some() {
-            n.text.clear();
+            // T100-005: a card's text that goes missing is said to; the forge still has it.
+            match n.kind {
+                NodeKind::Card => n.text = WITHHELD.to_owned(),
+                _ => n.text.clear(),
+            }
         }
         if is_said(n.kind, &n.key) {
             n.label = hae_protocol::text::hide_credentials(&n.label);
@@ -1345,6 +2079,25 @@ pub fn sanitize(answer: &mut Answer) {
                 .for_each(r);
             o.notes.iter_mut().for_each(r);
             o.commits.iter_mut().for_each(|m| r(&mut m.commit));
+            for rec in &mut o.records {
+                r(&mut rec.chat);
+                rec.cards.iter_mut().for_each(r);
+                rec.files
+                    .retain(|f| suspicious(&f.path).is_none() && suspicious(&f.change).is_none());
+                (rec.files.iter_mut()).for_each(|f| f.symbols.retain(|s| suspicious(s).is_none()));
+                rec.commits.retain(|c| suspicious(c).is_none());
+                for said in [
+                    &mut rec.verdict,
+                    &mut rec.repository,
+                    &mut rec.branch,
+                    &mut rec.base,
+                    &mut rec.head,
+                ] {
+                    if said.as_deref().is_some_and(|s| suspicious(s).is_some()) {
+                        *said = None;
+                    }
+                }
+            }
         }
         Answer::Found(f) => {
             f.hits.iter_mut().for_each(r);
@@ -1405,7 +2158,8 @@ pub fn disambiguate(answer: &mut Answer) {
     }
 }
 
-/// `display` for every node of `list` whose label another node of `list` has.
+/// `display` for every node of `list` whose label another node of `list` has, and for every file
+/// and symbol a teammate published: its repository is not the place one stands in (T101-006).
 pub fn label_folders(list: &mut [NodeRef]) {
     let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for n in list.iter() {
@@ -1415,11 +2169,33 @@ pub fn label_folders(list: &mut [NodeRef]) {
         .filter(|(_, c)| *c > 1)
         .map(|(l, _)| l.to_owned())
         .collect();
-    for n in list.iter_mut().filter(|n| twice.contains(&n.label)) {
-        if let Some(folder) = folder(n) {
+    for n in list.iter_mut() {
+        if let Some(place) = published_in(&n.key) {
+            n.display = Some(format!("{} ({place})", n.label));
+        } else if twice.contains(&n.label)
+            && let Some(folder) = folder(n)
+        {
             n.display = Some(format!("{} ({folder})", n.label));
         }
     }
+}
+
+/// Where a published file or symbol is: `file:<host>/<owner>/<repo>:src/a/mod.rs` → `repo/src/a`,
+/// `sym:<host>/<owner>/<repo>:src/a.rs::run` → `repo/src/a.rs`. `None` for this project's own.
+fn published_in(key: &str) -> Option<String> {
+    let (kind, rest) = key.split_once(':')?;
+    // `sym:crates/core/src/store.rs::open` is this project's own
+    let (id, path) = (rest.split_once(':')).filter(|(_, path)| !path.starts_with(':'))?;
+    let repo = match id.split('/').collect::<Vec<_>>()[..] {
+        [host, _, .., repo] if !host.is_empty() => repo,
+        _ => return None,
+    };
+    let within = match kind {
+        "file" => path.rsplit_once('/').map(|(dir, _)| dir),
+        "sym" => path.split("::").next(),
+        _ => return None,
+    };
+    Some(within.map_or_else(|| repo.to_owned(), |w| format!("{repo}/{w}")))
 }
 
 /// The folder a node lives in: the directory of a package, module or document area; the parent

@@ -635,6 +635,19 @@ pub struct Edge {
 }
 
 impl Edge {
+    /// Whether a `links` edge says its ends belong together: not a proposal nobody confirmed, not
+    /// refused, not taken back (docs/TEAM.md "What a link is"; T100-004).
+    pub fn counts(&self) -> bool {
+        self.trust != Trust::Proposed && !self.says("unlinked") && !self.says("rejected")
+    }
+
+    /// `extra.<key>` is `true`.
+    pub fn says(&self, key: &str) -> bool {
+        self.extra.get(key).and_then(serde_json::Value::as_bool) == Some(true)
+    }
+}
+
+impl Edge {
     /// Live and worth more than `trust`: a restatement at `trust` must not replace it (§3.4).
     pub fn live_above(&self, trust: Trust) -> bool {
         self.valid_to.is_none() && self.trust.rank() > trust.rank()
@@ -725,6 +738,10 @@ pub struct MeProject {
     pub hash: String,
     /// The last folder name of the root.
     pub name: String,
+    /// Set when another project has the same folder name: as much of the root's end as tells
+    /// them apart (T97-002, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
     /// The canonical root (this machine's; never leaves it).
     pub root: String,
     /// `repo:<repo id>`, or `repo:local/<project hash>` without a remote.
@@ -741,14 +758,21 @@ pub struct MeProject {
     pub pending_drop_at: Option<u64>,
 }
 
+impl MeProject {
+    /// What to call it beside the person's other projects.
+    pub fn shown(&self) -> &str {
+        self.display.as_deref().unwrap_or(&self.name)
+    }
+}
+
 /// A repository and the person's projects on it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeRepository {
     /// `repo:<repo id>`.
     pub key: String,
-    /// `<owner>/<name>`.
+    /// `<owner>/<name>`; with its host when another host has one of that name.
     pub label: String,
-    /// Project hashes on this repository.
+    /// The hashes of its folders, the one last worked in first.
     pub projects: Vec<String>,
     /// Branches seen in sessions, newest first.
     #[serde(default)]
@@ -769,14 +793,14 @@ pub struct MeCard {
 /// A link between two projects (§4.1 point 3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeLink {
-    /// Project hashes.
+    /// `repo:<repo id>`, or the project hash of a folder without a repository (T101-003).
     pub from: String,
     pub to: String,
-    /// `repository` (two roots on one remote), `dependency` (a shared dependency name) or
-    /// `symbol` (`same_as` between symbols of one name, only with a shared repository or
-    /// dependency).
+    /// `uses` and `mentions` (`from` uses or names `to`), `dependency` (a library both declare)
+    /// or `symbol` (a file both hold): `me_view` has the rule.
     pub why: String,
-    /// The shared repository key, dependency name or symbol name.
+    /// The first three names: what is used, the documents or cards that name the other, the
+    /// libraries, the symbols.
     pub label: String,
     pub count: u64,
 }
@@ -792,16 +816,20 @@ pub enum How {
     Made,
     Carried,
     Probable,
+    /// A teammate's work record names the commit (T100-002). The record does not say whether the
+    /// chat made it or another person committed the chat's work; a guess is never in one.
+    Listed,
 }
 
 impl How {
-    pub const ALL: [How; 3] = [Self::Made, Self::Carried, Self::Probable];
+    pub const ALL: [How; 4] = [Self::Made, Self::Carried, Self::Probable, Self::Listed];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Made => "made",
             Self::Carried => "carried",
             Self::Probable => "probable",
+            Self::Listed => "listed",
         }
     }
 
@@ -812,7 +840,7 @@ impl How {
     /// The trust of a `produced` edge of this word (§3.2).
     pub fn trust(self) -> Trust {
         match self {
-            Self::Made | Self::Carried => Trust::Structural,
+            Self::Made | Self::Carried | Self::Listed => Trust::Structural,
             Self::Probable => Trust::Proposed,
         }
     }
@@ -854,6 +882,8 @@ pub struct Hunk {
 /// read by `made`): its value is the [`ChangeKind`] name; the edge's evidence `start`/`end` are
 /// the hunk's lines. A read's `touches` edge has no such key.
 pub const CHANGE_KEY: &str = "change";
+/// What the engine's trace writes for a path outside the project: no file has it (T98-005).
+pub const OUTSIDE: &str = "<outside>";
 
 /// The fixed reasons of an `unknown` answer (§4.3): never an empty list, always one of these.
 /// The word "chat" comes from the one table (`crate::words`, CH3).
@@ -864,8 +894,13 @@ pub mod unknown {
         " on this machine changed it"
     );
     pub const BEFORE_031: &str = "recorded before 0.3.1";
+    /// A teammate's chat whose work record lists no commit (T100-002): there is no journal here
+    /// to say more, whatever version recorded it.
+    pub const NOT_IN_RECORD: &str = "its published record names none";
     pub const HISTORY_NOT_READ: &str = "history not read";
-    pub const OLDER_THAN_READ: &str = "older than the commits read (the last 500)";
+    /// A commit the map does not hold: older than the last 500, or made since the last build
+    /// (T97-005: it was always said to be older).
+    pub const NOT_AMONG_READ: &str = "not among the commits read (the last 500, at the last build)";
     pub const CHATS_OFF: &str = concat!(
         crate::chat_word!(chats),
         " are off (knowledge.chats.enabled)"
@@ -881,6 +916,9 @@ pub mod unknown {
 pub struct Made {
     pub subject: crate::query::NodeRef,
     pub chats: Vec<MadeIn>,
+    /// Chats past the limit, which `chats` leaves out (T107-001).
+    #[serde(default, skip_serializing_if = "crate::query::is_zero")]
+    pub more: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub now: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -895,6 +933,10 @@ pub struct MadeIn {
     pub day: String,
     pub turns: Vec<MadeTurn>,
     pub commits: Vec<MadeCommit>,
+    /// A teammate's chat (T100-001): what its work record says it did to the file (`created`,
+    /// `edited`, `deleted`). A record has no turns and no lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
     /// CH3: why this chat names no commit, one of [`unknown`]'s reasons (`None`: it names some,
     /// or the reader did not ask).
     #[serde(default, skip_serializing_if = "Option::is_none")]

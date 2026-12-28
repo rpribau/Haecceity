@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "hae"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1885,6 +1885,7 @@ dependencies = [
  "hae-fixture-forge",
  "hae-forge",
  "hae-host",
+ "hae-isolation",
  "hae-knowledge",
  "hae-protocol",
  "hae-provider",
@@ -1910,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "hae-acp"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "agent-client-protocol",
  "futures",
@@ -1929,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "hae-config"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "hae-protocol",
@@ -1948,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "hae-core"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1984,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "hae-fixture-forge"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2000,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "hae-fixture-web"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "brotli",
  "bytes",
@@ -2022,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "hae-forge"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "hae-config",
@@ -2047,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "hae-host"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -2068,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "hae-index"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2087,8 +2088,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hae-isolation"
+version = "0.3.1"
+dependencies = [
+ "hae-config",
+ "libc",
+]
+
+[[package]]
 name = "hae-knowledge"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "futures",
@@ -2125,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "hae-lsp"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "futures",
  "hae-config",
@@ -2139,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "hae-mcp"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2173,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "hae-net"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "brotli",
@@ -2203,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "hae-protocol"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "hae-protocol",
  "jsonschema",
@@ -2217,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "hae-provider"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2247,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "hae-search"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2272,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "hae-serve"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2296,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "hae-skills"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2315,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "hae-team"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "getrandom 0.3.4",
@@ -2339,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "hae-tools"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -2370,7 +2379,7 @@ dependencies = [
 
 [[package]]
 name = "hae-tui"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "crossterm",
  "futures",
@@ -2391,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "hae-web"
-version = "0.3.1-prerelease-5"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chardetng",

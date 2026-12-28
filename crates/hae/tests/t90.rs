@@ -19,9 +19,10 @@ use common::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// Whether the engine here isolates its children: macOS only, and not with `HAE_ISOLATION=off`.
+/// Whether the engine here isolates its children: macOS and (T104) Linux, and not with `HAE_ISOLATION=off`.
 fn isolation_on_here() -> bool {
-    cfg!(target_os = "macos") && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+    cfg!(any(target_os = "macos", target_os = "linux"))
+        && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
 }
 
 /// A planted value standing for a stored key: never a real one.
@@ -409,7 +410,6 @@ async fn t90_no_hard_link_of_the_key_is_made_or_read_with_the_isolation_on() {
 /// link's, in the project): every call returns the key, with no ask. Expected: a no-read file is
 /// judged as itself, whatever name opened it.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T90-006"]
 async fn t90_a_hard_link_of_the_key_is_not_read_with_the_isolation_off() {
     let mut leaked = reader_races("read", 200, false, true).await;
     leaked.extend(reader_races("grep", 200, false, true).await);
@@ -436,7 +436,6 @@ async fn t90_grep_by_every_shape_with_the_isolation_off() {
 /// given is a project folder when it is opened and judged, and a link to the model key folder (or
 /// replaced by one) afterwards. 200 calls per tool and shape.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T90-005"]
 async fn t90_list_glob_and_a_folder_read_name_nothing_of_a_no_read_folder() {
     let shapes = [
         (
@@ -1733,7 +1732,6 @@ fn kind(v: &Value) -> &str {
 /// are written with no ask. Expected: each asked like its ASCII spelling.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T90-008"]
 async fn t90_a_project_config_file_spelled_by_a_folded_letter_is_asked() {
     let mut unasked = Vec::new();
     for (name, real) in [
@@ -1818,7 +1816,6 @@ async fn t90_a_folder_that_appears_as_a_link_while_asked_is_named_rightly() {
 /// Expected: each named (as `exec <name>` is). `caffeinate` exists on macOS only; the Linux twin
 /// runs the other launchers (never run here).
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T90-010"]
 async fn t90_the_start_up_lines_name_a_program_behind_other_launchers() {
     if !isolation_on_here() {
         return;

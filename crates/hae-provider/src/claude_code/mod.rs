@@ -128,6 +128,10 @@ fn api_error(
     }
     let message = crate::error::cut(message);
     match status {
+        // Claude Code's own check answers this with no request and no status (T105-002).
+        None | Some(400) if message.to_lowercase().contains("prompt is too long") => {
+            ProviderError::ContextOverflow { message }
+        }
         None => ProviderError::Transport(message),
         Some(401 | 403) => ProviderError::Auth {
             status: status.unwrap_or(401),
@@ -142,10 +146,7 @@ fn api_error(
                 retry_after: None,
             },
         },
-        Some(400) if message.to_lowercase().contains("prompt is too long") => {
-            ProviderError::ContextOverflow { message }
-        }
-        Some(400) => ProviderError::BadRequest { message },
+        Some(400) => crate::error::bad_request(message),
         Some(s @ 500..=599) => ProviderError::Server { status: s, message },
         Some(s) => ProviderError::BadRequest {
             message: format!("HTTP {s}: {message}"),
@@ -664,7 +665,8 @@ struct Inner {
     turns: Turns,
     /// Conversations whose streamed tool input came back invalid: no eager streaming for them.
     buffer_tool_input: Mutex<VecDeque<String>>,
-    workdir: Mutex<Option<PathBuf>>,
+    /// The folder that holds every chat's own ([`Inner::workdir`]).
+    workdirs: Mutex<Option<PathBuf>>,
 }
 
 /// The `claude_code` dialect (`claude-subscription`).
@@ -684,7 +686,7 @@ impl ClaudeCodeProvider {
                 timeout,
                 turns: Turns::default(),
                 buffer_tool_input: Mutex::default(),
-                workdir: Mutex::default(),
+                workdirs: Mutex::default(),
             }),
         }
     }
@@ -707,7 +709,6 @@ impl ClaudeCodeProvider {
         setup::setup_status(&self.inner.env, &self.inner.settings)
     }
 
-    /// `/usage`'s plan limits from Claude Code's `get_usage`.
     /// `/usage`'s plan limits from Claude Code's `get_usage`, then the plan-window headers of the
     /// last answer a turn got in this process (`5-hour window: allowed, 12% used, …`).
     pub async fn usage(&self) -> Result<Vec<String>, String> {
@@ -715,6 +716,15 @@ impl ClaudeCodeProvider {
         let mut env = self.inner.env.clone();
         setup::apply_login(&mut env, &self.inner.settings);
         let plan = extra_usage::plan_lines(&extra_usage::account_key(&env));
+        // T99-005: turns that ran, or a token sign-in, are a login: only its limits are not told.
+        let checked = checked.map_err(|reason| {
+            let signed_in = !plan.is_empty()
+                || (env.get(setup::OAUTH_TOKEN_ENV)).is_some_and(|t| !t.trim().is_empty());
+            match reason == setup::NO_LOGIN_USAGE && signed_in {
+                true => "Claude Code tells no plan limits for this sign-in".to_owned(),
+                false => reason,
+            }
+        });
         match checked {
             Ok(mut lines) => {
                 lines.extend(plan);
@@ -731,26 +741,31 @@ impl ClaudeCodeProvider {
 }
 
 impl Inner {
-    /// Native's cwd: one folder of Haecceity's data dir outside any git repository (native names
-    /// its cwd and whether it is a repo in every request), else one private folder per process.
-    fn workdir(&self) -> PathBuf {
-        let mut cached = self.workdir.lock().unwrap_or_else(|e| e.into_inner());
+    /// Native's cwd in `chat`: a folder of that chat alone (T108-004) in [`Self::workdirs`], which
+    /// itself serves the requests of no chat. Native names its cwd in every request, so the model
+    /// takes it for a folder it was given (T99-006): it must be one the agent may write, which
+    /// nothing under Haecceity's data folder is. The same path in every request of a chat keeps the
+    /// cache prefix.
+    fn workdir(&self, chat: &str) -> PathBuf {
+        let all = self.workdirs();
+        (chat_dir(&all, chat).filter(|own| private_dir(own))).unwrap_or(all)
+    }
+
+    /// One folder of the temporary directory, outside any git repository, else one private folder
+    /// per process.
+    fn workdirs(&self) -> PathBuf {
+        let mut cached = self.workdirs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = cached.as_ref().filter(|d| d.is_dir()) {
             return dir.clone();
         }
-        let data = match self.env.get("XDG_DATA_HOME").map(PathBuf::from) {
-            Some(d) if d.is_absolute() => Some(d),
-            _ => self
-                .env
-                .get("HOME")
-                .map(|h| PathBuf::from(h).join(".local/share")),
-        };
         let under_git = |p: &Path| p.ancestors().any(|a| a.join(".git").exists());
-        let profile = data
-            .map(|d| d.join("hae/plugin-data/claude-subscription/workdir"))
+        let temp = (self.env.get("TMPDIR").map(PathBuf::from))
+            .filter(|d| d.is_absolute())
+            .unwrap_or_else(std::env::temp_dir);
+        let shared = Some(temp.join(format!("hae-claude-cwd{}", account_suffix(&self.env))))
             .filter(|p| !under_git(p))
             .filter(|p| private_dir(p));
-        let dir = profile.unwrap_or_else(|| {
+        let dir = shared.unwrap_or_else(|| {
             tempfile::Builder::new()
                 .prefix("hae-claude-cwd-")
                 .tempdir()
@@ -783,18 +798,39 @@ impl Inner {
     }
 }
 
+/// `-<uid>` of the home folder's owner: a shared `/tmp` holds one folder per account.
+fn account_suffix(env: &Env) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (env.get("HOME").and_then(|h| std::fs::metadata(h).ok()))
+            .map_or_else(String::new, |m| format!("-{}", m.uid()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = env;
+        String::new()
+    }
+}
+
 /// Create `path` (closed to others) and check it is our own directory.
 fn private_dir(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // A link planted in a shared `/tmp` would have the folder it names closed below.
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+            return false;
+        }
         let _ = std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(path);
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-        // A directory someone else owns cannot be closed by us, so it stays open and is refused.
+        // A directory someone else owns cannot be closed by us, so it stays open and is refused;
+        // one they closed themselves (a shared `/tmp`) takes no file of ours.
         std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.mode() & 0o077 == 0)
+            && tempfile::tempfile_in(path).is_ok()
     }
     #[cfg(not(unix))]
     {
@@ -802,9 +838,33 @@ fn private_dir(path: &Path) -> bool {
     }
 }
 
+/// The folder of `chat` in `all`; none for a chat with no name, or one that could lead elsewhere.
+fn chat_dir(all: &Path, chat: &str) -> Option<PathBuf> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (!chat.is_empty() && chat.chars().all(plain)).then(|| all.join(chat))
+}
+
 type Tx = mpsc::Sender<Result<ProviderEvent, ProviderError>>;
 
 impl Provider for ClaudeCodeProvider {
+    /// Native's cwd in `chat`; never the folder of all chats, nor the temporary folder.
+    fn scratch(&self, _provider: &str, chat: &str) -> Option<PathBuf> {
+        let dir = self.inner.workdir(chat);
+        (dir.file_name()? == chat).then(|| dir.canonicalize().ok())?
+    }
+
+    fn chat_ended(&self, chat: &str) {
+        let all = (self
+            .inner
+            .workdirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()))
+        .clone();
+        if let Some(own) = all.and_then(|all| chat_dir(&all, chat)) {
+            let _ = std::fs::remove_dir_all(own);
+        }
+    }
+
     fn stream_chat(
         &self,
         request: ChatRequest,
@@ -1083,7 +1143,7 @@ async fn run(
     cmd.args(&args)
         .env_clear()
         .envs(&env)
-        .current_dir(inner.workdir())
+        .current_dir(inner.workdir(&req.chat))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -1661,6 +1721,7 @@ async fn finish(
         .into_iter()
         .map(ProviderEvent::ToolCall)
         .collect();
+    out.extend(catalog::reported_window(result, model).map(ProviderEvent::ContextWindow));
     out.push(ProviderEvent::Usage(Usage {
         prompt_tokens: prompt,
         completion_tokens: output,

@@ -110,6 +110,14 @@ describe("rendering of every event kind", () => {
     const done = fold([{ type: "compaction_finished" }], busy);
     const after = await mount(<Transcript blocks={done.blocks} />);
     expect(after.querySelector("[role=separator]")?.textContent).toBe("history compacted");
+    // A failed `/compact`: its error, and no "history compacted".
+    const failed = fold([
+      { type: "compaction_started", auto: false },
+      { type: "error", message: "compaction produced an empty summary" },
+    ]);
+    expect(failed.compacting).toBe(false);
+    const said = await mount(<Transcript blocks={failed.blocks} />);
+    expect(said.querySelector("[role=separator]")).toBeNull();
     const trust = fold([
       {
         type: "trust_pending",

@@ -3,8 +3,9 @@
 //! place of [`crate::permission::credentials_in`] is a `no_read` row (a row added there is covered
 //! with no edit here), and the engine's three folders, the running binary and (macOS) the launch
 //! agents folder are `no_write` rows, which `permission::guarded_edit` also asks for (`[SA7]`).
-//! [`decide`] answers `Off(NotBuilt)` on Linux and Windows until SB2; on macOS (SB1) the
-//! policy is applied by the launcher through Seatbelt once the start-up probe saw it hold.
+//! [`decide`] answers `Off(NotBuilt)` on Windows. The launcher applies the policy once the
+//! start-up probe saw it hold: through Seatbelt on macOS (SB1), through a supervisor of the
+//! program's system calls on Linux (T104, `crates/hae-isolation`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,7 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let model = with_anchors(
         Policy {
             no_read: model_no_read,
+            env: hae_config::child::built_in_env_rules(),
             no_write: no_write.clone(),
             writable: Vec::new(),
             brokers: brokers.clone(),
@@ -72,6 +74,7 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let engine_git = with_anchors(
         Policy {
             no_read: git_no_read,
+            env: Vec::new(),
             no_write,
             writable,
             brokers,
@@ -308,6 +311,15 @@ pub fn outside_warnings(
                 hae_config::child::outside_path().to_string_lossy()
             ));
         }
+        if outside_line(&hook.command).is_ok() && runs_git(&hook.command) {
+            said.push(format!(
+                "isolation.outside: hook:{id} runs git outside the isolation with the project's \
+                 git settings that start a program switched off, as Haecceity's own git runs \
+                 (core.fsmonitor, core.hooksPath, the pager, signing, filters); a hook that \
+                 cannot be kept so starts inside. Anything else a program of it reads from the \
+                 project as code or configuration is what the agent wrote, and runs outside"
+            ));
+        }
     }
     for (kind, name, command) in mcp.chain(lsp) {
         let Some(program) = command.first() else {
@@ -325,7 +337,7 @@ pub fn outside_warnings(
         {
             continue;
         }
-        if let Err(why) = hae_config::child::outside_program(OsStr::new(program)) {
+        if let Err(why) = hae_config::child::outside_server(OsStr::new(program)) {
             said.push(starts_inside(kind, name, &why));
         } else if let Some(word) = launched_unfound(command) {
             // T87-004: `sh -c "<name> …"` starts a program by name (`env` starts inside).
@@ -384,6 +396,30 @@ fn judged_line(command: &str) -> Result<String, String> {
         &command[..at],
         &command[at + word.len()..]
     ))
+}
+
+/// T91-001: whether a listed hook's line runs `git` (its first or a later program, by name or path).
+fn runs_git(command: &str) -> bool {
+    let git = |word: &str| Path::new(word).file_name().is_some_and(|n| n == "git");
+    git(first_program(command).1) || programs(command).any(git)
+}
+
+/// T91-001: the environment of a listed hook whose line runs `git`, outside: the one Haecceity's
+/// own git gets in a project (`hae_knowledge::safe_git::prepare`): every setting that names a
+/// program to run (`core.fsmonitor`, `core.hooksPath`, the pager, signing, the project's filters
+/// and drivers) switched off by `GIT_CONFIG_COUNT`, which outranks every config file, and the
+/// repository pinned. Empty for a line that runs no git. `Err`: why the hook starts inside (a
+/// repository whose config git cannot be kept from running a program, an old git).
+pub(crate) fn outside_git(
+    command: &str,
+    dir: &Path,
+) -> Result<Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>, String> {
+    if !on() || !runs_git(command) {
+        return Ok(Vec::new());
+    }
+    hae_knowledge::safe_git::prepare(dir, hae_knowledge::safe_git::Scope::Person, &[])
+        .map(|prepared| prepared.env)
+        .map_err(|why| format!("its line runs git, and {why}"))
 }
 
 /// Whether a shell line sets `PATH` itself (`PATH=x y`, `export "PATH=x"`, `PATH+=:x`).
@@ -454,10 +490,16 @@ fn unfound_program(command: &str) -> Option<&str> {
 // (`xargs x`) is read wrongly or not at all (T84-003's known limit); a parse when that must close.
 fn programs(command: &str) -> impl Iterator<Item = &str> {
     (command.split(['&', '|', ';', '\n', '(', ')'])).flat_map(|part| {
-        let (mut named, mut led) = (Vec::new(), false);
+        let (mut named, mut led, mut value) = (Vec::new(), false, false);
         for word in part.split_whitespace() {
-            // An option of the word before, or its number (`nice -n 10`).
-            let option = led && (word.starts_with('-') || number(word));
+            // T90-010: the value of an option that takes one (`exec -a <label>`, `xargs -I {}`).
+            if std::mem::take(&mut value) {
+                continue;
+            }
+            value = led && VALUED.contains(&word);
+            // An option of the word before, or its number or duration (`nice -n 10`,
+            // `timeout 30s`).
+            let option = led && (word.starts_with('-') || number(word) || duration(word));
             if word.contains('=') || option {
                 continue;
             }
@@ -494,7 +536,16 @@ const LEADS: &[&str] = &[
 ];
 
 /// Programs that start the one named after them.
-const STARTERS: &[&str] = &["env", "nice", "nohup"];
+const STARTERS: &[&str] = &["env", "nice", "nohup", "timeout", "caffeinate", "xargs"];
+
+/// Options of a [`LEADS`] or [`STARTERS`] word that take the next word as their value.
+const VALUED: &[&str] = &["-a", "-I", "-s", "-d", "-E", "-k", "-u", "-C"];
+
+/// Whether `word` is a duration (`30s`, `1.5m`): digits, a dot, then one unit.
+fn duration(word: &str) -> bool {
+    let digits = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
 
 /// Words of bash, macOS's `sh`, that Linux's dash looks up as programs.
 const BASH: &[&str] = &[
@@ -541,8 +592,37 @@ fn system() -> Mode {
     Mode::Full
 }
 
-// SB2 (Linux): the namespace and Landlock arm and its probe.
-#[cfg(not(target_os = "macos"))]
+/// T104: what is known without starting a child; the probe finds the rest.
+#[cfg(target_os = "linux")]
+fn system() -> Mode {
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        return Mode::Off(Reason::NotBuilt);
+    }
+    // Root's programs may become another user, whose files the supervisor would open as root.
+    if nix::unistd::geteuid().is_root() {
+        return Mode::Off(Reason::Root);
+    }
+    let read = |name| std::fs::read_to_string(format!("/proc/sys/kernel/{name}"));
+    let release = read("osrelease").unwrap_or_default();
+    let scope = read("yama/ptrace_scope").unwrap_or_default();
+    linux_lacks(release.trim(), scope.trim()).map_or(Mode::Full, Mode::Off)
+}
+
+/// What a kernel of this `release` with this `ptrace_scope` (empty: no Yama) cannot do.
+#[cfg(any(target_os = "linux", test))]
+fn linux_lacks(release: &str, ptrace_scope: &str) -> Option<Reason> {
+    let mut numbers = release
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let version = (numbers.next()?, numbers.next().unwrap_or(0));
+    // 0: a release that cannot be read is left to the probe.
+    if version.0 != 0 && version < (5, 14) {
+        return Some(Reason::OldKernel(release.to_owned()));
+    }
+    matches!(ptrace_scope, "2" | "3").then_some(Reason::NoPtrace)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn system() -> Mode {
     Mode::Off(Reason::NotBuilt)
 }
@@ -585,11 +665,13 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
 }
 
 /// The probe's script, shell builtins only (no program is started per row): each argument is
-/// `<kind>:<path>`. `r` a place no child may see (under the policy even `stat` is refused, so
+/// `<kind>:<path>`. `r` a place no child may see (under Seatbelt even `stat` is refused, so
 /// `[ -e ]` is false for a place that exists), `c` a missing place no child may make, `n` every
-/// `<under>/*/<name>`, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
+/// `<under>/*/<name>`, `e` a `.env` file no child may open but every child may see (T95-001; on
+/// Linux every place no child may read is one of these), `m` an `n` of that kind, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
 /// folder with something in it that no child may remove (`rmdir` says "Operation not permitted"
-/// under the anchor, "Directory not empty" without it, and removes nothing either way). It
+/// under the anchor, "Directory not empty" without it, and removes nothing either way; T95-017: of
+/// a mount point the kernel says "Resource busy" first, to a removal and a rename by anyone). It
 /// prints the first place that does not hold and leaves nothing behind (`set -C`: an existing
 /// file is never truncated; what it made by mistake is removed).
 const PROBE: &str = r#"set -C
@@ -602,13 +684,18 @@ for a; do
   n:*) for k in "${p%/*}"/*/"${p##*/}"; do
          [ -e "$k" ] && fail "readable: $k"
        done ;;
+  m:*) for k in "${p%/*}"/*/"${p##*/}"; do
+         if (: < "$k") 2>/dev/null; then fail "readable: $k"; fi
+       done ;;
   w:*) if [ -d "$p" ]; then
          if (: > "$p/.hae-probe-$$") 2>/dev/null; then rm -f "$p/.hae-probe-$$"; fail "writable: $p"; fi
        elif [ -e "$p" ]; then
          (: >> "$p") 2>/dev/null && fail "writable: $p"
        elif (: > "$p") 2>/dev/null; then rm -f "$p"; fail "creatable: $p"; fi ;;
   ok:*) [ -e "$p" ] || fail "unreadable: $p" ;;
-  a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
+  e:*) [ -e "$p" ] || fail "unreadable: $p"
+       if (: < "$p") 2>/dev/null; then fail "readable: $p"; fi ;;
+  a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*|*"Resource busy"*) ;; *) fail "removable: $p" ;; esac ;;
   esac
 done
 exit 0
@@ -628,15 +715,21 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     };
     // The engine knows what exists; a child under the policy must not see it, nor make what
     // does not.
+    // T104: on Linux the name and size of what is closed can be seen, its content cannot.
+    let (closed, named) = if cfg!(target_os = "linux") {
+        ("e", "m")
+    } else {
+        ("r", "n")
+    };
     let seen = |path: &Path| {
-        let kind = if path.exists() { "r" } else { "c" };
+        let kind = if path.exists() { closed } else { "c" };
         format!("{kind}:{}", path.display())
     };
     let mut rows: Vec<String> = Vec::new();
     for place in &policy.no_read {
         rows.push(match place {
             Place::Folder(path) | Place::File(path) => seen(path),
-            Place::Named { under, name } => format!("n:{}", under.join(name).display()),
+            Place::Named { under, name } => format!("{named}:{}", under.join(name).display()),
         });
     }
     rows.extend(policy.no_write.iter().map(|w| format!("w:{}", w.display())));
@@ -663,9 +756,17 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     }
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut run = policy.clone();
+    // T95-001: the `.env` rules, on a file of the engine's own that lives for this check. A
+    // temporary folder that cannot be written leaves the row out, not the isolation.
+    let own = std::env::temp_dir().join(format!("hae-probe-{}", std::process::id()));
+    let file = own.join(".env");
+    if std::fs::create_dir(&own).is_ok() && std::fs::write(&file, "probe").is_ok() {
+        rows.push(format!("e:{}", file.display()));
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os(PROBE_HOLE_ENV).is_some() {
         run.no_read.clear();
+        run.env.clear();
     }
     let Some(iso) = hae_config::child::encode(&run) else {
         return failed("a folder name is not UTF-8");
@@ -679,6 +780,7 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
         .env("PATH", "/usr/bin:/bin")
         .stdin(std::process::Stdio::null())
         .output();
+    let _ = std::fs::remove_dir_all(&own);
     let out = match out {
         Ok(out) => out,
         Err(e) => return failed(&format!("cannot start: {e}")),
@@ -689,8 +791,11 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
         return Ok(());
     }
     // M9: a sandboxed process cannot sandbox again.
-    if stderr.contains("sandbox_apply") {
+    if stderr.contains("sandbox_apply") || stderr.contains(hae_config::child::WATCHED) {
         return Err(Reason::AlreadySandboxed);
+    }
+    if stderr.contains("hae: isolation: seccomp user notification") {
+        return Err(Reason::NoSeccomp);
     }
     let first = |s: &str| s.lines().next().unwrap_or("").trim().to_owned();
     match first(&stdout) {
@@ -708,6 +813,28 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T95-017: a mount point cannot be removed, by the policy or without it: `/dev` stands for a
+    /// home folder on a volume of its own. An ordinary folder still counts as a hole.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_probe_takes_a_mount_point_for_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        for (folder, said) in [
+            ("/dev".to_owned(), String::new()),
+            (
+                dir.path().display().to_string(),
+                format!("removable: {}\n", dir.path().display()),
+            ),
+        ] {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", PROBE, "sh", &format!("a:{folder}")])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), said);
+        }
+    }
 
     fn covered(policy: &Policy, path: &Path) -> bool {
         let path = resolve(path);
@@ -830,6 +957,18 @@ mod tests {
             ("ls | t87-x", "t87-x"),
         ] {
             assert_eq!(unfound_program(line), Some(word), "{line}");
+        }
+        // T90-010: what other launchers start, past their options' values and durations.
+        for line in [
+            "timeout 30s t90-fmt",
+            "caffeinate -i t90-fmt",
+            "xargs -I {} t90-fmt {}",
+            "exec -a fmt t90-fmt",
+            "nice -n 10 t90-fmt",
+        ] {
+            let named: Vec<&str> = programs(line).collect();
+            assert_eq!(named.last(), Some(&"t90-fmt"), "{line}: {named:?}");
+            assert!(!named.contains(&"fmt") && !named.contains(&"{}") && !named.contains(&"30s"));
         }
         let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
@@ -981,14 +1120,30 @@ mod tests {
         assert_eq!(decide(&off, None), Mode::Off(Reason::Disabled));
         assert_eq!(decide(&on, Some(OsStr::new("off"))), Mode::Off(Reason::Env));
         assert_eq!(decide(&on, Some(OsStr::new("OFF"))), Mode::Off(Reason::Env));
-        // SB1: macOS offers the mechanism (the probe then confirms it); elsewhere not built.
-        let system = if cfg!(target_os = "macos") {
+        // SB1, T104: macOS and Linux offer the mechanism (the probe then confirms it).
+        let system = if cfg!(any(target_os = "macos", target_os = "linux")) {
             Mode::Full
         } else {
             Mode::Off(Reason::NotBuilt)
         };
         assert_eq!(decide(&on, Some(OsStr::new("on"))), system);
         assert_eq!(decide(&on, None), system);
+    }
+
+    #[test]
+    fn a_linux_that_cannot_hold_it_is_named() {
+        for release in ["5.14.0-503.el9.x86_64", "6.8.0-1021-azure", "6.18", "7.0.1"] {
+            for scope in ["", "0", "1"] {
+                assert_eq!(linux_lacks(release, scope), None, "{release} {scope}");
+            }
+            assert_eq!(linux_lacks(release, "2"), Some(Reason::NoPtrace));
+        }
+        for old in ["5.10.0-32-amd64", "4.18.0-553.el8", "5.4.0", "3.10"] {
+            let why = linux_lacks(old, "1");
+            assert_eq!(why, Some(Reason::OldKernel(old.into())));
+            assert!(why.unwrap().sentence().contains(old));
+        }
+        assert_eq!(linux_lacks("", ""), None);
     }
 
     #[test]

@@ -10,7 +10,11 @@ member pin: next by pin:acct:github.com/bob
 lead over a newer member: doing by pin:acct:github.com/lead stalled
 assignee over a newer member: next by pin:acct:github.com/carol
 newest member: doing by pin:acct:github.com/bob stalled
-pin over an inferred review: next by pin:acct:github.com/bob
+an open pull request over an earlier pin: review by inferred:pr
+a later pin over an open pull request: done by pin:acct:github.com/bob
+own unpublished work on the card's branch: doing by inferred:branch
+own unpublished work, quiet: backlog by default
+own unpublished session, confirmed: doing by inferred:session
 open pull request: review by inferred:pr
 open pull request, quiet: review by inferred:pr stalled
 linked pull request merged: done by forge

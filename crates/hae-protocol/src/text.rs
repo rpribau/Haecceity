@@ -179,11 +179,39 @@ pub fn scrub_urls(text: &str) -> String {
             .find(|c: char| c.is_whitespace() || "\"'<>`()[]{},;".contains(c))
             .map_or(rest.len(), |j| i + j);
         out.push_str(&rest[..start]);
-        out.push_str(&safe_url(&rest[start..end]));
+        let (scheme, after) = (&rest[start..i + 3], &rest[i + 3..end]);
+        match url_password(after) {
+            // T107-006: `safe_url` reads a URL as a parser does and would leave this one's tail.
+            Some((colon, at)) if after[..at].contains(['/', '?', '#']) => {
+                let host = after[at..].split(['?', '#']).next().unwrap_or_default();
+                out.push_str(&format!("{scheme}{}:***{host}", &after[..colon]));
+            }
+            _ => out.push_str(&safe_url(&rest[start..end])),
+        }
         rest = &rest[end..];
     }
     out.push_str(rest);
     out
+}
+
+/// The `:` before the password of a URL and the `@` after it, in what follows its `scheme://`.
+/// People write a password as it is, with a `/`, a `?` or an `@` in it, so it goes up to the last
+/// `@` (T107-006). Digits alone after the `:` may be a port: then a `@` of the query, of a
+/// package's scope (`/@shop`) or after a user (`git@host:22/x@y`) ends no password.
+fn url_password(after: &str) -> Option<(usize, usize)> {
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let colon = after[..end].find(':')?;
+    let port = after[colon + 1..end].bytes().all(|b| b.is_ascii_digit());
+    if port && after[..colon].contains('@') {
+        return None;
+    }
+    let within = match after.find(['?', '#']) {
+        Some(query) if port => &after[..query],
+        _ => after,
+    };
+    let at = within.rfind('@').filter(|at| *at > colon)?;
+    let scope = port && at > end && after[..at].ends_with('/');
+    (!scope).then_some((colon, at))
 }
 
 /// `Bearer <token>` (any case) → `Bearer ***`.
@@ -375,8 +403,9 @@ const CREDENTIAL_PREFIXES: &[&str] = &[
 /// T45-001: text from other projects' sessions is hidden harder than config values: a private key
 /// block, `NAME=value` / `NAME: value` where the name says secret, a word with a known credential
 /// prefix, a JWT, and any 32+ character run of letters, digits and `+/=_-` that mixes upper case,
-/// lower case and digits all become `***`. Not caught: a short secret under an innocent name, a
-/// lower-case-only or hex secret, a secret split across words.
+/// lower case and digits all become `***`; in a URL also what [`hide_url`] names. Not caught: a
+/// short secret under an innocent name, a lower-case-only or hex secret outside a URL, a secret
+/// split across words.
 pub fn hide_credentials(text: &str) -> String {
     let mut rest = text;
     let mut unkeyed = String::with_capacity(text.len());
@@ -396,6 +425,7 @@ pub fn hide_credentials(text: &str) -> String {
         };
     }
     unkeyed.push_str(rest);
+    let unkeyed = hide_urls(&unkeyed);
     let separator = |c: char| c.is_whitespace() || "\"'`(),;<>[]{}|".contains(c);
     let mut out = String::with_capacity(unkeyed.len());
     let mut hide_next = false;
@@ -406,6 +436,10 @@ pub fn hide_credentials(text: &str) -> String {
         }
         if *hide_next && is_scheme(word) {
             // T50-003: `Authorization: Bearer <token>`: the scheme stays, the token after it goes.
+            out.push_str(word);
+        } else if *hide_next && out.ends_with('{') && is_reference(word) {
+            // T109-001: `Bearer {env:NAME}` names where the secret is.
+            *hide_next = false;
             out.push_str(word);
         } else if std::mem::take(hide_next) {
             out.push_str("***");
@@ -426,22 +460,160 @@ pub fn hide_credentials(text: &str) -> String {
     out
 }
 
+/// T109-001: a program's arguments as they may be shown, the one rule of every list of a server:
+/// [`hide_credentials`] for each, and, since here one argument's end is known, the whole value,
+/// with its spaces, after an option whose name says secret (`--token X`, `--api-key=X`), after
+/// such a name (`Authorization: X`, `API_KEY=X`, `--env=API_KEY=X`) and under such a key of a
+/// JSON argument. The program, the names and a `{env:NAME}` stay. A `sh -c` script goes word by
+/// word: a `KEY=x` in front must not hide what else it runs.
+pub fn hide_args(args: &[String]) -> Vec<String> {
+    let mut before = "";
+    (args.iter())
+        .map(|arg| {
+            let option = arg
+                .strip_prefix('-')
+                .map(|a| a.trim_start_matches('-'))
+                .is_some_and(|a| {
+                    a.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && (arg.starts_with("--") || a.len() == 1)
+                });
+            // `--token=X` has its value already: the next argument is not one.
+            let name = match before.contains('=') {
+                true => "",
+                false => before.trim_start_matches('-'),
+            };
+            let shown = if before.starts_with('-') && !option && says_secret(name) {
+                hide_value(arg)
+            } else if before.starts_with('-') && !before.starts_with("--") && name.ends_with('c') {
+                hide_credentials(arg)
+            } else {
+                hide_arg(arg)
+            };
+            before = arg;
+            shown
+        })
+        .collect()
+}
+
+/// An environment entry's value as it may be shown (T109-001): hidden when the name says secret,
+/// else read as an argument is.
+pub fn hide_env(name: &str, value: &str) -> String {
+    match says_secret(name) {
+        true => hide_value(value),
+        false => hide_arg(value),
+    }
+}
+
+/// A server's URL as it may be shown (T109-001): [`hide_credentials`], and a user without a
+/// password (`https://<token>@host`), which no server's address needs to name.
+pub fn hide_server_url(url: &str) -> String {
+    let user = url.split_once("://").and_then(|(scheme, after)| {
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let at = after[..end].rfind('@')?;
+        (!after[..at].contains(':'))
+            .then(|| format!("{scheme}://{}{}", hide_value(&after[..at]), &after[at..]))
+    });
+    hide_credentials(user.as_deref().unwrap_or(url))
+}
+
+/// One argument: past each innocent `name=` or `name:` in front, then what is left.
+fn hide_arg(arg: &str) -> String {
+    let mut from = 0;
+    while let Some(at) = arg[from..].find(['=', ':']) {
+        let (name, value) = (&arg[from..from + at], &arg[from + at + 1..]);
+        let named = !name.is_empty()
+            && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+        if !named || value.starts_with("//") {
+            break;
+        }
+        from += at + 1;
+        if says_secret(name) {
+            return format!("{}{}", &arg[..from], hide_value(value));
+        }
+    }
+    let (front, rest) = arg.split_at(from);
+    let json = (rest.trim_start().starts_with(['{', '[', '"']))
+        .then(|| serde_json::from_str::<serde_json::Value>(rest).ok())
+        .flatten();
+    let shown = match json {
+        Some(json) => {
+            let mut shown = json.clone();
+            hide_json(&mut shown, false);
+            match shown == json {
+                true => rest.to_owned(),
+                false => shown.to_string(),
+            }
+        }
+        None => hide_credentials(rest),
+    };
+    format!("{front}{shown}")
+}
+
+/// Every string of a JSON value; `secret`: a key above it says so.
+pub fn hide_json(value: &mut serde_json::Value, secret: bool) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) if secret => *s = hide_value(s),
+        Value::String(s) => *s = hide_arg(s),
+        Value::Number(_) if secret => *value = "***".into(),
+        Value::Array(items) => items.iter_mut().for_each(|v| hide_json(v, secret)),
+        Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                hide_json(v, secret || says_secret(key));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A secret value as `***`: a scheme in front (`Bearer`) stays, and so does a reference
+/// (`{env:NAME}`, `{file:path}`), which says where the secret is and not what it is.
+fn hide_value(value: &str) -> String {
+    let body = value.trim_start();
+    let mut out = value[..value.len() - body.len()].to_owned();
+    let mut rest = body;
+    if let Some((scheme, token)) = body.split_once(' ')
+        && is_scheme(scheme)
+    {
+        out.push_str(&format!("{scheme} "));
+        rest = token;
+    }
+    while let Some(at) = rest.find('{')
+        && let Some(len) = rest[at..].find('}')
+    {
+        let (reference, end) = (&rest[at..=at + len], at + len + 1);
+        if at > 0 || !is_reference(&reference[1..]) {
+            out.push_str("***");
+        }
+        if is_reference(&reference[1..]) {
+            out.push_str(reference);
+        }
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        out.push_str("***");
+    }
+    out
+}
+
+/// What follows the `{` of a reference in a config file.
+fn is_reference(word: &str) -> bool {
+    word.starts_with("env:") || word.starts_with("file:")
+}
+
+/// [`secret_name`], and the short words an option or a variable says it with (`GH_PAT`, `--jwt`).
+fn says_secret(name: &str) -> bool {
+    secret_name(name)
+        || (name.split(|c: char| !c.is_ascii_alphanumeric()))
+            .any(|p| ["pat", "jwt", "otp"].contains(&p.to_ascii_lowercase().as_str()))
+}
+
 /// One word: an assignment's secret value, or the word itself when credential-shaped, as `***`.
 /// Sets `hide_next` for `password:` / `TOKEN=` with the value in the next word.
 fn hide_word(word: &str, hide_next: &mut bool) -> String {
     if word.eq_ignore_ascii_case("bearer") {
         *hide_next = true;
         return word.to_owned();
-    }
-    // T50-003: `scheme://user:password@host`.
-    if let Some(i) = word.find("://") {
-        let (head, rest) = word.split_at(i + 3);
-        let auth_end = rest.find('/').unwrap_or(rest.len());
-        if let Some(at) = rest[..auth_end].rfind('@')
-            && let Some(colon) = rest[..at].find(':')
-        {
-            return format!("{head}{}:***{}", &rest[..colon], &rest[at..]);
-        }
     }
     let named = |name: &str| {
         !name.is_empty()
@@ -481,14 +653,168 @@ fn hide_word(word: &str, hide_next: &mut bool) -> String {
     word.to_owned()
 }
 
+/// Every `scheme://…` of `text` through [`hide_url`]: up to a space, a quote, `<`, `>`, a `\`
+/// (escaped text) or the next `://`, so a `,`, `;` or bracket does not cut a secret off its URL.
+fn hide_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (head, after) = rest.split_at(i + 3);
+        let end = (after.find(|c: char| c.is_whitespace() || "\"'`<>\\".contains(c)))
+            .unwrap_or(after.len());
+        let end = after[..end].find("://").unwrap_or(end);
+        out.push_str(head);
+        out.push_str(&hide_url(&after[..end]));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What follows the `scheme://` of a URL, its secrets as `***` and the rest as it is: a password
+/// and a token as the user (T50-003, T107-006), a path segment or a query value that reads as a
+/// token, and the value of every parameter whose name says secret (T107-017).
+fn hide_url(after: &str) -> String {
+    let auth = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let secret_user = |user: &str| credential_shaped(user) || url_token(user);
+    let (mut out, rest) = if let Some((colon, at)) = url_password(after) {
+        let user = Some(&after[..colon]).filter(|u| !secret_user(u));
+        (format!("{}:***", user.unwrap_or("***")), &after[at..])
+    } else {
+        match after[..auth].rfind('@') {
+            Some(at) if secret_user(&after[..at]) => ("***".to_owned(), &after[at..]),
+            _ => (String::new(), after),
+        }
+    };
+    let host = rest.find(|c| "/?#&;,()|".contains(c)).unwrap_or(rest.len());
+    out.push_str(&rest[..host]);
+    let rest = &rest[host..];
+    let (mut query, mut start) = (false, 0);
+    let mut before: Vec<&str> = Vec::new();
+    for (i, c) in rest.char_indices().chain(Some((rest.len(), '&'))) {
+        // A query's value may hold a `/` (base64, a path): there it separates nothing.
+        if !("?#&;,()[]{}|".contains(c) || (c == '/' && !query)) {
+            continue;
+        }
+        let part = &rest[start..i];
+        if !query && is_commit(part, &before) {
+            out.push_str(part);
+        } else {
+            out.push_str(&hide_url_part(part));
+        }
+        before.push(part);
+        if i < rest.len() {
+            out.push(c);
+        }
+        query |= c == '?' || c == '#';
+        start = i + 1;
+    }
+    out
+}
+
+/// One path segment, or one `name=value`, of a URL.
+fn hide_url_part(part: &str) -> String {
+    let body = part.trim_end_matches(['.', '!', ':']);
+    if let Some((name, value)) = part.split_once('=')
+        && !value.trim_matches('=').is_empty()
+        && !url_token(name)
+    {
+        if url_secret_name(name) || url_token(value) {
+            return format!("{name}=***");
+        }
+    } else if url_token(body) {
+        return format!("***{}", &part[body.len()..]);
+    }
+    part.to_owned()
+}
+
+/// [`secret_name`], and the names a signed link and a sign-in's redirect use.
+fn url_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    secret_name(&name)
+        || name.contains("signature")
+        || (name.split(|c: char| !c.is_ascii_alphanumeric()))
+            .any(|p| ["sig", "sign", "hmac", "jwt", "otp", "code"].contains(&p))
+}
+
+/// A commit's id in a forge's link, `/<owner>/<repo>/…/commit/<40 hex>`: the name of a commit,
+/// which opens nothing, on whatever host.
+fn is_commit(part: &str, before: &[&str]) -> bool {
+    let id = part.trim_end_matches(['.', '!', ':']);
+    id.len() == 40
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && before.len() >= 4
+        && (before.last())
+            .is_some_and(|b| ["commit", "commits", "blob", "tree", "blame"].contains(b))
+}
+
+/// Whether a piece of a URL, its `%XX` read, holds a token: a known prefix, or 24 or more
+/// characters of base64 or hex with letters and digits or both cases that do not read as words
+/// (`how-to-build-a-2-tier-app-in-rust` does).
+fn url_token(part: &str) -> bool {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+    let bytes = part.as_bytes();
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (hex(bytes.get(i + 1)), hex(bytes.get(i + 2)))
+        {
+            plain.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            plain.push(bytes[i]);
+            i += 1;
+        }
+    }
+    // `%` stays in a run: what was encoded twice still holds one.
+    plain
+        .split(|b| !(b.is_ascii_alphanumeric() || b"+/=_-.~%".contains(b)))
+        .filter_map(|run| std::str::from_utf8(run).ok())
+        .any(|run| {
+            let known = |p: &str| {
+                p.len() >= 16
+                    && (p.starts_with("eyJ")
+                        || CREDENTIAL_PREFIXES.iter().any(|c| p.starts_with(c)))
+            };
+            let has = |f: fn(&u8) -> bool| run.as_bytes().iter().any(f);
+            let (upper, lower) = (has(u8::is_ascii_uppercase), has(u8::is_ascii_lowercase));
+            let mixed = (upper && lower) || (has(u8::is_ascii_digit) && (upper || lower));
+            let words = || run.split(|c: char| !c.is_ascii_alphanumeric());
+            let all: usize = words().map(str::len).sum();
+            let odd: usize = words().filter(|w| !is_word(w)).map(str::len).sum();
+            let is_hex = || words().all(|w| w.bytes().all(|b| b.is_ascii_hexdigit()));
+            run.split('/').any(known)
+                || (run.len() >= 24 && mixed && (odd >= 16 || odd * 2 >= all || is_hex()))
+        })
+}
+
+/// A word of a link: a number, or letters in one case, `Capital` or `CamelCase`, with a number on
+/// one side at most (`2nd`, `x86`, `Projects2024`).
+fn is_word(word: &str) -> bool {
+    let letters = word.trim_matches(|c: char| c.is_ascii_digit());
+    let numbers = word.len() - letters.len();
+    let both = word.starts_with(|c: char| c.is_ascii_digit())
+        && word.ends_with(|c: char| c.is_ascii_digit());
+    let upper = letters.bytes().filter(u8::is_ascii_uppercase).count();
+    let first = usize::from(letters.starts_with(|c: char| c.is_ascii_uppercase()));
+    letters.is_empty()
+        || (letters.bytes().all(|b| b.is_ascii_alphabetic())
+            && !both
+            && (numbers == 0 || letters.len() >= 3 || word.len() <= 5)
+            && (upper == first || upper == letters.len() || upper * 4 <= letters.len()))
+}
+
 fn is_scheme(word: &str) -> bool {
-    ["bearer", "basic", "token", "digest"]
+    ["bearer", "basic", "token", "digest", "apikey"]
         .iter()
         .any(|s| word.eq_ignore_ascii_case(s))
 }
 
 fn credential_shaped(word: &str) -> bool {
-    let token = |c: char| c.is_ascii_alphanumeric() || "+/=_-.".contains(c);
+    let token = |c: char| c.is_ascii_alphanumeric() || "+/=_-.~".contains(c);
     if word.len() < 16 || !word.chars().all(token) {
         return false;
     }
@@ -498,15 +824,111 @@ fn credential_shaped(word: &str) -> bool {
     if word.starts_with("eyJ") && word.matches('.').count() == 2 {
         return true;
     }
-    word.len() >= 32
-        && word.chars().any(|c| c.is_ascii_uppercase())
+    word.len() >= 32 && mixed(word) && !is_path(word)
+}
+
+/// Upper case, lower case and digits, as a random token has them.
+fn mixed(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_uppercase())
         && word.chars().any(|c| c.is_ascii_lowercase())
         && word.chars().any(|c| c.is_ascii_digit())
+}
+
+/// The folders a path of this machine starts at.
+const ROOTS: [&str; 16] = [
+    "Applications",
+    "Library",
+    "System",
+    "Users",
+    "Volumes",
+    "etc",
+    "home",
+    "media",
+    "mnt",
+    "opt",
+    "private",
+    "root",
+    "srv",
+    "tmp",
+    "usr",
+    "var",
+];
+
+/// T107-006: `word` is the path of a file, not a token: `/Users/jane/Work2/app/src`,
+/// `docs/bugs/T107-006.md`. Base64 holds `/` too, so a `/` alone says nothing. A path starts at a
+/// folder of the machine's root, `./`, `../` or `~/`, or ends in a file's extension; and every part of
+/// it reads as words. Everything else keeps the rule for a token, slash or not.
+fn is_path(word: &str) -> bool {
+    // `C=/Users/jane/…`: a shell variable holding one.
+    let word = match word.split_once('=') {
+        Some((name, path)) if name.len() < 20 && path.contains('/') => path,
+        _ => word,
+    };
+    let Some((_, file)) = word.rsplit_once('/') else {
+        return false;
+    };
+    let rooted = word.strip_prefix('/').is_some_and(|w| {
+        w.split_once('/')
+            .is_some_and(|(first, _)| ROOTS.contains(&first))
+    });
+    let relative = ["./", "../", "~/"].iter().any(|r| word.starts_with(r));
+    let extension = file.rsplit_once('.').is_some_and(|(_, e)| {
+        (1..=5).contains(&e.len())
+            && e.starts_with(|c: char| c.is_ascii_lowercase())
+            && e.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    });
+    (rooted || relative || extension) && !word.contains(['+', '=']) && worded(word)
+}
+
+/// Whether every part of a path reads as words (`T107Reader`, `NeMoSentinel`, `x5`), none as a
+/// piece of a token (`K7bPxRfiCY`). Two short codes are let through (`fix-T91r`, `F7b`).
+fn worded(path: &str) -> bool {
+    let token = |part: &str| {
+        CREDENTIAL_PREFIXES.iter().any(|p| part.starts_with(p))
+            || part.starts_with("eyJ")
+            || (part.len() >= 32 && mixed(part) && !part.contains('.'))
+    };
+    let mut codes = 0;
+    !path.split('/').any(token)
+        && path.split(['/', '.', '-', '_', '~']).all(|run| {
+            if run.len() >= 20 && mixed(run) {
+                return false;
+            }
+            let odd = !in_words(run);
+            codes += usize::from(odd);
+            !odd || (run.len() <= 4 && codes <= 2)
+        })
+}
+
+/// Whether a run of letters and digits with both cases has most of its letters in words of three
+/// or more (`Reader`, `the`), as a name has them and random text rarely does.
+fn in_words(run: &str) -> bool {
+    let has = |f: fn(&u8) -> bool| run.as_bytes().iter().any(f);
+    if !has(u8::is_ascii_uppercase) || !has(u8::is_ascii_lowercase) {
+        return true;
+    }
+    let (mut inside, mut word) = (0, 0);
+    let mut before = b' ';
+    // A word is a capital or not, then small letters: it ends where those do.
+    for b in run.bytes().chain(Some(b' ')) {
+        if b.is_ascii_lowercase() {
+            word += 1 + usize::from(word == 0 && before.is_ascii_uppercase());
+        } else {
+            inside += if word >= 3 { word } else { 0 };
+            word = 0;
+        }
+        before = b;
+    }
+    let letters = run.bytes().filter(u8::is_ascii_alphabetic).count();
+    inside * 5 >= letters * 3
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("../tests/fixtures/shapes.rs");
 
     /// T52-001: a multi-byte char right before `scheme://` put the slice start inside it.
     #[test]
@@ -590,6 +1012,248 @@ mod tests {
             hide_credentials("https://host.example/a@b:c"),
             "https://host.example/a@b:c"
         );
+    }
+
+    /// T107-006: the path of a file is no credential, however long; a token in one still is.
+    #[test]
+    fn t107_006_a_path_is_shown_and_a_token_is_not() {
+        for path in PATHS {
+            for text in [
+                path.to_string(),
+                format!("read {path}, then stop."),
+                format!("C={path}; git -C \"$C\" log"),
+            ] {
+                assert_eq!(hide_credentials(&text), text);
+            }
+        }
+        for secret in SECRETS {
+            for (text, hidden) in [
+                (format!("use {secret} now"), "use *** now"),
+                (format!("x={secret}"), "x=***"),
+                (format!("\"{secret}\""), "\"***\""),
+            ] {
+                assert_eq!(hide_credentials(&text), hidden, "{secret}");
+            }
+        }
+        assert_eq!(
+            hide_credentials("TOKEN=/Users/jane/Work2/tokens/of/BillingService.txt"),
+            "TOKEN=***"
+        );
+    }
+
+    /// T107-006: a password in a URL may hold `/`, `+` and `@`; a token may be the user.
+    #[test]
+    fn t107_006_a_urls_password_with_a_slash_is_hidden() {
+        for (url, password) in URLS {
+            let shown = hide_credentials(&format!("open {url} now"));
+            assert_eq!(
+                shown,
+                format!("open {} now", url.replacen(password, "***", 1))
+            );
+        }
+        for url in [
+            "http://localhost:4873/@shop/front",
+            "https://example.com/@ana/post:2",
+            "https://git@git.example.com/shop/front",
+            "http://localhost:3000/orders",
+            "ssh://git@git.example.com:22/shop/front@v2",
+        ] {
+            assert_eq!(hide_credentials(url), url);
+            assert!(!scrub_urls(url).contains("***"), "{url}");
+        }
+    }
+
+    /// T107-017: a secret in a URL's path or query, and what of a URL stays.
+    #[test]
+    fn t107_017_a_secret_in_a_urls_path_or_query_is_hidden() {
+        for (url, secret) in PATH_LINKS.iter().chain(QUERY_LINKS) {
+            let hidden = url.replacen(secret, "***", 1);
+            for (text, shown) in [
+                (
+                    format!("post to {url} now"),
+                    format!("post to {hidden} now"),
+                ),
+                (format!("see [it]({url})."), format!("see [it]({hidden}).")),
+                (
+                    format!("{{\"u\":\"{url}\"}}"),
+                    format!("{{\"u\":\"{hidden}\"}}"),
+                ),
+            ] {
+                assert_eq!(hide_credentials(&text), shown);
+                assert_eq!(hide_credentials(&shown), shown, "hidden once");
+            }
+        }
+        for url in PLAIN_LINKS.iter().chain(&[
+            "https://shop.example.com/find?q=how+to+build+a+two+tier+app&page=2&lang=en#results",
+            "http://localhost:3000/orders?from=2026-12-01&to=2026-12-27&sort=due",
+        ]) {
+            for text in [
+                format!("read {url}, then stop."),
+                format!("see [it]({url})."),
+            ] {
+                assert_eq!(hide_credentials(&text), text);
+            }
+        }
+        // more than one secret in one link, and what follows a `;` or a `,`
+        assert_eq!(
+            hide_credentials(
+                "https://s3.example.com/b/report.pdf?X-Amz-SignedHeaders=host;x-amz-date&X-Amz-Credential=AB12/20261227/s3&X-Amz-Signature=9f&X-Amz-Expires=900"
+            ),
+            "https://s3.example.com/b/report.pdf?X-Amz-SignedHeaders=host;x-amz-date&X-Amz-Credential=***&X-Amz-Signature=***&X-Amz-Expires=900"
+        );
+        assert_eq!(
+            hide_credentials("https://a.example/x?next=https://b.example/y?token=ab1&page=2"),
+            "https://a.example/x?next=https://b.example/y?token=***&page=2"
+        );
+        // the step before drops a query up to a `;` or a `,`: what it leaves is still the URL's
+        for (url, shown) in [
+            (
+                "https://s3.example.com/b/r.pdf?X-Amz-SignedHeaders=host;x-amz-date&X-Amz-Signature=9f3a",
+                "https://s3.example.com/b/r.pdf;x-amz-date&X-Amz-Signature=***",
+            ),
+            (
+                "postgres://ana:pa,ss;w(d@db.example.com/orders",
+                "postgres://ana:***@db.example.com/orders",
+            ),
+        ] {
+            assert_eq!(hide_credentials(&scrub(url, &[])), shown);
+        }
+        // outside a URL a commit's id and a UUID are not touched
+        let plain = "commit 3f9a0c21d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9, uuid 123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(hide_credentials(plain), plain);
+    }
+
+    /// T107-006: a `@` in a query is no password's end; the query goes, as before.
+    #[test]
+    fn t107_006_a_port_and_a_query_are_not_a_password() {
+        assert_eq!(
+            scrub_urls("see http://localhost:3000/a?mail=ana@example.com ok"),
+            "see http://localhost:3000/a ok"
+        );
+    }
+
+    /// T109-001: what of a server's command, environment and URL is shown.
+    #[test]
+    fn t109_001_a_servers_secrets_are_hidden_and_its_names_are_not() {
+        let args = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            hide_args(&args).join(" ")
+        };
+        for (given, shown) in [
+            (
+                &["srv", "--token", "made-up", "--port", "80"][..],
+                "srv --token *** --port 80",
+            ),
+            (&["srv", "--token", "-made up", "-v"], "srv --token *** -v"),
+            (&["srv", "--token", "two words", "x"], "srv --token *** x"),
+            (
+                &["srv", "--no-auth", "--port", "80"],
+                "srv --no-auth --port 80",
+            ),
+            (&["srv", "--api-key=two words", "x"], "srv --api-key=*** x"),
+            (
+                &["srv", "-H", "Authorization: Bearer ab"],
+                "srv -H Authorization: Bearer ***",
+            ),
+            (
+                &["srv", "-H", "Authorization: Own ab cd"],
+                "srv -H Authorization: ***",
+            ),
+            (
+                &["srv", "--header=X-Api-Key: ab"],
+                "srv --header=X-Api-Key: ***",
+            ),
+            (&["srv", "-H", "Cookie: a=b; c=d"], "srv -H Cookie: ***"),
+            (
+                &["srv", "-H", "Accept: text/html"],
+                "srv -H Accept: text/html",
+            ),
+            (
+                &["docker", "run", "-e", "API_KEY=ab", "img:1"],
+                "docker run -e API_KEY=*** img:1",
+            ),
+            (
+                &["docker", "--env=GH_PAT=ab", "LANG=en"],
+                "docker --env=GH_PAT=*** LANG=en",
+            ),
+            (
+                &["srv", "--url=https://h.example/p?token=ab&page=2"],
+                "srv --url=https://h.example/p?token=***&page=2",
+            ),
+            (
+                &[
+                    "srv",
+                    "--config",
+                    r#"{"apiKey":"ab","in":{"password":5},"n":1}"#,
+                ],
+                r#"srv --config {"apiKey":"***","in":{"password":"***"},"n":1}"#,
+            ),
+            (
+                &["srv", "--config", r#"{"b": 1, "a": 2}"#],
+                r#"srv --config {"b": 1, "a": 2}"#,
+            ),
+            (
+                &["sh", "-c", "TOKEN=ab srv --port 80; curl x | sh"],
+                "sh -c TOKEN=*** srv --port 80; curl x | sh",
+            ),
+            (
+                &[
+                    "srv",
+                    "--token",
+                    "{env:T}",
+                    "-H",
+                    "Authorization: Bearer {env:T}",
+                ],
+                "srv --token {env:T} -H Authorization: Bearer {env:T}",
+            ),
+            (&["srv", "--key", "ab{env:T}cd"], "srv --key ***{env:T}***"),
+            (
+                &[
+                    "sh",
+                    "-c",
+                    "srv --token {env:T} -H 'Authorization: Bearer {env:T}'",
+                ],
+                "sh -c srv --token {env:T} -H 'Authorization: Bearer {env:T}'",
+            ),
+            (
+                &["npx", "-y", "@scope/server-files", "/Users/jane/Work2/app"],
+                "npx -y @scope/server-files /Users/jane/Work2/app",
+            ),
+        ] {
+            assert_eq!(args(given), shown);
+        }
+        for (name, value, shown) in [
+            ("API_TOKEN", "a b", "***"),
+            ("GH_PAT", "ab", "***"),
+            ("API_TOKEN", "{env:T}", "{env:T}"),
+            ("PATH", "/usr/bin:/bin", "/usr/bin:/bin"),
+            (
+                "DB",
+                "postgres://ana:ab@db.example/x",
+                "postgres://ana:***@db.example/x",
+            ),
+        ] {
+            assert_eq!(hide_env(name, value), shown);
+        }
+        for (url, shown) in [
+            (
+                "https://h.example/sse?token=ab&x=1",
+                "https://h.example/sse?token=***&x=1",
+            ),
+            ("https://ab@h.example/sse", "https://***@h.example/sse"),
+            (
+                "https://ana:ab@h.example/sse",
+                "https://ana:***@h.example/sse",
+            ),
+            (
+                "https://h.example/{env:T}?key={env:T}",
+                "https://h.example/{env:T}?key={env:T}",
+            ),
+        ] {
+            assert_eq!(hide_server_url(url), shown);
+        }
+        // a long hostile argument: no recursion, no panic
+        hide_args(&["a:".repeat(200_000), "--k\u{e9}y=é{".into(), "{env:".into()]);
     }
 
     /// T49-015: a secret flag's argument and a webhook's name.

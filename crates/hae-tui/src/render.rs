@@ -20,7 +20,7 @@ use crate::theme::{self, Role};
 const MAX_TODOS: usize = 5;
 const MAX_INPUT_LINES: u16 = 6;
 /// The composer's placeholder while the card question is open (§4.22).
-const CARD_HINT: &str = "on an empty line · a letter types into the message";
+const CARD_HINT: &str = "a letter types into the message";
 
 impl AppState {
     /// Draw the whole screen and clear the dirty flag.
@@ -268,7 +268,10 @@ impl AppState {
             vec![styled(what, Role::Attn)],
             vec![],
         );
-        let title = format!("#{} {}", visible(ask.number()), visible(&ask.title));
+        let title = match ask.number() {
+            Some(n) => format!("#{} {}", visible(n), visible(&ask.title)),
+            None => visible(&ask.title),
+        };
         lines.extend(quoted(g, None, "", &title, false));
         if let Some(reason) = &ask.reason {
             let reason = visible(reason).replace(theme::GUTTER.0, "|");
@@ -284,7 +287,7 @@ impl AppState {
         let mut keys = vec![pad(MARGIN)];
         for (i, (k, word)) in [
             ("enter", "yes, link it"),
-            ("n", "no card"),
+            ("ctrl+n", "no card"),
             ("esc", "later"),
         ]
         .into_iter()

@@ -27,6 +27,8 @@ hae-knowledge.workspace = true
 # the team knowledge core (TK0; TK2's `hae team`, TK3's `hae forge`)
 hae-team.workspace = true
 hae-forge.workspace = true
+# T104: the isolation on Linux (macOS uses Seatbelt; there only the tests read this crate)
+hae-isolation.workspace = true
 # WE3: the hidden `__pdf-extract` child (web engine [A16])
 hae-web.workspace = true
 anyhow.workspace = true

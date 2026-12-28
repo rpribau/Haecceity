@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_hae");
 
@@ -297,12 +298,43 @@ impl Project {
     }
 }
 
+/// Whether this machine offers the isolation; `false` skips the test with its reason. With
+/// `HAE_TEST_EXPECT_ISOLATION=full` (CI) a missing mechanism is a failure, never a skip.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn mechanism() -> bool {
+    use hae_config::child::{Mode, Policy, WATCHED, encode};
+    let nothing_closed = encode(&Policy::default()).unwrap();
+    let out = Command::new(BIN)
+        .args(["__session", &format!("--iso={nothing_closed}")])
+        .args(["/bin/sh", "-c", ":"])
+        .output()
+        .unwrap();
+    let mut why = String::from_utf8_lossy(&out.stderr).into_owned();
+    if let Mode::Off(reason) = hae_core::isolation::decide(&Default::default(), None) {
+        why = reason.sentence();
+    } else if out.status.success() {
+        return true;
+    } else {
+        // Any other words are a fault of the launcher, not a system without the mechanism.
+        let absent = ["sandbox_apply", WATCHED, "seccomp user notification"];
+        assert!(absent.iter().any(|a| why.contains(a)), "{out:?}");
+    }
+    assert_ne!(
+        std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
+        Ok("full"),
+        "HAE_TEST_EXPECT_ISOLATION=full but there is no isolation here: {why}"
+    );
+    eprintln!("skipped: {why}");
+    false
+}
+
 /// Whether `hae run --format json` starts with the isolation notice on this system: the
-/// isolation is built only on macOS (SANDBOX-CHILDREN.md, SB1), so elsewhere every front end
-/// says `isolation: off: <reason>` first; `HAE_ISOLATION=off` in the test process (a way to
-/// check the Linux shape on a Mac) says it too.
+/// isolation is on on macOS (SB1) and Linux (T104). Where it is off every front end says
+/// `isolation: off: <reason>` first: `HAE_ISOLATION=off` in the test process is a way to check that
+/// shape, and to run the suite on a Linux that cannot hold it (root, a kernel before 5.14).
 pub fn isolation_notice_expected() -> bool {
-    cfg!(not(target_os = "macos")) || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+    !cfg!(any(target_os = "macos", target_os = "linux"))
+        || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
 }
 
 /// `events` without the isolation notice: where the notice is expected it must be exactly one,
@@ -737,4 +769,120 @@ pub fn gitea_sign_in(
         },
     )
     .unwrap();
+}
+
+// ---- T105-001: a Messages API that refuses what the real one refuses ----
+
+/// Anthropic's 400 for `thinking.type.disabled` on a model that always thinks, word for word.
+pub const ALWAYS_THINKS: &str = "\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\".";
+
+pub fn refusal(message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}}),
+    )
+}
+
+/// A streamed Messages answer: `text`, or one call of `tool`, with `input` tokens of usage.
+pub fn claude_answer(text: &str, tool: Option<(&str, Value)>, input: u64) -> ResponseTemplate {
+    let (block, delta, stop) = match tool {
+        Some((name, args)) => (
+            json!({"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}),
+            json!({"type": "input_json_delta", "partial_json": args.to_string()}),
+            "tool_use",
+        ),
+        None => (
+            json!({"type": "text", "text": ""}),
+            json!({"type": "text_delta", "text": text}),
+            "end_turn",
+        ),
+    };
+    let events = [
+        json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [], "stop_reason": null, "usage": {"input_tokens": input, "output_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": block}),
+        json!({"type": "content_block_delta", "index": 0, "delta": delta}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 2}}),
+        json!({"type": "message_stop"}),
+    ];
+    let body: String = events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect();
+    ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+}
+
+pub fn is_compaction(body: &Value) -> bool {
+    body["tools"].as_array().is_none_or(Vec::is_empty)
+}
+
+/// Answers `reply(body)`, but refuses `disabled` on every model except Opus 5 and 4.8.
+pub async fn claude_api(
+    reply: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
+) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(move |r: &Request| {
+            let body: Value = serde_json::from_slice(&r.body).unwrap();
+            let takes_off =
+                ["claude-opus-5", "claude-opus-4-8"].contains(&body["model"].as_str().unwrap());
+            match body["thinking"]["type"] == "disabled" && !takes_off {
+                true => refusal(ALWAYS_THINKS),
+                false => reply(&body),
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The bodies `server` got, in order.
+pub async fn bodies(server: &MockServer) -> Vec<Value> {
+    (server.received_requests().await.unwrap().iter())
+        .filter(|r| r.method.as_str() == "POST")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+/// `model` (a reference) at `server`, through the fake CLI or directly, in a 1000-token window.
+pub fn claude_config(server: &MockServer, model: &str) -> Value {
+    let id = model.split_once('/').unwrap().1;
+    json!({
+        "model": model,
+        "providers": {
+            "claude-subscription": {"settings": {"upstream_url": server.uri()}},
+            "anthropic": {"base_url": format!("{}/v1", server.uri()), "api_key": "test-key"},
+        },
+        "models": {id: {"context_window": 1000, "max_output_tokens": 50}},
+        "knowledge": {"model": {"mode": "off"}},
+        "permission": {"bash": "allow"},
+    })
+}
+
+/// The environment that pins the suite's fake `claude` (never a real one).
+pub fn fake_claude(p: &Project) -> Vec<(&'static str, String)> {
+    let claude = p.home.path().join("claude");
+    let script = format!(
+        "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::write(
+        &claude,
+        format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    vec![
+        (
+            "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",
+            claude.display().to_string(),
+        ),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake".to_owned()),
+        ("HAE_NO_REAL_CLAUDE", "1".to_owned()),
+        ("USER", "tester".to_owned()),
+    ]
+}
+
+pub fn as_str<'a>(env: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
+    env.iter().map(|(k, v)| (*k, v.as_str())).collect()
 }

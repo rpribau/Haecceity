@@ -23,6 +23,9 @@ import { Source } from "./Source";
 import { TurnReader } from "./Chat";
 import { KnowledgeTree, PROJECT_SET, type ConceptSet } from "./tree";
 
+/** The most one `/knowledge more` answers. */
+const MORE_MAX = 200;
+
 export type Filters = Record<"files" | "git" | "conv" | "model", boolean>;
 
 /** What the panels can do (one object so Outline and Inspector stay plain views). */
@@ -182,11 +185,19 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
 
   const openKey = useCallback(
     async (key: string, via?: string) => {
-      const reply = await run(`open ${key}`);
+      const team = tree.current?.set.team ? "--team " : "";
+      const reply = await run(`open ${team}${key}`);
       const a = answerOf(reply);
       const t = tree.current;
       if (a?.kind === "opened" && t) {
-        const n = t.applyOpened(a, via);
+        // A team's map groups by kind, not by relation: what `open` cut is read whole, up to the engine's most.
+        const rest: Ref[] = [];
+        for (const g of team ? a.groups : []) {
+          if (g.total <= g.nodes.length) continue;
+          const m = answerOf(await run(`more ${team}${key} ${g.relation}${g.outgoing ? "" : " --in"} --offset ${g.nodes.length} --limit ${MORE_MAX}`));
+          if (m?.kind === "more") rest.push(...m.group.nodes);
+        }
+        const n = t.applyOpened(a, via, rest);
         const shared = (reply.data as { shared?: unknown } | null)?.shared;
         n.shared = Array.isArray(shared) ? shared.filter((s): s is string => typeof s === "string") : undefined;
       }
@@ -787,7 +798,7 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
           }, fail);
         },
         moreOf: async (key, relation, outgoing, offset) => {
-          const a = answerOf(await run(`more ${key} ${relation}${outgoing ? "" : " --in"} --offset ${offset} --limit ${MAXK}`));
+          const a = answerOf(await run(`more ${tree.current?.set.team ? "--team " : ""}${key} ${relation}${outgoing ? "" : " --in"} --offset ${offset} --limit ${MAXK}`));
           if (a?.kind !== "more") return [];
           for (const r of a.group.nodes) tree.current?.add(r);
           return a.group.nodes;
@@ -1117,8 +1128,10 @@ export function linksOf(tree: KnowledgeTree, key: string): string[] {
     if (g.relation === "contains" || g.relation === "defines") continue;
     for (const r of g.nodes) out.push(r.key);
   }
-  if (n?.kind === "package") for (const [a, b] of tree.mapLinks) if (a === key) out.push(b);
-  else if (b === key) out.push(a);
+  for (const [a, b] of tree.mapLinks) {
+    if (a === key) out.push(b);
+    else if (b === key) out.push(a);
+  }
   return out;
 }
 

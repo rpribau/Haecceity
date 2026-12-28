@@ -31,7 +31,8 @@ pub struct ModelProfile {
     /// For the Nemotron and toggle kinds: `true` the model thinks and has levels; `false` it
     /// does not (Bolt), so the field is only sent to force thinking off.
     pub thinking_toggle: Option<bool>,
-    /// `reasoning_effort: "none"` is accepted (off is sent); else off sends nothing.
+    /// `reasoning_effort: "none"` is accepted (off is sent); else off sends nothing. On
+    /// OpenRouter `false` is a model that must reason: off sends `low` (T105-001).
     pub effort_none: Option<bool>,
     /// Reasoning arrives inside `<think>…</think>` in the text.
     pub think_tags: Option<bool>,
@@ -470,6 +471,20 @@ mod tests {
         let claude = resolve("anthropic", "claude-haiku-4-5", None, None);
         assert!(claude.context_window.is_some());
         assert_eq!(claude.sources, ["models.dev"]);
+        // T105-003: the 5.6 models, as Anthropic's models overview states them (2026-12-27).
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            let p = resolve("anthropic", id, None, None);
+            assert_eq!(
+                (p.context_window, p.output_cap, p.kind()),
+                (Some(1_000_000), Some(128_000), ReasoningKind::Anthropic),
+                "{id}"
+            );
+        }
+        // A refresh keeps the models models.dev dropped (`--keep-missing`).
+        for m in MEASURED {
+            let p = resolve("nvidia", m.id, None, None);
+            assert!(p.context_window.is_some(), "{}", m.id);
+        }
         // Nothing known.
         let unknown = resolve("ollama", "qwen3:8b", None, None);
         assert_eq!(unknown, ModelProfile::default());

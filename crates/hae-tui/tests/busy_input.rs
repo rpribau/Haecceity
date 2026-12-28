@@ -274,9 +274,8 @@ fn failed_command_does_not_hold_back_the_next_prompt() {
     assert!(pos(&shown, "  /nope ") < pos(&shown, "  hi "), "{shown}");
 }
 
-// ---- TD3 (TUI-DESIGN §4.5): the focus rule. An ask takes the keys only when the composer is empty;
-// if the person is typing, the ask waits unlit and Tab moves to it. A key typed for the composer never
-// answers an ask.
+// ---- TD3 (TUI-DESIGN §4.5), T103-001: the focus rule. An ask never takes the keys by itself: it waits
+// unlit and Tab moves to it. A key typed for the composer never answers an ask.
 
 fn ask(state: &mut AppState, id: &str) {
     state.apply(&AgentEvent::PermissionRequested {
@@ -399,10 +398,13 @@ fn tab_moves_the_keys_between_the_composer_and_the_ask() {
 /// An ask that opens on an empty composer has the keys (its key row in the composer's place); Tab
 /// gives them to the composer, where letters are text.
 #[test]
-fn an_ask_on_an_empty_composer_has_the_keys_until_tab() {
+fn an_ask_on_an_empty_composer_has_the_keys_only_after_tab() {
     let mut state = AppState::new(TuiConfig::default());
     state.apply(&AgentEvent::TurnStarted);
     ask(&mut state, "p1");
+    let shown = screen(&mut state);
+    assert!(!shown.contains("▌ o run once"), "{shown}");
+    assert_eq!(press(&mut state, KeyCode::Tab), None);
     let shown = screen(&mut state);
     assert!(shown.contains("▌ o run once"), "{shown}");
     assert_eq!(press(&mut state, KeyCode::Tab), None);

@@ -28,6 +28,8 @@ typescript sym:web/app.ts::start function 14-16 | function start(): number {
 javascript sym:web/guide.min.js::guide function 1-1 | guide=function(){return 1}
 javascript sym:web/lib.js::double function 1-1 | double = (n) => n * 2
 javascript sym:web/lib.js::triple function 3-5 | function triple(n) {
+ref doc:README.md -references-> repository docs/guide.md @1
+ref file:py/tool/runner.py -imports-> import os * @1
 ref head:docs/design.md#design -references-> items @3
 ref head:docs/guide.md#details -references-> clean @11
 ref head:docs/guide.md#install -references-> Store @7

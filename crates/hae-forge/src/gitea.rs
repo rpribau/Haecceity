@@ -330,6 +330,7 @@ impl Forge for Gitea {
             let Some(mut item) = work_item(v) else {
                 continue;
             };
+            item.references = crate::rest::item_references(v, slug);
             if item.is_pull
                 && let Some(pull) = self.pull(slug, item.number).await?
             {
@@ -384,8 +385,30 @@ impl Forge for Gitea {
             .uncached(&url, crate::COLLABORATORS_PAGE_MAX)
             .await?;
         let count = body.as_array().map_or(0, Vec::len);
+        let mut items = crate::collaborators_of(&body, |_| None);
+        // T99-002: Gitea's collaborators are only those added by hand. In an organisation the
+        // people who can push come from its teams, and only the assignees name them (one list, no
+        // pages). A caller who may not read it keeps the collaborators.
+        if page == 1 {
+            let url = self.url(&format!("{}/assignees", self.rest.repo_path(slug)?));
+            match self
+                .rest
+                .uncached(&url, crate::COLLABORATORS_PAGE_MAX)
+                .await
+            {
+                Ok(body) => {
+                    for c in crate::collaborators_of(&body, |_| None) {
+                        if !items.iter().any(|i| i.login == c.login) {
+                            items.push(c);
+                        }
+                    }
+                }
+                Err(ForgeError::Forbidden | ForgeError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(Page {
-            items: crate::collaborators_of(&body, |_| None),
+            items,
             next: Self::next_of(page, count),
         })
     }

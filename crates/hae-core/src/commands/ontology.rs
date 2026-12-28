@@ -1,6 +1,6 @@
 //! `/ontology`: the team's vocabulary (docs/design/KNOWLEDGE-CORE-2.md §8.2, §10.1). No verb lists
 //! the concepts (`--json`: `hae_team::views::OntologyView`); a lead's verbs (`approve`, `new`,
-//! `rename`, `merge … into …`, `retire`, `lock`, `unlock`, `reject`) and anyone's `propose` edit
+//! `rename`, `merge … into …`, `unalias`, `retire`, `lock`, `unlock`, `reject`) and anyone's `propose` edit
 //! `team/ontology/` through the team repository (fetch, apply, sign, push; audit F11).
 
 use hae_knowledge::{NodeKind, Relation};
@@ -18,8 +18,8 @@ use super::{Builtin, CommandCtx, Reply};
 pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "ontology",
-        summary: "the team's concepts; a lead approves, renames, merges, retires, locks",
-        args: "[approve <topic> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | retire|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id> | --json]",
+        summary: "the team's concepts; a lead approves, renames, merges, drops a name, retires, locks",
+        args: "[approve <topic|proposal id> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | unalias <slug> <other name> | retire|restore|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id> | --json]",
         group: Group::Context,
         takes_args: true,
         ..CommandDef::DEFAULT
@@ -27,7 +27,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /ontology [approve <topic> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | retire|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id>]";
+const USAGE: &str = "usage: /ontology [approve <topic|proposal id> | new <label> [-- <definition>] | rename <slug> <label> | merge <a> into <b> | unalias <slug> <other name> | retire|restore|lock|unlock <slug> | propose <label> [-- <definition>] | accept <id> [<hash>] | reject <id>]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let team = core(ctx)?;
@@ -50,14 +50,36 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             "only a lead edits the vocabulary; /ontology propose <label> asks for a concept".into(),
         );
     }
+    if let OntologyVerb::Approve { topic } = &verb {
+        // T107-007: the list prints a proposal by its id.
+        if proposal(&team.paths(), topic).is_some() {
+            return accept(team, topic, None);
+        }
+        known_topic(&*team.store(), topic)?;
+    }
     team.run_verb(&Verb::Ontology(verb)).map(Reply::plain)
+}
+
+/// `approve` takes a topic some record carries: any other text is a new concept, which `new`
+/// makes with its definition (T98-010).
+pub fn known_topic(store: &dyn hae_knowledge::Store, topic: &str) -> Result<(), String> {
+    let slug = hae_team::vocabulary::slug_of(topic.strip_prefix("topic:").unwrap_or(topic));
+    let live =
+        |slug: String| matches!(store.node(&format!("topic:{slug}")), Ok(Some(n)) if n.live());
+    if slug.is_some_and(live) {
+        return Ok(());
+    }
+    Err(format!(
+        "not done: no work record carries the topic {}; nothing was changed. A concept of your own is made with `new`",
+        visible(topic)
+    ))
 }
 
 /// The proposals in the team clone (`team/ontology/proposals/<id>.json`, as the last sync left
 /// the clone), oldest first. A file whose `id` is not its name is withheld as malformed, so an id
 /// names one file and one proposal (T44-013: the repository makes names unique, not ids).
-pub(super) fn proposals(team: &crate::team::TeamCore) -> Vec<ConceptProposal> {
-    let dir = team.paths().clone_dir().join(PROPOSALS_DIR);
+pub(super) fn proposals(team: &hae_team::TeamPaths) -> Vec<ConceptProposal> {
+    let dir = team.clone_dir().join(PROPOSALS_DIR);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -78,6 +100,24 @@ pub(super) fn proposals(team: &crate::team::TeamCore) -> Vec<ConceptProposal> {
     out
 }
 
+/// The proposal `id` of the team clone.
+pub fn proposal(team: &hae_team::TeamPaths, id: &str) -> Option<ConceptProposal> {
+    proposals(team).into_iter().find(|p| p.id == id)
+}
+
+/// The verb that makes a proposal a concept; its file goes by `reject` after it.
+pub fn accepts(p: &ConceptProposal) -> OntologyVerb {
+    match &p.topic {
+        Some(topic) => OntologyVerb::Approve {
+            topic: topic.clone(),
+        },
+        None => OntologyVerb::New {
+            label: p.label.clone(),
+            definition: p.definition.clone(),
+        },
+    }
+}
+
 /// `/ontology accept <id> [<hash>]` (a lead): the proposal becomes a concept (`approve <topic>`
 /// when it names one, else `new <label> -- <definition>`) and is consumed (the `reject` edit
 /// removes its file), so it leaves the triage. With `hash` (the page's Approve always sends its
@@ -86,29 +126,21 @@ fn accept(team: &crate::team::TeamCore, id: &str, hash: Option<&str>) -> Result<
     if team.role() != Role::Lead {
         return Err("only a lead accepts a proposal".into());
     }
-    let p = proposals(team)
-        .into_iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("no proposal {}", visible(id)))?;
+    let p = proposal(&team.paths(), id).ok_or_else(|| format!("no proposal {}", visible(id)))?;
     if hash.is_some_and(|h| h != p.row_hash()) {
         return Err(format!(
             "proposal {} is not the one your row showed (it changed or was replaced); nothing was accepted. Reload the list.",
             visible(id)
         ));
     }
-    let verb = match &p.topic {
-        Some(topic) => OntologyVerb::Approve {
-            topic: topic.clone(),
-        },
-        None => OntologyVerb::New {
-            label: p.label.clone(),
-            definition: p.definition.clone(),
-        },
+    let added = team.run_verb(&Verb::Ontology(accepts(&p)))?;
+    // The concept is pushed by now: a failure to consume the proposal is said, not hidden.
+    let removed = match team.run_verb(&Verb::Ontology(OntologyVerb::Reject { proposal: p.id })) {
+        Ok(done) => format!("proposal consumed: {done}"),
+        Err(e) => format!("the proposal is still listed, decline it later: {e}"),
     };
-    let added = team.run_verb(&Verb::Ontology(verb))?;
-    let removed = team.run_verb(&Verb::Ontology(OntologyVerb::Reject { proposal: p.id }))?;
     Ok(Reply::plain(format!(
-        "accepted {}: {added}; proposal consumed: {removed}",
+        "accepted {}: {added}; {removed}",
         visible(&p.label)
     )))
 }
@@ -151,7 +183,15 @@ fn parse(args: &str) -> Option<OntologyVerb> {
                 into: into.trim().to_owned(),
             }
         }
+        "unalias" => {
+            let (slug, alias) = rest.split_once(char::is_whitespace)?;
+            OntologyVerb::Unalias {
+                slug: slug.to_owned(),
+                alias: alias.trim().to_owned(),
+            }
+        }
         "retire" => OntologyVerb::Retire { slug: one()? },
+        "restore" => OntologyVerb::Restore { slug: one()? },
         "lock" => OntologyVerb::Lock { slug: one()? },
         "unlock" => OntologyVerb::Unlock { slug: one()? },
         "reject" => OntologyVerb::Reject { proposal: one()? },
@@ -198,25 +238,59 @@ fn view(team: &crate::team::TeamCore) -> Reply {
         version: team.vocabulary_version(),
         lead: team.role() == Role::Lead,
         concepts,
-        proposals: proposals(team).into_iter().map(Into::into).collect(),
+        proposals: proposals(&team.paths())
+            .into_iter()
+            .map(Into::into)
+            .collect(),
     };
     let mut out = vec![format!("vocabulary version {}", view.version)];
     for c in &view.concepts {
         out.push(format!(
-            "{}{} {} · {} sessions{}",
+            "{}{} {} · {} sessions{}{}",
             if c.concept.locked { "🔒 " } else { "" },
             c.concept.slug,
             visible(&c.concept.label),
             c.sessions,
-            if c.concept.status == ConceptStatus::Retired {
-                " (retired)"
-            } else {
-                ""
+            match (&c.concept.status, &c.concept.replaced_by) {
+                (ConceptStatus::Retired, Some(into)) => format!(" (merged into {})", visible(into)),
+                (ConceptStatus::Retired, None) => " (retired)".to_owned(),
+                _ => String::new(),
+            },
+            // T107-004: what else is joined to it, and why.
+            match (&c.concept.status, c.concept.aliases.as_slice()) {
+                (ConceptStatus::Retired, _) | (_, []) => String::new(),
+                (_, names) => format!(" · also {}", visible(&names.join(", "))),
             }
+        ));
+    }
+    let also = |c: &&ConceptRow| {
+        c.concept.status == ConceptStatus::Active && !c.concept.aliases.is_empty()
+    };
+    if view.lead
+        && let Some(c) = view.concepts.iter().find(also)
+    {
+        out.push(format!(
+            "a thing that says one of the names after \"also\" is joined to the concept · /ontology unalias {} {} takes one off",
+            c.concept.slug,
+            visible(&c.concept.aliases[0])
         ));
     }
     if view.concepts.is_empty() {
         out.push("no concepts yet · /ontology propose <label>".to_owned());
+    }
+    for p in &view.proposals {
+        let (p, lead) = (&p.proposal, view.lead);
+        out.push(format!(
+            "proposed: {} · by {}{}{}",
+            visible(&p.label),
+            visible(&p.author),
+            (p.definition.as_deref()).map_or_else(String::new, |d| format!(" · {}", visible(d))),
+            if lead {
+                format!(" · /ontology accept|reject {}", visible(&p.id))
+            } else {
+                String::new()
+            }
+        ));
     }
     let data = serde_json::to_value(&view).unwrap_or_default();
     Reply::plain(out.join("\n")).with_data(data)

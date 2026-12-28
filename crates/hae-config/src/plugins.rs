@@ -109,7 +109,10 @@ pub(crate) fn read_plugin(
     }
     let here = shown(&manifest);
     let skip = |message: String| format!("{here}: {message}; plugin ignored");
-    let parsed = std::fs::read_to_string(&manifest)
+    // fix-T91r: the one door (a project plugin's manifest inside the plugin as opened).
+    let parsed = crate::opened::open_judged(project.then_some(dir), &manifest, true)
+        .and_then(|(file, _)| crate::opened::read_at_most(&file, u64::MAX))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|e| skip(e.to_string()))
         .and_then(|text| {
             // `here` already names the file; the parse error starts with the absolute path.
@@ -229,6 +232,7 @@ pub(crate) fn read_plugin(
         }
         if let Err(crate::ConfigError::Invalid { at, message }) = crate::load::deserialize(&config)
         {
+            let message = hae_protocol::text::hide_credentials(&message); // as `load` does (T109-001)
             warnings.push(skip(format!("invalid value at config.{at}: {message}")));
             return None;
         }

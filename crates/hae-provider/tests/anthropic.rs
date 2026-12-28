@@ -448,3 +448,45 @@ async fn list_models() {
         vec!["claude-opus-5-5", "claude-haiku-5-5"]
     );
 }
+
+/// T105-001: each form of `thinking` a model refuses (the texts of Anthropic's docs, and as
+/// Claude Code repeats them), and what the request sends once that form is dropped.
+#[tokio::test]
+async fn a_refused_form_of_thinking_is_named_and_dropped() {
+    let always = r#""thinking.type.disabled" is not supported for this model. Use "thinking.type.adaptive" and to minimize thinking, set "output_config.effort" to "low"."#;
+    let between = r#"To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}. The model does not think before responding."#;
+    let budget = r#""thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior."#;
+    let adaptive = "adaptive thinking is not supported on this model";
+    let low = json!({"effort": "low"});
+    let on = json!({"type": "adaptive", "display": "summarized"});
+    for (said, on_off, tokens, thinking, output) in [
+        (always, Some(false), None, None, Some(&low)),
+        (between, Some(false), None, None, Some(&low)),
+        (budget, Some(true), Some(2048), Some(&on), None),
+        (adaptive, Some(true), None, None, None),
+    ] {
+        let error = error_response(400, &error_body("invalid_request_error", said), None).await;
+        let ProviderError::UnsupportedParam { names, .. } = &error else {
+            panic!("{said}: {error:?}");
+        };
+        let mut req = user("x");
+        req.model = "claude-nova-1".into();
+        req.reasoning = hae_provider::ReasoningRequest {
+            kind: hae_provider::ReasoningKind::Anthropic,
+            on: on_off,
+            budget: tokens,
+            ..Default::default()
+        };
+        assert!(req.without_param(&names[0]), "{said}");
+        assert!(!req.without_param(&names[0]), "only once: {said}");
+        let server = server_with("text.sse").await;
+        let body = provider(&server).request_body(&req);
+        assert_eq!(body.get("thinking"), thinking, "{said}");
+        assert_eq!(body.get("output_config"), output, "{said}");
+    }
+    // A request with thinking on is not touched by what was learned about `disabled`.
+    let mut req = user("x");
+    req.reasoning.on = Some(true);
+    assert!(!req.without_param("thinking.type.disabled"));
+    assert_eq!(req.reasoning.on, Some(true));
+}

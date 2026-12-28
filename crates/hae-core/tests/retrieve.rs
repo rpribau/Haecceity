@@ -630,6 +630,9 @@ impl Store for Slow {
     fn reject(&self, id: i64, now: u64) -> Result<bool> {
         self.0.reject(id, now)
     }
+    fn unlink(&self, id: i64, now: u64) -> Result<bool> {
+        self.0.unlink(id, now)
+    }
     fn clear(&self, all: bool) -> Result<()> {
         self.0.clear(all)
     }

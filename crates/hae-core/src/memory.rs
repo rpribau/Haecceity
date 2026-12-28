@@ -451,6 +451,9 @@ pub(crate) fn named(words: &[String], cwd: &Path) -> Vec<(String, Vec<PathBuf>)>
             .collect();
         let mut bases = vec![cwd.to_path_buf()];
         for (i, token) in tokens.iter().enumerate() {
+            if left_out(text, &tokens, i) {
+                continue;
+            }
             let expanded = expand(token);
             let mut paths = Vec::new();
             for path in bases.iter().flat_map(|base| glob(&base.join(&expanded))) {
@@ -465,8 +468,76 @@ pub(crate) fn named(words: &[String], cwd: &Path) -> Vec<(String, Vec<PathBuf>)>
                 bases.extend(bases.clone().iter().map(|b| b.join(&expanded)));
             }
         }
+        // T110-001: a `[…]` the split above cuts (`.en['v']`, `.e[n,m]v`), as the shell reads it, also in
+        // a quoted command.
+        if text.contains('[') {
+            let bracket = |text: &str| {
+                (crate::gate_words::words(text).into_iter())
+                    .map(|w| w.text)
+                    .filter(|w| w.contains('['))
+                    .collect::<Vec<_>>()
+            };
+            let mut whole = bracket(text);
+            let quoted = |w: &&String| w.contains(char::is_whitespace);
+            whole.extend(
+                (whole.iter().filter(quoted))
+                    .flat_map(|w| bracket(w))
+                    .collect::<Vec<_>>(),
+            );
+            whole.retain(|w| !tokens.contains(&w.as_str()));
+            whole.sort();
+            whole.dedup();
+            for word in whole {
+                let paths = bases.iter().flat_map(|base| glob(&base.join(&word)));
+                let paths = paths.flat_map(|path| [real(&path), path]).collect();
+                out.push((word, paths));
+            }
+        }
     }
     out
+}
+
+/// T95-006: the word at `i` says what the command leaves alone, so the command does not name it:
+/// `--exclude <it>`, git's `':(exclude)<it>'` and `':!<it>'` (T95-014), `find … -not -path <it>`, and
+/// `find <folder> -path <it> -prune -o …`. Anything
+/// that could turn the test round (`-o`, a group, a second `-not`, a test before it) and it counts.
+fn left_out(text: &str, tokens: &[&str], i: usize) -> bool {
+    let at = |n: usize| i.checked_sub(n).map_or("", |at| tokens[at]);
+    let not = |word: &str| matches!(word, "-not" | "!" | "\\!");
+    let git = || {
+        tokens[..i]
+            .iter()
+            .any(|t| t.rsplit('/').next() == Some("git"))
+    };
+    let magic = |before: &str| {
+        let magic = before.strip_suffix(')').and_then(|b| b.rsplit_once(":("));
+        magic.is_some_and(|(_, words)| words.split(',').any(|w| w == "exclude"))
+    };
+    let start = tokens[i].as_ptr() as usize - text.as_ptr() as usize;
+    if (tokens[i].starts_with([':']) && tokens[i][1..].starts_with(['!', '^'])
+        || magic(&text[..start]))
+        && git()
+    {
+        return true;
+    }
+    match at(1) {
+        "--exclude" | "--exclude-dir" => true,
+        "-path" | "-ipath" | "-wholename" | "-iwholename" | "-name" | "-iname" => {
+            let find = tokens[..i]
+                .iter()
+                .any(|t| t.rsplit('/').next() == Some("find"));
+            let or = |word: &str| matches!(word, "-o" | "-or");
+            let alone = !text.contains(['(', ',']);
+            let negated = not(at(2)) && !not(at(3)) && !tokens.iter().any(|t| or(t));
+            let next = |n: usize| tokens.get(i + n).copied().unwrap_or_default();
+            let pruned = next(1) == "-prune"
+                && or(next(2))
+                && !at(2).starts_with(['-', '!', '\\'])
+                && !at(3).starts_with('-');
+            find && alone && (negated || pruned)
+        }
+        _ => false,
+    }
 }
 
 fn lower(path: &Path) -> String {
@@ -497,7 +568,8 @@ fn expand(word: &str) -> PathBuf {
 }
 
 /// `path` with its glob components (`*`, `?`, `[`) matched against the disk, case ignored; a
-/// path without one is itself.
+/// path without one is itself. T110-001: a `[…]` is matched as the shell does (`.en[v]` is `.env`,
+/// `[abc].txt` is not), so the `[` of a test, which nothing closes, names no file.
 fn glob(path: &Path) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::new()];
     for part in path.components() {
@@ -510,8 +582,16 @@ fn glob(path: &Path) -> Vec<PathBuf> {
         for base in &out {
             for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                // `[…]` classes are not parsed: any name matches (toward asking).
-                if pattern.contains('[') || crate::wildcard_match(&name.to_lowercase(), &pattern) {
+                let low = name.to_lowercase();
+                // A range means one thing in each case (`[X-w]`): as written too.
+                let found = match pattern.contains('[') {
+                    true => {
+                        crate::run::glob_match(&low, &pattern)
+                            || crate::run::glob_match(&name, &part.as_os_str().to_string_lossy())
+                    }
+                    false => crate::wildcard_match(&low, &pattern),
+                };
+                if found {
                     next.push(base.join(name));
                 }
             }
@@ -642,6 +722,118 @@ impl Tool for MemoryTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T95-006: what a command leaves alone it does not name; anything that may turn that round, and
+    /// it does.
+    #[test]
+    fn what_a_command_leaves_out_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/config"), "").unwrap();
+        let names_it = |command: &str| {
+            named(&[command.to_owned()], dir.path())
+                .iter()
+                .any(|(_, paths)| paths.iter().any(|p| p.ends_with(".git/config")))
+        };
+        for left_out in [
+            "find . -type f -not -path \"./.git/*\" -exec wc -l {} +",
+            "find . ! -path './.git/*' -exec wc -l {} +",
+            "find . -path './.git/*' -prune -o -type f -exec wc -l {} +",
+            "tar cf ../x.tar --exclude=.git/config .",
+        ] {
+            assert!(!names_it(left_out), "{left_out}");
+        }
+        for named in [
+            "find . -path './.git/*' -exec rm {} +",
+            "find . -not -path './.git/*' -o -exec rm {} +",
+            "find . ! \\( -not -path './.git/*' \\) -exec rm {} +",
+            "find . -not -not -path './.git/*' -exec rm {} +",
+            "find . -path './.git/*' -prune -exec rm {} +",
+            "find . -not -path './.git/*' -prune -o -exec rm {} +",
+            "find . -name x -path './.git/*' -prune -o -exec rm {} +",
+            "find . -not -path './.git/*'; rm .git/config",
+            "rm -not -path .git/config",
+        ] {
+            assert!(names_it(named), "{named}");
+        }
+    }
+
+    /// T110-001: a `[…]` names the files it matches, however it is quoted; the `[` of a test, an
+    /// index and a list in code name none.
+    #[test]
+    fn t110_001_a_bracket_names_what_it_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("[id]");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        for file in [".env", "prod.env", "a.txt", "main.c", "sub/.env.local"] {
+            std::fs::write(project.join(file), "").unwrap();
+        }
+        let names_one = |command: &str| {
+            named(&[command.to_owned()], &project)
+                .iter()
+                .any(|(_, paths)| paths.iter().any(|p| p.to_string_lossy().contains(".env")))
+        };
+        for named in [
+            "cat .en[v]",
+            "cat [.]env",
+            "cat .e[a-z]v",
+            "cat .e[!a]v",
+            "cat .e[^]a]v",
+            "cat .e[]n]v",
+            "cat .E[N]v",
+            "cat .e[X-w]v .en[X-w]",
+            "cat .e[[:alpha:]]v",
+            "cat .e[[=n=]]v",
+            "cat .e[[.n.]]v",
+            "cat .e[n,m]v",
+            "cat .e['n']v",
+            "cat .e[\"n\"]v",
+            "cat .e[\\n]v",
+            "cat .\\e[n]v",
+            "cat .e[' 'n]v",
+            "cat ['.']env",
+            "cat ['p']rod.en[v]",
+            "cat .e[$x]v",
+            "cat .e[${x}]v",
+            "cat .e{[n],x}v",
+            "cat ./s[u]b/.e*",
+            "cd s[u]b; cat .e[n]v.*",
+            "cat --file=.en[v]",
+            "[ -f a.txt ] && cat .en[v]",
+            "[ -f .env ]",
+            "[[ -s .en[v] ]]",
+            "sh -c 'cat .en[v]'",
+            "sh -c \"cat .e['n']v\"",
+            "python3 -c \"import os; os.system('cat .en[v]')\"",
+            "cat *[v]",
+        ] {
+            assert!(names_one(named), "{named}");
+        }
+        for names_none in [
+            "[ -f package.json ] && echo ok",
+            "[ -d src ] || mkdir src",
+            "[[ -f x ]]",
+            "[[ $x == y && -n \"$z\" ]]",
+            "if [ 1 -eq 1 ]; then ls; fi",
+            "if [ ! -d dist ]; then mkdir dist; fi",
+            "while [ $i -lt 3 ]; do i=$((i+1)); done",
+            "ls -a [p]ackage.json",
+            "cat [abc].txt",
+            "ls *.[ch]",
+            "ls [a-z]*.txt",
+            "jq '.[]' a.json",
+            "jq '.[] | .a[0]' a.json",
+            "grep -o '\"name\": \"[^\"]*\"' package.json",
+            "echo ${a[0]} \"${a[@]}\"",
+            "python3 -c \"x = ['a', 'b']; print(x[0])\"",
+            "python3 - <<'EOF'\nx = []\nfor a in [\"b\", \"c\"]:\n    x.append(d[\"a\"])\nEOF",
+            "sed -E 's/\"([^\"]*)\"/x/' a.txt",
+            "tr -d '[:space:]' < a.txt",
+            "ls -a [",
+        ] {
+            assert!(!names_one(names_none), "{names_none}");
+        }
+    }
 
     fn change(action: &str, target: Target, content: &str, old: &str) -> Change {
         Change {

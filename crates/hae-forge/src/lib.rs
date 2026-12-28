@@ -87,7 +87,8 @@ pub struct RepoInfo {
 pub struct WorkItem {
     pub number: u64,
     pub title: String,
-    pub body_head: String, /* ≤ 300 */
+    /// The body's first [`BODY_MAX`] characters, and a line saying so when there are more.
+    pub body_head: String,
     pub state: ItemState,
     pub labels: Vec<String>,
     pub assignees: Vec<String>,
@@ -96,11 +97,29 @@ pub struct WorkItem {
     pub url: String,
     pub is_pull: bool,
     pub linked_issues: Vec<u64>,
+    /// The other cards its title and its whole body name (T97-002), at most [`REFERENCES_MAX`].
+    pub references: Vec<Reference>,
     pub head_branch: Option<String>,
     pub merged: bool,
 }
 
-/// `WorkItem::body_head` is cut to this many characters.
+/// A card a text names: `repo:<host>/<owner>/<name>` and its number there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    pub repository: String,
+    pub number: u64,
+    /// A closing keyword (`Closes`, `Fixes`, `Resolves`) stands right before it.
+    pub closes: bool,
+}
+
+/// `WorkItem::references` is cut to this many.
+pub const REFERENCES_MAX: usize = 64;
+
+/// `WorkItem::body_head` is cut to this many characters (T100-005): an issue's acceptance
+/// criteria are its last lines, and at 300 they were always gone. What a tool answer has room for.
+pub const BODY_MAX: usize = 4_000;
+
+/// A title, a label and a branch's name are cut to this many characters.
 pub const BODY_HEAD_MAX: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

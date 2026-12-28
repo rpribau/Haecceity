@@ -72,6 +72,18 @@ pub(crate) fn builtin_rules(name: &str) -> Vec<hae_protocol::PermissionRule> {
 
 /// The hidden agents of `/review` (and `/security-review`) and `/init`.
 pub(crate) const REVIEW_AGENT: &str = "hae-review";
+/// The tools that only look. Offered nothing else, an unattended review is told the team's
+/// directives (T103-005): audit F9 keeps them from a turn that could run what a stolen lead key
+/// says, and such a turn runs nothing.
+pub(crate) const REVIEW_TOOLS: [&str; 7] = [
+    keys::READ,
+    keys::GREP,
+    keys::GLOB,
+    keys::LIST,
+    keys::SKILL,
+    crate::knowledge::NAME,
+    crate::session_search::NAME,
+];
 pub(crate) const INIT_AGENT: &str = "hae-init";
 
 fn profile(name: &str, description: Option<&str>, mode: AgentMode) -> AgentProfile {

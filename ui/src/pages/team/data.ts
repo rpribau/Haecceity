@@ -10,7 +10,7 @@ export type Role = "lead" | "member" | "reader" | "none";
 export type Lane = "backlog" | "next" | "doing" | "review" | "done";
 export const LANES: readonly Lane[] = ["backlog", "next", "doing", "review", "done"];
 export const LANE_NAME: Record<Lane, string> = { backlog: "Backlog", next: "Next", doing: "Doing", review: "Review", done: "Done" };
-export type DirectiveState = "new" | "live" | "muted" | "expired" | "held";
+export type DirectiveState = "new" | "live" | "muted" | "expired" | "replaced" | "held";
 export type Priority = "normal" | "important";
 
 export interface TeamInfo {
@@ -27,6 +27,8 @@ export interface PendingPublish {
   files: number;
   commits: number;
   card: string | null;
+  /** The folder of the chat, when its record is published from there and not from this one. */
+  folder: string | null;
 }
 export interface Withheld {
   login: string;
@@ -62,6 +64,8 @@ export interface TeamStatus {
   packets_published: number;
   pending_publish: PendingPublish[];
   outbox: number;
+  /** Closes and comments the forge refused for good, not told yet (T106-002). */
+  refused: string[];
   withheld: Withheld[];
   directives: DirectiveRow[];
   unplanned: { repository: string; sessions: number }[];
@@ -70,6 +74,8 @@ export interface TeamStatus {
   people: Person[];
   /** The repositories in the team's scope (T78-001). */
   repositories: string[];
+  /** What connects the map's members: person, repository, card, concept, directive (T97-003). */
+  links: { from: string; to: string; relation: string; count: number }[];
   /** The team history holds a merge commit (T48-019). */
   merged: boolean;
 }
@@ -194,7 +200,7 @@ function list<T>(v: unknown, read: (o: Obj) => T | null): T[] {
 const oneOf = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
 
 const ROLES: readonly Role[] = ["lead", "member", "reader", "none"];
-const STATES: readonly DirectiveState[] = ["new", "live", "muted", "expired", "held"];
+const STATES: readonly DirectiveState[] = ["new", "live", "muted", "expired", "replaced", "held"];
 
 function evaluation(v: unknown): Evaluation | null {
   const o = obj(v);
@@ -252,10 +258,11 @@ export function parseStatus(v: unknown): TeamStatus | null {
     packets_published: nat(o.packets_published),
     pending_publish: list(o.pending_publish, (p) =>
       str(p.session) && str(p.title) !== null
-        ? { session: str(p.session)!, title: str(p.title)!, files: nat(p.files), commits: nat(p.commits), card: str(p.card) }
+        ? { session: str(p.session)!, title: str(p.title)!, files: nat(p.files), commits: nat(p.commits), card: str(p.card), folder: str(p.folder) }
         : null,
     ),
     outbox: nat(o.outbox),
+    refused: Array.isArray(o.refused) ? o.refused.filter((l): l is string => typeof l === "string") : [],
     withheld: list(o.withheld, (w) => (str(w.file) ? { login: str(w.login) ?? "", file: str(w.file)!, reason: str(w.reason) ?? "" } : null)),
     directives: list(o.directives, directive),
     unplanned: list(o.unplanned, (u) => (str(u.repository) ? { repository: str(u.repository)!, sessions: nat(u.sessions) } : null)),
@@ -266,6 +273,9 @@ export function parseStatus(v: unknown): TeamStatus | null {
         ? { account: str(p.account)!, role, status: p.status === "left" ? "left" : "active", since: nat(p.since) }
         : null;
     }),
+    links: list(o.links, (l) =>
+      str(l.from) && str(l.to) && str(l.relation) ? { from: str(l.from)!, to: str(l.to)!, relation: str(l.relation)!, count: nat(l.count) } : null,
+    ),
     repositories: Array.isArray(o.repositories) ? o.repositories.filter((r): r is string => str(r)?.startsWith("repo:") === true) : [],
   };
 }
@@ -401,8 +411,10 @@ export function repoLabel(key: string): string {
   const at = id.indexOf("/");
   return at < 0 ? id : id.slice(at + 1);
 }
-/** A card's short name: `#42` for a forge card, its title otherwise. */
-export const cardRef = (c: { number: number | null; key: string }) => (c.number !== null ? `#${c.number}` : c.key.replace(/^card:/, ""));
+/** A card's short name: `#42` for a forge card (`acme/billing#42` where the cards of every repository are together),
+ * `Team card` for a team-only one: its key says nothing to a person, and its title is beside it. */
+export const cardRef = (c: { number: number | null; repository: string | null }, everywhere = false) =>
+  c.number === null ? "Team card" : `${everywhere && c.repository ? repoLabel(c.repository) : ""}#${c.number}`;
 export const percent = (x: number) => `${Math.round(x * 100)} %`;
 
 /** Who set the lane (`status_by`), in words. */
@@ -446,9 +458,10 @@ export function directiveArgs(d: { title: string; body: string; team: boolean; i
 /** `/team triage confirm <repo> <branch or -> <card>` (coordinator's syntax for TK4). */
 export const triageConfirm = (g: TriageGroup, card: string) => `triage confirm ${g.repository} ${g.branch ?? "-"} ${card}`;
 export const triageNone = (g: TriageGroup) => `triage none ${g.repository} ${g.branch ?? "-"}`;
-/** `/card pin <n> <lane>`: only forge cards of the board's own repository have a number TK4 resolves. */
 /** `/card pin <card key> <lane>`: any card of any repository of the team (the key is the card's own). */
 export const pinArgs = (c: BoardCard, lane: Lane) => (c.key.startsWith("card:") ? `pin ${c.key} ${lane}` : null);
+/** The account whose pin sets the card's lane, or null. */
+export const pinner = (c: BoardCard) => (c.status_by.startsWith("pin:") ? c.status_by.slice(4) : null);
 
 // ---------------------------------------------------------------- before a team (V0.3.1 §12.4, TS1's frozen shapes)
 // `/team` with no team open, `/team start|join … --plan|--confirm`, `/team people --forge`

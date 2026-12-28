@@ -5,7 +5,10 @@
 //! (3) a member's pin (assignee first, then newest); (4) inferred `review` (an open PR links,
 //! structural); (5) inferred `doing` (a branch with a structural link and a commit or session in
 //! the last `team.stalled_days`, or a confirmed session link); (6) `next` only by pin;
-//! (7) `backlog`. Proposed links never move a card.
+//! (7) `backlog`. Proposed links never move a card. T96-004: an open pull request (the forge's
+//! own state) beats a pin to a lane before `review`: a pin holds until the forge is past it.
+//! T96-003: a pull request that closes an issue of the board is a chip on the issue's card, not
+//! a second card ([`closes`]).
 //!
 //! **The rows read (TK4's reading contract with the team store builder, TK2/TK6).**
 //! - `Card` (`card:<repo id>#<n>` or `card:<team hash>/<id>`): label the title; `extra.state`
@@ -14,10 +17,12 @@
 //!   `status`, `status_by`, `since`, `history` as [`record`] writes them.
 //! - `links` edges into a card ([`hae_knowledge::Store::card_links`]) from `Session`,
 //!   `Branch`, `PullRequest` or `Commit` nodes, with their `trust`; a `PullRequest`'s
-//!   `extra.state`/`merged`/`number`.
+//!   `extra.state`/`merged`/`number`. From an `Account`, source [`LOCAL`]: this machine's own
+//!   work on the card that no published record says yet (T96-002).
 //! - `pinned` edges `Account → Card`: `extra.lane`, `author`, `valid_from` (the line's time);
-//!   the pin is a lead's when `extra.role` is `lead` (the roster at apply time) or the
-//!   `Account` node's `extra.role` is.
+//!   the pin is a lead's when `extra.role` is `lead` (the roster when it was signed) or the
+//!   `Account` node's `extra.role` is. A null `lane` is a pin taken back; a lead's takes back
+//!   every pin made until then (T96-004).
 //! - `Session` (`ses:<ref>`): label the title, `extra.day`, `author`; `works_on` its
 //!   `Repository` and `Branch` (`branch:<repo id>@<name>`).
 //! - Enumeration: the store has no listing by kind, so [`nodes_of`] walks every live edge from
@@ -30,6 +35,10 @@ use hae_knowledge::{Edge, Node, NodeKind, Relation, Store, Trust};
 use serde_json::{Value, json};
 
 use crate::views::{Board, BoardCard, BoardLane, Lane, LaneChange, SessionRow, Unplanned};
+
+/// The `source` of the rows that say what this person does on this machine: never published,
+/// and kept by a rebuild (no file of the team repository holds them).
+pub const LOCAL: &str = "local";
 
 /// `extra.history` keeps this many changes.
 pub const HISTORY_MAX: usize = 20;
@@ -74,12 +83,20 @@ fn compute(
     let mut last_event = card.valid_from.max(u64_of(&card.extra, "updated_at"));
     let (mut open_pr, mut merged_pr, mut branch_recent, mut confirmed_session) =
         (false, false, false, false);
+    let mut maybe: HashSet<i64> = HashSet::new();
+    let mut sessions: HashSet<i64> = HashSet::new();
     for link in &links {
         let Some(src) = team.node_by_id(link.src)? else {
             continue;
         };
         if link.trust == Trust::Proposed {
-            facts.maybe += 1;
+            if !decided(team, &src)? {
+                maybe.insert(src.id);
+            }
+            continue;
+        }
+        // T100-004: a link taken back is still an edge, of a person's own word.
+        if !link.counts() {
             continue;
         }
         let at = link.valid_from.max(src.valid_from);
@@ -99,7 +116,9 @@ fn compute(
                 }
             }
             NodeKind::Session => {
-                facts.sessions += 1;
+                // Its branch and its person may both have linked it (T106-001).
+                sessions.insert(src.id);
+                facts.sessions = sessions.len() as u64;
                 last_event = last_event.max(at);
                 if link.trust == Trust::Confirmed {
                     confirmed_session = true;
@@ -114,9 +133,17 @@ fn compute(
                     branch_recent = true;
                 }
             }
+            // This person's own work here (`LOCAL`): the link's time, not the account's.
+            NodeKind::Account => {
+                last_event = last_event.max(link.valid_from);
+                branch_recent |=
+                    link.trust == Trust::Structural && recent(link.valid_from, stalled_days, now);
+                confirmed_session |= link.trust == Trust::Confirmed;
+            }
             _ => {}
         }
     }
+    facts.maybe = maybe.len() as u64;
     facts.pull_requests.sort_unstable();
     facts.pull_requests.dedup();
     // Rule 1: the issue closed, the card's own pull request merged, or a pull request linked by
@@ -127,12 +154,16 @@ fn compute(
     // An open card that is itself a pull request is in review.
     let is_open_pull =
         card.extra.get("is_pull").and_then(Value::as_bool) == Some(true) && is_open(&card.extra);
+    let in_review = open_pr || is_open_pull;
+    let pin = (pins_of(team, card)?.into_iter().next())
+        .filter(|(lane, _)| !in_review || *lane >= Lane::Review);
     let (lane, by) = if forge_done {
         (Lane::Done, "forge".to_owned())
-    } else if let Some((lane, account)) = pin(team, card)? {
-        facts.pinned_open = lane == Lane::Done;
+    } else if let Some((lane, account)) = pin {
+        // A team-only card has no issue to be still open.
+        facts.pinned_open = lane == Lane::Done && card_number(card).is_some();
         (lane, format!("pin:{account}"))
-    } else if open_pr || is_open_pull {
+    } else if in_review {
         (Lane::Review, "inferred:pr".to_owned())
     } else if branch_recent {
         (Lane::Doing, "inferred:branch".to_owned())
@@ -144,6 +175,53 @@ fn compute(
     let stalled =
         matches!(lane, Lane::Doing | Lane::Review) && !recent(last_event, stalled_days, now);
     Ok((Status { lane, by, stalled }, facts))
+}
+
+/// Someone already said which card `session` is about (or that none is): its other proposals
+/// are no longer a "maybe".
+pub fn decided(team: &dyn Store, session: &Node) -> crate::Result<bool> {
+    if session.extra.get("no_card").and_then(Value::as_bool) == Some(true) {
+        return Ok(true);
+    }
+    Ok(neighbours(team, session, Relation::Links, true)?
+        .iter()
+        .any(|(e, n)| n.kind == NodeKind::Card && e.counts()))
+}
+
+/// The issue's card that `card`, a pull request, closes, when that card says it all: the pull
+/// request is a chip on it (T96-003). `None` for an issue, for a pull request that closes none
+/// (or one the forge never listed), and while it is open after its issue was closed.
+pub fn closes(team: &dyn Store, card: &Node) -> crate::Result<Option<Node>> {
+    if card.extra.get("is_pull").and_then(Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let Some(pr) = (card.key.strip_prefix("card:"))
+        .map(|id| team.node(&format!("pr:{id}")))
+        .transpose()?
+        .flatten()
+        .filter(Node::live)
+    else {
+        return Ok(None);
+    };
+    let issues = neighbours(team, &pr, Relation::Links, true)?;
+    Ok(issues.into_iter().map(|(_, n)| n).find(|n| {
+        n.kind == NodeKind::Card
+            && n.key != card.key
+            && n.extra.get("is_pull").and_then(Value::as_bool) != Some(true)
+            && n.extra.get("state").is_some()
+            && (is_open(&n.extra) || !is_open(&card.extra))
+    }))
+}
+
+/// The cards the board shows, sorted by key.
+pub fn cards(team: &dyn Store) -> crate::Result<Vec<Node>> {
+    let mut out = Vec::new();
+    for card in nodes_of(team, &[NodeKind::Card])? {
+        if closes(team, &card)?.is_none() {
+            out.push(card);
+        }
+    }
+    Ok(out)
 }
 
 fn recent(at: u64, stalled_days: u32, now: u64) -> bool {
@@ -159,38 +237,52 @@ fn u64_of(extra: &Value, key: &str) -> u64 {
     extra.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// Rules 2 and 3: the newest lead's pin, else a member's (the card's assignee first, then the
-/// newest). `None` when no live pin names a lane.
-fn pin(team: &dyn Store, card: &Node) -> crate::Result<Option<(Lane, String)>> {
+/// The pins that stand on `card` (its key), the one that counts first: a lead's, else a member's
+/// (the card's assignee first), the newest of each. A lane and `acct:<host>/<login>`.
+pub fn pins(team: &dyn Store, card: &str) -> crate::Result<Vec<(Lane, String)>> {
+    match team.node(card)?.filter(Node::live) {
+        Some(card) => pins_of(team, &card),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Rules 2 and 3, over the live `pinned` edges.
+fn pins_of(team: &dyn Store, card: &Node) -> crate::Result<Vec<(Lane, String)>> {
     let assignees: Vec<&str> = (card.extra.get("assignees").and_then(Value::as_array))
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    // (lead, assignee, time, edge id) ranks a pin; the highest wins.
-    type Rank = (bool, bool, u64, i64);
-    let mut best: Option<(Rank, Lane, String)> = None;
-    for edge in team.edges_of(card.id)? {
-        if edge.relation != Relation::Pinned || edge.dst != card.id || edge.valid_to.is_some() {
-            continue;
-        }
+    let mut edges = team.edges_of(card.id)?;
+    edges.retain(|e| e.relation == Relation::Pinned && e.dst == card.id && e.valid_to.is_none());
+    let by_lead = |e: &Edge| e.extra.get("role").and_then(Value::as_str) == Some("lead");
+    // T96-004: a lead's unpin takes back every pin made until then.
+    let taken_back = (edges.iter())
+        .filter(|e| by_lead(e) && e.extra.get("lane").is_some_and(Value::is_null))
+        .map(|e| e.valid_from)
+        .max();
+    // (lead, assignee, time, edge id) ranks a pin; the highest counts.
+    let mut out = Vec::new();
+    for edge in edges {
         let Some(lane) = (edge.extra.get("lane").or_else(|| edge.extra.get("status")))
             .and_then(Value::as_str)
             .and_then(Lane::parse)
         else {
             continue;
         };
+        if taken_back.is_some_and(|at| edge.valid_from <= at) {
+            continue;
+        }
         let Some(account) = team.node_by_id(edge.src)? else {
             continue;
         };
-        let who = edge.author.clone().unwrap_or_else(|| account.key.clone());
-        let lead = edge.extra.get("role").and_then(Value::as_str) == Some("lead")
-            || account.extra.get("role").and_then(Value::as_str) == Some("lead");
+        let lead =
+            by_lead(&edge) || account.extra.get("role").and_then(Value::as_str) == Some("lead");
+        let who = edge.author.unwrap_or(account.key);
         let login = who.rsplit('/').next().unwrap_or("");
         let rank = (lead, assignees.contains(&login), edge.valid_from, edge.id);
-        if best.as_ref().is_none_or(|(r, ..)| rank > *r) {
-            best = Some((rank, lane, who));
-        }
+        out.push((rank, lane, who));
     }
-    Ok(best.map(|(_, lane, who)| (lane, who)))
+    out.sort_by_key(|(rank, ..)| std::cmp::Reverse(*rank));
+    Ok(out.into_iter().map(|(_, lane, who)| (lane, who)).collect())
 }
 
 /// Every live node of `kinds` reachable from the store's level-0 nodes over live edges (see the
@@ -224,6 +316,97 @@ pub fn nodes_of(team: &dyn Store, kinds: &[NodeKind]) -> crate::Result<Vec<Node>
     Ok(out)
 }
 
+/// What no file of the team repository holds, for [`crate::rebuild`]: the forge's rows of the
+/// repositories in `scope` (cards with their lane history, pull requests, the last poll) and
+/// the [`LOCAL`] links to their cards.
+pub(crate) fn mirrored(
+    team: &dyn Store,
+    scope: Option<&crate::Scope>,
+) -> crate::Result<hae_knowledge::Batch> {
+    let kinds = [
+        NodeKind::Team,
+        NodeKind::Account,
+        NodeKind::Repository,
+        NodeKind::Card,
+        NodeKind::PullRequest,
+    ];
+    let found = nodes_of(team, &kinds)?;
+    let in_scope = |key: &str| scope.is_none_or(|s| s.contains(key));
+    let mut keys: BTreeMap<i64, String> = BTreeMap::new();
+    let mut batch = hae_knowledge::Batch::default();
+    let by = |e: &Edge| e.extra.get("by").and_then(Value::as_str).map(str::to_owned);
+    for n in &found {
+        let forge = n.source == "forge"
+            && match n.kind {
+                NodeKind::Repository => in_scope(&n.key),
+                // `card:<repo id>#<n>`, `pr:<repo id>#<n>`
+                _ => (n
+                    .key
+                    .split_once(':')
+                    .and_then(|(_, id)| id.rsplit_once('#')))
+                .is_some_and(|(id, _)| in_scope(&format!("repo:{id}"))),
+            };
+        if forge {
+            batch.nodes.push(renew(n, n.extra.clone()));
+        } else if n.kind == NodeKind::Team
+            || (n.kind == NodeKind::Account
+                && (team.edges_of(n.id)?.iter()).any(|e| by(e).as_deref() == Some(LOCAL)))
+        {
+            // the ends of the kept edges; the clone's own files write them again
+            batch.nodes.push(renew(n, json!({})));
+        } else {
+            continue;
+        }
+        keys.insert(n.id, n.key.clone());
+    }
+    for n in &found {
+        for e in team.edges_of(n.id)? {
+            let Some(source) = by(&e).filter(|b| b == "forge" || b == LOCAL) else {
+                continue;
+            };
+            if e.src != n.id || e.valid_to.is_some() {
+                continue;
+            }
+            if let (Some(src), Some(dst)) = (keys.get(&e.src), keys.get(&e.dst)) {
+                batch.edges.push(hae_knowledge::NewEdge {
+                    src_key: src.clone(),
+                    dst_key: dst.clone(),
+                    relation: e.relation,
+                    origin: e.origin,
+                    source,
+                    confidence: e.confidence,
+                    evidence: e.evidence,
+                    valid_from: e.valid_from,
+                    trust: e.trust,
+                    author: e.author,
+                    packet: e.packet,
+                    extra: e.extra,
+                });
+            }
+        }
+    }
+    Ok(batch)
+}
+
+/// `n` as a batch writes it, with `extra`.
+fn renew(n: &Node, extra: Value) -> hae_knowledge::NewNode {
+    hae_knowledge::NewNode {
+        key: n.key.clone(),
+        kind: n.kind,
+        label: n.label.clone(),
+        text: n.text.clone(),
+        origin: n.origin,
+        source: n.source.clone(),
+        confidence: n.confidence,
+        evidence: n.evidence.clone(),
+        valid_from: n.valid_from,
+        extra,
+        trust: n.trust,
+        author: n.author.clone(),
+        packet: n.packet.clone(),
+    }
+}
+
 /// The live neighbours of `node` over `relation` in one direction, with the edge.
 pub fn neighbours(
     store: &dyn Store,
@@ -248,14 +431,106 @@ pub fn neighbours(
     Ok(out)
 }
 
+/// T100-003: what an answer about `node`, a card or a pull request, says of where it stands: the
+/// card's lane, the issue's and each linked pull request's state on the forge, and how old the
+/// forge's part is (the last sync that read its repository). `None` for any other row.
+pub fn state_line(
+    team: &dyn Store,
+    node: &Node,
+    stalled_days: u32,
+    now: u64,
+) -> crate::Result<Option<String>> {
+    let on_forge = |extra: &Value| match extra.get("state").and_then(Value::as_str) {
+        _ if extra.get("merged").and_then(Value::as_bool) == Some(true) => Some("merged"),
+        Some("closed") => Some("closed"),
+        Some(_) => Some("open"),
+        None => None,
+    };
+    let mut parts = Vec::new();
+    let repo = match node.kind {
+        NodeKind::Card => {
+            let (status, _) = compute(team, node, stalled_days, now)?;
+            parts.push(format!("lane {}", status.lane.as_str()));
+            if status.stalled {
+                parts.push("stalled".to_owned());
+            }
+            let pull = node.extra.get("is_pull").and_then(Value::as_bool) == Some(true);
+            let what = if pull { "pull request" } else { "issue" };
+            // T106-006: a team-only card has a state and no issue.
+            match card_number(node) {
+                Some(_) => parts.extend(on_forge(&node.extra).map(|s| format!("{what} {s}"))),
+                None => parts.push("the team's own card, no issue".to_owned()),
+            }
+            // A mirrored card's own pull request says the same again.
+            let own = node.key.replacen("card:", "pr:", 1);
+            for (e, pr) in neighbours(team, node, Relation::Links, false)? {
+                if pr.kind == NodeKind::PullRequest
+                    && pr.key != own
+                    && e.trust != Trust::Proposed
+                    && let (Some(n), Some(s)) = (u64_at(&pr.extra, "number"), on_forge(&pr.extra))
+                {
+                    parts.push(format!("pull request #{n} {s}"));
+                }
+            }
+            // A team-only card is on no forge.
+            if card_number(node).is_none() {
+                return Ok(Some(parts.join(" · ")));
+            }
+            card_repository(node)
+        }
+        NodeKind::PullRequest => {
+            parts.extend(on_forge(&node.extra).map(|s| format!("pull request {s}")));
+            (node
+                .key
+                .strip_prefix("pr:")
+                .and_then(|k| k.rsplit_once('#')))
+            .map(|(id, _)| format!("repo:{id}"))
+        }
+        _ => return Ok(None),
+    };
+    let polled = match repo {
+        Some(r) => (team.node(&r)?.filter(Node::live))
+            .and_then(|r| r.extra.get("forge_polled_at").and_then(Value::as_u64)),
+        None => None,
+    };
+    parts.push(match polled {
+        Some(at) => format!("the forge as of {}", ago(now.saturating_sub(at))),
+        None => "its repository was not read from the forge yet".to_owned(),
+    });
+    Ok(Some(parts.join(" · ")))
+}
+
+fn u64_at(extra: &Value, key: &str) -> Option<u64> {
+    extra.get(key).and_then(Value::as_u64)
+}
+
+/// `40 seconds ago`, `3 minutes ago`, `2 hours ago`, `5 days ago`.
+fn ago(secs: u64) -> String {
+    let (n, unit) = match secs {
+        0..60 => (secs, "second"),
+        60..3_600 => (secs / 60, "minute"),
+        3_600..DAY => (secs / 3_600, "hour"),
+        _ => (secs / DAY, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// The repository of a card: its key's `<repo id>` (a mirrored card) or `extra.repository`.
-pub(crate) fn card_repository(card: &Node) -> Option<String> {
+pub fn card_repository(card: &Node) -> Option<String> {
     if let Some(r) = card.extra.get("repository").and_then(Value::as_str) {
         return Some(r.to_owned());
     }
     let id = card.key.strip_prefix("card:")?;
     let (repo, n) = id.rsplit_once('#')?;
     (n.parse::<u64>().is_ok() && repo.matches('/').count() >= 2).then(|| format!("repo:{repo}"))
+}
+
+/// A card's key as a person reads it: `owner/name#n`, or a team-only card's whole key.
+pub fn short(card: &str) -> &str {
+    match (card.strip_prefix("card:"), card.contains('#')) {
+        (Some(id), true) => id.split_once('/').map_or(id, |(_, rest)| rest),
+        _ => card,
+    }
 }
 
 /// The issue or PR number of a mirrored card.
@@ -304,6 +579,22 @@ fn day_of(at: u64) -> String {
         .to_string()
 }
 
+/// How long ago the forge was read for `repository` (`None`: the one read longest ago).
+pub fn forge_age(
+    team: &dyn Store,
+    repository: Option<&str>,
+    now: u64,
+) -> crate::Result<Option<u64>> {
+    let repositories = match repository {
+        Some(key) => team.node(key)?.filter(Node::live).into_iter().collect(),
+        None => nodes_of(team, &[NodeKind::Repository])?,
+    };
+    Ok((repositories.iter())
+        .filter_map(|r| r.extra.get("forge_polled_at")?.as_u64())
+        .min()
+        .map(|at| now.saturating_sub(at)))
+}
+
 /// The board of `repository` (or every repository in scope).
 pub fn board(
     team: &dyn Store,
@@ -316,10 +607,15 @@ pub fn board(
         Lane::ALL.iter().map(|l| (*l, Vec::new())).collect();
     for card in nodes.iter().filter(|n| n.kind == NodeKind::Card) {
         let repo = card_repository(card);
-        if repository.is_some_and(|r| repo.as_deref() != Some(r)) {
+        if repository.is_some_and(|r| repo.as_deref() != Some(r)) || closes(team, card)?.is_some() {
             continue;
         }
         let (status, facts) = compute(team, card, stalled_days, now)?;
+        // A number or a key someone once named and no file or forge ever described: nothing is
+        // left to show once its pin and links are gone (T96-005).
+        if card.label == card.key && status.by == "default" && facts.maybe == 0 {
+            continue;
+        }
         let strings = |key: &str| -> Vec<String> {
             (card.extra.get(key).and_then(Value::as_array))
                 .map(|a| {
@@ -383,7 +679,7 @@ pub fn board(
     for session in nodes.iter().filter(|n| n.kind == NodeKind::Session) {
         let linked = neighbours(team, session, Relation::Links, true)?
             .iter()
-            .any(|(e, _)| e.trust != Trust::Proposed);
+            .any(|(e, _)| e.counts());
         if linked {
             continue;
         }
@@ -396,7 +692,7 @@ pub fn board(
     }
     Ok(Board {
         repository: repository.map(str::to_owned),
-        cached_age: None,
+        cached_age: forge_age(team, repository, now)?,
         lanes: lanes
             .into_iter()
             .map(|(lane, cards)| BoardLane { lane, cards })
@@ -454,21 +750,7 @@ pub fn record(team: &dyn Store, stalled_days: u32, now: u64) -> crate::Result<u6
         extra["status"] = json!(status.lane.as_str());
         extra["status_by"] = json!(status.by);
         extra["stalled"] = json!(status.stalled);
-        batch.nodes.push(hae_knowledge::NewNode {
-            key: card.key.clone(),
-            kind: card.kind,
-            label: card.label.clone(),
-            text: card.text.clone(),
-            origin: card.origin,
-            source: card.source.clone(),
-            confidence: card.confidence,
-            evidence: card.evidence.clone(),
-            valid_from: card.valid_from,
-            extra,
-            trust: card.trust,
-            author: card.author.clone(),
-            packet: card.packet.clone(),
-        });
+        batch.nodes.push(renew(&card, extra));
     }
     if !batch.nodes.is_empty() {
         team.apply(batch, now)?;
@@ -490,10 +772,13 @@ pub fn me_cards(
         if s.author.as_deref() != Some(account) {
             continue;
         }
-        for (e, card) in neighbours(team, &s, Relation::Links, true)? {
-            if card.kind == NodeKind::Card && e.trust != Trust::Proposed {
-                *counts.entry(card.key).or_default() += 1;
-            }
+        let cards: std::collections::BTreeSet<String> =
+            (neighbours(team, &s, Relation::Links, true)?.into_iter())
+                .filter(|(e, card)| card.kind == NodeKind::Card && e.counts())
+                .map(|(_, card)| card.key)
+                .collect();
+        for card in cards {
+            *counts.entry(card).or_default() += 1;
         }
     }
     let mut out = Vec::new();

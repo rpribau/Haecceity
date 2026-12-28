@@ -7,7 +7,7 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.0 (stable) · 0.3.1-prerelease-5 (preview) · MIT · macOS and Linux
+Alpha · 0.3.1 (stable) · MIT · macOS and Linux
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
@@ -44,17 +44,9 @@ newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
 picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
 
-**0.3.0 is the stable release**, and it is what the line above installs. **0.3.1-prerelease-5 is a preview**,
-published as a GitHub pre-release: the script never picks it by itself, only when you name it:
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/Haecceity/main/install.sh | HAE_VERSION=0.3.1-prerelease-5 sh
-```
-
-Read its release notes first: they list what changed and the known limits. This page
-describes the preview (new since 0.3.0: the guided set-up and the stored key, chats on the knowledge map, Team
-before there is a team, and on macOS the isolation of the agent's commands); 0.3.0's own page is the README at the tag
-`v0.3.0`.
+**0.3.1 is the stable release**, and it is what the line above installs. To update from an earlier version, 0.3.0 or a
+0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are.
+What changed and the known limits are in the release notes ([`CHANGELOG.md`](CHANGELOG.md)).
 
 ### Building from source
 
@@ -178,7 +170,7 @@ symbol export_csv (sym:src/export.rs::export_csv)  src/export.rs:4-6  #16
 (The `store` path is shortened; the numbers are those of the sample.) The agent gets the same answers through its
 `knowledge` tool, and `/knowledge` shows them in the terminal and the browser.
 
-**Past chats** (preview). The Knowledge page shows what a chat produced:
+**Past chats.** The Knowledge page shows what a chat produced:
 
 <p align="center">
 <picture>
@@ -267,7 +259,7 @@ repository's.<br><br>
 - **Knowledge core**: modules, files, symbols, documents, config keys, dependencies, commits and your past sessions,
   each fact with its evidence and where it came from. Symbols come from Rust, TypeScript, JavaScript, Python, Go,
   Bash, Swift, C, C++ and C#; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make and .NET projects. Secrets the harness knows of are scrubbed before anything is
-  stored. Your past chats are on the map too (preview): which chat made a file or a commit, your notes, forget; a
+  stored. Your past chats are on the map too: which chat made a file or a commit, your notes, forget; a
   model reads of them only a short, framed quote.
   [`docs/KNOWLEDGE.md`](docs/KNOWLEDGE.md).
 - **Web engine**: the model gets `web_search` and `webfetch`, answered by asking public sites' own search interfaces
@@ -275,8 +267,8 @@ repository's.<br><br>
   `robots.txt` and are never disguised as a browser. [`docs/WEB.md`](docs/WEB.md), [`docs/BOT.md`](docs/BOT.md).
 - **Teams (experimental)**: members share what their sessions worked on (repository, branch, files, the card), never
   prompts, answers or file contents, as signed records in a git repository the team owns, by default only when you say yes.
-  A lead's directives reach every member's agent. GitHub, or your own Gitea in the preview (tested against a
-  simulated Gitea only). [`docs/TEAM.md`](docs/TEAM.md). Before there is a team (preview), the web UI's Team place shows
+  A lead's directives reach every member's agent. GitHub, or your own Gitea (tested with two accounts on
+  a real one). [`docs/TEAM.md`](docs/TEAM.md). Before there is a team, the web UI's Team place shows
   what starting one needs:
 
 <p align="center">
@@ -288,7 +280,7 @@ repository's.<br><br>
 
 - **MCP**: `hae mcp add <name> -- <command>`, `hae mcp login <server>` for OAuth, `hae mcp import` to copy the servers
   other tools use. [`docs/MCP.md`](docs/MCP.md). The web UI adds remote servers from the MCP Registry under Settings,
-  Connections (preview):
+  Connections:
 
 <p align="center">
 <picture>
@@ -308,13 +300,26 @@ repository's.<br><br>
   rules per tool and pattern change that, and a `deny` holds in every mode.
 - Code a project brings (its MCP servers, hooks, plugins, installed skills) never runs until you approve it on
   `/trust`. A project's config cannot loosen permissions or choose providers.
-- Some asks hold in every mode but yolo: files outside the project, `.env` files, the harness's own config and trust
-  store, and a shell command it cannot parse safely.
+- Some things ask in every mode but yolo: the file tools outside the project, reading or changing a `.env` file, a shell
+  command it cannot parse safely and, yolo included, changing the harness's own config and trust store. With nobody to
+  answer, `hae run --auto` allows the first and the third and refuses the others; the agent is told and goes on
+  without them.
+- On macOS and Linux, in every mode but yolo, a command cannot read or change a file called `.env` that nobody allowed,
+  whatever the command's text. Where the isolation below is off (Windows, root, a Linux kernel older than 5.14, or turned
+  off), a command that does not name the file, such as `grep -r`, can show it to the model unasked. **A `.env` file committed or stashed in git is hidden from the
+  agent's git commands, not locked away**: replace a key that was ever committed
+  ([how it works](docs/PROVIDERS.md#env-files-and-the-agents-commands)).
 - `bash` is not confined to the project: once a command is allowed it runs as you. For a repository you do not trust,
   keep `"bash": "ask"` and avoid auto mode (the default of `hae run`), `--auto` and `--yolo`.
-- In the preview, on macOS, every command the agent runs is under an OS policy that keeps it from Haecceity's own
-  stored keys, sign-ins and settings (it still reads and writes your other files). It is a layer beside the other
-  checks, not a guarantee. Linux and Windows have no such isolation yet.
+- On macOS and Linux, every command the agent runs is under a policy that keeps it from Haecceity's own
+  stored keys, sign-ins and settings, and from `.env` files (it still reads and writes your other files). It is a layer beside the other
+  checks, not a guarantee. On Linux it needs kernel 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9) and a
+  user that is not root; where it is off, Haecceity says so at start. Its tests run on Ubuntu 22.04 and 24.04 only.
+  Windows has no such isolation yet.
+- On Linux the isolation makes a command that opens thousands of files slower: a search of 20,000 files with `rg` took
+  0.36 s in place of 0.06 s, `git status` there 0.07 s in place of 0.05 s, a `cargo build` the same time. You can turn it
+  off (`HAE_ISOLATION=off`, or `"isolation": {"children": "off"}` in your own config); then the agent's commands can read
+  your stored keys and any `.env` file they do not name, and change Haecceity's settings.
   [`docs/PROVIDERS.md`](docs/PROVIDERS.md#the-isolation-of-the-agents-commands).
 
 ## Status and limits
@@ -327,8 +332,8 @@ Haecceity is **alpha**: commands, settings and on-disk formats may change before
 | OpenRouter, OpenAI, Anthropic, local servers | Tested against mock servers, not measured live |
 | Web UI | Alpha; tested in Chrome on macOS only |
 | Knowledge core, web engine | Alpha; web search quality not measured with a real model |
-| Teams | Experimental; GitHub (github.com), and your own Gitea in the preview; tested with local fixtures, a fake GitHub and a simulated Gitea |
-| `claude-subscription` provider | Experimental; uses your Claude Code CLI; tested against a fake CLI only |
+| Teams | Experimental; GitHub (github.com) and your own Gitea; tested with two accounts on a real self-hosted Gitea, and with a fake GitHub |
+| `claude-subscription` provider | Experimental; uses your Claude Code CLI |
 | Windows | Not supported |
 
 Known limits, release by release: [`CHANGELOG.md`](CHANGELOG.md).

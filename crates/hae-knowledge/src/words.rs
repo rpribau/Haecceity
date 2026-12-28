@@ -32,6 +32,9 @@ macro_rules! chat_word {
     (probable) => {
         "probable"
     };
+    (listed) => {
+        "listed"
+    };
     (unknown) => {
         "unknown"
     };
@@ -45,6 +48,7 @@ pub const PIECE: &str = chat_word!(piece);
 pub const MADE: &str = chat_word!(made);
 pub const CARRIED: &str = chat_word!(carried);
 pub const PROBABLE: &str = chat_word!(probable);
+pub const LISTED: &str = chat_word!(listed);
 pub const UNKNOWN: &str = chat_word!(unknown);
 
 /// The word a person reads for a `produced` edge's [`crate::How`].
@@ -53,6 +57,7 @@ pub fn how(h: crate::How) -> &'static str {
         crate::How::Made => MADE,
         crate::How::Carried => CARRIED,
         crate::How::Probable => PROBABLE,
+        crate::How::Listed => LISTED,
     }
 }
 

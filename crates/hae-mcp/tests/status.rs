@@ -300,3 +300,18 @@ async fn exit_after_connect_keeps_stderr() {
     assert_eq!(stderr, ["starting", "fatal: lost db"]);
     manager.shutdown().await;
 }
+
+/// T109-001: a program that refuses its key prints it; the status holds the line without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn t109_001_a_servers_own_secret_is_not_in_its_stderr() {
+    let status = settle(
+        "docs",
+        server(serde_json::json!({"type": "local",
+            "command": ["sh", "-c", "echo \"bad key $K_TOKEN for $2\" >&2; exit 1", "srv", "--token", "madeup-one"],
+            "environment": {"K_TOKEN": "madeup-two"}})),
+    )
+    .await;
+    let (error, _, stderr) = failed(&status);
+    assert!(!error.contains("madeup"), "{error}");
+    assert_eq!(stderr, ["bad key *** for ***"]);
+}

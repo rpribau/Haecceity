@@ -138,7 +138,13 @@ async fn claude_code_and_cursor_setup_imported_in_one_command() {
     let mock = MockNvidia::start(vec![answer("never")]).await;
     let run = hae(&p, &config(&mock, json!({})), &["run", "/mcp"]).await;
     assert!(run.stdout.contains("docs (local): not started"), "{run:?}");
-    assert!(run.stderr.contains("[trust] pending mcp docs"), "{run:?}");
+    // T99-010: it is in the person's own file already
+    assert!(
+        run.stderr.contains(
+            "[trust] pending mcp docs (approve it in the TUI: /trust, or with a permission rule"
+        ),
+        "{run:?}"
+    );
     let mock = MockNvidia::start(vec![answer("never")]).await;
     let rule =
         json!({"permission": {"mcp_project_server": {"docs": "allow", "remote-docs": "allow"}}});

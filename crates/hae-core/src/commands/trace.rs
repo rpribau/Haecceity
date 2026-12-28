@@ -20,7 +20,23 @@ pub(super) const COMMAND: Builtin = Builtin {
 };
 
 fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
-    let Some(v) = &ctx.live.verdict else {
+    let earlier = || {
+        let data = ctx.store.as_ref()?.dir.parent()?;
+        let file = data
+            .join("traces")
+            .join(format!("{}.jsonl", ctx.live.session_id));
+        let records = crate::knowledge::read_trace(&file);
+        records.into_iter().rev().find_map(|r| match r {
+            crate::trace::TraceRecord::Verdict {
+                verdict,
+                child: None,
+                ..
+            } => Some(verdict),
+            _ => None,
+        })
+    };
+    // A resumed chat's last verdict is in its trace file (T99-005).
+    let Some(v) = &ctx.live.verdict.clone().or_else(earlier) else {
         return Ok(Reply::plain(
             "no verdict yet: it comes when a turn completes (verify.report on)",
         ));

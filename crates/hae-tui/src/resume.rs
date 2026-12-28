@@ -38,7 +38,10 @@ impl ResumePicker {
             .filter_map(|s| {
                 Some(Row {
                     id: s["id"].as_str()?.to_owned(),
-                    title: s["title"].as_str().map(str::to_owned),
+                    // an empty title is none: the row shows the id (T99-011)
+                    title: (s["title"].as_str())
+                        .filter(|t| !t.trim().is_empty())
+                        .map(str::to_owned),
                     updated_at: s["updated_at"].as_u64(),
                 })
             })
