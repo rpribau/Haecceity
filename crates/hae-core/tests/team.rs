@@ -1946,20 +1946,6 @@ async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
     let (_, said) = said_of(&mut h, "comment 43 for whoever comes").await;
     assert!(said.contains("not kept"), "{said}");
     assert_eq!(kept(), 1);
-    // A sync leaves a write that is locked, and a process another test starts holds a copy of the
-    // engine's lock until it runs its program: the one sync below is asked for with the lock free.
-    let waits = std::fs::read_dir(&outbox).unwrap().next().unwrap().unwrap();
-    let file = std::fs::File::open(waits.path()).unwrap();
-    let mut free = false;
-    for _ in 0..100 {
-        free = file.try_lock().is_ok();
-        if free {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(free, "the write is still locked");
-    file.unlock().unwrap();
     forge.set_offline(false);
     forge.item(REPO, hae_forge::test_support::issue(43, "New", 1));
     h.send(Op::TeamSync {}).await;

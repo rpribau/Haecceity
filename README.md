@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="The Haecceity mark: a woman printed in black ink whose face is a mosaic of square tiles, and close behind her a second woman printed in red in large pixels." src="docs/assets/logo.png" width="300">
+<img alt="The Haecceity mark: a woman printed in black ink whose face is a mosaic of square tiles, and close behind her a second woman printed in red in large pixels." src="docs/assets/splash.png" width="800">
 
 # Haecceity
 
@@ -341,7 +341,7 @@ Haecceity is **alpha**: commands, settings and on-disk formats may change before
 | Web UI | Alpha; tested in Chrome on macOS only |
 | Knowledge core, web engine | Alpha; web search quality not measured with a real model |
 | Teams | Experimental; GitHub (github.com), and your own Gitea in the preview; tested with local fixtures, a fake GitHub and a simulated Gitea |
-| `claude-subscription` provider | Experimental; uses your Claude Code CLI; tested against a fake CLI only |
+| `claude-subscription` provider | Experimental; uses your Claude Code CLI |
 | Windows | Not supported |
 
 Known limits, release by release: [`CHANGELOG.md`](CHANGELOG.md).

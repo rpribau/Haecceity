@@ -137,12 +137,14 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
     };
     h.turn("change two files and commit").await;
     let made = git(&project, &home, &["rev-parse", "HEAD"]);
-    let produced = |store: &MemStore| {
-        live_edges(store, &format!("ses:{sid}"))
-            .into_iter()
-            .any(|(e, n)| e.relation == Relation::Produced && n.key == format!("commit:{made}"))
-    };
-    until("the produced edge", || produced(&store)).await;
+    // The turn's last job: the worker has run all of its others (T106-009). An edge is no sign of
+    // that: a slow start build reads this open chat from disk, and stores some of them first
+    // (with the turn's end `unknown`).
+    until("the turn's end", || {
+        (store.node(&format!("turn:{sid}/1")).unwrap())
+            .is_some_and(|n| n.extra["end"] == "completed")
+    })
+    .await;
 
     let journal = hae_knowledge::journal::read(&h.dir.path().join(format!("chats/{sid}.jsonl")));
     let session = h.store().load(&sid).unwrap();
@@ -206,10 +208,6 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
     }
 
     // The store: per-hunk edges with their lines, the symbol, the commit.
-    until("the edit's edge", || {
-        !touches(&store, &sid, "src/lib.rs").is_empty()
-    })
-    .await;
     let lib_edges = touches(&store, &sid, "src/lib.rs");
     // One edge per hunk of the edit, one without lines for the `bash` call; the edit call's
     // line-less `touches` edge has expired (`[A4]`).

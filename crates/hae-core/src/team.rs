@@ -951,7 +951,7 @@ impl TeamCore {
                 Ok(f)
             });
         match written {
-            Ok(lock) => Kept::File(Sending { file, _lock: lock }),
+            Ok(lock) => Kept::File(Sending { file, lock }),
             Err(e) => {
                 tracing::warn!(error = %e, "team: forge write not queued");
                 Kept::Unwritten
@@ -2481,7 +2481,17 @@ fn write_target(
 /// process (a sync in a second terminal) sends it too.
 struct Sending {
     file: PathBuf,
-    _lock: std::fs::File,
+    lock: std::fs::File,
+}
+
+impl Drop for Sending {
+    /// Closing is not enough: a process this one is starting holds a copy of the open file until it
+    /// runs its program, and the lock with it. Unlocking frees it for every copy (T111-001).
+    fn drop(&mut self) {
+        if let Err(e) = self.lock.unlock() {
+            tracing::warn!(error = %e, "team: a kept write stays locked until this process ends");
+        }
+    }
 }
 
 impl Sending {
@@ -2491,7 +2501,7 @@ impl Sending {
         lock.try_lock().ok()?;
         file.exists().then(|| Self {
             file: file.to_owned(),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -3319,5 +3329,70 @@ mod tests {
         for k in ["file:src/a.rs", "ses:1", "pkg:core", "lib.rs"] {
             assert!(!routes_to_team(k), "{k}");
         }
+    }
+
+    /// T111-001: a write the engine let go of is sent by the next sync, also while a process it was
+    /// starting still holds a copy of the lock.
+    #[tokio::test]
+    async fn t111_001_a_copy_of_the_lock_does_not_hold_a_kept_write_back() {
+        const REPO: &str = "repo:github.com/acme/billing";
+        struct Team(TeamPaths, Arc<hae_forge::test_support::ScriptedForge>);
+        impl TeamStore for Team {
+            fn store(&self) -> Arc<dyn Store> {
+                unreachable!()
+            }
+            fn paths(&self) -> TeamPaths {
+                self.0.clone()
+            }
+            fn me(&self) -> Option<Me> {
+                None
+            }
+            fn roster(&self) -> Option<Roster> {
+                None
+            }
+            fn vocabulary(&self) -> Option<Vocabulary> {
+                None
+            }
+            fn published(&self) -> u64 {
+                0
+            }
+            fn sync(&self, _: u64) -> hae_team::Result<SyncReport> {
+                unreachable!()
+            }
+            fn publish(&self, _: &Packet, _: u64) -> hae_team::Result<VerbOutcome> {
+                unreachable!()
+            }
+            fn run_verb(&self, _: &Verb, _: u64) -> hae_team::Result<VerbOutcome> {
+                unreachable!()
+            }
+            fn forge(&self) -> Option<Arc<dyn hae_forge::Forge>> {
+                Some(self.1.clone())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let forge = hae_forge::test_support::ScriptedForge::new("github.com", "alice");
+        forge.item(REPO, hae_forge::test_support::issue(42, "Export", 1));
+        let team = Team(
+            TeamPaths::new(dir.path(), "file:///team.git"),
+            Arc::new(forge),
+        );
+        std::fs::create_dir_all(team.0.outbox()).unwrap();
+        for (name, kind) in [
+            ("forge-1-42-a.json", "comment"),
+            ("forge-2-42-b.json", "close"),
+        ] {
+            let file = team.0.outbox().join(name);
+            let write = json!({"repo": REPO, "number": 42, "kind": kind, "text": "later"});
+            std::fs::write(&file, write.to_string()).unwrap();
+            let sending = Sending::of(&file).unwrap();
+            // What a child has between its fork and its program: the same open file.
+            let _copy = sending.lock.try_clone().unwrap();
+            // Still the engine's: a sync beside it does not send it too.
+            assert_eq!(send_waiting(&team).await.left, 1, "{kind}");
+            drop(sending);
+            let sent = send_waiting(&team).await;
+            assert_eq!((sent.sent, sent.left), (1, 0), "{kind}");
+        }
+        assert_eq!(team.1.writes().len(), 2);
     }
 }

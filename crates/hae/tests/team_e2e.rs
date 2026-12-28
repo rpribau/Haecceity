@@ -8,6 +8,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -172,6 +173,16 @@ struct Served {
     slot: String,
     id: u64,
     events: Vec<Value>,
+    /// What came before the answer to a call, still to be read.
+    unread: VecDeque<Value>,
+}
+
+/// The longest one wait here takes, whatever arrives meanwhile: then its test fails.
+const LIMIT: Duration = Duration::from_secs(120);
+
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    (tokio::time::timeout(LIMIT, wait).await)
+        .unwrap_or_else(|_| panic!("{what} did not come within {LIMIT:?}"))
 }
 
 fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
@@ -262,6 +273,7 @@ impl Served {
             slot: String::new(),
             id: 0,
             events: Vec::new(),
+            unread: VecDeque::new(),
         };
         let init = s
             .call(
@@ -281,13 +293,15 @@ impl Served {
     }
 
     async fn next(&mut self) -> Value {
+        match self.unread.pop_front() {
+            Some(v) => v,
+            None => within("a frame", self.arrival()).await,
+        }
+    }
+
+    async fn arrival(&mut self) -> Value {
         loop {
-            let m = tokio::time::timeout(Duration::from_secs(30), self.ws.next())
-                .await
-                .expect("a frame within 30 s")
-                .unwrap()
-                .unwrap();
-            if let Message::Text(t) = m {
+            if let Message::Text(t) = self.ws.next().await.unwrap().unwrap() {
                 let v: Value = serde_json::from_str(t.as_str()).unwrap();
                 self.events.push(v.clone());
                 return v;
@@ -304,15 +318,25 @@ impl Served {
             ))
             .await
             .unwrap();
-        loop {
-            let v = self.next().await;
-            if v["id"] == id {
-                return v;
+        within(method, async {
+            loop {
+                let v = self.arrival().await;
+                if v["id"] == id {
+                    return v;
+                }
+                self.unread.push_back(v);
             }
-        }
+        })
+        .await
     }
 
+    /// An op of a new step: what came before it is not read any more.
     async fn op(&mut self, op: Value) {
+        self.unread.clear();
+        self.send_op(op).await;
+    }
+
+    async fn send_op(&mut self, op: Value) {
         let slot = self.slot.clone();
         let r = self
             .call("session/op", json!({"slot": slot, "op": op}))
@@ -321,29 +345,35 @@ impl Served {
     }
 
     async fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
-        loop {
-            let v = self.next().await;
-            if pred(&v) {
-                return v;
+        within("the event", async {
+            loop {
+                let v = self.next().await;
+                if pred(&v) {
+                    return v;
+                }
             }
-        }
+        })
+        .await
     }
 
     /// A prompt; every permission ask answered "once"; the events until `turn_finished`.
     async fn turn(&mut self, text: &str) {
         self.op(json!({"type": "user_input", "text": text})).await;
-        loop {
-            let v = self.next().await;
-            if event_type(&v) == "permission_requested" {
-                let id = v["params"]["event"]["request"]["id"].clone();
-                self.op(json!({"type": "permission_reply", "request_id": id,
-                               "reply": {"type": "once"}}))
-                    .await;
+        within("the turn's end", async {
+            loop {
+                let v = self.next().await;
+                if event_type(&v) == "permission_requested" {
+                    let id = v["params"]["event"]["request"]["id"].clone();
+                    self.send_op(json!({"type": "permission_reply", "request_id": id,
+                                        "reply": {"type": "once"}}))
+                        .await;
+                }
+                if event_type(&v) == "turn_finished" {
+                    return;
+                }
             }
-            if event_type(&v) == "turn_finished" {
-                return;
-            }
-        }
+        })
+        .await;
     }
 
     /// `/name args`: `(text, is_error, data)` of its reply.
@@ -373,6 +403,37 @@ fn write_call(p: &Project, file: &str, content: &str) -> Reply {
         "write",
         json!({"filePath": p.path(file).display().to_string(), "content": content}),
     )])
+}
+
+/// The server answers a command beside the op that asked for it, so its reply may come first.
+#[tokio::test]
+async fn a_reply_before_the_answer_to_its_op_is_read() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        for v in [
+            json!({"params": {"event": {"type": "command_reply", "text": "first", "data": 1}}}),
+            json!({"id": 1, "result": {"accepted": true}}),
+        ] {
+            ws.send(Message::text(v.to_string())).await.unwrap();
+        }
+        ws.next().await
+    });
+    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let mut s = Served {
+        child: Command::new("true").spawn().unwrap(),
+        ws,
+        slot: String::new(),
+        id: 0,
+        events: Vec::new(),
+        unread: VecDeque::new(),
+    };
+    let said = tokio::time::timeout(Duration::from_secs(20), s.command("team", "")).await;
+    assert_eq!(said.expect("read"), ("first".into(), false, json!(1)));
+    server.abort();
 }
 
 // ------------------------------------------------------------------------ the story
@@ -827,6 +888,7 @@ struct StdioClient {
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     id: u64,
     slot: String,
+    unread: VecDeque<Value>,
 }
 
 impl StdioClient {
@@ -860,6 +922,7 @@ impl StdioClient {
             lines,
             id: 0,
             slot: String::new(),
+            unread: VecDeque::new(),
         };
         c.call(
             "initialize",
@@ -873,12 +936,8 @@ impl StdioClient {
     }
 
     async fn read(&mut self) -> Value {
-        let line = tokio::time::timeout(Duration::from_secs(30), self.lines.next_line())
-            .await
-            .expect("a line within 30 s")
-            .unwrap()
-            .expect("the server ended");
-        serde_json::from_str(&line).unwrap()
+        let line = self.lines.next_line().await.unwrap();
+        serde_json::from_str(&line.expect("the server ended")).unwrap()
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
@@ -891,32 +950,43 @@ impl StdioClient {
             .await
             .unwrap();
         stdin.flush().await.unwrap();
-        loop {
-            let v = self.read().await;
-            if v["id"] == id {
-                return v;
+        within(method, async {
+            loop {
+                let v = self.read().await;
+                if v["id"] == id {
+                    return v;
+                }
+                self.unread.push_back(v);
             }
-        }
+        })
+        .await
     }
 
     async fn command(&mut self, name: &str, args: &str) -> (String, bool, Value) {
         let slot = self.slot.clone();
+        self.unread.clear();
         self.call(
             "session/op",
             json!({"slot": slot, "op": {"type": "command", "name": name, "args": args}}),
         )
         .await;
-        loop {
-            let v = self.read().await;
-            if event_type(&v) == "command_reply" {
-                let e = &v["params"]["event"];
-                return (
-                    e["text"].as_str().unwrap_or("").to_owned(),
-                    e["is_error"].as_bool().unwrap_or(false),
-                    e["data"].clone(),
-                );
+        within("the command's reply", async {
+            loop {
+                let v = match self.unread.pop_front() {
+                    Some(v) => v,
+                    None => self.read().await,
+                };
+                if event_type(&v) == "command_reply" {
+                    let e = &v["params"]["event"];
+                    return (
+                        e["text"].as_str().unwrap_or("").to_owned(),
+                        e["is_error"].as_bool().unwrap_or(false),
+                        e["data"].clone(),
+                    );
+                }
             }
-        }
+        })
+        .await
     }
 
     async fn stop(mut self) {

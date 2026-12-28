@@ -13,6 +13,7 @@ All notable changes to Haecceity are recorded here. The format follows
   mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside. A command that opens
   thousands of files is slower: `rg` over 20,000 files took 0.36 s in place of 0.06 s, a `cargo build` the same time
   ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-on-linux)) (T104-001).
+- A `/card close` or `/card comment` kept while offline no longer misses the sync that should send it (T111-001).
 - **Security: a secret in an MCP server's command, environment or address is no longer printed.** Until the server was
   approved, every `hae run` wrote it to stderr and to `--format json`; `hae trust list`, `hae mcp add` and some errors could
   too. It is `***` now, and the program, the host and the option names stay. Your approvals hold: they are still about the
