@@ -18,10 +18,12 @@ pub mod wire;
 
 pub use catalog::{AgentInfo, CommandSource, ModelChoice, SessionSummary, SubagentInfo};
 pub use event::{
-    AgentEvent, KnowledgeRef, McpFailure, McpStatus, Op, PROTOCOL_VERSION, ReminderKind, TurnEnd,
+    AgentEvent, AttachRef, KnowledgeRef, McpFailure, McpStatus, Op, PROTOCOL_VERSION, ReminderKind,
+    TurnEnd,
 };
 pub use message::{
-    FinishReason, Message, Todo, TodoPriority, TodoStatus, ToolCall, ToolDefinition, Usage,
+    AttachKind, Attached, FinishReason, Message, Picture, Todo, TodoPriority, TodoStatus, ToolCall,
+    ToolDefinition, Usage,
 };
 pub use permission::{
     ChildRef, ChildStart, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,

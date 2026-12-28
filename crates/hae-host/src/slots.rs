@@ -66,6 +66,8 @@ impl Notice {
                     seq: *seq,
                     text: text.clone(),
                     queued: *queued,
+                    attachments: Vec::new(),
+                    steer: false,
                 }),
             ),
         };
@@ -180,7 +182,18 @@ struct Slot {
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The `auto_respond` connection that opened it, if any.
     auto_owner: Option<String>,
+    /// 0.3.2: the person's uploads to this chat not sent yet, shared with its engine.
+    uploads: hae_core::attach::Uploads,
     live: Mutex<Live>,
+}
+
+/// What the verbs on one chat's pictures and uploads need of it (0.3.2, [`Slots::subscribed`]).
+pub struct Subscribed {
+    pub conn: ConnectionInfo,
+    pub auto: bool,
+    /// The slot's own; never a client's word.
+    pub session_id: String,
+    pub uploads: hae_core::attach::Uploads,
 }
 
 #[derive(Default)]
@@ -360,6 +373,22 @@ impl Slots {
         }
     }
 
+    /// The slot `id`, for a connection attached to it only.
+    pub fn subscribed(&self, conn: &str, id: &str) -> Result<Subscribed, RpcError> {
+        let info = self.conn_info(conn)?;
+        let slot = self.visible_slot(conn, id)?;
+        let live = lock(&slot.live);
+        if !live.subs.iter().any(|s| s.conn == conn) {
+            return Err(unknown_slot(id));
+        }
+        Ok(Subscribed {
+            conn: info,
+            auto: slot.auto_owner.is_some(),
+            session_id: live.state.session_id.clone(),
+            uploads: slot.uploads.clone(),
+        })
+    }
+
     /// The live slot showing `session_id`, if any.
     fn slot_of_session(&self, session_id: &str) -> Option<Arc<Slot>> {
         let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
@@ -496,6 +525,7 @@ impl Slots {
             (loaded.config.tui.permission_mode).unwrap_or(PermissionMode::Manual)
         });
         let auto = info.auto_respond;
+        let uploads = hae_core::attach::Uploads::default();
         let handle = self.host.spawn_with(
             loaded,
             SpawnOptions {
@@ -507,6 +537,8 @@ impl Slots {
                 // T64-001: a person only where the person gate (T54B) says so, never stdio or ACP.
                 person: gate::config_write(&info, auto),
                 questions: !auto,
+                snippet_ask: false,
+                uploads: uploads.clone(),
             },
         );
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -521,6 +553,7 @@ impl Slots {
             abort: handle.task.abort_handle(),
             reader: Mutex::new(None),
             auto_owner: auto.then(|| conn.to_owned()),
+            uploads,
             live: Mutex::new(Live {
                 state: State::new(resume.unwrap_or_default(), mode, history),
                 ring: Ring::new(self.config.ring_bytes, self.config.ring_events),
@@ -812,6 +845,14 @@ impl Slots {
                     None,
                 ));
             }
+            // AT4 takes it here behind `gate::may_steer`; until then the engine cuts nothing.
+            Op::Steer { .. } => {
+                return Err(error(
+                    codes::OP_NOT_ALLOWED,
+                    "steer is not available yet",
+                    None,
+                ));
+            }
             // S2, `[A12]`: writing your config file, a note, a card, a share or a forget is a
             // person's act on a paired page (`hae_core::commands::ACTS_FOR_PERSON`).
             Op::Command { name, args }
@@ -938,7 +979,7 @@ impl Slots {
                     ));
                 }
             }
-            Op::UserInput { text } => {
+            Op::UserInput { text, .. } => {
                 // Every subscriber sees the prompt, numbered before the turn it starts.
                 let mut live = lock(&slot.live);
                 let seq = live.state.seq + 1;
@@ -1051,7 +1092,7 @@ impl Slots {
             .filter_map(|s| store.load(&s.id).ok())
             .map(|session| {
                 let first_prompt = session.messages.iter().find_map(|m| match m {
-                    hae_protocol::Message::User { content } => {
+                    hae_protocol::Message::User { content, .. } => {
                         Some(visible(content).chars().take(120).collect::<String>())
                     }
                     _ => None,

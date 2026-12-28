@@ -265,6 +265,8 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
         // CHATS-IN-ONTOLOGY.md §3.4, `[A18]` (CH1): every chat's journal and every project's
         // notes file, out of reach as the sessions are.
         folder("chats", under("chats"), "the chats folder"),
+        // ATTACH-STEER-IMAGES.md R9 (AT1): the pictures of every chat, which are part of it.
+        folder("blobs", under("blobs"), "the pictures folder"),
         // CHATS-IN-ONTOLOGY.md §8.3, `[A18]` (CH8): the teammates' shared pieces in every team
         // clone, chat text that is hostile to a model, out of reach as the chats folder is. The
         // name is the glob itself: no plain word of a command can spell every clone.
@@ -947,6 +949,11 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
         keys::TEAM_FILE,
         None,
         Unattended::Store("the team folder is written only by Haecceity itself (/team)"),
+    ),
+    (
+        keys::SNIPPET,
+        None,
+        Unattended::Store("A snippet is saved only with a person present."),
     ),
     // Forced asks: nobody approves them unattended (T47-001).
     (keys::BOUND_FILE, None, Unattended::Refuse),
@@ -3007,6 +3014,9 @@ mod tests {
         push(rows, &[&knowledge, &knowledge_all]);
         push(rows, &[&sessions, &sessions_all]);
         push(rows, &[&chats, &chats_all]);
+        let blobs = data.join("blobs").display().to_string();
+        let blobs_all = format!("{blobs}/*");
+        push(rows, &[&blobs, &blobs_all]);
         // CH8: the teammates' shared pieces in every team clone.
         let pieces = format!("{}/team/*/repo/people/*/chat", data.display());
         let pieces_all = format!("{pieces}/*");

@@ -147,7 +147,8 @@ fn at_a_file_of_that_name_says_it_stays_a_file() {
     assert_eq!(
         enter(&mut s),
         Some(Op::UserInput {
-            text: "@explore which tests cover the upload retry?".into()
+            text: "@explore which tests cover the upload retry?".into(),
+            attachments: Vec::new()
         })
     );
     s.apply(&AgentEvent::TurnStarted);
@@ -203,7 +204,8 @@ fn the_persons_task_row_says_by_you_while_it_runs() {
         enter(&mut s),
         Some(Op::RunCommand {
             name: "task".into(),
-            arguments: "where is the Retry-After header parsed?".into()
+            arguments: "where is the Retry-After header parsed?".into(),
+            attachments: Vec::new()
         })
     );
     s.apply(&AgentEvent::TurnStarted);
@@ -252,9 +254,7 @@ fn the_persons_task_row_says_by_you_while_it_runs() {
 #[test]
 fn a_resumed_task_turn_shows_what_the_person_typed() {
     let mut s = state();
-    s.restore(&[Message::User {
-        content: "Run this in the subagent explore and answer from its report:\nwhere is the Retry-After header parsed?".into(),
-    }]);
+    s.restore(&[Message::user("Run this in the subagent explore and answer from its report:\nwhere is the Retry-After header parsed?")]);
     let f = frame(&mut s, 80, 24);
     assert!(
         f.contains("  /task @explore where is the Retry-After header parsed?"),

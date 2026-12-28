@@ -42,7 +42,7 @@ impl View {
         for m in messages {
             match m {
                 Message::System { .. } => {}
-                Message::User { content } => view.rows.push(Row::User(content.clone())),
+                Message::User { content, .. } => view.rows.push(Row::User(content.clone())),
                 Message::Assistant {
                     content,
                     reasoning,
@@ -266,6 +266,8 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
         headless: false,
         person: true,
         questions: true,
+        snippet_ask: false,
+        uploads: Default::default(),
     });
     let mut direct = Vec::new();
     let mut prompted = false;
@@ -294,6 +296,7 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
                 .ops
                 .send(Op::UserInput {
                     text: "read notes".into(),
+                    attachments: Vec::new(),
                 })
                 .await
                 .unwrap();

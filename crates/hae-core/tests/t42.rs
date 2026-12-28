@@ -75,6 +75,8 @@ async fn start_with(
         trust_screen,
         config_write: trust_screen,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -538,6 +540,7 @@ async fn t42_006_shell_output_of_a_command_pulls_files_outside_the_project() {
     h.send(Op::RunCommand {
         name: "notes".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut |_| Vec::new()).await;

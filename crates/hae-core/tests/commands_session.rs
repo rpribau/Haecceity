@@ -61,7 +61,11 @@ async fn status_usage_and_context_answer_while_a_turn_runs() {
             _ => None,
         })
         .unwrap();
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     loop {
         if let AgentEvent::ToolCallStarted { .. } = recv(&mut h.handle).await {
             break;

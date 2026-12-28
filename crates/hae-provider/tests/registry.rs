@@ -15,9 +15,7 @@ fn request(provider: &str, model: &str) -> ChatRequest {
     ChatRequest {
         provider: provider.into(),
         model: model.into(),
-        messages: vec![Message::User {
-            content: "hi".into(),
-        }],
+        messages: vec![Message::user("hi")],
         ..ChatRequest::default()
     }
 }

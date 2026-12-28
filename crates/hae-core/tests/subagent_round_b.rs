@@ -985,6 +985,7 @@ async fn only_a_typed_at_name_starts_a_child() {
     s.h.send(Op::RunCommand {
         name: "go".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = s.h.collect(&mut |_| Vec::new()).await;
@@ -1138,6 +1139,7 @@ async fn t70_003_every_task_ask_shows_its_brief() {
     s.h.send(Op::RunCommand {
         name: "task".into(),
         arguments: long.clone(),
+        attachments: Vec::new(),
     })
     .await;
     s.h.collect(&mut |e| approve(&mut asks, e)).await;

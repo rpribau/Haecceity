@@ -374,7 +374,7 @@ fn last_user(request: &hae_provider::ChatRequest) -> String {
         .iter()
         .rev()
         .find_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()
@@ -466,7 +466,7 @@ async fn once_per_turn_and_off_at_zero() {
         .messages
         .iter()
         .map(|m| match m {
-            Message::User { content } | Message::Tool { content, .. } => content.clone(),
+            Message::User { content, .. } | Message::Tool { content, .. } => content.clone(),
             _ => String::new(),
         })
         .collect();

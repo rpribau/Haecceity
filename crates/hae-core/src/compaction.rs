@@ -168,7 +168,7 @@ pub(crate) fn transcript(messages: &[Message]) -> String {
     for message in messages {
         match message {
             Message::System { .. } => {}
-            Message::User { content } => out.push_str(&format!("User: {content}\n\n")),
+            Message::User { content, .. } => out.push_str(&format!("User: {content}\n\n")),
             Message::Assistant {
                 content,
                 tool_calls,

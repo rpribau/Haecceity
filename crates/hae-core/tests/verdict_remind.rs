@@ -38,7 +38,7 @@ fn evidence(events: &[AgentEvent]) -> Evidence {
 
 fn last_user(request: &ChatRequest) -> String {
     match request.messages.last() {
-        Some(Message::User { content }) => content.clone(),
+        Some(Message::User { content, .. }) => content.clone(),
         other => panic!("not a user message: {other:?}"),
     }
 }

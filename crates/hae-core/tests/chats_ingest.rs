@@ -152,7 +152,9 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
         panic!("{journal:?}");
     };
     match &session.messages[message as usize] {
-        Message::User { content } => assert!(content.starts_with("change two files"), "{content}"),
+        Message::User { content, .. } => {
+            assert!(content.starts_with("change two files"), "{content}")
+        }
         other => panic!("{other:?}"),
     }
     type Seen = (String, ChangeKind, Vec<(u32, u32)>);
@@ -550,9 +552,7 @@ async fn an_interrupted_turn_keeps_its_changes() {
     );
     // A fresh store, rebuilt from the files: the session file holds no diff, the journal does.
     let mut saved = s.clone();
-    saved.messages = vec![Message::User {
-        content: "edit then crash".into(),
-    }];
+    saved.messages = vec![Message::user("edit then crash")];
     let records = [call(1, 1, "edit", &["src/a.rs"], None)];
     let os = chat_observations(&saved, &records, &journal, &project, &|_| true, &[]);
     assert!(
@@ -581,9 +581,7 @@ fn an_older_chat_gets_lines_pages_and_children_from_its_files() {
         arguments: args.to_string(),
     };
     s.messages = vec![
-        Message::User {
-            content: "fix it".into(),
-        },
+        Message::user("fix it"),
         assistant(vec![
             tc("c1", "edit", json!({"filePath": "/p/src/a.rs"})),
             tc(
@@ -659,9 +657,7 @@ fn an_older_chats_batch_gives_every_child_its_own_task() {
         {"prompt": "Read the docs."},
     ]});
     s.messages = vec![
-        Message::User {
-            content: "look".into(),
-        },
+        Message::user("look"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -718,7 +714,7 @@ fn an_older_chats_batch_gives_every_child_its_own_task() {
 fn the_journal_numbers_the_turns() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session("ses_n", dir.path());
-    let user = |t: &str| Message::User { content: t.into() };
+    let user = |t: &str| Message::user(t);
     let answer = |t: &str| Message::Assistant {
         content: Some(t.into()),
         reasoning: None,
@@ -1235,9 +1231,7 @@ async fn a_pull_makes_nothing_and_a_commit_is_made() {
 fn saved(id: &str, project: &Path, turns: usize, text: &dyn Fn(usize, usize) -> String) -> Session {
     let mut s = session(id, project);
     for t in 0..turns {
-        s.messages.push(Message::User {
-            content: text(t, 0),
-        });
+        s.messages.push(Message::user(text(t, 0)));
         s.messages.push(Message::Assistant {
             content: Some(text(t, 1)),
             reasoning: None,

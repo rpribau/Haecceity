@@ -206,9 +206,7 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
             Message::System {
                 content: "You are Haecceity.".into(),
             },
-            Message::User {
-                content: "hi".into(),
-            },
+            Message::user("hi"),
         ]),
     )
     .await
@@ -291,9 +289,7 @@ async fn the_folder_native_names_is_one_the_agent_may_use() {
         .insert("TMPDIR".into(), temp.path().display().to_string());
     let server = upstream(ok(text_reply("Hello"))).await;
     for _ in 0..2 {
-        let user = Message::User {
-            content: "hi".into(),
-        };
+        let user = Message::user("hi");
         collect(&fake.provider(settings(&server)), request(vec![user]))
             .await
             .unwrap();
@@ -326,9 +322,7 @@ async fn the_folder_native_names_is_the_chats_own() {
     let server = upstream(ok(text_reply("Hello"))).await;
     let provider = fake.provider(settings(&server));
     for chat in ["ses_a", "ses_a", "ses_b", "../ses_c"] {
-        let mut request = request(vec![Message::User {
-            content: "hi".into(),
-        }]);
+        let mut request = request(vec![Message::user("hi")]);
         request.chat = chat.into();
         collect(&provider, request).await.unwrap();
     }
@@ -356,14 +350,9 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     fake.env.insert("FAKE_SECOND_REQUEST".into(), "1".into());
     let server = upstream(ok(tool_reply())).await;
     let p = fake.provider(settings(&server));
-    let events = collect(
-        &p,
-        request(vec![Message::User {
-            content: "read a.txt".into(),
-        }]),
-    )
-    .await
-    .unwrap();
+    let events = collect(&p, request(vec![Message::user("read a.txt")]))
+        .await
+        .unwrap();
     assert_eq!(
         events[0],
         ProviderEvent::ToolCall(ToolCall {
@@ -390,9 +379,7 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     // The next request replays the history: earlier frames are acknowledged without a query,
     // the tool_use goes back under its native name with Haecceity's result.
     let next = request(vec![
-        Message::User {
-            content: "read a.txt".into(),
-        },
+        Message::user("read a.txt"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -438,10 +425,7 @@ async fn a_harness_made_task_call_replays_through_the_cli() {
     let fake = Fake::new();
     let id = "call_person_00112233aabbccdd";
     let next = request(vec![
-        Message::User {
-            content: "Run this in the subagent explore and answer from its report:\nwhere is it?"
-                .into(),
-        },
+        Message::user("Run this in the subagent explore and answer from its report:\nwhere is it?"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -505,14 +489,9 @@ async fn a_native_sign_in_error_names_the_next_step() {
     );
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
-    let error = collect(
-        &p,
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
-    )
-    .await
-    .unwrap_err();
+    let error = collect(&p, request(vec![Message::user("hi")]))
+        .await
+        .unwrap_err();
     let ProviderError::ModelUnavailable {
         status: 401,
         message,
@@ -542,9 +521,7 @@ async fn a_spent_plan_window_falls_back_and_a_throttle_retries() {
     let server = upstream(spent).await;
     let error = collect(
         &fake.provider(settings(&server)),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -557,9 +534,7 @@ async fn a_spent_plan_window_falls_back_and_a_throttle_retries() {
     let server = upstream(throttle).await;
     let error = collect(
         &fake.provider(settings(&server)),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -575,9 +550,7 @@ async fn refusals_before_spawn() {
     let fake = Fake::new();
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
-    let mut req = request(vec![Message::User {
-        content: "hi".into(),
-    }]);
+    let mut req = request(vec![Message::user("hi")]);
     req.model = "gpt-5.1".into();
     let error = collect(&p, req).await.unwrap_err();
     assert!(
@@ -593,9 +566,7 @@ async fn refusals_before_spawn() {
     );
     let error = collect(
         &fake.provider(settings(&server)),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -606,9 +577,7 @@ async fn refusals_before_spawn() {
     let fake = Fake::new();
     let error = collect(
         &fake.provider(json!({"upstream_url": "http://not-loopback.example"})),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -691,14 +660,9 @@ async fn ask_mode_refuses_while_the_account_spills() {
     );
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(json!({"upstream_url": server.uri(), "extra_usage": "ask"}));
-    let error = collect(
-        &p,
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
-    )
-    .await
-    .unwrap_err();
+    let error = collect(&p, request(vec![Message::user("hi")]))
+        .await
+        .unwrap_err();
     assert!(
         matches!(&error, ProviderError::ModelUnavailable { status: 429, message, .. }
             if message.starts_with("Claude plan limit reached (resets at 2099-01-01T00:00:00Z)")
@@ -730,14 +694,9 @@ async fn ask_mode_waits_for_a_slow_claude_code_before_refusing() {
     );
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(json!({"upstream_url": server.uri(), "extra_usage": "ask"}));
-    let error = collect(
-        &p,
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
-    )
-    .await
-    .unwrap_err();
+    let error = collect(&p, request(vec![Message::user("hi")]))
+        .await
+        .unwrap_err();
     assert!(
         matches!(&error, ProviderError::ModelUnavailable { status: 429, message, .. }
             if message.starts_with("Claude plan limit reached (resets at 2099-01-01T00:00:00Z)")),
@@ -758,9 +717,7 @@ async fn dropping_the_stream_kills_native() {
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
     let mut stream = p
-        .stream_chat(request(vec![Message::User {
-            content: "hi".into(),
-        }]))
+        .stream_chat(request(vec![Message::user("hi")]))
         .await
         .unwrap();
     assert_eq!(
@@ -818,9 +775,7 @@ async fn the_request_matches_the_original_and_a_parent_session_does_not_leak() {
             Message::System {
                 content: "You are Haecceity.".into(),
             },
-            Message::User {
-                content: "di hola".into(),
-            },
+            Message::user("di hola"),
         ]),
     )
     .await
@@ -1023,13 +978,7 @@ async fn the_caller_setting_has_two_values_and_refuses_any_other() {
         let mut settings = settings;
         settings["upstream_url"] = json!(server.uri());
         let p = fake.provider(settings);
-        collect(
-            &p,
-            request(vec![Message::User {
-                content: "di hola".into(),
-            }]),
-        )
-        .await?;
+        collect(&p, request(vec![Message::user("di hola")])).await?;
         let run = fake.log().pop().unwrap();
         let sent = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -1137,9 +1086,7 @@ async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
         let fake = Fake::new();
         let server = upstream(ok(text_reply("Hello"))).await;
         let p = fake.provider(settings(&server));
-        let mut req = request(vec![Message::User {
-            content: "hi".into(),
-        }]);
+        let mut req = request(vec![Message::user("hi")]);
         req.model = "opus".into();
         req.reasoning.effort = Some(effort);
         collect(&p, req).await.unwrap();
@@ -1158,9 +1105,7 @@ async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
 async fn thinking_off_per_model_and_the_named_refusal() {
     let _one = ONE_AT_A_TIME.lock().await;
     let off = |model: &str| {
-        let mut req = request(vec![Message::User {
-            content: "summarise".into(),
-        }]);
+        let mut req = request(vec![Message::user("summarise")]);
         req.model = model.into();
         req.reasoning.effort = Some(hae_provider::Effort::None);
         req
@@ -1200,9 +1145,7 @@ async fn thinking_off_per_model_and_the_named_refusal() {
 async fn the_window_and_the_overflow_claude_code_reports() {
     let _one = ONE_AT_A_TIME.lock().await;
     let ask = || {
-        let mut req = request(vec![Message::User {
-            content: "hi".into(),
-        }]);
+        let mut req = request(vec![Message::user("hi")]);
         req.model = "claude-sonnet-5-6".into();
         req
     };

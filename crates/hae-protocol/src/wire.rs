@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{AgentInfo, CommandInfo, ModelChoice, SessionSummary, SubagentInfo};
 use crate::{
-    AgentEvent, McpStatus, Message, Op, PermissionMode, PermissionRequest, Todo, TrustEntry, Usage,
-    Verdict,
+    AgentEvent, Attached, McpStatus, Message, Op, PermissionMode, PermissionRequest, Todo,
+    TrustEntry, Usage, Verdict,
 };
 
 /// The wire version `initialize` negotiates.
@@ -197,6 +197,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("signin/cancel", "SignInStatusParams", "Empty"),
     ("signin/out", "SignInStartParams", "Empty"),
     ("skills/install", "SkillInstallParams", "SkillInstallResult"),
+    // 0.3.2 AT1 (ATTACH-STEER-IMAGES.md §12.3).
+    ("attach/put", "AttachPutParams", "AttachPutResult"),
+    ("attach/drop", "AttachDropParams", "Empty"),
+    ("blob/get", "BlobGetParams", "BlobGetResult"),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -304,6 +308,70 @@ pub struct InitializeResult {
     /// them (`settings/seen`), oldest first, said once at the start. Absent: none, or stdio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weakenings: Vec<SettingsLogEntry>,
+    /// 0.3.2: the host takes attachments. Absent: an older host, or one whose methods are still
+    /// stubs; the page hides the + button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<AttachLimits>,
+}
+
+/// What one message may carry (ATTACH-STEER-IMAGES.md §4.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AttachLimits {
+    pub max_attachments: u32,
+    /// One upload's bytes, before base64.
+    pub max_upload_bytes: u64,
+    /// An uploaded text file's bytes; a longer one is attached by its path.
+    pub max_text_bytes: u64,
+    /// The long side, in pixels, the page scales a larger picture to.
+    pub picture_side: u32,
+    /// The picture kinds taken, as sniffed from the content.
+    pub media_types: Vec<String>,
+}
+
+/// `attach/put`: a file or picture from the person's computer, as bytes. `name` is display text:
+/// it opens nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AttachPutParams {
+    pub slot: String,
+    pub name: String,
+    /// Base64.
+    pub data: String,
+}
+
+/// `id` is what `AttachRef::Upload` names; absent when refused (`attached.refused` says why).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AttachPutResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub attached: Attached,
+}
+
+/// `attach/drop`: the person removed an upload not sent yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AttachDropParams {
+    pub slot: String,
+    pub id: String,
+}
+
+/// `blob/get`: a picture of the slot's own session, by its hash (64 lowercase hex).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BlobGetParams {
+    pub slot: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BlobGetResult {
+    /// Sniffed from the bytes when served, never taken from the stored reference.
+    pub media_type: String,
+    /// Base64.
+    pub data: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -497,6 +565,12 @@ pub struct SessionPromptParams {
     /// A turn was running: the prompt waits for it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub queued: bool,
+    /// 0.3.2: what the person attached, kind and name only at this point.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attached>,
+    /// 0.3.2: sent as a steer. The intent: the engine's `Steered` event says it steered.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub steer: bool,
 }
 
 /// `session/event`: one protocol-5 event, unchanged.

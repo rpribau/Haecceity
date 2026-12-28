@@ -17,6 +17,7 @@ use crate::permission::ModeCell;
 use crate::session::{Session, SessionStore};
 
 mod agents;
+mod attach;
 mod branch;
 mod card;
 mod config;
@@ -51,6 +52,7 @@ mod search;
 mod security_review;
 mod skill;
 pub(crate) mod skills;
+mod snippet;
 mod status;
 pub(crate) mod task;
 mod team;
@@ -68,6 +70,7 @@ pub use version::version_lines;
 /// The registration list: one line per command file, sorted by name.
 const BUILTINS: &[Builtin] = &[
     agents::COMMAND,
+    attach::COMMAND,
     branch::COMMAND,
     card::COMMAND,
     config::COMMAND,
@@ -100,6 +103,7 @@ const BUILTINS: &[Builtin] = &[
     security_review::COMMAND,
     skill::COMMAND,
     skills::COMMAND,
+    snippet::COMMAND,
     status::COMMAND,
     task::COMMAND,
     team::COMMAND,
@@ -176,6 +180,8 @@ pub(crate) struct CommandCtx {
     /// S2: `/config set` may write your config: a person drives this engine (the TUI, a slot of
     /// `hae serve`; `EngineDeps::trust_screen`). False for `hae run` and auto slots.
     pub(crate) config_write: bool,
+    /// `EngineDeps::snippet_ask`.
+    pub(crate) snippet_ask: bool,
     /// `EngineDeps::config_reload`: how to load the config files again, so `/config` shows what
     /// they say now beside what this chat loaded (UID-W7).
     pub(crate) reload: Option<hae_config::LoadOptions>,
@@ -465,6 +471,8 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
     // SK5: a model must not make the session take a skill it just wrote; not an `ACTS_FOR_PERSON`
     // row, so `hae run`, `--stdio` and ACP a person started may reload.
     ("skills", &["reload"]),
+    // 0.3.2 (ATTACH-STEER-IMAGES.md §8.2): a snippet is a prompt the person sends as their own.
+    ("snippet", &["save", "delete"]),
 ];
 
 /// The reading forms of a command whose [`PERSON_COMMANDS`] row is `*`: `/note` alone lists,
@@ -482,6 +490,7 @@ pub const ACTS_FOR_PERSON: &[(&str, &[&str])] = &[
     ("card", &["new"]),
     ("team", &["share", "start", "join", "people"]),
     ("knowledge", &["forget", "show turn:"]),
+    ("snippet", &["save", "delete"]),
 ];
 
 /// `/<name> <args>` (a name or an alias) is one of [`ACTS_FOR_PERSON`].
@@ -682,6 +691,7 @@ pub(crate) mod test_support {
             knowledge: None,
             team: None,
             config_write: false,
+            snippet_ask: false,
             reload: None,
             web: None,
             forget: Default::default(),

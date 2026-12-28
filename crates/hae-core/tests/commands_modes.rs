@@ -32,7 +32,7 @@ fn user_text(h: &Harness, request: usize) -> String {
         .iter()
         .rev()
         .find_map(|m| match m {
-            hae_protocol::Message::User { content } => Some(content.clone()),
+            hae_protocol::Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()

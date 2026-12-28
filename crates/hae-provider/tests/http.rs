@@ -39,9 +39,7 @@ fn full_request(tool_choice: ToolChoice, preserve_reasoning: bool) -> ChatReques
             Message::System {
                 content: "You are terse.".into(),
             },
-            Message::User {
-                content: "Weather in Madrid?".into(),
-            },
+            Message::user("Weather in Madrid?"),
             Message::Assistant {
                 content: None,
                 reasoning: Some("Need the weather tool.".into()),

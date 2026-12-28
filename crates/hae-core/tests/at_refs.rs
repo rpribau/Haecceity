@@ -49,6 +49,7 @@ fn command(name: &str) -> Op {
     Op::RunCommand {
         name: name.into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     }
 }
 
@@ -114,6 +115,7 @@ async fn a_typed_path_outside_the_project_asks_and_a_rejection_leaves_it_out() {
     let mut h = harness(vec![text("ok"), text("ok")], json!({})).await;
     let input = || Op::UserInput {
         text: "compare @../secret.txt with @inner.txt".into(),
+        attachments: Vec::new(),
     };
     let (asks, _) = run(&mut h, input(), PermissionReply::Reject { feedback: None }).await;
     assert_eq!(asks, ["external_directory"]);

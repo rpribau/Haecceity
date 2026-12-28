@@ -55,6 +55,9 @@ const METHODS: &[&str] = &[
     "signin/cancel",
     "signin/out",
     "skills/install",
+    "attach/put",
+    "attach/drop",
+    "blob/get",
 ];
 
 /// Longest `session/list` query.
@@ -212,6 +215,10 @@ pub(crate) async fn call(
         "signin/cancel" => hae_host::settings::signin_cancel(slots, &conn, params).await,
         "signin/out" => hae_host::settings::signin_out(slots, &conn, params).await,
         "skills/install" => hae_host::settings::skill_install(slots, &conn, params).await,
+        // 0.3.2 AT1: stubs until AT5a.
+        "attach/put" => hae_host::attach::put(slots, &conn, params).await,
+        "attach/drop" => hae_host::attach::drop(slots, &conn, params).await,
+        "blob/get" => hae_host::attach::blob_get(slots, &conn, params).await,
         _ => Err(RpcError {
             code: codes::METHOD_NOT_FOUND,
             message: "unknown method".into(),

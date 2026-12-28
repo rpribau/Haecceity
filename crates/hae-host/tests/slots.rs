@@ -12,7 +12,10 @@ use hae_protocol::{AgentEvent, Op, PermissionMode, PermissionReply};
 use serde_json::json;
 
 fn input(text: &str) -> Op {
-    Op::UserInput { text: text.into() }
+    Op::UserInput {
+        text: text.into(),
+        attachments: Vec::new(),
+    }
 }
 
 fn is_event(notice: &Notice, pred: impl Fn(&AgentEvent) -> bool) -> bool {
@@ -121,6 +124,23 @@ async fn attach_replays_from_the_ring_or_answers_with_a_snapshot() {
     assert_eq!(snapshot.seq, last);
     assert!(!snapshot.busy);
     assert_eq!(snapshot.history.len(), 2, "{:?}", snapshot.history);
+}
+
+/// 0.3.2 AT1: what `attach/put` and `blob/get` stand on. Only a connection attached to the slot gets
+/// its session and its uploads.
+#[tokio::test]
+async fn a_slots_uploads_and_session_are_its_subscribers_alone() {
+    let env = env(vec![]);
+    let a = connect(&env.slots, browser());
+    let b = connect(&env.slots, browser());
+    let (open, _rx) = open(&env.slots, &a, new_session()).await;
+    let mine = env.slots.subscribed(&a.id, &open.slot).unwrap();
+    assert_eq!(mine.session_id, open.snapshot.session_id);
+    assert!(!mine.auto && mine.conn.paired);
+    assert!(env.slots.subscribed(&b.id, &open.slot).is_err());
+    assert!(env.slots.subscribed(&a.id, "s99").is_err());
+    env.slots.attach(&b.id, &open.slot, None).unwrap();
+    assert!(env.slots.subscribed(&b.id, &open.slot).is_ok());
 }
 
 /// The coordinator's addition: a prompt is published to every subscriber, numbered before the

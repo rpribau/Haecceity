@@ -45,9 +45,7 @@ async fn one_call_no_tools_the_text_collected() {
             Message::System {
                 content: "SYSTEM".into(),
             },
-            Message::User {
-                content: "USER".into(),
-            },
+            Message::user("USER"),
         ],
         tools: Vec::new(),
         tool_choice: ToolChoice::Auto,

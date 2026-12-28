@@ -135,6 +135,7 @@ async fn nothing_a_model_does_reaches_config_set() {
             h.send(Op::RunCommand {
                 name: name.into(),
                 arguments: arguments.into(),
+                attachments: Vec::new(),
             })
             .await;
             events.extend(h.collect(&mut |_| Vec::new()).await);

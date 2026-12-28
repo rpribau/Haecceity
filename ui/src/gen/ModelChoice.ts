@@ -26,4 +26,8 @@ name?: string | null,
  * Other ids that select this same row (`claude-subscription/sonnet`), so a config that
  * names an alias still finds its row.
  */
-aliases?: Array<string>, };
+aliases?: Array<string>, 
+/**
+ * 0.3.2: whether the model reads pictures. Absent: not known.
+ */
+images?: boolean | null, };

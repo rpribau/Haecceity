@@ -25,6 +25,7 @@ fn run(_: &CommandCtx, args: &str) -> Result<Reply, String> {
     } else {
         reply.then(Op::UserInput {
             text: args.to_owned(),
+            attachments: Vec::new(),
         })
     })
 }
@@ -51,7 +52,8 @@ mod tests {
             [
                 PLAN,
                 Op::UserInput {
-                    text: "add a cache".into()
+                    text: "add a cache".into(),
+                    attachments: Vec::new()
                 }
             ]
         );

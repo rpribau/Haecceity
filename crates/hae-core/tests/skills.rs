@@ -297,6 +297,7 @@ async fn learn_agent_gets_no_skill_tool() {
     h.send(Op::RunCommand {
         name: "learn".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut |_| Vec::new()).await;
@@ -314,9 +315,7 @@ fn prune_keeps_skill_results() {
         arguments: "{}".into(),
     };
     let mut messages = vec![
-        Message::User {
-            content: "one".into(),
-        },
+        Message::user("one"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -340,12 +339,8 @@ fn prune_keeps_skill_results() {
             is_error: false,
             metadata: serde_json::Value::Null,
         },
-        Message::User {
-            content: "two".into(),
-        },
-        Message::User {
-            content: "three".into(),
-        },
+        Message::user("two"),
+        Message::user("three"),
     ];
     assert!(hae_core::prune(&mut messages) > 0);
     let content = |i: usize| match &messages[i] {

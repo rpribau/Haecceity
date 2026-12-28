@@ -201,7 +201,7 @@ async fn turn_end_exit_2_continues_at_most_three_times() {
     assert_eq!(requests.len(), 4, "{events:?}");
     assert!(matches!(
         requests[1].messages.last(),
-        Some(Message::User { content }) if content == "<system-reminder>\nHook tests-pass: 2 tests failed\n</system-reminder>"
+        Some(Message::User { content, .. }) if content == "<system-reminder>\nHook tests-pass: 2 tests failed\n</system-reminder>"
     ));
     assert_eq!(reminders(&events), [ReminderKind::Hook; 3]);
     assert_eq!(
@@ -460,13 +460,19 @@ async fn run_project(
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
     };
     let mut h = Harness::from_deps(deps, provider, tempfile::tempdir().unwrap()).await;
     let mut events = settle_trust(&mut h, decision).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     // Nothing asks any more: a permission request here would be a dialog (TR2).
     let turn = tokio::time::timeout(Duration::from_secs(20), h.collect(&mut |_| Vec::new()))
         .await

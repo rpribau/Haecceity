@@ -260,13 +260,19 @@ async fn run(config: LoadedConfig, decision: Option<TrustDecision>) -> Vec<Agent
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
     };
     let mut h = Harness::from_deps(deps, provider, tempfile::tempdir().unwrap()).await;
     let mut events = settle_trust(&mut h, decision).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let turn = tokio::time::timeout(Duration::from_secs(20), h.collect(&mut |_| Vec::new()))
         .await
         .expect("turn timed out");

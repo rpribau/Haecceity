@@ -427,7 +427,14 @@ pub async fn record(name: &str) -> Recorded {
         let (conn, slot) = (client.id.clone(), slot.clone());
         async move {
             slots
-                .op(&conn, &slot, Op::UserInput { text })
+                .op(
+                    &conn,
+                    &slot,
+                    Op::UserInput {
+                        text,
+                        attachments: Vec::new(),
+                    },
+                )
                 .await
                 .unwrap()
         }

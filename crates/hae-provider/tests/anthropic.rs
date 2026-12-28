@@ -55,9 +55,7 @@ async fn server_with(name: &str) -> MockServer {
 fn user(text: &str) -> ChatRequest {
     ChatRequest {
         model: MODEL.into(),
-        messages: vec![Message::User {
-            content: text.into(),
-        }],
+        messages: vec![Message::user(text)],
         ..ChatRequest::default()
     }
 }
@@ -126,9 +124,7 @@ async fn parallel_tool_calls_and_golden_request() {
             Message::System {
                 content: "You are terse.".into(),
             },
-            Message::User {
-                content: "Weather in Madrid?".into(),
-            },
+            Message::user("Weather in Madrid?"),
             Message::Assistant {
                 content: None,
                 reasoning: None,
@@ -157,9 +153,7 @@ async fn parallel_tool_calls_and_golden_request() {
                 is_error: false,
                 metadata: serde_json::Value::Null,
             },
-            Message::User {
-                content: "And San Francisco?".into(),
-            },
+            Message::user("And San Francisco?"),
         ],
         tools: vec![weather_tool()],
         tool_choice: ToolChoice::Auto,

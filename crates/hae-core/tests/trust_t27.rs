@@ -72,6 +72,8 @@ async fn start(dir: &Path, config: LoadedConfig, script: Vec<Reply>) -> Harness 
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -611,6 +613,7 @@ async fn project_plugin_paths_and_files_stay_inside() {
     h.send(Op::RunCommand {
         name: "peek".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut reject).await;
@@ -1058,6 +1061,7 @@ async fn a_project_commands_model_on_another_provider_is_ignored() {
         h.send(Op::RunCommand {
             name: name.into(),
             arguments: String::new(),
+            attachments: Vec::new(),
         })
         .await;
         let events = h.collect(&mut reject).await;

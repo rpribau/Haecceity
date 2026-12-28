@@ -11,8 +11,8 @@ use futures::future::{BoxFuture, join_all};
 use hae_config::{Config, DEFAULT_MODEL, HookConfig, HookEvent, McpServerConfig, SkillInfo};
 use hae_mcp::McpManager;
 use hae_protocol::{
-    AgentEvent, ChildRef, ChildStart, Evidence, FinishReason, Gap, McpStatus, Message, Op,
-    PermissionAction, PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo, ToolCall,
+    AgentEvent, AttachRef, ChildRef, ChildStart, Evidence, FinishReason, Gap, McpStatus, Message,
+    Op, PermissionAction, PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo, ToolCall,
     TurnEnd, Usage, Verdict, keys,
 };
 use hae_provider::{
@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{PLAN_AGENT, builtin_rules, is_primary};
-use crate::command::{expand_user_input, outside_refs};
+use crate::command::outside_refs;
 use crate::commands::{CommandCtx, Live};
 use crate::compaction::{
     COMPACTION_PROMPT, CONTINUE_PROMPT, SUMMARY_PROMPT, trace_digest, transcript,
@@ -349,6 +349,12 @@ async fn route(
                     .any(|m| m.reply(&request_id, reply.clone()));
             }
             Op::SetMode { mode, approve } => modes.set(mode, approve).await,
+            // 0.3.2 AT1's seam (ATTACH-STEER-IMAGES.md §9.2, AT4): between turns the engine runs it
+            // as a `UserInput`; the running turn is not cut yet, and the person is told.
+            Op::Steer { .. } if turn.strong_count() > 1 => {
+                let message = STEER_NOT_YET.to_owned();
+                let _ = modes.events.send(AgentEvent::Error { message }).await;
+            }
             Op::Shutdown => {
                 closing.cancel();
                 let _ = work.send(Op::Shutdown);
@@ -364,6 +370,9 @@ async fn route(
     // Front end dropped `ops`: stop the running turn; the engine exits after it.
     closing.cancel();
 }
+
+/// A steer while a turn runs, until AT4.
+const STEER_NOT_YET: &str = "steer is not available yet: the message was not sent";
 
 /// Message of a trust decision from a front end that cannot show the trust screen (T42-007).
 pub(crate) const DECISION_REFUSED: &str = "trust decisions are taken only on the TUI's trust screen \
@@ -2066,6 +2075,10 @@ struct Engine {
     retrieve_next: bool,
     /// RETR: the node keys attached to this turn's message (B does not note them again).
     attached: Vec<String>,
+    /// 0.3.2: what the person attached to the next turn's message ([`Engine::attach`]).
+    turn_attach: crate::attach::Resolved,
+    /// `EngineDeps::uploads`.
+    uploads: crate::attach::Uploads,
     /// TK4: the team (`None` without `team.repository`, before `hae team join`, and in a
     /// subagent).
     team: Option<Arc<crate::team::TeamCore>>,
@@ -2324,6 +2337,8 @@ impl ChildContext {
             kc_prompt: None,
             retrieve_next: false,
             attached: Vec::new(),
+            turn_attach: Default::default(),
+            uploads: Default::default(),
             team: None,
             web: self.web.clone(),
         };
@@ -2342,10 +2357,7 @@ impl ChildContext {
         });
         child.emit(AgentEvent::TurnStarted).await;
         let prompt = child.with_knowledge(prompt).await;
-        child
-            .session
-            .messages
-            .push(Message::User { content: prompt });
+        child.session.messages.push(Message::user(prompt));
         let end = child.turn_loop(cancel).await;
         tracing::info!(reason = ?end, "subagent finished");
         let evidence = child
@@ -2684,6 +2696,7 @@ impl Engine {
             knowledge: kc.clone(),
             team: team.clone(),
             config_write: deps.config_write,
+            snippet_ask: deps.snippet_ask,
             reload: deps.config_reload.clone(),
             web: deps.web.clone(),
             forget: crate::chat_forget::Places {
@@ -2774,6 +2787,8 @@ impl Engine {
             kc_prompt: None,
             retrieve_next: false,
             attached: Vec::new(),
+            turn_attach: Default::default(),
+            uploads: deps.uploads,
             team,
             web: deps.web,
         };
@@ -3056,37 +3071,55 @@ impl Engine {
         })
     }
 
-    /// T90-001: a file the person's message or command names (`@path`, from `cwd`), read through
-    /// the `read` tool's decision on the opened object; `None` when nothing is there.
+    /// T90-001: a file the person's command names ([`crate::attach::person_read`]).
     async fn person_read(
         &self,
         path: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, ToolError> {
-        let ctx = ToolContext {
-            session_id: self.session.id.clone(),
-            call_id: String::new(),
-            project_root: self.project_root.clone(),
-            cwd: self.cwd.clone(),
-            cancel: cancel.child_token(),
-            permissions: self.call_gate(String::new()),
-            todos: self.todos.clone(),
-            limits: OutputLimits {
-                max_lines: self.config.tool_output.max_lines,
-                max_bytes: self.config.tool_output.max_bytes,
+        crate::attach::person_read(&self.attach_context(cancel), path).await
+    }
+
+    /// What resolving a message's attachments may use of this chat.
+    fn attach_context(&self, cancel: &CancellationToken) -> crate::attach::Context<'_> {
+        crate::attach::Context {
+            tools: ToolContext {
+                session_id: self.session.id.clone(),
+                call_id: String::new(),
+                project_root: self.project_root.clone(),
+                cwd: self.cwd.clone(),
+                cancel: cancel.child_token(),
+                permissions: self.call_gate(String::new()),
+                todos: self.todos.clone(),
+                limits: OutputLimits {
+                    max_lines: self.config.tool_output.max_lines,
+                    max_bytes: self.config.tool_output.max_bytes,
+                },
+                spill_dir: self.spill_dir.clone(),
             },
-            spill_dir: self.spill_dir.clone(),
-        };
-        let full = self.cwd.join(path);
-        let read = hae_tools::builtin::read_judged(&ctx, &full);
-        let bytes = tokio::select! {
-            r = read => r?,
-            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
-        };
-        Ok(
-            bytes
-                .map(|b| crate::permission::hide_held(&String::from_utf8_lossy(&b), &self.secrets)),
-        )
+            secrets: &self.secrets,
+            person: (self.commands.as_ref()).is_some_and(|c| lock(c).config_write),
+            uploads: &self.uploads,
+            blobs: crate::blobs::Blobs::beside(&self.store),
+            web: self.web.as_ref(),
+            knowledge: self.kc.as_ref(),
+        }
+    }
+
+    /// Resolves what the next turn's message carries: its references and, of a typed message, its
+    /// `@path` tokens. [`Engine::turn`] takes the result.
+    async fn attach(
+        &mut self,
+        typed: Option<&str>,
+        refs: &[AttachRef],
+        cancel: &CancellationToken,
+    ) {
+        let ctx = self.attach_context(cancel);
+        let mut resolved = crate::attach::resolve(&ctx, typed, refs).await;
+        for line in std::mem::take(&mut resolved.said) {
+            self.error(line).await;
+        }
+        self.turn_attach = resolved;
     }
 
     /// The folders outside the project the engine itself points the model at, allowed: the spill
@@ -3892,6 +3925,7 @@ impl Engine {
                 Some(name) => Op::RunCommand {
                     name: name.to_owned(),
                     arguments: args,
+                    attachments: Vec::new(),
                 },
                 None => Op::Command { name, args },
             },
@@ -3899,6 +3933,8 @@ impl Engine {
                 name: "skills".into(),
                 args: "reload".into(),
             },
+            // The router let it through: no turn is running (§9.1).
+            Op::Steer { text, attachments } => Op::UserInput { text, attachments },
             op => op,
         };
         // Held until this op returns. A turn also fixes the approvals `/skills` shows while it runs.
@@ -3965,8 +4001,8 @@ impl Engine {
                             true
                         }
                         // SUBAGENTS `[B6]`: text a command builds never starts `@agent`.
-                        Op::UserInput { text } => {
-                            Box::pin(self.user_input(text, false, cancel)).await;
+                        Op::UserInput { text, attachments } => {
+                            Box::pin(self.user_input(text, &attachments, false, cancel)).await;
                             true
                         }
                         op => Box::pin(self.handle(op, cancel)).await,
@@ -3977,8 +4013,15 @@ impl Engine {
                 }
             }
             Op::McpRestart { server, enabled } => self.mcp_restart(&server, enabled).await,
-            Op::UserInput { text } => self.user_input(text, true, cancel).await,
-            Op::RunCommand { name, arguments } => {
+            Op::UserInput { text, attachments } => {
+                self.user_input(text, &attachments, true, cancel).await;
+            }
+            Op::RunCommand {
+                name,
+                arguments,
+                attachments,
+            } => {
+                self.attach(None, &attachments, cancel).await;
                 if let Some(kc) = &self.kc {
                     kc.user_input();
                     self.kc_prompt = Some(format!("/{name} {arguments}").trim_end().to_owned());
@@ -4222,14 +4265,20 @@ impl Engine {
             },
             Op::Shutdown => return false,
             // Handled by `route` as they arrive.
-            Op::Interrupt | Op::PermissionReply { .. } | Op::SetMode { .. } => {}
+            Op::Interrupt | Op::PermissionReply { .. } | Op::SetMode { .. } | Op::Steer { .. } => {}
         }
         true
     }
 
     /// `Op::UserInput`: `typed` when a front end sent it (a person's or a client's own text),
     /// false for a command's follow-up; only typed text may start `@agent` (SUBAGENTS `[B6]`).
-    async fn user_input(&mut self, text: String, typed: bool, cancel: &CancellationToken) {
+    async fn user_input(
+        &mut self,
+        text: String,
+        attachments: &[AttachRef],
+        typed: bool,
+        cancel: &CancellationToken,
+    ) {
         if let Some(kc) = &self.kc {
             kc.user_input();
             self.kc_prompt = Some(text.clone());
@@ -4244,27 +4293,13 @@ impl Engine {
                 // Today's `@file` rule wins over an agent of the same name (§8.2).
                 if !self.cwd.join(name).exists() {
                     let pick = crate::commands::task::Pick::Named(name.to_owned(), brief);
+                    self.attach(None, attachments, cancel).await;
                     return self.person_task(pick, cancel).await;
                 }
                 self.error(crate::commands::task::file_here(name)).await;
             }
         }
-        // T90-001: each `@file` read through the `read` tool's decision; one refused is said.
-        let mut files: Vec<(String, String)> = Vec::new();
-        for (_, _, path) in crate::command::file_refs(&text) {
-            if files.iter().any(|(p, _)| *p == path) {
-                continue;
-            }
-            match self.person_read(&path, cancel).await {
-                Ok(Some(content)) => files.push((path, content)),
-                Ok(None) => {}
-                Err(e) => {
-                    let shown = hae_protocol::visible(&path);
-                    self.error(format!("@{shown} was not read: {e}")).await;
-                }
-            }
-        }
-        let text = expand_user_input(&text, &files);
+        self.attach(Some(&text), attachments, cancel).await;
         self.retrieve_next = true;
         self.turn(text, None, None, cancel).await;
     }
@@ -4362,6 +4397,19 @@ impl Engine {
             trace.set_model(&self.effective_model());
         }
         self.emit(AgentEvent::TurnStarted).await;
+        let attach = std::mem::take(&mut self.turn_attach);
+        if let Some(trace) = &self.trace {
+            for text in attach.notes {
+                let turn = trace.turn();
+                trace.append(&TraceRecord::Note { turn, text });
+            }
+        }
+        if !attach.attachments.is_empty() {
+            self.emit(AgentEvent::Attached {
+                attachments: attach.attachments.clone(),
+            })
+            .await;
+        }
         // A `/task` turn is named by what the person typed, not by the engine's sentence (SA7a W13).
         let named = hae_protocol::text::person_task(&text).map_or(text.as_str(), |(_, b)| b);
         if self.session.title.is_none() {
@@ -4378,13 +4426,18 @@ impl Engine {
                 &prompt,
             );
         }
+        let text = text + &attach.section;
         let text = if std::mem::take(&mut self.retrieve_next) {
             self.with_knowledge(text).await
         } else {
             self.attached.clear();
             text
         };
-        self.session.messages.push(Message::User { content: text });
+        self.session.messages.push(Message::User {
+            content: text,
+            attachments: attach.attachments,
+            steer: false,
+        });
         self.save().await;
         let reason = self.turn_loop(cancel).await;
         let (model, agent) = (self.effective_model(), self.agent().name.clone());
@@ -4906,9 +4959,9 @@ impl Engine {
                     kind: ReminderKind::CutOff,
                 })
                 .await;
-                self.session.messages.push(Message::User {
-                    content: CUT_OFF_REMINDER.to_owned(),
-                });
+                self.session
+                    .messages
+                    .push(Message::user(CUT_OFF_REMINDER.to_owned()));
                 continue;
             }
             cut_off = 0;
@@ -4969,7 +5022,7 @@ impl Engine {
                         .await
                     {
                         Some(content) => {
-                            self.session.messages.push(Message::User { content });
+                            self.session.messages.push(Message::user(content));
                             continue;
                         }
                         None if cancel.is_cancelled() => return TurnEnd::Interrupted,
@@ -4980,7 +5033,7 @@ impl Engine {
                                     kind: ReminderKind::Verdict,
                                 })
                                 .await;
-                                self.session.messages.push(Message::User { content });
+                                self.session.messages.push(Message::user(content));
                                 continue;
                             }
                             None => return TurnEnd::Completed,
@@ -4989,7 +5042,7 @@ impl Engine {
                 };
                 watch.sent.insert(kind);
                 self.emit(AgentEvent::Reminder { kind }).await;
-                self.session.messages.push(Message::User { content });
+                self.session.messages.push(Message::user(content));
                 continue;
             }
             if rejected {
@@ -5107,6 +5160,17 @@ impl Engine {
                     mode: self.mode.clone(),
                 }));
             }
+        }
+        // 0.3.2 (§8.3, `[A8]`): a person is there and sees the whole snippet; never a child, never
+        // in plan mode.
+        if let Some(commands) = self.commands.as_ref().filter(|_| !plan)
+            && {
+                let c = lock(commands);
+                c.snippet_ask && c.config_write
+            }
+            && let Some(tool) = crate::snippets::tool(commands)
+        {
+            let _ = registry.register(tool);
         }
         // Top level, and only while there is another saved session to search (AG4).
         if let Some(commands) = &self.commands
@@ -5282,11 +5346,14 @@ impl Engine {
             },
             m => m.clone(),
         }));
+        crate::blobs::Blobs::beside(&self.store).fill(
+            &self.session.id,
+            &mut messages,
+            profile.images,
+        );
         if last_step {
             // A user message: an assistant one reads as the model's own words and gets continued.
-            messages.push(Message::User {
-                content: MAX_STEPS_PROMPT.to_owned(),
-            });
+            messages.push(Message::user(MAX_STEPS_PROMPT.to_owned()));
         }
         let mut request = ChatRequest {
             chat: self.chat().to_owned(),
@@ -6251,7 +6318,7 @@ impl Engine {
             .iter_mut()
             .rev()
             .find_map(|m| match m {
-                Message::User { content } | Message::Tool { content, .. } => Some(content),
+                Message::User { content, .. } | Message::Tool { content, .. } => Some(content),
                 _ => None,
             });
         if let Some(content) = newest {
@@ -6299,15 +6366,13 @@ impl Engine {
                 Message::System {
                     content: COMPACTION_PROMPT.to_owned(),
                 },
-                Message::User {
-                    content: match focus {
-                        Some(focus) => format!(
-                            "{}{SUMMARY_PROMPT}\n\nThe user asked the summary to focus on: {focus}",
-                            transcript(self.history())
-                        ),
-                        None => format!("{}{SUMMARY_PROMPT}", transcript(self.history())),
-                    },
-                },
+                Message::user(match focus {
+                    Some(focus) => format!(
+                        "{}{SUMMARY_PROMPT}\n\nThe user asked the summary to focus on: {focus}",
+                        transcript(self.history())
+                    ),
+                    None => format!("{}{SUMMARY_PROMPT}", transcript(self.history())),
+                }),
             ],
             ..ChatRequest::default()
         };
@@ -6359,9 +6424,9 @@ impl Engine {
             });
         }
         if auto {
-            self.session.messages.push(Message::User {
-                content: CONTINUE_PROMPT.to_owned(),
-            });
+            self.session
+                .messages
+                .push(Message::user(CONTINUE_PROMPT.to_owned()));
         }
         self.session.last_usage = Usage::default();
         self.save().await;
@@ -6974,7 +7039,7 @@ fn told_plan(session: &Session) -> bool {
             .iter()
             .enumerate()
             .filter_map(|(i, m)| match m {
-                Message::User { content } | Message::Tool { content, .. } => {
+                Message::User { content, .. } | Message::Tool { content, .. } => {
                     content.rfind(text).map(|at| (i, at))
                 }
                 _ => None,
@@ -7811,6 +7876,8 @@ mod mode_tests {
             trust_screen: true,
             config_write: true,
             config_reload: None,
+            snippet_ask: false,
+            uploads: Default::default(),
             web: None,
             knowledge: None,
             team: None,

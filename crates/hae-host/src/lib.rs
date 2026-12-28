@@ -4,6 +4,7 @@
 //! same [`Host`]. The order of the checks is the order `main.rs` had, so every stderr line and
 //! exit code stays the same.
 
+pub mod attach;
 pub mod auto_respond;
 pub mod catalog;
 pub mod doctor;
@@ -165,6 +166,10 @@ pub struct SpawnOptions {
     pub person: bool,
     /// `ask_user` is offered in every mode (`EngineDeps::questions`).
     pub questions: bool,
+    /// The front end draws the `snippet` tool's ask whole (`EngineDeps::snippet_ask`).
+    pub snippet_ask: bool,
+    /// What the person uploaded to this chat and has not sent (`EngineDeps::uploads`).
+    pub uploads: hae_core::attach::Uploads,
 }
 
 impl Host {
@@ -546,6 +551,8 @@ impl Host {
                 commands: self.front_end.clone(),
                 trust_screen: !s.headless,
                 config_write: s.person,
+                snippet_ask: s.snippet_ask,
+                uploads: s.uploads,
                 knowledge: None,
                 team: None,
                 config_reload: self.reload.clone(),
@@ -566,6 +573,7 @@ pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
                   provider: &str,
                   profile: hae_provider::ModelProfile,
                   note: Option<String>| ModelChoice {
+        images: Some(profile.images),
         id: id.to_owned(),
         provider: provider.to_owned(),
         context_window: profile.context_window.unwrap_or(0),
@@ -724,6 +732,7 @@ pub fn claude_choices(
             let profile = hae_provider::profile::resolve(provider, &route, None, None);
             let canonical = pinned.iter().find(|(r, _)| *r == route).map(|(_, c)| *c);
             ModelChoice {
+                images: Some(profile.images),
                 id: format!("{provider}/{route}"),
                 provider: provider.to_owned(),
                 context_window: profile.context_window.unwrap_or(0),
@@ -771,6 +780,7 @@ pub fn slash_commands(
         project,
         busy: Busy::Wait,
         hidden: false,
+        snippet: false,
     };
     let mut commands: Vec<_> = loaded
         .config

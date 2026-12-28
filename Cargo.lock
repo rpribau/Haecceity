@@ -1953,6 +1953,7 @@ name = "hae-core"
 version = "0.3.2-dev"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "hae-config",

@@ -509,8 +509,13 @@ impl Adapter {
                 return;
             }
         };
-        let (op, until) =
-            map::slash(&text, &self.commands).unwrap_or((Op::UserInput { text }, Until::Turn));
+        let (op, until) = map::slash(&text, &self.commands).unwrap_or((
+            Op::UserInput {
+                text,
+                attachments: Vec::new(),
+            },
+            Until::Turn,
+        ));
         if let Op::Command { name, .. } = &op
             && map::EDITOR_OWNS.contains(&name.as_str())
         {

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::ReplyFormat;
 use crate::{
-    PermissionMode, PermissionReply, PermissionRequest, Todo, ToolCall, TrustDecision, TrustItem,
-    TrustKind, Usage, Verdict,
+    Attached, PermissionMode, PermissionReply, PermissionRequest, Todo, ToolCall, TrustDecision,
+    TrustItem, TrustKind, Usage, Verdict,
 };
 
 /// Version of the event protocol: the JSON form of [`AgentEvent`] (with [`ReminderKind`],
@@ -19,7 +19,7 @@ use crate::{
 /// One version per release (scope rule c): within a release, a new variant or an optional field
 /// is additive under that release's version (0.3.0 is 5: CM6's session ops, MC3's `McpRestart`,
 /// UI9's `ModeChanged`, KC0b's `KnowledgeUpdated` and `KnowledgeRebuild`, TK0's `TeamUpdated`,
-/// `CardProposed`, `TeamSync` and `CardLink`, RETR's `KnowledgeAttached`), and every reader ignores an unknown `type`; a removal, a rename or a
+/// `CardProposed`, `TeamSync` and `CardLink`, RETR's `KnowledgeAttached`; 0.3.2: AT1's `Attached`, `Steered` and `Op::Steer`), and every reader ignores an unknown `type`; a removal, a rename or a
 /// new required field bumps it, at most once per release. The generated
 /// `schema/wire-v1.schema.json` pins the shape (`x-protocol` is this number);
 /// `tests/wire_contract.rs` and `tests/serde_contract.rs` fail until it is regenerated.
@@ -245,6 +245,18 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
     },
+    /// What became of each attachment of the message that started this turn or steered it, in
+    /// order; right after `TurnStarted` or `Steered` (0.3.2, additive under protocol 5). No
+    /// picture data.
+    Attached {
+        attachments: Vec<Attached>,
+    },
+    /// The person redirected the running turn; `cancelled` calls were cut (0.3.2, additive under
+    /// protocol 5). The turn goes on.
+    Steered {
+        text: String,
+        cancelled: u32,
+    },
     /// The team store changed (sync, publish, pin, directive): counts and what is new for this
     /// person (docs/design/KNOWLEDGE-CORE-2.md §10.4, additive under protocol 5). Not part of a
     /// turn.
@@ -385,6 +397,26 @@ pub enum McpFailure {
     Other,
 }
 
+/// One attachment as a front end names it (0.3.2, docs/design/ATTACH-STEER-IMAGES.md §12.2). A
+/// path always names a file on the machine the engine runs on; what comes from a browser is
+/// bytes (`attach/put`), never a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum AttachRef {
+    /// A file or a folder, as typed: relative to the working folder, or absolute.
+    Path {
+        path: String,
+    },
+    Url {
+        url: String,
+    },
+    /// An id `attach/put` gave this slot.
+    Upload {
+        id: String,
+    },
+}
+
 /// Commands from a front end to the engine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -393,6 +425,9 @@ pub enum Op {
     /// Submit a prompt (raw text; `@file` references are expanded by core).
     UserInput {
         text: String,
+        /// 0.3.2: what the person attached, resolved by core before the first request.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachRef>,
     },
     /// Run a built-in command the engine answers (`Run::Engine` in the registry, protocol 5);
     /// the engine replies with one `AgentEvent::CommandReply`.
@@ -405,6 +440,16 @@ pub enum Op {
     RunCommand {
         name: String,
         arguments: String,
+        /// 0.3.2: as `UserInput`'s, for a typed `/name` with attachments.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachRef>,
+    },
+    /// Redirect the running turn (0.3.2, additive under protocol 5): cut the running step, then
+    /// continue the same turn with this message. With no turn running: a `UserInput`.
+    Steer {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachRef>,
     },
     /// Cancel the running turn (Esc).
     Interrupt,

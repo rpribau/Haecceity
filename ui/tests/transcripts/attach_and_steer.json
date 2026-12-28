@@ -1,0 +1,16 @@
+{
+  "s1": {
+    "seq": 8,
+    "busy": false,
+    "blocks": [
+      "user: why is the queue <b>full</b>?",
+      "assistant: The picture showsOnly the parser, then."
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": [
+      "only the parser"
+    ]
+  }
+}

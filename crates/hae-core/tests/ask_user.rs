@@ -244,6 +244,7 @@ async fn ask_user_hidden_from_learn_and_children() {
     h.send(Op::RunCommand {
         name: "learn".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut |_| Vec::new()).await;

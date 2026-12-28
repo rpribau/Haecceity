@@ -5,6 +5,13 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added (AT1, the base of attachments, Steer and pictures in the chat)
+
+- Nothing to use yet: the types, the wire methods and the places the next packages fill. A chat without attachments is
+  saved and sent byte for byte as before, and a front end of 0.3.1 still works.
+- The pictures of a chat get a folder of their own (`~/.local/share/hae/blobs/`), private to you, that no tool and no
+  command can read. Deleting or forgetting a chat deletes its pictures.
+
 ### Changed (sync-031: 0.3.1 merged into the 0.3.2 line)
 
 - Everything of 0.3.1 is in this line: `.env` files ask and are closed to commands, one record per chat, plan mode and

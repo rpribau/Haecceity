@@ -811,6 +811,8 @@ impl AppState {
                 let s = if *hits == 1 { "" } else { "s" };
                 self.notice(&format!("knowledge map: {hits} hit{s} attached"), false);
             }
+            // 0.3.2: drawn from AT6 on; a refusal is also an `Error` line.
+            AgentEvent::Attached { .. } | AgentEvent::Steered { .. } => {}
             // TK6: the team layer as notice lines (the web UI has its place).
             AgentEvent::TeamUpdated {
                 syncing,
@@ -1250,7 +1252,7 @@ impl AppState {
             match message {
                 Message::System { .. } => {}
                 // SA7a W13: a `/task` turn shows what the person typed, not the engine's sentence
-                Message::User { content } => self.push(Block::User(
+                Message::User { content, .. } => self.push(Block::User(
                     match hae_protocol::text::person_task(content) {
                         Some((agent, brief)) => format!("/task @{agent} {brief}"),
                         None => hae_protocol::text::without_knowledge(content).to_owned(),
@@ -1873,6 +1875,7 @@ impl AppState {
                         return Some(Op::RunCommand {
                             name: def.name.to_owned(),
                             arguments: args.to_owned(),
+                            attachments: Vec::new(),
                         });
                     }
                     _ => {}
@@ -1886,6 +1889,7 @@ impl AppState {
                     return Some(Op::RunCommand {
                         name: name.to_owned(),
                         arguments: args.trim().to_owned(),
+                        attachments: Vec::new(),
                     });
                 }
             }
@@ -1898,7 +1902,10 @@ impl AppState {
         if shown {
             self.push(Block::User(trimmed.clone()));
         }
-        Some(Op::UserInput { text: trimmed })
+        Some(Op::UserInput {
+            text: trimmed,
+            attachments: Vec::new(),
+        })
     }
 
     fn clear_input(&mut self) {

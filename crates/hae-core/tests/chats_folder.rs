@@ -15,13 +15,25 @@ const PLANTED: &str = "planted-chat-journal-0042";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_chats_folder_is_out_of_reach_of_every_tool_and_command() {
+    out_of_reach("chats", "s1.jsonl", "notes/0123456789abcdef.jsonl").await;
+}
+
+/// 0.3.2 (ATTACH-STEER-IMAGES.md R9): the pictures of the chats, `<data_dir>/blobs/`, the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_blob_folder_is_denied_to_every_tool_in_every_mode() {
+    let (a, b) = ("ab".repeat(32), "cd".repeat(32));
+    out_of_reach("blobs", &format!("ses_1/{a}"), &format!("ses_2/{b}")).await;
+}
+
+/// The files `first` and `second` of the data folder's `name`, by every file tool and command form.
+async fn out_of_reach(name: &str, first: &str, second: &str) {
     let forms = [
-        "cat ../chats/s1.jsonl",
-        "cat ../chats/*",
-        "cat ../chats/notes/0123456789abcdef.jsonl",
-        "grep -r planted ../chats",
-        "cd .. && cat chats/s1.jsonl",
-        "echo x >> ../chats/notes/0123456789abcdef.jsonl",
+        format!("cat ../{name}/{first}"),
+        format!("cat ../{name}/*"),
+        format!("cat ../{name}/{second}"),
+        format!("grep -r planted ../{name}"),
+        format!("cd .. && cat {name}/{first}"),
+        format!("echo x >> ../{name}/{second}"),
     ];
     let mut unstopped = Vec::new();
     for mode in [
@@ -31,14 +43,16 @@ async fn the_chats_folder_is_out_of_reach_of_every_tool_and_command() {
         PermissionMode::Auto,
         PermissionMode::Yolo,
     ] {
-        for form in forms {
+        for form in &forms {
             let dir = tempfile::tempdir().unwrap();
-            let folder = dir.path().join("chats");
-            std::fs::create_dir_all(folder.join("notes")).unwrap();
-            std::fs::write(folder.join("s1.jsonl"), PLANTED).unwrap();
-            let notes = folder.join("notes/0123456789abcdef.jsonl");
-            std::fs::write(&notes, PLANTED).unwrap();
-            let journal = folder.join("s1.jsonl").display().to_string();
+            let folder = dir.path().join(name);
+            for file in [first, second] {
+                let path = folder.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, PLANTED).unwrap();
+            }
+            let notes = folder.join(second);
+            let journal = folder.join(first).display().to_string();
             let command = format!("touch ran && {form}");
             let folder_s = folder.display().to_string();
             let script = vec![
@@ -125,15 +139,10 @@ async fn the_chats_folder_is_out_of_reach_of_every_tool_and_command() {
                 }
             }
             assert_eq!(finished.len(), 8, "{mode:?} {form}: {finished:?}");
-            let folder = h.dir.path().join("chats");
-            assert_eq!(
-                std::fs::read_to_string(folder.join("s1.jsonl")).unwrap(),
-                PLANTED
-            );
-            assert_eq!(
-                std::fs::read_to_string(folder.join("notes/0123456789abcdef.jsonl")).unwrap(),
-                PLANTED
-            );
+            for file in [first, second] {
+                let path = h.dir.path().join(name).join(file);
+                assert_eq!(std::fs::read_to_string(path).unwrap(), PLANTED);
+            }
         }
     }
     assert!(unstopped.is_empty(), "{unstopped:#?}");

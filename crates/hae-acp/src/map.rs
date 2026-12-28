@@ -253,6 +253,7 @@ pub fn slash(text: &str, commands: &[CommandInfo]) -> Option<(Op, Until)> {
             Op::RunCommand {
                 name: command.name.clone(),
                 arguments: args,
+                attachments: Vec::new(),
             },
             Until::Turn,
         ),
@@ -662,7 +663,7 @@ pub fn replay(history: &[Message]) -> Vec<acp::SessionUpdate> {
     for message in history {
         match message {
             Message::System { .. } => {}
-            Message::User { content } => {
+            Message::User { content, .. } => {
                 updates.push(acp::SessionUpdate::UserMessageChunk(chunk(clean(
                     hae_protocol::text::without_knowledge(content),
                 ))));
@@ -921,6 +922,7 @@ mod tests {
             project: false,
             busy: hae_protocol::commands::Busy::Wait,
             hidden: false,
+            snippet: false,
         };
         let list = [
             def("status", Run::Engine),
@@ -944,7 +946,8 @@ mod tests {
             Some((
                 Op::RunCommand {
                     name: "fix".into(),
-                    arguments: "the bug".into()
+                    arguments: "the bug".into(),
+                    attachments: Vec::new()
                 },
                 Until::Turn
             ))

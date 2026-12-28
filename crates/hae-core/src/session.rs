@@ -91,6 +91,17 @@ pub struct SessionSummary {
     pub prompted: bool,
 }
 
+/// T45-005: an id is a file name and a field shown to the model: letters, digits, `_`, `-`, `.`
+/// (not first), at most 128.
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+}
+
 /// One JSON file per session under `dir` (`<data_dir>/sessions`), written atomically
 /// (temp file + rename) after every step. shortcut: whole-file rewrite; switch to SQLite or
 /// an append log when sessions get large.
@@ -102,15 +113,7 @@ pub struct SessionStore {
 impl SessionStore {
     /// `<dir>/<id>.json`; ids that could escape `dir` are rejected.
     fn path(&self, id: &str) -> Result<PathBuf, CoreError> {
-        // T45-005: an id is a file name and a field shown to the model: letters, digits, `_`, `-`,
-        // `.` (not first), at most 128.
-        if id.is_empty()
-            || id.len() > 128
-            || id.starts_with('.')
-            || !id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
-        {
+        if !valid_id(id) {
             return Err(CoreError::SessionNotFound(id.to_owned()));
         }
         Ok(self.dir.join(format!("{id}.json")))
@@ -132,12 +135,19 @@ impl SessionStore {
         std::fs::rename(&tmp, &path).map_err(io)
     }
 
-    /// CH7 (§9.4 step 4): remove `<id>.json` and a temporary file a save left. `Ok(false)` when
-    /// there was no file.
+    /// CH7 (§9.4 step 4): remove `<id>.json`, a temporary file a save left, and first the chat's
+    /// pictures, so a failure leaves a chat that can be deleted again. `Ok(false)` when there was
+    /// no session file.
     pub fn delete(&self, id: &str) -> Result<bool, CoreError> {
         let path = self.path(id)?;
         let tmp = self.dir.join(format!(".{id}.json.tmp"));
         let _ = std::fs::remove_file(&tmp);
+        crate::blobs::Blobs::beside(self)
+            .remove_session(id)
+            .map_err(|source| CoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

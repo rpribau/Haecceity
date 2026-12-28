@@ -321,9 +321,7 @@ fn saved(sessions: &SessionStore, id: &str, project: &Path, updated_at: u64, wor
         created_at: updated_at,
         updated_at,
         messages: vec![
-            hae_protocol::Message::User {
-                content: format!("why {words}"),
-            },
+            hae_protocol::Message::user(format!("why {words}")),
             hae_protocol::Message::Assistant {
                 content: Some(format!("because {words}")),
                 reasoning: None,

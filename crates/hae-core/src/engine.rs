@@ -44,6 +44,11 @@ pub struct EngineDeps {
     /// writing commands and a past chat's long form, `[A19]`). Not the same as `trust_screen`: a
     /// `serve --stdio` client may answer asks and still is not one (T64-001).
     pub config_write: bool,
+    /// 0.3.2 (`[A8]` of ATTACH-STEER-IMAGES.md): the front end draws the ask of the `snippet` tool
+    /// whole; until it says so the tool is not offered.
+    pub snippet_ask: bool,
+    /// 0.3.2: what the person uploaded to this chat and has not sent; the host fills it.
+    pub uploads: crate::attach::Uploads,
     /// The knowledge store to use instead of the project's own (KNOWLEDGE-CORE.md §13 KC4): tests
     /// hand in a `MemStore`; `None` (every front end) lets the engine open the project's store.
     pub knowledge: Option<Arc<dyn hae_knowledge::Store>>,

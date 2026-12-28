@@ -589,6 +589,7 @@ async fn explore_as_a_commands_agent_keeps_the_asks() {
     h.send(Op::RunCommand {
         name: "look".into(),
         arguments: "it".into(),
+        attachments: Vec::new(),
     })
     .await;
     let mut asked = Vec::new();
@@ -634,6 +635,7 @@ async fn explore_as_a_commands_agent_keeps_the_asks() {
     h.send(Op::RunCommand {
         name: "look".into(),
         arguments: "it".into(),
+        attachments: Vec::new(),
     })
     .await;
     let mut asked = Vec::new();

@@ -1,0 +1,24 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"token":"t0k","client":{"name":"hae-web","version":"0.3.2"},"capabilities":{"interactive":true,"trust_screen":true}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.2"},"connection_id":"c1","transport":"websocket","paired":true,"project":{"root":"/home/alice/billing","name":"billing"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":8,"ring_bytes":4194304},"settings":true,"attach":{"max_attachments":10,"max_upload_bytes":3145728,"max_text_bytes":262144,"picture_side":1568,"media_types":["image/png","image/jpeg","image/gif","image/webp"]}}}
+{"jsonrpc":"2.0","id":2,"method":"attach/put","params":{"slot":"s1","name":"queue.png","data":"iVBORw0KGgo="}}
+{"jsonrpc":"2.0","id":2,"result":{"id":"u1","attached":{"kind":"image","name":"queue.png","bytes":70}}}
+{"jsonrpc":"2.0","id":3,"method":"attach/put","params":{"slot":"s1","name":"keys.json","data":"e30="}}
+{"jsonrpc":"2.0","id":3,"result":{"attached":{"kind":"file","name":"keys.json","refused":"the engine's own file"}}}
+{"jsonrpc":"2.0","id":4,"method":"attach/put","params":{"slot":"s1","name":"other.png","data":"iVBORw0KGgo="}}
+{"jsonrpc":"2.0","id":4,"result":{"id":"u2","attached":{"kind":"image","name":"other.png","bytes":8}}}
+{"jsonrpc":"2.0","id":5,"method":"attach/drop","params":{"slot":"s1","id":"u2"}}
+{"jsonrpc":"2.0","id":5,"result":{}}
+{"jsonrpc":"2.0","id":6,"method":"session/op","params":{"slot":"s1","op":{"type":"user_input","text":"why is the queue <b>full</b>?","attachments":[{"from":"upload","id":"u1"},{"from":"path","path":"docs/notes.md"},{"from":"url","url":"https://example.com/queue"}]}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":1,"text":"why is the queue <b>full</b>?","attachments":[{"kind":"image","name":"queue.png"},{"kind":"file","name":"docs/notes.md"},{"kind":"url","name":"example.com"}]}}
+{"jsonrpc":"2.0","id":6,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":2,"event":{"type":"turn_started"}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":3,"event":{"type":"attached","attachments":[{"kind":"image","name":"queue.png","bytes":70,"picture":{"media_type":"image/png","width":1,"height":1,"bytes":70,"sha256":"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"}},{"kind":"file","name":"notes.md","path":"docs/notes.md","bytes":512},{"kind":"url","name":"example.com","url":"https://example.com/queue","refused":"the page did not answer"}]}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"text_delta","text":"The picture shows"}}}
+{"jsonrpc":"2.0","id":7,"method":"blob/get","params":{"slot":"s1","sha256":"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"}}
+{"jsonrpc":"2.0","id":7,"result":{"media_type":"image/png","data":"iVBORw0KGgo="}}
+{"jsonrpc":"2.0","id":8,"method":"session/op","params":{"slot":"s1","op":{"type":"steer","text":"only the parser"}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":5,"text":"only the parser","steer":true}}
+{"jsonrpc":"2.0","id":8,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"steered","text":"only the parser","cancelled":1}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"text_delta","text":"Only the parser, then."}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"turn_finished","reason":{"type":"completed"}}}}

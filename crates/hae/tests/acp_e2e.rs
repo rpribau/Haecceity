@@ -347,11 +347,9 @@ async fn hae_acp_runs_the_models_commands_under_the_policy() {
         );
         return;
     }
-    let refused = if cfg!(target_os = "macos") {
-        "Operation not permitted"
-    } else {
-        "Permission denied"
-    };
+    // The supervisor refuses an open with EPERM on Linux as the sandbox does on macOS
+    // (`hae-isolation`'s `REFUSED`); the key file is owned by the test, so no EACCES comes first.
+    let refused = "Operation not permitted";
     let p = Project::new();
     std::fs::create_dir_all(p.dir.join(".git")).unwrap();
     let key = p.home.path().join("data/hae/model-keys/keys.json");

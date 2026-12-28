@@ -136,6 +136,18 @@
     "skills/install": {
       "params": "#/$defs/SkillInstallParams",
       "result": "#/$defs/SkillInstallResult"
+    },
+    "attach/put": {
+      "params": "#/$defs/AttachPutParams",
+      "result": "#/$defs/AttachPutResult"
+    },
+    "attach/drop": {
+      "params": "#/$defs/AttachDropParams",
+      "result": "#/$defs/Empty"
+    },
+    "blob/get": {
+      "params": "#/$defs/BlobGetParams",
+      "result": "#/$defs/BlobGetResult"
     }
   },
   "x-notifications": {
@@ -946,6 +958,49 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "attached"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Attached"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "attachments"
+          ],
+          "description": "What became of each attachment of the message that started this turn or steered it, in\norder; right after `TurnStarted` or `Steered` (0.3.2, additive under protocol 5). No\npicture data."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "steered"
+            },
+            "text": {
+              "type": "string"
+            },
+            "cancelled": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "cancelled"
+          ],
+          "description": "The person redirected the running turn; `cancelled` calls were cut (0.3.2, additive under\nprotocol 5). The turn goes on."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "team_updated"
             },
             "syncing": {
@@ -1080,6 +1135,169 @@
         "next_start"
       ]
     },
+    "AttachDropParams": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot",
+        "id"
+      ],
+      "description": "`attach/drop`: the person removed an upload not sent yet."
+    },
+    "AttachKind": {
+      "type": "string",
+      "enum": [
+        "file",
+        "image",
+        "folder",
+        "url"
+      ],
+      "description": "What a person can attach to a message (docs/design/ATTACH-STEER-IMAGES.md §4.1)."
+    },
+    "AttachLimits": {
+      "type": "object",
+      "properties": {
+        "max_attachments": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_upload_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "One upload's bytes, before base64."
+        },
+        "max_text_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "An uploaded text file's bytes; a longer one is attached by its path."
+        },
+        "picture_side": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The long side, in pixels, the page scales a larger picture to."
+        },
+        "media_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The picture kinds taken, as sniffed from the content."
+        }
+      },
+      "required": [
+        "max_attachments",
+        "max_upload_bytes",
+        "max_text_bytes",
+        "picture_side",
+        "media_types"
+      ],
+      "description": "What one message may carry (ATTACH-STEER-IMAGES.md §4.1)."
+    },
+    "AttachPutParams": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64."
+        }
+      },
+      "required": [
+        "slot",
+        "name",
+        "data"
+      ],
+      "description": "`attach/put`: a file or picture from the person's computer, as bytes. `name` is display text:\nit opens nothing."
+    },
+    "AttachPutResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attached": {
+          "$ref": "#/$defs/Attached"
+        }
+      },
+      "required": [
+        "attached"
+      ],
+      "description": "`id` is what `AttachRef::Upload` names; absent when refused (`attached.refused` says why)."
+    },
+    "AttachRef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "const": "path"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "path"
+          ],
+          "description": "A file or a folder, as typed: relative to the working folder, or absolute."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "const": "url"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "url"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "const": "upload"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "id"
+          ],
+          "description": "An id `attach/put` gave this slot."
+        }
+      ],
+      "description": "One attachment as a front end names it (0.3.2, docs/design/ATTACH-STEER-IMAGES.md §12.2). A\npath always names a file on the machine the engine runs on; what comes from a browser is\nbytes (`attach/put`), never a path."
+    },
     "AttachResult": {
       "oneOf": [
         {
@@ -1124,6 +1342,99 @@
         }
       ],
       "description": "`session/attach`: the events `from_seq..=to_seq` follow as notifications, or a snapshot."
+    },
+    "Attached": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttachKind"
+        },
+        "name": {
+          "type": "string",
+          "description": "A file's name, a folder's path, a page's title or host; cleaned and cut by the engine."
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As the tools name it: project-relative, or absolute outside the project."
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The final address, with the secret shapes hidden."
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "picture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Picture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refused": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why nothing of it reached the model, in the engine's fixed words."
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model got less than the whole: a cut file, a picture not sent, a listing only."
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "description": "One attachment of a person's message, as the engine resolved it (0.3.2)."
+    },
+    "BlobGetParams": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot",
+        "sha256"
+      ],
+      "description": "`blob/get`: a picture of the slot's own session, by its hash (64 lowercase hex)."
+    },
+    "BlobGetResult": {
+      "type": "object",
+      "properties": {
+        "media_type": {
+          "type": "string",
+          "description": "Sniffed from the bytes when served, never taken from the stored reference."
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64."
+        }
+      },
+      "required": [
+        "media_type",
+        "data"
+      ]
     },
     "Busy": {
       "oneOf": [
@@ -1806,6 +2117,10 @@
         "hidden": {
           "type": "boolean",
           "default": false
+        },
+        "snippet": {
+          "type": "boolean",
+          "description": "0.3.2: a prompt snippet of the person (`snippets/<name>.md`): text only, no program."
         }
       },
       "required": [
@@ -2140,6 +2455,17 @@
             "$ref": "#/$defs/SettingsLogEntry"
           },
           "description": "0.3.2 ST3a (SETTINGS-UI.md §6.5, Q6): the weakenings logged since this page last kept\nthem (`settings/seen`), oldest first, said once at the start. Absent: none, or stdio."
+        },
+        "attach": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttachLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "0.3.2: the host takes attachments. Absent: an older host, or one whose methods are still\nstubs; the page hides the + button."
         }
       },
       "required": [
@@ -2640,6 +2966,17 @@
             },
             "content": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Attached"
+              },
+              "description": "What the person attached (0.3.2). Display data and picture references; the text of\na file, a page or a folder is in `content`."
+            },
+            "steer": {
+              "type": "boolean",
+              "description": "The person redirected a running turn with this message (0.3.2): not a turn start."
             }
           },
           "required": [
@@ -2760,6 +3097,13 @@
             "type": "string"
           },
           "description": "Other ids that select this same row (`claude-subscription/sonnet`), so a config that\nnames an alias still finds its row."
+        },
+        "images": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "0.3.2: whether the model reads pictures. Absent: not known."
         }
       },
       "required": [
@@ -2821,6 +3165,13 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AttachRef"
+              },
+              "description": "0.3.2: what the person attached, resolved by core before the first request."
             }
           },
           "required": [
@@ -2862,6 +3213,13 @@
             },
             "arguments": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AttachRef"
+              },
+              "description": "0.3.2: as `UserInput`'s, for a typed `/name` with attachments."
             }
           },
           "required": [
@@ -2870,6 +3228,29 @@
             "arguments"
           ],
           "description": "Run a custom command (`/name args`), or a built-in that becomes a turn (`/learn`)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "steer"
+            },
+            "text": {
+              "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AttachRef"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "description": "Redirect the running turn (0.3.2, additive under protocol 5): cut the running step, then\ncontinue the same turn with this message. With no turn running: a `UserInput`."
         },
         {
           "type": "object",
@@ -3411,6 +3792,53 @@
         "action"
       ],
       "description": "One rule: `permission` and `pattern` are wildcards (`*`, `?`; a trailing ` *` also matches\nthe bare command, so `git *` matches `git`)."
+    },
+    "Picture": {
+      "type": "object",
+      "properties": {
+        "media_type": {
+          "type": "string",
+          "description": "`image/png`, `image/jpeg`, `image/gif` or `image/webp`, as sniffed from the content."
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "sha256": {
+          "type": "string",
+          "description": "64 lowercase hex characters: the blob's name. Empty in a file written before 0.3.2.",
+          "default": ""
+        },
+        "data": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Base64. Only in the copy of the history a provider gets, and in files written before\n0.3.2."
+        },
+        "unsent": {
+          "type": "boolean",
+          "description": "Pruned: shown in the chat, no longer sent to the model."
+        }
+      },
+      "required": [
+        "media_type"
+      ],
+      "description": "A picture of the chat, by reference: its bytes are a blob of the session\n(`<data_dir>/blobs/<session id>/<sha256>`). Also the shape of a tool result's\n`metadata.image`."
     },
     "ProjectInfo": {
       "type": "object",
@@ -3968,6 +4396,17 @@
         "queued": {
           "type": "boolean",
           "description": "A turn was running: the prompt waits for it."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attached"
+          },
+          "description": "0.3.2: what the person attached, kind and name only at this point."
+        },
+        "steer": {
+          "type": "boolean",
+          "description": "0.3.2: sent as a steer. The intent: the engine's `Steered` event says it steered."
         }
       },
       "required": [

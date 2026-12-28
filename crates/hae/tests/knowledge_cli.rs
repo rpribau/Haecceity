@@ -657,9 +657,7 @@ async fn show_turn_is_the_persons_and_refused_under_a_session() {
             model: "m".into(),
             project: Some(p.dir.clone()),
             messages: vec![
-                hae_protocol::Message::User {
-                    content: "why does the export time out".into(),
-                },
+                hae_protocol::Message::user("why does the export time out"),
                 hae_protocol::Message::Tool {
                     tool_call_id: "c1".into(),
                     content: "TOOL-OUTPUT-TEXT".into(),

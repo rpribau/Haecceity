@@ -262,7 +262,10 @@ async fn delegation_returns_the_child_answer_wrapped() {
     let requests = h.provider.requests();
     let child_request = &requests[1];
     match &child_request.messages[..] {
-        [Message::System { content }, Message::User { content: user }] => {
+        [
+            Message::System { content },
+            Message::User { content: user, .. },
+        ] => {
             assert!(content.starts_with("You review code."), "{content}");
             assert_eq!(user, "Review src/parser.rs in this project.");
         }

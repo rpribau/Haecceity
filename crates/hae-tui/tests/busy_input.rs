@@ -25,7 +25,8 @@ fn enter_when_idle_sends_the_prompt() {
     assert_eq!(
         enter(&mut state),
         Some(Op::UserInput {
-            text: "hello".into()
+            text: "hello".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -40,7 +41,8 @@ fn enter_during_a_turn_queues_the_prompt() {
     assert_eq!(
         enter(&mut state),
         Some(Op::UserInput {
-            text: "and also this".into()
+            text: "and also this".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -57,7 +59,8 @@ fn text_typed_during_a_turn_survives_until_it_ends() {
     assert_eq!(
         enter(&mut state),
         Some(Op::UserInput {
-            text: "later".into()
+            text: "later".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -262,13 +265,20 @@ fn failed_command_does_not_hold_back_the_next_prompt() {
         Some(Op::RunCommand {
             name: "nope".into(),
             arguments: String::new(),
+            attachments: Vec::new()
         })
     );
     state.apply(&AgentEvent::Error {
         message: "unknown command /nope".into(),
     });
     type_text(&mut state, "hi");
-    assert_eq!(enter(&mut state), Some(Op::UserInput { text: "hi".into() }));
+    assert_eq!(
+        enter(&mut state),
+        Some(Op::UserInput {
+            text: "hi".into(),
+            attachments: Vec::new()
+        })
+    );
     let shown = screen(&mut state);
     assert!(!shown.contains("queued"), "{shown}");
     assert!(pos(&shown, "  /nope ") < pos(&shown, "  hi "), "{shown}");
@@ -333,7 +343,8 @@ fn an_ask_that_opens_while_the_person_types_leaves_the_keys_in_the_composer() {
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         Some(Op::UserInput {
-            text: "then update o a r f 1 2 3 4 m e y wao".into()
+            text: "then update o a r f 1 2 3 4 m e y wao".into(),
+            attachments: Vec::new()
         })
     );
     // the ask still waits, unlit, and says how to reach it

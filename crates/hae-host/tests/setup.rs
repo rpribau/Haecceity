@@ -629,6 +629,8 @@ async fn an_engine_of_the_set_up_host_saves_the_model() {
         headless: false,
         person: true,
         questions: false,
+        snippet_ask: false,
+        uploads: Default::default(),
     });
     handle
         .ops

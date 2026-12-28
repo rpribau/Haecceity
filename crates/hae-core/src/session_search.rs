@@ -130,7 +130,7 @@ pub(crate) fn rank(
     for (si, session) in sessions.iter().enumerate() {
         for message in &session.messages {
             let (role, text) = match message {
-                Message::User { content } => ("user", content.as_str()),
+                Message::User { content, .. } => ("user", content.as_str()),
                 Message::Assistant {
                     content: Some(content),
                     ..
@@ -387,9 +387,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, t)| match i % 2 {
-                    0 => Message::User {
-                        content: (*t).into(),
-                    },
+                    0 => Message::user(*t),
                     _ => Message::Assistant {
                         content: Some((*t).into()),
                         reasoning: None,

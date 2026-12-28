@@ -51,7 +51,7 @@ fn users(h: &Harness, i: usize) -> Vec<String> {
         .messages
         .iter()
         .filter_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .collect()
@@ -85,14 +85,14 @@ async fn new_starts_an_empty_session_and_resume_brings_the_old_one_back() {
     assert!(
         old.messages
             .iter()
-            .any(|m| matches!(m, Message::User { content } if content == "one"))
+            .any(|m| matches!(m, Message::User { content, .. } if content == "one"))
     );
     let (id, shown) = switch(&mut h, command("resume", &first)).await;
     assert_eq!(id, first);
     assert!(
         shown
             .iter()
-            .any(|m| matches!(m, Message::User { content } if content == "one"))
+            .any(|m| matches!(m, Message::User { content, .. } if content == "one"))
     );
     h.turn("three").await;
     let seen = users(&h, 2).join("\n");
@@ -125,7 +125,7 @@ async fn rename_sets_the_saved_title_and_branch_continues_in_a_copy() {
     let has_two = |s: &hae_core::Session| {
         s.messages
             .iter()
-            .any(|m| matches!(m, Message::User { content } if content.contains("two")))
+            .any(|m| matches!(m, Message::User { content, .. } if content.contains("two")))
     };
     assert!(has_two(&copy) && !has_two(&h.store().load(&first).unwrap()));
     h.shutdown().await;
@@ -425,7 +425,11 @@ async fn a_mistyped_team_verb_is_answered_while_a_turn_runs() {
         json!({}),
     );
     let mut h = Harness::from_deps(deps, provider, dir).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     loop {
         if let AgentEvent::ToolCallStarted { .. } = recv(&mut h.handle).await {
             break;
@@ -461,7 +465,11 @@ async fn new_never_drops_a_running_turn() {
         json!({}),
     );
     let mut h = Harness::from_deps(deps, provider, dir).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     loop {
         if let AgentEvent::ToolCallStarted { .. } = recv(&mut h.handle).await {
             break;
@@ -487,7 +495,7 @@ async fn new_never_drops_a_running_turn() {
     assert!(
         old.messages
             .iter()
-            .any(|m| matches!(m, Message::User { content } if content == "go"))
+            .any(|m| matches!(m, Message::User { content, .. } if content == "go"))
     );
     h.shutdown().await;
 }

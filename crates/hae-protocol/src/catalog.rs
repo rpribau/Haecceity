@@ -30,6 +30,9 @@ pub struct ModelChoice {
     /// names an alias still finds its row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// 0.3.2: whether the model reads pictures. Absent: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
 }
 
 impl ModelChoice {
@@ -77,6 +80,9 @@ pub struct CommandInfo {
     pub busy: Busy,
     #[serde(default)]
     pub hidden: bool,
+    /// 0.3.2: a prompt snippet of the person (`snippets/<name>.md`): text only, no program.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snippet: bool,
 }
 
 impl CommandInfo {
@@ -94,6 +100,7 @@ impl CommandInfo {
             project: false,
             busy: def.busy,
             hidden: def.hidden,
+            snippet: false,
         }
     }
 }

@@ -93,7 +93,7 @@ fn reasoning(r: &crate::ReasoningRequest, body: &mut Map<String, Value>) {
 fn message(m: &Message, preserve_reasoning: bool) -> Value {
     match m {
         Message::System { content } => json!({ "role": "system", "content": content }),
-        Message::User { content } => json!({ "role": "user", "content": content }),
+        Message::User { content, .. } => json!({ "role": "user", "content": content }),
         Message::Assistant {
             content,
             reasoning,

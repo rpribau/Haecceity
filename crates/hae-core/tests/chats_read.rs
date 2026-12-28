@@ -203,9 +203,7 @@ fn session(id: &str, project: &Path, messages: Vec<Message>) -> Session {
 }
 
 fn user(content: &str) -> Message {
-    Message::User {
-        content: content.into(),
-    }
+    Message::user(content)
 }
 
 fn assistant(content: Option<&str>, reasoning: Option<&str>, calls: &[(&str, Value)]) -> Message {

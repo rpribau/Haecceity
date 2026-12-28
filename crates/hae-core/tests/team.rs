@@ -1599,7 +1599,11 @@ async fn team_updated_never_lands_inside_a_turn() {
         |_| {},
     )
     .await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let mut events = Vec::new();
     let mut released = false;
     loop {

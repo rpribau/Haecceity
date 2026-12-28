@@ -923,17 +923,13 @@ fn a_saved_session_and_its_trace_become_observations() {
     let mut s = session("ses_9", &root);
     s.title = Some("fix the build".into());
     s.messages = vec![
-        Message::User {
-            content: "fix @a.rs\n\n<file path=\"a.rs\">\nAPI_KEY=sekrit\n</file>".into(),
-        },
+        Message::user("fix @a.rs\n\n<file path=\"a.rs\">\nAPI_KEY=sekrit\n</file>"),
         Message::Assistant {
             content: Some("fixed".into()),
             reasoning: None,
             tool_calls: Vec::new(),
         },
-        Message::User {
-            content: "and test".into(),
-        },
+        Message::user("and test"),
     ];
     let records = vec![
         TraceRecord::Turn {
@@ -1013,15 +1009,11 @@ async fn the_backfill_pages_this_projects_sessions() {
     };
     for i in 0..120 {
         let mut s = session(&format!("ses_{i:03}"), &project);
-        s.messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        s.messages = vec![Message::user("hi")];
         sessions.save(&s).unwrap();
     }
     let mut other = session("ses_other", &tmp.path().join("elsewhere"));
-    other.messages = vec![Message::User {
-        content: "hi".into(),
-    }];
+    other.messages = vec![Message::user("hi")];
     sessions.save(&other).unwrap();
     let store = Arc::new(SlowStore {
         inner: MemStore::new(),
@@ -1061,9 +1053,7 @@ async fn the_backfill_reads_at_most_500_sessions() {
     for i in 0..(knowledge::BACKFILL_SESSIONS + 3) {
         let mut s = session(&format!("ses_{i:04}"), &project);
         s.updated_at = i as u64;
-        s.messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        s.messages = vec![Message::user("hi")];
         sessions.save(&s).unwrap();
     }
     let store = Arc::new(MemStore::new());
@@ -2698,9 +2688,7 @@ async fn the_build_reports_its_phases_in_order() {
     };
     for i in 0..3 {
         let mut s = session(&format!("ses_{i}"), &project);
-        s.messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        s.messages = vec![Message::user("hi")];
         sessions.save(&s).unwrap();
     }
     let progress = knowledge::progress_for(&project);

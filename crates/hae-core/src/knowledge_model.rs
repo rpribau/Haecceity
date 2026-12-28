@@ -59,9 +59,7 @@ impl ProviderTier {
                 Message::System {
                     content: system.to_owned(),
                 },
-                Message::User {
-                    content: user.to_owned(),
-                },
+                Message::user(user.to_owned()),
             ],
             max_tokens: Some(max_output_tokens),
             ..ChatRequest::default()

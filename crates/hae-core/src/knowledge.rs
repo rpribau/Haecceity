@@ -2448,7 +2448,7 @@ fn drop_chats(store: &dyn Store, listed: &[crate::session::SessionSummary], now:
 pub(crate) fn session_title(session: &Session) -> Option<String> {
     let title = session.title.clone()?;
     let first = (session.messages.iter()).find_map(|m| match m {
-        hae_protocol::Message::User { content } => Some(raw_prompt(content)),
+        hae_protocol::Message::User { content, .. } => Some(raw_prompt(content)),
         _ => None,
     });
     Some(match first {
@@ -2483,7 +2483,7 @@ fn user_turns(session: &Session) -> u32 {
 pub fn turn_starts(session: &Session) -> Vec<usize> {
     (session.messages.iter().enumerate())
         .filter_map(|(i, m)| match m {
-            hae_protocol::Message::User { content } if starts_a_turn(content) => Some(i),
+            hae_protocol::Message::User { content, .. } if starts_a_turn(content) => Some(i),
             _ => None,
         })
         .collect()
@@ -2554,7 +2554,7 @@ fn observations_from(
     };
     for (i, m) in session.messages.iter().enumerate() {
         match m {
-            Message::User { content } if starts.contains_key(&i) => {
+            Message::User { content, .. } if starts.contains_key(&i) => {
                 finish(&mut out, turn, &mut answer, prompt.to_owned());
                 prompt = raw_prompt(content);
                 turn = starts[&i];

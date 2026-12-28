@@ -108,6 +108,12 @@ macro_rules! contract_types {
             SkillInstallParams,
             SkillInstallResult,
             SkillInstallPlan,
+            AttachLimits,
+            AttachPutParams,
+            AttachPutResult,
+            AttachDropParams,
+            BlobGetParams,
+            BlobGetResult,
             Empty,
             PeerInfo,
             Capabilities,
@@ -142,7 +148,11 @@ macro_rules! contract_types {
             CloseReason,
             AgentEvent,
             Op,
+            AttachRef,
             Message,
+            AttachKind,
+            Attached,
+            Picture,
             ToolCall,
             ToolDefinition,
             Usage,
@@ -484,7 +494,12 @@ fn round_named(name: &str, value: &Value, what: &str) {
         SignInStatusParams,
         SignInStatusResult,
         SkillInstallParams,
-        SkillInstallResult
+        SkillInstallResult,
+        AttachPutParams,
+        AttachPutResult,
+        AttachDropParams,
+        BlobGetParams,
+        BlobGetResult
     );
 }
 

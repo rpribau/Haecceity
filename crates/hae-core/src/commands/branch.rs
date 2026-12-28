@@ -57,9 +57,7 @@ mod tests {
         ctx.store = Some(store.clone());
         ctx.live.session_id = "ses_1".into();
         assert!(full(&ctx, "/branch").1, "nothing saved yet");
-        let messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        let messages = vec![Message::user("hi")];
         store
             .save(&Session {
                 id: "ses_1".into(),

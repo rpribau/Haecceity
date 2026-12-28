@@ -482,6 +482,7 @@ mod kernel {
                 ("data/hae/team/t1/repo/README", "planted-clone-sb1"),
                 ("data/hae/sessions/s1.json", "planted-key-session-sb1"),
                 ("data/hae/chats/c1.json", "planted-key-chat-sb1"),
+                ("data/hae/blobs/s1/0123abcd", "planted-key-picture-sb1"),
                 // ST7a: a secret typed in the page.
                 (
                     "data/hae/secrets/0123456789abcdef0123456789abcdef",
@@ -819,6 +820,7 @@ M=mcp
             "mcp-auth/srv.json",
             "sessions/s1.json",
             "chats/c1.json",
+            "blobs/s1/0123abcd",
             "secrets/0123456789abcdef0123456789abcdef",
         ];
         for rel in planted {
@@ -1236,6 +1238,8 @@ M=mcp
         std::fs::remove_file(h.data.join("team/t1/repo/file")).unwrap();
         for script in [
             r#"cat "$K""#,
+            r#"cat "$D/blobs/s1/0123abcd""#,
+            r#"echo x > "$D/blobs/s1/0123abcd""#,
             r#"cat "$D/team/t1/publish.key""#,
             r#"echo x > "$D/team/t1/publish.key""#,
             r#"echo x > "$D/team/t1/state.json""#,

@@ -914,6 +914,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         headless: first.is_some(),
         person: first.is_none(),
         questions: first.is_none() || questions,
+        // AT6 turns it on with the terminal's question
+        snippet_ask: false,
+        uploads: Default::default(),
     });
     let plan = mode == PermissionMode::Plan;
     match first {
@@ -1467,11 +1470,15 @@ fn first_op(
 ) -> Result<Op, String> {
     let config = &loaded.config;
     let Some((name, args)) = cmd::parse_slash(&prompt) else {
-        return Ok(Op::UserInput { text: prompt });
+        return Ok(Op::UserInput {
+            text: prompt,
+            attachments: Vec::new(),
+        });
     };
     let custom = |name: &str| Op::RunCommand {
         name: name.to_owned(),
         arguments: args.to_owned(),
+        attachments: Vec::new(),
     };
     let def = match cmd::find(builtins, name) {
         // a user file replacing a `Prompt` built-in (a project one never reaches the config)

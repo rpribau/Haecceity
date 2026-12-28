@@ -277,6 +277,8 @@ pub fn deps(
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: Some(web_stack(dir)),
         knowledge: None,
         team: None,
@@ -351,7 +353,11 @@ impl Harness {
         input: &str,
         mut on_event: impl FnMut(&AgentEvent) -> Vec<Op>,
     ) -> Vec<AgentEvent> {
-        self.send(Op::UserInput { text: input.into() }).await;
+        self.send(Op::UserInput {
+            text: input.into(),
+            attachments: Vec::new(),
+        })
+        .await;
         self.collect(&mut on_event).await
     }
 
@@ -387,7 +393,11 @@ impl Harness {
 /// `turn` without the 30 s receive timeout, for tests on a paused clock, where a simulated
 /// backoff longer than that would time out first.
 pub async fn turn_untimed(h: &mut Harness, input: &str) -> Vec<AgentEvent> {
-    h.send(Op::UserInput { text: input.into() }).await;
+    h.send(Op::UserInput {
+        text: input.into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let mut events = Vec::new();
     loop {
         let event = h.handle.events.recv().await.expect("engine stopped");
@@ -524,7 +534,7 @@ impl Provider for Routed {
         request: ChatRequest,
     ) -> BoxFuture<'_, Result<EventStream, ProviderError>> {
         let first = request.messages.iter().find_map(|m| match m {
-            hae_protocol::Message::User { content } => Some(content.clone()),
+            hae_protocol::Message::User { content, .. } => Some(content.clone()),
             _ => None,
         });
         let first = first.unwrap_or_default();

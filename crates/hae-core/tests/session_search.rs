@@ -19,7 +19,7 @@ fn session(id: &str, project: &std::path::Path, at: u64, texts: &[String]) -> Se
         project: Some(project.into()),
         messages: (texts.iter().enumerate())
             .map(|(i, t)| match i % 2 {
-                0 => Message::User { content: t.clone() },
+                0 => Message::user(t.clone()),
                 _ => Message::Assistant {
                     content: Some(t.clone()),
                     reasoning: None,
@@ -199,7 +199,7 @@ async fn find_what_was_said_last_week_and_resume_that_session() {
             AgentEvent::SessionLoaded { messages, .. } => {
                 assert!(messages.iter().any(|m| matches!(
                     m,
-                    Message::User { content } if content.contains("which deploy strategy")
+                    Message::User { content, .. } if content.contains("which deploy strategy")
                 )));
                 break;
             }

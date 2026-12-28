@@ -293,9 +293,7 @@ mod tests {
 
     #[test]
     fn deltas_merge_pending_clears_and_idle_reloads() {
-        let file = vec![Message::User {
-            content: "hi".into(),
-        }];
+        let file = vec![Message::user("hi")];
         let reload = |_: &str| Some((file.clone(), Some("t".to_owned())));
         let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
         let text = |t: &str| AgentEvent::TextDelta { text: t.into() };

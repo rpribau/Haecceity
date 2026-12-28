@@ -68,6 +68,10 @@ pub mod keys {
     /// offers "always", no rule lifts it, a deny rule still denies, and nobody approves it
     /// unattended. There is no `forge_write` (audit F16).
     pub const TEAM_FILE: &str = "team_file";
+    /// Saving a prompt snippet the agent proposes through the `snippet` tool (0.3.2,
+    /// docs/design/ATTACH-STEER-IMAGES.md §8.3); pattern is the snippet's name, metadata the
+    /// whole text. Always asks (yolo too), never offers "always".
+    pub const SNIPPET: &str = "snippet";
 }
 
 /// The URL provenance guard's ask marker (WEB-ENGINE.md S13): added to the patterns of a `webfetch`

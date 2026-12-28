@@ -313,7 +313,11 @@ async fn the_clock_stops_while_the_child_waits_for_the_person() {
     let mut cfg = config(json!({"seconds": 5}));
     cfg["permission"] = json!({"ask": "ask"});
     let mut h = Harness::start(script, tools(), cfg).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let mut events = Vec::new();
     loop {
         let event = h.handle.events.recv().await.expect("engine stopped");

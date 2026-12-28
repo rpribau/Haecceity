@@ -15,6 +15,7 @@ fn learn() -> Op {
     Op::RunCommand {
         name: "learn".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     }
 }
 
@@ -105,7 +106,7 @@ fn last_user(h: &Harness) -> String {
         .iter()
         .rev()
         .find_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()

@@ -203,7 +203,9 @@ pub(crate) fn messages(history: &[Message], turns: &HashMap<String, Turn>) -> Ve
     for (i, m) in history.iter().enumerate() {
         match m {
             Message::System { .. } => {}
-            Message::User { content } => push("user", text_block(content).into_iter().collect()),
+            Message::User { content, .. } => {
+                push("user", text_block(content).into_iter().collect())
+            }
             Message::Tool {
                 tool_call_id,
                 content,

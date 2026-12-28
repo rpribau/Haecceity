@@ -253,6 +253,8 @@ async fn start_loaded(
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -713,7 +715,11 @@ async fn esc_on_a_stuck_child_leaves_nothing_running() {
     let deps = deps(dir.path(), provider.clone(), registry, agents(json!({})));
     let mut h = from(deps, provider, dir, PermissionMode::Manual).await;
     let id = h.session_id.clone();
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let mut pressed = None;
     let mut events = Vec::new();
     loop {
@@ -964,6 +970,7 @@ async fn no_project_file_moves_a_childs_requests() {
     h.send(Op::RunCommand {
         name: "go".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut approve_all).await;
@@ -1174,7 +1181,7 @@ async fn one_child_at_a_time_on_nvidia_and_local_servers() {
             .iter()
             .filter(|r| is_explore(r))
             .map(|r| match &r.messages[1] {
-                Message::User { content } => content.clone(),
+                Message::User { content, .. } => content.clone(),
                 other => panic!("{other:?}"),
             })
             .collect();

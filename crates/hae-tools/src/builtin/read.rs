@@ -338,7 +338,7 @@ fn image_or_text(
 }
 
 /// PNG, JPEG, GIF or WebP by their first bytes, with width and height when the header has them.
-fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
+pub fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
             b.get(i..i + 2)?.try_into().ok()?,

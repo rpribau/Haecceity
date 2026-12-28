@@ -121,7 +121,11 @@ fn decide(hash: &str, decision: TrustDecision) -> Op {
 }
 
 async fn turn(h: &mut Harness, reply: Option<PermissionReply>) -> Vec<AgentEvent> {
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match (e, &reply) {
@@ -306,7 +310,11 @@ async fn bash_on_an_approved_skills_file_shows_the_skill_and_offers_no_always() 
     .await;
     settle_trust(&mut h, None).await;
     let mut asked = Vec::new();
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match e {
@@ -352,6 +360,7 @@ async fn an_installed_skill_is_a_slash_command_only_once_approved() {
         h.send(Op::RunCommand {
             name: name.into(),
             arguments: arguments.into(),
+            attachments: Vec::new(),
         })
         .await;
         let events = h.collect(&mut |_| Vec::new()).await;
@@ -371,6 +380,7 @@ async fn an_installed_skill_is_a_slash_command_only_once_approved() {
     h.send(Op::RunCommand {
         name: "quotes".into(),
         arguments: "AAPL".into(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut |_| Vec::new()).await;
@@ -379,7 +389,7 @@ async fn an_installed_skill_is_a_slash_command_only_once_approved() {
     ));
     let requests = h.provider.requests();
     let sent = requests[0].messages.iter().rev().find_map(|m| match m {
-        hae_protocol::Message::User { content } => Some(content.clone()),
+        hae_protocol::Message::User { content, .. } => Some(content.clone()),
         _ => None,
     });
     let sent = sent.unwrap();

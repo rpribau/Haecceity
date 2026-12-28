@@ -108,9 +108,7 @@ mod tests {
                 id: id.into(),
                 title: Some(format!("about {id}")),
                 project: Some(project.into()),
-                messages: vec![Message::User {
-                    content: text.into(),
-                }],
+                messages: vec![Message::user(text)],
                 updated_at: 1_765_000_000,
                 ..Session::default()
             })

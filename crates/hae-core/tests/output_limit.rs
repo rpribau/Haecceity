@@ -36,7 +36,7 @@ async fn cut_off_text_is_kept_the_model_continues_and_the_turn_completes() {
         "the cut-off text is kept in the history: {next:?}"
     );
     assert!(
-        matches!(next.last(), Some(Message::User { content }) if content.contains("cut off at the output limit")),
+        matches!(next.last(), Some(Message::User { content, .. }) if content.contains("cut off at the output limit")),
         "the continuation message follows it: {next:?}"
     );
     assert_eq!(

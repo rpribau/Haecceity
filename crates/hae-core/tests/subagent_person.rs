@@ -20,6 +20,7 @@ fn run(name: &str, arguments: &str) -> Op {
     Op::RunCommand {
         name: name.into(),
         arguments: arguments.into(),
+        attachments: Vec::new(),
     }
 }
 
@@ -242,7 +243,7 @@ async fn the_turn_has_a_task_row_and_a_stored_record() {
         Some("where is Retry-After parsed?")
     );
     let m = &session.messages;
-    assert!(matches!(&m[0], Message::User { content }
+    assert!(matches!(&m[0], Message::User { content, .. }
         if content == "Run this in the subagent explore and answer from its report:\nwhere is Retry-After parsed?"));
     match &m[1] {
         Message::Assistant {
@@ -269,7 +270,7 @@ async fn the_turn_has_a_task_row_and_a_stored_record() {
     }
     assert!(matches!(&m[3], Message::Assistant { content: Some(c), .. } if c == ANSWER));
     // The front ends draw what the person typed (SA7a W13).
-    let Message::User { content } = &m[0] else {
+    let Message::User { content, .. } = &m[0] else {
         unreachable!()
     };
     assert_eq!(
@@ -331,7 +332,9 @@ async fn at_name_of_an_existing_file_stays_a_file_reference() {
     );
     let requests = h.provider.requests();
     let last = requests[0].messages.last().unwrap();
-    assert!(matches!(last, Message::User { content } if content.contains("notes about exploring")));
+    assert!(
+        matches!(last, Message::User { content, .. } if content.contains("notes about exploring"))
+    );
 }
 
 /// S16: the person's `task <agent> deny` refuses `/task` and `@agent`; nothing runs.
@@ -342,6 +345,7 @@ async fn a_deny_rule_refuses_the_persons_task() {
         run("task", "where is it?"),
         Op::UserInput {
             text: "@explore where is it?".into(),
+            attachments: Vec::new(),
         },
     ] {
         let (h, events) = person_turn(config.clone(), op).await;
@@ -643,7 +647,7 @@ async fn at_agent_never_fires_on_text_the_engine_builds() {
     let requests = h.provider.requests();
     assert_eq!(requests.len(), 2, "the model got both texts as they are");
     for request in &requests {
-        let Some(Message::User { content }) = request
+        let Some(Message::User { content, .. }) = request
             .messages
             .iter()
             .rev()
@@ -686,7 +690,7 @@ async fn the_persons_own_task_command_runs_instead() {
     assert!(task_calls(&events).is_empty());
     let request = &provider.requests()[0];
     assert!(
-        matches!(request.messages.last(), Some(Message::User { content }) if content == "my own task: look around")
+        matches!(request.messages.last(), Some(Message::User { content, .. }) if content == "my own task: look around")
     );
     let said: Vec<String> = start
         .iter()

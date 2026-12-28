@@ -56,6 +56,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("crates/hae-config/src/opened.rs", 0, "the door"),
     // hae-core
     (
+        "crates/hae-core/src/blobs.rs",
+        4,
+        "the pictures folder (the engine's own, a credential row, which the door refuses to every reader): one read by the hash of a picture the engine judged and wrote, no link followed, a regular file, sniffed again; and its write (each `OpenOptions` counts twice, with its `OpenOptionsExt`)",
+    ),
+    (
         "crates/hae-core/src/chat_forget.rs",
         5,
         "the chats folder (the engine's own, a credential row): forget and its rewrite",

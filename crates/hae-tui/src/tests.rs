@@ -448,7 +448,8 @@ fn input() {
     assert_eq!(
         s.handle_key(enter),
         Some(Op::UserInput {
-            text: "line one\ntwo\nthree".into()
+            text: "line one\ntwo\nthree".into(),
+            attachments: Vec::new()
         })
     );
     assert!(s.input.is_empty());
@@ -570,7 +571,8 @@ fn input() {
         s.handle_key(enter),
         Some(Op::RunCommand {
             name: "test".into(),
-            arguments: "src/lib.rs  --fast".into()
+            arguments: "src/lib.rs  --fast".into(),
+            attachments: Vec::new()
         })
     );
     typed(&mut s, "/compact");
@@ -891,7 +893,8 @@ fn empty_screen_goes_once_the_conversation_has_content() {
     assert_eq!(
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::UserInput {
-            text: "hello".into()
+            text: "hello".into(),
+            attachments: Vec::new()
         })
     );
     let out = text(&mut s);
@@ -1113,9 +1116,7 @@ fn a_resumed_session_shows_its_transcript_before_the_prompt() {
     let mut s = state();
     session(&mut s);
     s.restore(&[
-        Message::User {
-            content: "hello one".into(),
-        },
+        Message::user("hello one"),
         Message::Assistant {
             content: Some("first answer".into()),
             reasoning: None,
@@ -1152,7 +1153,8 @@ fn a_resumed_session_shows_its_transcript_before_the_prompt() {
     assert_eq!(
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::UserInput {
-            text: "next".into()
+            text: "next".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -1164,9 +1166,7 @@ fn a_resumed_session_shows_diffs_titles_and_errors() {
     let mut s = state();
     session(&mut s);
     s.restore(&[
-        Message::User {
-            content: "go".into(),
-        },
+        Message::user("go"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -2265,7 +2265,8 @@ fn slash_popup_enter_runs_a_no_argument_built_in_at_once() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "learn".into(),
-            arguments: String::new()
+            arguments: String::new(),
+            attachments: Vec::new()
         })
     );
 }
@@ -2284,7 +2285,8 @@ fn slash_popup_enter_on_a_command_with_arguments_completes() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "explain".into(),
-            arguments: "main.rs".into()
+            arguments: "main.rs".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -2301,7 +2303,8 @@ fn slash_popup_project_command_needs_a_second_enter() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "log".into(),
-            arguments: String::new()
+            arguments: String::new(),
+            attachments: Vec::new()
         })
     );
     // `/` Enter never runs the project command that sorts first by name
@@ -2321,7 +2324,8 @@ fn slash_popup_is_not_drawn_without_a_match() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "usr/bin/x".into(),
-            arguments: String::new()
+            arguments: String::new(),
+            attachments: Vec::new()
         })
     );
 }
@@ -4194,6 +4198,7 @@ fn registry_commands_reach_the_engine_by_their_canonical_name() {
             Op::RunCommand {
                 name: "learn".into(),
                 arguments: "now".into(),
+                attachments: Vec::new(),
             },
         ),
         ("/Compact", Op::Compact),
@@ -4746,9 +4751,7 @@ fn trust_screen_opens_only_from_the_users_typed_command() {
 fn trust_notice_line_and_footer_segment() {
     let mut s = state();
     session(&mut s);
-    s.restore(&[Message::User {
-        content: "earlier question".into(),
-    }]);
+    s.restore(&[Message::user("earlier question")]);
     s.apply(&AgentEvent::TrustState {
         items: vec![
             hook_entry("fmt", "x", TrustStatus::Pending, "h"),
@@ -4861,7 +4864,8 @@ fn stop_queue_and_status_run_during_a_turn() {
     assert_eq!(
         s.handle_key(enter),
         Some(Op::UserInput {
-            text: "next one".into()
+            text: "next one".into(),
+            attachments: Vec::new()
         })
     );
     typed(&mut s, "/queue");
@@ -4978,9 +4982,7 @@ fn session_loaded_replaces_the_transcript() {
     s.apply(&AgentEvent::SessionLoaded {
         session_id: "ses_b".into(),
         title: Some("parser work".into()),
-        messages: vec![Message::User {
-            content: "earlier question".into(),
-        }],
+        messages: vec![Message::user("earlier question")],
     });
     let screen = text(&mut s);
     assert!(!screen.contains("old answer"), "{screen}");

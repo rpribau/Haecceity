@@ -2,6 +2,11 @@
 // `initialize` first with the paired token, and the per-slot `seq` bookkeeping a reconnect needs (§6). Reconnect with
 // backoff arrives with UI7c.
 import type {
+  AttachDropParams,
+  AttachPutParams,
+  AttachPutResult,
+  BlobGetParams,
+  BlobGetResult,
   CatalogAddParams,
   CatalogAddResult,
   CatalogGetParams,
@@ -281,3 +286,9 @@ export const signInCancel = (c: Requester, params: SignInStatusParams) =>
 export const signInOut = (c: Requester, params: SignInStartParams) => c.request<Empty>("signin/out", params);
 export const skillInstall = (c: Requester, params: SkillInstallParams) =>
   c.request<SkillInstallResult>("skills/install", params);
+
+// 0.3.2 AT1 (ATTACH-STEER-IMAGES.md §12.3): attachments and pictures. Refused until the host sends
+// `InitializeResult.attach`. Bytes only: the page never sends the path of a file on the person's computer (R15).
+export const attachPut = (c: Requester, params: AttachPutParams) => c.request<AttachPutResult>("attach/put", params);
+export const attachDrop = (c: Requester, params: AttachDropParams) => c.request<Empty>("attach/drop", params);
+export const blobGet = (c: Requester, params: BlobGetParams) => c.request<BlobGetResult>("blob/get", params);

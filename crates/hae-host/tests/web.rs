@@ -102,6 +102,7 @@ async fn drive(
         .ops
         .send(Op::UserInput {
             text: "which async runtime crate?".into(),
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -133,6 +134,8 @@ async fn tui_gets_a_cited_answer() {
         headless: false,
         person: true,
         questions: true,
+        snippet_ask: false,
+        uploads: Default::default(),
     });
     let mut asked = Vec::new();
     let events = drive(&mut handle, |e| match e {
@@ -165,6 +168,8 @@ async fn headless_run_gets_a_cited_answer() {
         headless: true,
         person: false,
         questions: false,
+        snippet_ask: false,
+        uploads: Default::default(),
     });
     let mut responder = Responder::new(true, false, false);
     let events = drive(&mut handle, |e| responder.on_event(e)).await;
@@ -184,6 +189,7 @@ async fn web_ui_slot_gets_a_cited_answer() {
             &opened.slot,
             Op::UserInput {
                 text: "which async runtime crate?".into(),
+                attachments: Vec::new(),
             },
         )
         .await

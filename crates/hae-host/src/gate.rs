@@ -131,6 +131,18 @@ pub fn config_write(conn: &ConnectionInfo, slot_auto: bool) -> bool {
     conn.paired && conn.interactive && conn.trust_screen && !conn.auto_respond && !slot_auto
 }
 
+/// 0.3.2 R4 (ATTACH-STEER-IMAGES.md §11): `attach/put` and `attach/drop` take a person's own bytes,
+/// so only from where the config is written.
+pub fn attach_put(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    config_write(conn, slot_auto)
+}
+
+/// 0.3.2 R10 (§9.6): a steer is a person's act: a connection that could answer the chat's asks, in
+/// a slot that is not auto. The engine asks again whether a person drives it.
+pub fn may_steer(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    !slot_auto && may_answer(conn, false, false)
+}
+
 /// 0.3.2 ST2: a `settings/confirm` is refused this soon after the confirmation was drawn (R3).
 pub const SETTINGS_MIN_DELAY: Duration = Duration::from_millis(300);
 
@@ -432,6 +444,25 @@ mod tests {
             trust_screen: true,
             auto_respond: false,
         }
+    }
+
+    #[test]
+    fn an_upload_and_a_steer_are_a_persons_acts() {
+        for gate in [attach_put, may_steer] {
+            assert!(gate(&browser(), false));
+            assert!(!gate(&browser(), true), "an auto slot");
+            assert!(!gate(&ConnectionInfo::default(), false));
+            let auto = ConnectionInfo {
+                auto_respond: true,
+                ..browser()
+            };
+            assert!(!gate(&auto, false), "a connection that answers by itself");
+        }
+        let acp = ConnectionInfo {
+            interactive: true,
+            ..ConnectionInfo::default()
+        };
+        assert!(!attach_put(&acp, false), "not a paired page");
     }
 
     #[test]

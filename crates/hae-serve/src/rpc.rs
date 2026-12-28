@@ -339,6 +339,8 @@ impl Connection {
                 max_live_sessions: options.max_sessions,
                 ring_bytes: RING_BYTES,
             },
+            // AT5a says the bounds here once `attach/put` takes bytes; until then a page offers nothing.
+            attach: None,
             // 0.3.1 FR4: a page learns whether to open on the set-up (read now, so a key saved
             // since the server started counts); stdio has no page and says nothing.
             setup_needed: websocket

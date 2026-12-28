@@ -551,7 +551,7 @@ fn turn_text(
     let start = starts[at].1;
     let end = starts.get(at + 1).map_or(session.messages.len(), |s| s.1);
     let prompt = match session.messages.get(start)? {
-        Message::User { content } => crate::knowledge::raw_prompt(content).trim().to_owned(),
+        Message::User { content, .. } => crate::knowledge::raw_prompt(content).trim().to_owned(),
         _ => return None,
     };
     let answer = (session.messages.get(start + 1..end)?.iter().rev())

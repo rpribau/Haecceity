@@ -36,6 +36,8 @@ tokio-util.workspace = true
 process-wrap.workspace = true
 # already in the tree through rmcp; hashes the files a trust approval binds to (T31-004)
 sha2 = "0.10"
+# the pictures of a request (0.3.2 AT1), as hae-tools has it
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["signal", "user", "fs"] }

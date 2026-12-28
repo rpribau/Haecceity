@@ -422,9 +422,7 @@ fn resumed() -> AppState {
         json!({"subagent_type": "explore", "description": LABEL, "prompt": "Find it"}),
     );
     s.restore(&[
-        hae_protocol::Message::User {
-            content: REQ.into(),
-        },
+        hae_protocol::Message::user(REQ),
         hae_protocol::Message::Assistant {
             content: None,
             reasoning: None,

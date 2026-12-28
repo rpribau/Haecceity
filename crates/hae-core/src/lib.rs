@@ -5,6 +5,8 @@
 //! `docs/ARCHITECTURE.md` §4.
 
 mod agent;
+pub mod attach;
+pub mod blobs;
 mod command;
 pub mod commands;
 mod compaction;
@@ -34,6 +36,7 @@ mod run;
 mod session;
 mod session_search;
 mod skill;
+mod snippets;
 mod staging;
 mod task;
 pub mod team;

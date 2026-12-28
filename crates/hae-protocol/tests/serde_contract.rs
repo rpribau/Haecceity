@@ -326,9 +326,7 @@ fn one_of_each() -> Vec<AgentEvent> {
         AgentEvent::SessionLoaded {
             session_id: "s".into(),
             title: Some("t".into()),
-            messages: vec![hae_protocol::Message::User {
-                content: "hi".into(),
-            }],
+            messages: vec![hae_protocol::Message::user("hi")],
         },
     ];
     events.extend(
@@ -378,6 +376,13 @@ fn one_of_each() -> Vec<AgentEvent> {
         share: 0.5,
         reasons: vec!["same folder crates/billing/src".into()],
     });
+    events.push(AgentEvent::Attached {
+        attachments: vec![attached()],
+    });
+    events.push(AgentEvent::Steered {
+        text: "only the parser".into(),
+        cancelled: 1,
+    });
     for event in &events {
         match event {
             AgentEvent::SessionStarted { .. }
@@ -411,10 +416,86 @@ fn one_of_each() -> Vec<AgentEvent> {
             | AgentEvent::KnowledgeUpdated { .. }
             | AgentEvent::KnowledgeAttached { .. }
             | AgentEvent::TeamUpdated { .. }
-            | AgentEvent::CardProposed { .. } => {}
+            | AgentEvent::CardProposed { .. }
+            | AgentEvent::Attached { .. }
+            | AgentEvent::Steered { .. } => {}
         }
     }
     events
+}
+
+fn attached() -> hae_protocol::Attached {
+    hae_protocol::Attached {
+        kind: hae_protocol::AttachKind::Image,
+        name: "queue.png".into(),
+        path: Some("docs/queue.png".into()),
+        url: None,
+        bytes: 70,
+        picture: Some(hae_protocol::Picture {
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 70,
+            sha256: "ab".repeat(32),
+            data: None,
+            unsent: false,
+        }),
+        refused: None,
+        note: None,
+    }
+}
+
+/// 0.3.2 AT1: session format 2 and the provider's copy are byte for byte what 0.3.1 wrote for a
+/// message with no attachment, and a 0.3.1 file reads back.
+#[test]
+fn a_user_message_without_attachments_serialises_as_before() {
+    let message = hae_protocol::Message::user("hi");
+    let old = r#"{"role":"user","content":"hi"}"#;
+    assert_eq!(serde_json::to_string(&message).unwrap(), old);
+    assert_eq!(
+        serde_json::from_str::<hae_protocol::Message>(old).unwrap(),
+        message
+    );
+    let full = hae_protocol::Message::User {
+        content: "look".into(),
+        attachments: vec![attached()],
+        steer: true,
+    };
+    let value = serde_json::to_value(&full).unwrap();
+    assert_eq!(value["attachments"][0]["kind"], "image");
+    assert!(
+        value["attachments"][0]["picture"].get("data").is_none(),
+        "{value}"
+    );
+    assert_eq!(
+        serde_json::from_value::<hae_protocol::Message>(value).unwrap(),
+        full
+    );
+}
+
+/// 0.3.2 AT1: the ops of a 0.3.1 front end are still ops, and are written as it wrote them.
+#[test]
+fn a_0_3_1_user_input_still_parses() {
+    for old in [
+        json!({"type": "user_input", "text": "hi"}),
+        json!({"type": "run_command", "name": "fix", "arguments": "a b"}),
+    ] {
+        let op: Op = serde_json::from_value(old.clone()).unwrap();
+        match &op {
+            Op::UserInput { attachments, .. } | Op::RunCommand { attachments, .. } => {
+                assert!(attachments.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&op).unwrap(), old);
+    }
+    let new = json!({"type": "steer", "text": "only the parser", "attachments": [
+        {"from": "path", "path": "a.rs"},
+        {"from": "url", "url": "https://example.com/"},
+        {"from": "upload", "id": "u1"},
+    ]});
+    let op: Op = serde_json::from_value(new.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&op).unwrap(), new);
 }
 
 /// Every event variant validates against `$defs/AgentEvent` of the generated wire schema (UI2;

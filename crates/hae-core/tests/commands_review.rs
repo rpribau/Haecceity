@@ -58,7 +58,7 @@ fn first_user(h: &Harness) -> String {
         .messages
         .iter()
         .find_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()
