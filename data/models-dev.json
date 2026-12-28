@@ -1,6 +1,6 @@
 {
  "source": "https://models.dev/api.json",
- "fetched": "2026-12-08",
+ "fetched": "2026-12-27",
  "fields": "context and output in tokens; tool_call, reasoning, temperature as models.dev states them",
  "license": "MIT License\n\nCopyright (c) 2025 models.dev\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
  "providers": {
@@ -41,14 +41,14 @@
     "temperature": false
    },
    "nvidia/ising-calibration-1.5-31b": {
-    "context": 262144,
+    "context": 131072,
     "output": 32768,
     "tool_call": false,
     "reasoning": false,
     "temperature": true
    },
    "nvidia/llama-3.1-nemotron-safety-guard-8b-v3": {
-    "context": 128000,
+    "context": 8192,
     "output": 4096,
     "tool_call": false,
     "reasoning": false,
@@ -83,15 +83,15 @@
     "temperature": true
    },
    "nvidia/nemotron-3.5-lightning-30b-a3b": {
-    "context": 262144,
-    "output": 262144,
+    "context": 1048576,
+    "output": 1048576,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
    },
    "nvidia/nemotron-3.5-super-vl-120b-a12b": {
     "context": 1048576,
-    "output": 8192,
+    "output": 131072,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -124,9 +124,23 @@
     "reasoning": true,
     "temperature": true
    },
+   "qwen/qwen4-35b-a3b": {
+    "context": 1048576,
+    "output": 1048576,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "stepfun-ai/step-5-preview": {
     "context": 1048576,
     "output": 1048576,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "thinkingmachines/inkling-2-mini": {
+    "context": 1048576,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -190,6 +204,13 @@
     "temperature": true
    },
    "amazon/ergo-1.0": {
+    "context": 1048576,
+    "output": 131072,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "amazon/ergo-1.0:tee": {
     "context": 1048576,
     "output": 131072,
     "tool_call": true,
@@ -315,6 +336,13 @@
     "reasoning": true,
     "temperature": false
    },
+   "anthropic/claude-opus-5.6": {
+    "context": 1000000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
    "anthropic/claude-sonnet-4.5": {
     "context": 1000000,
     "output": 64000,
@@ -343,6 +371,13 @@
     "reasoning": true,
     "temperature": false
    },
+   "anthropic/claude-sonnet-5.6": {
+    "context": 1000000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
    "baidu/ernie-5.5-flash-preview": {
     "context": 1024000,
     "output": 921600,
@@ -359,7 +394,7 @@
    },
    "bytedance-seed/seed-2-1-turbo": {
     "context": 262144,
-    "output": 256000,
+    "output": 262144,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -429,7 +464,7 @@
    },
    "deepseek/deepseek-chat": {
     "context": 163840,
-    "output": 16384,
+    "output": 16000,
     "tool_call": true,
     "reasoning": false,
     "temperature": true
@@ -464,7 +499,7 @@
    },
    "deepseek/deepseek-v3.2": {
     "context": 163840,
-    "output": 65536,
+    "output": 64000,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -472,6 +507,13 @@
    "deepseek/deepseek-v3.2-exp": {
     "context": 163840,
     "output": 163840,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "deepseek/deepseek-v3.2:tee": {
+    "context": 163840,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -531,6 +573,20 @@
     "tool_call": true,
     "reasoning": true,
     "temperature": false
+   },
+   "deepseek/deepseek-v4.1-flash-1214": {
+    "context": 1048576,
+    "output": 393216,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "deepseek/deepseek-v4.1-flash-1214:tee": {
+    "context": 1048576,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
    },
    "elorian/glimpse": {
     "context": 262144,
@@ -658,6 +714,13 @@
     "reasoning": true,
     "temperature": true
    },
+   "google/gemini-helium": {
+    "context": 1048576,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "google/gemma-2-27b-it": {
     "context": 8192,
     "output": 2048,
@@ -674,14 +737,14 @@
    },
    "google/gemma-3-27b-it": {
     "context": 131072,
-    "output": 16384,
+    "output": 131072,
     "tool_call": true,
     "reasoning": false,
     "temperature": true
    },
    "google/gemma-3-4b-it": {
     "context": 131072,
-    "output": 131072,
+    "output": 16384,
     "tool_call": false,
     "reasoning": false,
     "temperature": true
@@ -702,7 +765,7 @@
    },
    "google/gemma-4-26b-a4b-it:tee": {
     "context": 262144,
-    "output": 65536,
+    "output": 32768,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -721,6 +784,13 @@
     "reasoning": true,
     "temperature": true
    },
+   "google/gemma-4-31b-it:tee": {
+    "context": 262144,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "google/lyria-3-clip-preview": {
     "context": 1048576,
     "output": 65536,
@@ -729,6 +799,13 @@
     "temperature": true
    },
    "google/lyria-3-pro-preview": {
+    "context": 1048576,
+    "output": 65536,
+    "tool_call": false,
+    "reasoning": false,
+    "temperature": true
+   },
+   "google/lyria-4": {
     "context": 1048576,
     "output": 65536,
     "tool_call": false,
@@ -805,6 +882,13 @@
     "reasoning": false,
     "temperature": true
    },
+   "juice/juice-1": {
+    "context": 32000,
+    "output": 32000,
+    "tool_call": false,
+    "reasoning": false,
+    "temperature": false
+   },
    "kt/midm-k-3.0-pro": {
     "context": 261795,
     "output": 235615,
@@ -842,7 +926,7 @@
    },
    "meta-llama/llama-3.1-8b-instruct": {
     "context": 131072,
-    "output": 4096,
+    "output": 16384,
     "tool_call": true,
     "reasoning": false,
     "temperature": true
@@ -885,6 +969,27 @@
    "meta/muse-ember": {
     "context": 1048576,
     "output": 524288,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "meta/muse-ember-1.1": {
+    "context": 1048576,
+    "output": 524288,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "meta/muse-glimmer-1.5": {
+    "context": 1048576,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "meta/muse-glimmer-1.5:tee": {
+    "context": 1048576,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -981,7 +1086,7 @@
     "temperature": true
    },
    "minimax/minimax-m4": {
-    "context": 1000000,
+    "context": 1048576,
     "output": 524288,
     "tool_call": true,
     "reasoning": true,
@@ -1015,6 +1120,20 @@
     "reasoning": false,
     "temperature": true
    },
+   "mistralai/mistral-5-flash": {
+    "context": 1048576,
+    "output": 262144,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
+   "mistralai/mistral-5-nano": {
+    "context": 1048576,
+    "output": 262144,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
    "mistralai/mistral-large-2512": {
     "context": 262144,
     "output": 209715,
@@ -1039,6 +1158,13 @@
    "mistralai/mistral-nemo": {
     "context": 131072,
     "output": 16384,
+    "tool_call": true,
+    "reasoning": false,
+    "temperature": true
+   },
+   "mistralai/mistral-nemo:tee": {
+    "context": 131072,
+    "output": 65536,
     "tool_call": true,
     "reasoning": false,
     "temperature": true
@@ -1120,6 +1246,20 @@
     "reasoning": true,
     "temperature": true
    },
+   "moonshotai/kimi-k3.1-pro:tee": {
+    "context": 1048576,
+    "output": 65535,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "moonshotai/kimi-k3.2-flash": {
+    "context": 1048576,
+    "output": 1048576,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "morph/morph-v3-fast": {
     "context": 262144,
     "output": 131072,
@@ -1135,6 +1275,13 @@
     "temperature": true
    },
    "motif-technologies/motif-3": {
+    "context": 262144,
+    "output": 235929,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "nex-agi/nex-ic": {
     "context": 262144,
     "output": 235929,
     "tool_call": true,
@@ -1185,7 +1332,7 @@
    },
    "nvidia/nemotron-3.5-lightning": {
     "context": 262144,
-    "output": 32768,
+    "output": 262144,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -1540,6 +1687,13 @@
     "reasoning": true,
     "temperature": false
    },
+   "openai/gpt-6.3-astra": {
+    "context": 1050000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
    "openai/gpt-audio": {
     "context": 128000,
     "output": 16384,
@@ -1564,6 +1718,13 @@
    "openai/gpt-oss-120b": {
     "context": 131072,
     "output": 131072,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "openai/gpt-oss-120b:tee": {
+    "context": 131072,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -1620,9 +1781,9 @@
    "openrouter/pareto-code": {
     "context": 2000000,
     "output": 200000,
-    "tool_call": false,
-    "reasoning": false,
-    "temperature": false
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
    },
    "particle-ai/particle-1": {
     "context": 1048576,
@@ -1684,6 +1845,20 @@
     "context": 128000,
     "output": 115200,
     "tool_call": false,
+    "reasoning": true,
+    "temperature": true
+   },
+   "prime-intellect/intellect-4": {
+    "context": 1048576,
+    "output": 131072,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "prime-intellect/intellect-4:free": {
+    "context": 1048576,
+    "output": 131072,
+    "tool_call": true,
     "reasoning": true,
     "temperature": true
    },
@@ -1757,6 +1932,13 @@
     "reasoning": false,
     "temperature": true
    },
+   "qwen/qwen3-30b-a3b-instruct-2507:tee": {
+    "context": 262144,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": false,
+    "temperature": true
+   },
    "qwen/qwen3-32b": {
     "context": 131072,
     "output": 16384,
@@ -1792,9 +1974,16 @@
     "reasoning": false,
     "temperature": true
    },
+   "qwen/qwen3-coder-next:tee": {
+    "context": 262144,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": false,
+    "temperature": true
+   },
    "qwen/qwen3-next-80b-a3b-instruct": {
     "context": 262144,
-    "output": 32768,
+    "output": 16384,
     "tool_call": true,
     "reasoning": false,
     "temperature": true
@@ -1807,6 +1996,13 @@
     "temperature": true
    },
    "qwen/qwen3-vl-30b-a3b-instruct": {
+    "context": 262144,
+    "output": 16384,
+    "tool_call": true,
+    "reasoning": false,
+    "temperature": true
+   },
+   "qwen/qwen3-vl-30b-a3b-instruct:tee": {
     "context": 262144,
     "output": 16384,
     "tool_call": true,
@@ -1830,6 +2026,13 @@
    "qwen/qwen3.5-27b": {
     "context": 262144,
     "output": 81920,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "qwen/qwen3.5-27b:tee": {
+    "context": 262144,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -1878,6 +2081,13 @@
    },
    "qwen/qwen3.6-27b": {
     "context": 262144,
+    "output": 32768,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "qwen/qwen3.6-27b:tee": {
+    "context": 262144,
     "output": 65536,
     "tool_call": true,
     "reasoning": true,
@@ -1906,7 +2116,7 @@
    },
    "qwen/qwen3.7-flash": {
     "context": 1000000,
-    "output": 65536,
+    "output": 131072,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -1934,6 +2144,13 @@
    },
    "qwen/qwen3.8-27b": {
     "context": 1024000,
+    "output": 131072,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "qwen/qwen3.8-27b:tee": {
+    "context": 262144,
     "output": 131072,
     "tool_call": true,
     "reasoning": true,
@@ -1976,7 +2193,7 @@
    },
    "qwen/qwen4-35b-a3b:tee": {
     "context": 1048576,
-    "output": 65536,
+    "output": 262144,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2093,6 +2310,13 @@
     "reasoning": false,
     "temperature": false
    },
+   "scaledown/toolcall-fast": {
+    "context": 100000,
+    "output": 90000,
+    "tool_call": true,
+    "reasoning": false,
+    "temperature": false
+   },
    "scaledown/toolcall:free": {
     "context": 1000000,
     "output": 900000,
@@ -2116,10 +2340,17 @@
    },
    "stepfun/step-5": {
     "context": 1048576,
-    "output": 65536,
+    "output": 64000,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
+   },
+   "subquadratic/subq-savant-1.5": {
+    "context": 4194304,
+    "output": 32768,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
    },
    "tencent/hy-mt2-1.8b": {
     "context": 8192,
@@ -2170,6 +2401,20 @@
     "reasoning": true,
     "temperature": true
    },
+   "tencent/hy4.1-flash": {
+    "context": 1048576,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "tencent/hy4.1-flash:tee": {
+    "context": 1048576,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "thedrummer/cydonia-24b-v4.1": {
     "context": 131072,
     "output": 117964,
@@ -2193,7 +2438,7 @@
    },
    "thinkingmachines/inkling": {
     "context": 1048576,
-    "output": 524288,
+    "output": 262144,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2218,6 +2463,13 @@
     "tool_call": true,
     "reasoning": true,
     "temperature": true
+   },
+   "thinkingmachines/inkling-2-small:tee": {
+    "context": 524288,
+    "output": 262144,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
    },
    "thinkingmachines/inkling-small": {
     "context": 524288,
@@ -2382,7 +2634,7 @@
    },
    "z-ai/glm-5": {
     "context": 204800,
-    "output": 131072,
+    "output": 128000,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2396,7 +2648,7 @@
    },
    "z-ai/glm-5.1": {
     "context": 204800,
-    "output": 131072,
+    "output": 65535,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2464,6 +2716,20 @@
     "reasoning": true,
     "temperature": true
    },
+   "z-ai/glm-5.3:free": {
+    "context": 1048576,
+    "output": 131072,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "z-ai/glm-5.3:tee": {
+    "context": 1048576,
+    "output": 131072,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
    "z-ai/glm-5.4": {
     "context": 1048576,
     "output": 131072,
@@ -2508,17 +2774,17 @@
    },
    "~deepseek/deepseek-flash-latest": {
     "context": 1048576,
-    "output": 384000,
+    "output": 393216,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
    },
    "~deepseek/deepseek-flash-latest:tee": {
     "context": 1048576,
-    "output": 943718,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
-    "temperature": false
+    "temperature": true
    },
    "~deepseek/deepseek-pro-latest": {
     "context": 1048576,
@@ -2529,7 +2795,7 @@
    },
    "~deepseek/deepseek-v4-flash-latest": {
     "context": 1048576,
-    "output": 943718,
+    "output": 384000,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2543,7 +2809,14 @@
    },
    "~google/gemini-flash-latest": {
     "context": 1048576,
-    "output": 943718,
+    "output": 65536,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "~google/gemini-helium-latest": {
+    "context": 1048576,
+    "output": 65536,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2557,7 +2830,7 @@
    },
    "~google/gemini-neon-latest": {
     "context": 1048576,
-    "output": 65536,
+    "output": 943718,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2579,6 +2852,13 @@
    "~moonshotai/kimi-pro-latest": {
     "context": 1048576,
     "output": 943718,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
+   "~moonshotai/kimi-pro-latest:tee": {
+    "context": 1048576,
+    "output": 65535,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2627,7 +2907,7 @@
    },
    "~z-ai/glm-flash-latest": {
     "context": 1048576,
-    "output": 131072,
+    "output": 943718,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
@@ -2641,10 +2921,17 @@
    },
    "~z-ai/glm-latest": {
     "context": 1048576,
-    "output": 131072,
+    "output": 943718,
     "tool_call": true,
     "reasoning": true,
     "temperature": true
+   },
+   "~z-ai/glm-latest:tee": {
+    "context": 1048576,
+    "output": 943718,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
    }
   },
   "openai": {
@@ -2837,6 +3124,13 @@
     "reasoning": true,
     "temperature": true
    },
+   "gpt-6-luna-healthcare": {
+    "context": 1050000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "gpt-6-sol": {
     "context": 1050000,
     "output": 128000,
@@ -2865,6 +3159,13 @@
     "reasoning": true,
     "temperature": true
    },
+   "gpt-6.1-terra-healthcare": {
+    "context": 1050000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": true
+   },
    "gpt-6.2-astra": {
     "context": 1050000,
     "output": 128000,
@@ -2887,6 +3188,20 @@
     "temperature": false
    },
    "gpt-6.2-sol-healthcare": {
+    "context": 1050000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
+   "gpt-6.3-astra": {
+    "context": 1050000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
+   "gpt-6.3-astra-healthcare": {
     "context": 1050000,
     "output": 128000,
     "tool_call": true,
@@ -3014,6 +3329,13 @@
     "reasoning": true,
     "temperature": false
    },
+   "claude-opus-5-6": {
+    "context": 1000000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
    "claude-sonnet-4-6": {
     "context": 1000000,
     "output": 128000,
@@ -3029,6 +3351,13 @@
     "temperature": false
    },
    "claude-sonnet-5-5": {
+    "context": 1000000,
+    "output": 128000,
+    "tool_call": true,
+    "reasoning": true,
+    "temperature": false
+   },
+   "claude-sonnet-5-6": {
     "context": 1000000,
     "output": 128000,
     "tool_call": true,

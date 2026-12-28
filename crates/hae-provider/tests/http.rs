@@ -31,6 +31,7 @@ fn full_request(tool_choice: ToolChoice, preserve_reasoning: bool) -> ChatReques
     extra.insert("seed".into(), json!(42));
     extra.insert("max_tokens".into(), json!(9000));
     ChatRequest {
+        chat: String::new(),
         provider: String::new(),
         model: MODEL.into(),
         first_byte_timeout_ms: None,

@@ -10,6 +10,7 @@ FAKE_USAGE           the `get_usage` answer's `response` (JSON)
 FAKE_USAGE_DELAY     seconds the `get_usage` answer waits (a slow but healthy CLI), default 0
 FAKE_NATIVE_ERROR    `code:text`: answer that error natively, with no request
 FAKE_SECOND_REQUEST  after a tool call, try a second Messages request (native recovery)
+FAKE_WINDOW          the window the `result` event reports for the model (`modelUsage`)
 FAKE_HANG            stream one delta, then hang
 """
 import json
@@ -178,9 +179,15 @@ if calls and os.environ.get("FAKE_SECOND_REQUEST"):
         record["second"] = e.code
         record["second_body"] = e.read().decode()
 usage = message.get("usage", {})
+model_usage = {"sonnet": {"costBasis": "list"}}
+if os.environ.get("FAKE_WINDOW"):
+    # As Claude Code 2.1.358 (`ModelUsage` of its Agent SDK 0.3.358).
+    model_usage = {arg("--model"): {"contextWindow": int(os.environ["FAKE_WINDOW"]), "maxOutputTokens": 32000,
+                                    "costBasis": "list"}}
 log(record)
 if calls:
-    out({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 2, "usage": usage})
+    out({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 2, "usage": usage,
+         "modelUsage": model_usage})
     sys.exit(1)
 out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "usage": usage,
-     "total_cost_usd": 0.01, "modelUsage": {"sonnet": {"costBasis": "list"}}})
+     "total_cost_usd": 0.01, "modelUsage": model_usage})

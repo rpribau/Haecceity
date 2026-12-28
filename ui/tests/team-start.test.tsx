@@ -140,7 +140,7 @@ describe("the start page against the mock wire", () => {
     ["no_remote", "This repository has no remote", "git remote add origin <address>"],
     ["unsupported_forge", "Teams do not work on gitlab.com", "If gitlab.com is your own Gitea, add it to your forges first"],
     ["enterprise", "GitHub Enterprise is not supported for teams", "github.acme.example"],
-    ["not_signed_in", "Start a team for acme/tamarind", "hae forge login github.com"],
+    ["not_signed_in", "Start a team for acme/tamarind", "Sign in to github.com firstThe team's files go to the forge as you.Sign in"],
     ["ready", "Start a team for acme/tamarind", "Look at this repository"],
     ["configured", "Join the team your settings name", "Look at this team"],
   ] as const)("%s: one important thing, and its action", async (state, title, words) => {

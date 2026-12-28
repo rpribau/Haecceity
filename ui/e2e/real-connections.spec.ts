@@ -2,7 +2,7 @@
 // address and a program are added through the host's own confirmation into the person's server list (`mcp.json`), never
 // their settings file; a limit in a server's sheet is a direct change written there; Remove takes it out. The file is
 // read back after each step. No server is contacted: adding one writes its entry; only a new chat would start it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, pair, test, editor } from "./real-harness";
 import type { Page } from "@playwright/test";
@@ -81,4 +81,58 @@ test("add a server at an address and a program, change a limit, remove: the serv
   await expect.poll(() => listOf(serve.home).wiki).toBeUndefined();
   expect(listOf(serve.home).files).toBeDefined();
   expect(settingsOf(serve.home)).toBe(settings);
+});
+
+test("a server's token typed once in the page: in its own private file, a reference in the server list, never sent back (ST7a)", async ({ page, serve }) => {
+  const SECRET = "planted-real-st7a-7f2c9d";
+  const frames: string[] = [];
+  page.on("websocket", (ws) => ws.on("framereceived", (f) => frames.push(String(f.payload))));
+  await pair(page, serve);
+  await openConnections(page);
+  await add(page).click();
+  await page.getByRole("button", { name: /^At an address/ }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("wiki");
+  await page.getByRole("textbox", { name: "Address" }).fill("https://mcp.wiki.example.com/mcp");
+  await page.getByRole("button", { name: "Next" }).click();
+  await confirm(page);
+  await servers(page).getByRole("button", { name: "wiki", exact: true }).click();
+  const needs = page.locator('[data-row="srv-needs"]');
+  const folder = join(serve.home, "data/hae/secrets");
+  const kept = () => (existsSync(folder) ? readdirSync(folder) : []);
+  const type = async (value: string) => {
+    await page.getByLabel(/^(Its value|The value of)/).fill(value);
+    await page.getByRole("button", { name: "Save as a secret" }).click();
+  };
+
+  // A new header: confirmed first; until then nothing is on disk.
+  await needs.getByRole("button", { name: "Add a header" }).click();
+  await page.getByRole("textbox", { name: "The header's name" }).fill("Authorization");
+  await type(SECRET);
+  await expect(page.locator("#st-conf-h")).toHaveText("Give wiki a new header?");
+  expect(kept()).toEqual([]);
+  await confirm(page);
+  await expect(needs.locator("li")).toContainText("Set");
+  const [first] = kept();
+  expect(readFileSync(join(folder, first!), "utf8")).toBe(SECRET);
+  expect(statSync(join(folder, first!)).mode & 0o777).toBe(0o600);
+  const header = () => (listOf(serve.home).wiki!.headers as Record<string, string>)?.Authorization;
+  expect(header()).toMatch(new RegExp(`^Bearer \\{file:.*/secrets/${first}\\}$`));
+
+  // Replaced: at once, another file; removed: the reference and the file.
+  await needs.getByRole("button", { name: "Replace the value of Authorization" }).click();
+  await type(`${SECRET}-2`);
+  await expect(needs.getByRole("status")).toContainText("Kept as a secret.");
+  await expect.poll(() => kept().length === 1 && kept()[0] !== first).toBe(true);
+  expect(header()).toContain(kept()[0]!);
+  await needs.getByRole("button", { name: "Remove Authorization" }).click();
+  await expect(needs.locator("li")).toHaveCount(0);
+  expect(header()).toBeUndefined();
+  expect(kept()).toEqual([]);
+  expect(await page.content()).not.toContain(SECRET);
+  expect(frames.join("\n")).not.toContain(SECRET);
+  expect(serve.stderr).not.toContain(SECRET);
+  for (const log of ["state/hae/settings-log.jsonl", "state/hae/log/hae.log"]) {
+    const path = join(serve.home, log);
+    if (existsSync(path)) expect(readFileSync(path, "utf8")).not.toContain(SECRET);
+  }
 });

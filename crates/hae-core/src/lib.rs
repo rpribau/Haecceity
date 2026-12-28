@@ -38,6 +38,9 @@ mod staging;
 mod task;
 pub mod team;
 pub mod team_forge;
+pub mod team_links;
+mod team_names;
+pub mod team_read;
 pub mod team_start;
 mod trace;
 mod trust_state;
@@ -54,6 +57,14 @@ pub use compaction::{
 };
 pub use engine::{EngineDeps, EngineHandle, spawn, spawn_with_mode};
 pub use error::CoreError;
+
+/// T94-001: what a person is told at once when the project is their home folder, or holds it.
+pub fn home_warning(root: &std::path::Path) -> Option<&'static str> {
+    hae_knowledge::home_or_above(root).then_some(
+        "the project is your home folder: its files are not read into the knowledge graph, and \
+         searches are slow; start hae in a project folder",
+    )
+}
 /// `hae mcp get --probe` and `test` (MC4): the binary reaches hae-mcp only through core.
 pub use hae_mcp::auth as mcp_auth;
 /// 0.3.1 MC3: the host's catalog verbs reach the registry client, the URL type and the S19 secret
@@ -66,11 +77,13 @@ pub use learn::{LEARNED_CAP, LEARNED_FILE, read_learned};
 pub use ledger::{LEDGER_VERSION, Ledger, ModelReport, Report, TurnRecord, rotated, summarize};
 pub use lsp::lsp_statuses;
 pub use permission::{
-    PERSON_VERBS, PermissionManager, default_ruleset, evaluate, person_verb, wildcard_match,
+    PERSON_VERBS, PermissionManager, default_ruleset, evaluate, note_secret_files, person_verb,
+    secret_file_warning, secret_files, wildcard_match,
 };
 pub use prompt::{EnvInfo, MAX_STEPS_PROMPT, build_system_prompt, load_instructions};
 pub use responder::Responder;
 pub use retry::backoff_delay;
+pub use run::install_door;
 pub use session::{SESSION_FORMAT_VERSION, Session, SessionStore, SessionSummary};
 pub use session_search::{
     Found, Hit, MAX_SESSIONS, hide_credentials as hide_session_credentials,
@@ -84,7 +97,7 @@ pub use trace::{
 pub use trust_store::{
     ApprovalFields, StoredApproval, TRUST_STORE_VERSION, TrustContext, TrustStore, WrittenForm,
     content_not_bound, default_store_root, entry_key, entry_name, hashed_text, item_hash,
-    plugin_item, skill_content_hash, skill_files, skill_item, store_root, team_key_item,
-    team_store_dir, user_store_dir,
+    loads_code, plugin_item, skill_content_hash, skill_files, skill_item, store_root,
+    team_key_item, team_store_dir, user_store_dir,
 };
 pub use verdict::{judge, summary};

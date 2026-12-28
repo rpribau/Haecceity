@@ -12,7 +12,7 @@ import { refusalText, type SettingsTab } from "../../state/dialogs";
 import { createStore } from "../../state/store";
 import { controller } from "../../start";
 import { visible } from "../../text/visible";
-import { ErrorCode, RpcError, settingsConfirm, settingsFile, settingsGet, settingsSeen, settingsSet, settingsUndo } from "../../wire/client";
+import { ErrorCode, RpcError, secretRemove, secretSet, settingsConfirm, settingsFile, settingsGet, settingsSeen, settingsSet, settingsUndo } from "../../wire/client";
 import { mergeRows, reloadHost, settingsData } from "./data";
 import { USER_CONFIG } from "./sections";
 
@@ -39,6 +39,8 @@ export interface Pending {
   from: SettingsTab;
   /** An undo of this entry asked for it. */
   undo?: number;
+  /** ST7a: a secret's new name; the host holds the value, so it cannot be asked again from here. */
+  secret?: true;
   /** A refusal of the confirm itself (`expired`, `changed`, `too_soon`). */
   refused?: SettingsRefusal;
   /** Its confirm is on the way: a second one is not sent (T85-004). */
@@ -174,6 +176,7 @@ export async function confirmPending(ctx: { label: Labeller; words: Worder }): P
   try {
     const res = await settingsConfirm(c, { id: p.view.id, hash: p.view.hash });
     if (open()) setPending(null);
+    if (p.secret) return secretSaved(p.rows[0]!, KEPT);
     settled(res, p.rows, { from: p.from, changes: p.changes, undo: p.undo, confirmed: true, ...ctx });
   } catch (e) {
     const r = refusalOf(e);
@@ -193,12 +196,46 @@ export async function askAgain(gesture: { isTrusted: boolean }, ctx: { label: La
   const p = pending.getState().current;
   if (!p || !controller) return;
   setPending(null);
+  if (p.secret) return notes.setState((n) => ({ ...n, [p.rows[0]!.key]: { kind: "refused", text: "Nothing was saved. Type the value again." } }));
   if (!p.changes.length && p.undo === undefined) return void makePrivate(gesture); // it changes no row (T86-003)
   if (p.undo !== undefined) return void undo(p.undo, gesture, { ...ctx, from: p.from });
   await reloadHost(controller);
   const rows = settingsData.getState().host?.rows ?? [];
   const fresh = p.changes.map((x) => ({ ...x, row: rows.find((r) => r.key === x.row.key) ?? x.row }));
   await change(fresh, gesture, { ...ctx, from: p.from });
+}
+
+// ── A server's secrets (ST7a) ──
+
+const KEPT = "Kept as a secret. It is never shown again. New chats use it. A secret is not kept in Recent changes, so this cannot be undone.";
+
+function secretSaved(row: SettingRow, text: string): void {
+  notes.setState((n) => ({ ...n, [row.key]: { kind: "saved", text } }));
+  void (controller && reloadHost(controller));
+}
+
+/** One header or variable of a server (`row`: its map): `value` is sent once and kept nowhere here; absent, the name is
+ * removed. A name the server does not have is confirmed first (`[A16]`). */
+export async function changeSecret(row: SettingRow, name: string, value: string | undefined, gesture: { isTrusted: boolean }, from: SettingsTab): Promise<void> {
+  const refuse = (text: string) => notes.setState((n) => ({ ...n, [row.key]: { kind: "refused", text } }));
+  if (!trustedOk(gesture)) return refuse("Not saved: only a click or a key of yours changes a setting.");
+  const c = controller?.client;
+  if (!c) return refuse("Not saved: this page is not connected to Haecceity.");
+  if (sending.has(row.key)) return;
+  sending.add(row.key);
+  try {
+    const at = { path: row.path, name };
+    const res = value === undefined ? await secretRemove(c, at) : await secretSet(c, { ...at, secret: value });
+    if (res.confirm) setPending({ view: res.confirm, rows: [row], changes: [], from, secret: true, at: performance.now() });
+    else secretSaved(row, value === undefined ? `${visible(name)} is removed, with its value. New chats go without it.` : KEPT);
+  } catch (e) {
+    const r = refusalOf(e);
+    if (r.reason === "stale" || r.reason === "changed") void (controller && reloadHost(controller));
+    // The host's own sentence: it is about the secret folder or the server list, not the settings file.
+    refuse(r.reason === "file_refused" ? `Nothing was saved: ${visible((r.message ?? "").replace(/^settings: /, ""))}.` : refusalWords(r.reason, "This server", r));
+  } finally {
+    sending.delete(row.key);
+  }
 }
 
 export function cancelPending(): void {

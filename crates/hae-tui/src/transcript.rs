@@ -845,11 +845,15 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
     } else if let Some(diff) = diff {
         out.extend(diff_block(&diff, ctx, at));
     } else if let Some(output) = row.output.as_deref().filter(|_| bash && ctx.open) {
-        let all: Vec<&str> = output.trim_end().lines().collect();
+        // T91-012: the shared rule (`visible_lines`), as the page and the editor draw an output.
+        let shown = hae_protocol::text::visible_lines(output.trim_end());
+        let all: Vec<&str> = shown.lines().collect();
         let w = g.w.saturating_sub(MARGIN);
         for l in all.iter().take(MAX_OUTPUT_LINES) {
-            let span = vec![styled((*l).to_owned(), Role::Quiet)];
-            out.extend(wrap_chars(span, w, pad(at), pad(at)));
+            for piece in unsplit_escapes(l, w.saturating_sub(at)) {
+                let span = vec![styled(piece, Role::Quiet)];
+                out.extend(wrap_chars(span, w, pad(at), pad(at)));
+            }
         }
         if all.len() > MAX_OUTPUT_LINES {
             let more = format!("{} more lines", all.len() - MAX_OUTPUT_LINES);
@@ -1812,6 +1816,34 @@ fn compacted(g: Grid, turns: usize) -> Vec<L> {
         out.push(Line::from(vec![pad(MARGIN), styled(l, Role::Quiet)]));
     }
     out
+}
+
+/// `line` cut into pieces of at most `width` columns, never inside a `\u{…}` escape of
+/// `visible_lines` (T91-012: a wrap in the middle of one hides what it names).
+fn unsplit_escapes(line: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let (mut pieces, mut piece) = (Vec::new(), String::new());
+    let mut rest = line;
+    while !rest.is_empty() {
+        let escape = (rest
+            .strip_prefix("\\u{")
+            .and_then(|r| r.find('}').map(|end| (r, end))))
+        .filter(|(r, end)| {
+            (1..=6).contains(end) && r[..*end].chars().all(|c| c.is_ascii_hexdigit())
+        });
+        let len = match escape {
+            Some((_, end)) => end + 4,
+            None => rest.chars().next().map_or(1, char::len_utf8),
+        };
+        let (token, after) = rest.split_at(len);
+        if !piece.is_empty() && piece.width() + token.width() > width.max(1) {
+            pieces.push(std::mem::take(&mut piece));
+        }
+        piece.push_str(token);
+        rest = after;
+    }
+    pieces.push(piece);
+    pieces
 }
 
 #[cfg(test)]

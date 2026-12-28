@@ -54,6 +54,9 @@ pub struct TeamStart {
     pub signed_in: Option<SignedIn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
+    /// ST7c: the forge `sign_in` names, as the page signs in to it (`signin/start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configured: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +106,7 @@ pub fn start(r: &Reading) -> TeamStart {
         kind: None,
         signed_in: None,
         sign_in: None,
+        forge: None,
         configured: r.configured.as_deref().map(visible),
         suggested: None,
         new_repository: None,
@@ -141,6 +145,7 @@ pub fn start(r: &Reading) -> TeamStart {
     };
     out.kind = Some(kind);
     out.sign_in = Some(format!("hae forge login {}", visible(&web)));
+    out.forge = Some(visible(&web));
     out.suggested = Some(format!(
         "https://{}/{}/team-knowledge",
         visible(&web),

@@ -280,6 +280,75 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
     assert_eq!(body["system"][1]["text"], "You are Haecceity.");
 }
 
+/// T99-006: Claude Code names its working folder to the model, so it is one the agent may write:
+/// outside Haecceity's data folder, closed to others, and the same for the next process.
+#[tokio::test]
+async fn the_folder_native_names_is_one_the_agent_may_use() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut fake = Fake::new();
+    let temp = tempfile::tempdir().unwrap();
+    fake.env
+        .insert("TMPDIR".into(), temp.path().display().to_string());
+    let server = upstream(ok(text_reply("Hello"))).await;
+    for _ in 0..2 {
+        let user = Message::User {
+            content: "hi".into(),
+        };
+        collect(&fake.provider(settings(&server)), request(vec![user]))
+            .await
+            .unwrap();
+    }
+    let log = fake.log();
+    let cwd = PathBuf::from(log[0]["cwd"].as_str().unwrap());
+    assert_eq!(log[0]["cwd"], log[1]["cwd"], "the cache prefix stays");
+    assert!(
+        cwd.starts_with(temp.path().canonicalize().unwrap()),
+        "{cwd:?}"
+    );
+    assert!(!cwd.starts_with(fake.home.join(".local/share/hae")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&cwd).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+/// T108-004: each chat has a folder of its own, the same in all its requests, and it goes with what
+/// is in it when that chat ends; a chat name that is no plain name gives none.
+#[tokio::test]
+async fn the_folder_native_names_is_the_chats_own() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut fake = Fake::new();
+    let temp = tempfile::tempdir().unwrap();
+    fake.env
+        .insert("TMPDIR".into(), temp.path().display().to_string());
+    let server = upstream(ok(text_reply("Hello"))).await;
+    let provider = fake.provider(settings(&server));
+    for chat in ["ses_a", "ses_a", "ses_b", "../ses_c"] {
+        let mut request = request(vec![Message::User {
+            content: "hi".into(),
+        }]);
+        request.chat = chat.into();
+        collect(&provider, request).await.unwrap();
+    }
+    let log = fake.log();
+    let cwd = |i: usize| PathBuf::from(log[i]["cwd"].as_str().unwrap());
+    let (a, b) = (cwd(0), cwd(2));
+    assert_eq!(a, cwd(1), "the cache prefix stays");
+    assert!(a.ends_with("ses_a") && b.ends_with("ses_b"), "{a:?} {b:?}");
+    assert_eq!(a.parent(), b.parent());
+    assert_eq!(Some(cwd(3).as_path()), a.parent());
+    assert_eq!(provider.scratch("", "ses_a"), Some(a.clone()));
+    for none in ["", ".", "..", "../ses_c"] {
+        assert_eq!(provider.scratch("", none), None, "{none}");
+        provider.chat_ended(none);
+    }
+    std::fs::write(a.join("x"), "x").unwrap();
+    provider.chat_ended("ses_a");
+    assert!(!a.exists() && b.is_dir());
+}
+
 #[tokio::test]
 async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -573,6 +642,19 @@ async fn the_picker_and_usage_come_from_claude_code_itself() {
         "pinned routes appended"
     );
     assert_eq!(p.usage().await.unwrap(), ["Current session: 12%"]);
+    // T99-005: a sign-in by token whose limits Claude Code does not tell is still a sign-in.
+    fake.env.insert(
+        "FAKE_USAGE".into(),
+        json!({"rate_limits": null}).to_string(),
+    );
+    let said = match fake.provider(json!({})).usage().await {
+        Ok(lines) => lines.join("\n"),
+        Err(reason) => reason,
+    };
+    assert!(
+        said.contains("tells no plan limits for this sign-in"),
+        "{said}"
+    );
     let status = p.setup_status();
     assert!(status.logged_in);
     assert_eq!(status.plan, "Claude Max");
@@ -581,7 +663,7 @@ async fn the_picker_and_usage_come_from_claude_code_itself() {
         .insert("FAKE_AUTH".into(), r#"{"loggedIn": false}"#.into());
     fake.env.remove("CLAUDE_CODE_OAUTH_TOKEN");
     let p = fake.provider(json!({}));
-    assert_eq!(p.list_models().await.unwrap().len(), 9);
+    assert_eq!(p.list_models().await.unwrap().len(), 11);
     assert_eq!(
         p.discover_models().await.unwrap_err(),
         "Claude Code is signed out"
@@ -1068,4 +1150,80 @@ async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
         assert!(has_arg(argv, "--model", "claude-opus-5-5[1m]"), "{argv:?}");
         assert_eq!(run["body"]["output_config"], json!({"effort": word}));
     }
+}
+
+/// T105-001: thinking off reaches a model that always thinks as the lowest effort; `disabled` is
+/// sent where it is taken, and a model that refuses it names it, through the CLI's escaped error.
+#[tokio::test]
+async fn thinking_off_per_model_and_the_named_refusal() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let off = |model: &str| {
+        let mut req = request(vec![Message::User {
+            content: "summarise".into(),
+        }]);
+        req.model = model.into();
+        req.reasoning.effort = Some(hae_provider::Effort::None);
+        req
+    };
+    let fake = Fake::new();
+    let server = upstream(ok(text_reply("Hello"))).await;
+    let p = fake.provider(settings(&server));
+    for model in ["claude-sonnet-5-6", "claude-opus-5"] {
+        collect(&p, off(model)).await.unwrap();
+    }
+    let log = fake.log();
+    assert!(log[0]["body"].get("thinking").is_none(), "{}", log[0]);
+    assert_eq!(log[0]["body"]["output_config"], json!({"effort": "low"}));
+    assert_eq!(log[1]["body"]["thinking"], json!({"type": "disabled"}));
+
+    let said = "\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\".";
+    let server = upstream(ResponseTemplate::new(400).set_body_json(
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": said}}),
+    ))
+    .await;
+    let p = fake.provider(settings(&server));
+    let mut req = off("claude-nova-1");
+    let error = collect(&p, req.clone()).await.unwrap_err();
+    assert!(
+        matches!(&error, ProviderError::UnsupportedParam { names, .. } if names == &["thinking.type.disabled"]),
+        "{error:?}"
+    );
+    assert!(req.without_param("thinking.type.disabled"));
+    let body: Value = serde_json::from_str(&p.prepare(&req).unwrap().body).unwrap();
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["output_config"], json!({"effort": "low"}));
+}
+
+/// T105-002: the window Claude Code used comes with the answer, before its usage; its own "Prompt
+/// is too long" (no request, no status) is an overflow, not a transport error to repeat.
+#[tokio::test]
+async fn the_window_and_the_overflow_claude_code_reports() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ask = || {
+        let mut req = request(vec![Message::User {
+            content: "hi".into(),
+        }]);
+        req.model = "claude-sonnet-5-6".into();
+        req
+    };
+    let mut fake = Fake::new();
+    let server = upstream(ok(text_reply("Hello"))).await;
+    fake.env.insert("FAKE_WINDOW".into(), "200000".into());
+    let events = collect(&fake.provider(settings(&server)), ask()).await;
+    let events = events.unwrap();
+    let at = |f: fn(&ProviderEvent) -> bool| events.iter().position(f);
+    let window = at(|e| matches!(e, ProviderEvent::ContextWindow(200_000)));
+    let usage = at(|e| matches!(e, ProviderEvent::Usage(_)));
+    assert!(window.is_some() && window < usage, "{events:?}");
+
+    fake.env.insert(
+        "FAKE_NATIVE_ERROR".into(),
+        "invalid_request:Prompt is too long".into(),
+    );
+    let error = collect(&fake.provider(settings(&server)), ask()).await;
+    let error = error.unwrap_err();
+    assert!(
+        matches!(error, ProviderError::ContextOverflow { .. }),
+        "{error:?}"
+    );
 }

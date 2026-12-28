@@ -386,6 +386,10 @@
   margin-top: var(--space-2);
 }
 
+.st-secrets + .cat-entry {
+  margin-top: var(--space-5);
+}
+
 .cat-json {
   margin: 0;
   padding: var(--space-3) var(--space-4) var(--space-4);

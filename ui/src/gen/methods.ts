@@ -90,6 +90,7 @@ export type Methods = {
   "signin/start": { params: SignInStartParams; result: SignInStartResult };
   "signin/status": { params: SignInStatusParams; result: SignInStatusResult };
   "signin/cancel": { params: SignInStatusParams; result: Empty };
+  "signin/out": { params: SignInStartParams; result: Empty };
   "skills/install": { params: SkillInstallParams; result: SkillInstallResult };
 };
 

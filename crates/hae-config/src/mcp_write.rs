@@ -75,8 +75,9 @@ pub fn secretish(name: &str) -> bool {
     SECRET_WORDS.iter().any(|w| name.contains(w))
 }
 
+/// ST7a: a reference to a secret file (`crate::secrets`) is the host's own form of one.
 fn is_ref(value: &str) -> bool {
-    value.contains("{env:")
+    value.contains("{env:") || crate::secrets::holds_reference(value)
 }
 
 /// Every value of `entry` (an `mcp.<name>` object) that looks like a secret in clear, named
@@ -84,6 +85,30 @@ fn is_ref(value: &str) -> bool {
 /// value: every header value, an env value or command flag whose name is [`secretish`], URL
 /// credentials or such a query parameter, unless it holds an `{env:}` reference.
 pub fn literal_secrets(entry: &Value) -> Vec<String> {
+    let mut names: Vec<String> = (literal_secret_values(entry).into_iter())
+        .map(|(what, _)| what)
+        .collect();
+    names.dedup();
+    names
+}
+
+/// The entry [`literal_secret_values`] reads, of a server as the loader holds it.
+pub fn server_entry(server: &crate::McpServerConfig) -> Value {
+    match server {
+        crate::McpServerConfig::Local {
+            command,
+            environment,
+            ..
+        } => serde_json::json!({"type": "local", "command": command, "environment": environment}),
+        crate::McpServerConfig::Remote { url, headers, .. } => {
+            serde_json::json!({"type": "remote", "url": url, "headers": headers})
+        }
+    }
+}
+
+/// [`literal_secrets`] with each value (T91-005: the one rule for what the settings page refuses
+/// and what closes a settings file to the model).
+pub fn literal_secret_values(entry: &Value) -> Vec<(String, String)> {
     let pairs = |key: &str| -> Vec<(String, String)> {
         let Some(map) = entry.get(key).and_then(Value::as_object) else {
             return Vec::new();
@@ -115,12 +140,12 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
     let mut found = Vec::new();
     for (name, value) in &headers {
         if !is_ref(value) {
-            found.push(format!("header {name}"));
+            found.push((format!("header {name}"), value.clone()));
         }
     }
     for (name, value) in &env {
         if secretish(name) && !is_ref(value) {
-            found.push(format!("env {name}"));
+            found.push((format!("env {name}"), value.clone()));
         }
     }
     if let [url] = target.as_slice() {
@@ -133,7 +158,27 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
         let after = url.find("://").map_or(url.as_str(), |i| &url[i + 3..]);
         let authority = after.split(['/', '?', '#']).next().unwrap_or("");
         if (user_info || (url.contains("://") && authority.contains('@'))) && !is_ref(authority) {
-            found.push("the URL's user info".to_owned());
+            let mut values: Vec<String> = match url::Url::parse(url) {
+                Ok(u) => [
+                    Some(u.username().to_owned()),
+                    u.password().map(str::to_owned),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                Err(_) => Vec::new(),
+            };
+            // As written too: the user info whole and each of its parts (`user:password`).
+            if let Some((info, _)) = authority.rsplit_once('@') {
+                values.push(info.to_owned());
+                if let Some((user, password)) = info.split_once(':') {
+                    values.extend([user.to_owned(), password.to_owned()]);
+                }
+            }
+            values.retain(|v| !v.is_empty());
+            for value in values {
+                found.push(("the URL's user info".to_owned(), value));
+            }
         }
         if url.contains("://")
             && let Some(query) = url.split_once('?').map(|(_, q)| q)
@@ -141,18 +186,25 @@ pub fn literal_secrets(entry: &Value) -> Vec<String> {
             for part in query.split(['&', '#']) {
                 let (k, v) = part.split_once('=').unwrap_or((part, ""));
                 if secretish(k) && !is_ref(v) {
-                    found.push(format!("URL parameter {k}"));
+                    found.push((format!("URL parameter {k}"), v.to_owned()));
                 }
             }
         }
         return found;
     }
     let words: Vec<&str> = target.iter().map(String::as_str).collect();
-    found.extend(
-        secret_words(&words)
-            .into_iter()
-            .map(|(_, name, _)| format!("argument {name}")),
-    );
+    found.extend(secret_words(&words).into_iter().map(|(at, name, shown)| {
+        let word = words[at];
+        // The value is what the word has where its shown form has the mark.
+        let prefix = shown
+            .strip_suffix(crate::settings_log::HIDDEN)
+            .unwrap_or("");
+        let value = match word.strip_prefix(prefix) {
+            Some(value) => value,
+            None => word.split_once(':').map_or(word, |(_, v)| v),
+        };
+        (format!("argument {name}"), value.trim().to_owned())
+    }));
     found
 }
 
@@ -329,13 +381,29 @@ pub fn check_user_entry(
     entry: &Value,
 ) -> Result<(), McpFileError> {
     // T81-012: the secret rule is for what a change writes. A secret the person stored stays
-    // while the server's kind, address, program, variables and headers are the ones held.
-    let kept = old.is_some_and(|old| {
-        ["type", "url", "command", "environment", "headers"]
+    // while the server's kind, address and program are the ones held (ST7a: beside another
+    // variable or header that changes).
+    let Some(old) = old.filter(|old| {
+        ["type", "url", "command"]
             .iter()
             .all(|k| old.get(k) == entry.get(k))
-    });
-    check_entry(name, entry, kept)
+    }) else {
+        return check_entry(name, entry, false);
+    };
+    check_entry(name, entry, true)?;
+    let mut changed = serde_json::json!({ "type": entry.get("type") });
+    for map in ["environment", "headers"] {
+        let pairs = entry.get(map).and_then(Value::as_object);
+        changed[map] = (pairs.into_iter().flatten())
+            .filter(|(k, v)| old.get(map).and_then(|m| m.get(*k)) != Some(*v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Map<_, _>>()
+            .into();
+    }
+    match literal_secrets(&changed) {
+        secrets if secrets.is_empty() => Ok(()),
+        secrets => Err(McpFileError::Literal(secrets)),
+    }
 }
 
 /// ST6m (SETTINGS-UI §7.1, §9.4): the host's settings verbs put the whole entry `name` of
@@ -392,8 +460,11 @@ fn check_name(name: &str) -> Result<(), McpFileError> {
 
 fn check_entry(name: &str, entry: &Value, literal: bool) -> Result<(), McpFileError> {
     check_name(name)?;
-    serde_json::from_value::<McpServerConfig>(entry.clone())
-        .map_err(|e| McpFileError::Invalid(visible(&e.to_string())))?;
+    serde_json::from_value::<McpServerConfig>(entry.clone()).map_err(|e| {
+        // serde quotes the value, which may be a command line or a URL (T109-001).
+        let e = hae_protocol::text::hide_credentials(&e.to_string());
+        McpFileError::Invalid(visible(&e))
+    })?;
     let secrets = literal_secrets(entry);
     if !literal && !secrets.is_empty() {
         return Err(McpFileError::Literal(secrets));

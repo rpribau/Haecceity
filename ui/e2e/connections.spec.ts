@@ -131,11 +131,51 @@ test("a server's sheet: tools, required and a wait are direct; a project's serve
   await expect(row(page, "srv-required").getByRole("switch")).toHaveCount(0);
   await page.getByRole("button", { name: "‹ Connections" }).click();
   await servers(page).getByRole("button", { name: "linear", exact: true }).click();
-  await expect(row(page, "srv-signin")).toContainText("Signing in from this page comes in a later version");
+  await expect(row(page, "srv-signin").getByRole("button", { name: "Sign in to linear" })).toBeVisible();
   await page.getByRole("button", { name: "Remove linear" }).click();
   await expect(h2(page)).toHaveText("Connections");
   await expect(servers(page).locator("li", { hasText: "linear" })).toContainText("Removed: this chat keeps it until it ends");
   expect(mock.settingsHost!.writes.at(-1)).toEqual({ key: "mcp.linear", value: undefined, confirmed: false });
+});
+
+test("what it needs to sign in: a value typed once, a new header confirmed, removed; axe with the field open (ST7a)", async ({ page }) => {
+  const mock = await open(page);
+  const SECRET = "planted-e2e-secret";
+  await servers(page).getByRole("button", { name: "linear", exact: true }).click();
+  const needs = row(page, "srv-needs");
+  await expect(needs.locator("li")).toContainText("Not set");
+  await needs.getByRole("button", { name: "Add its value: X-Team" }).click();
+  const field = page.getByRole("textbox", { name: "The value of X-Team" });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute("type", "password");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    // The buttons fade between the two themes' colours, from the next frame on: measured when they are there.
+    await page.evaluate(async () => {
+      for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+      await Promise.all(document.getAnimations().map((x) => x.finished));
+    });
+    expect((await new AxeBuilder({ page }).include(".sbody").analyze()).violations).toEqual([]);
+  }
+  await page.keyboard.type(SECRET);
+  await page.keyboard.press("Enter");
+  await expect(needs.getByRole("status")).toContainText("Kept as a secret. It is never shown again. New chats use it.");
+  await expect(needs.locator("li .st")).toHaveText("Set");
+  // A name the server does not have: the host's confirmation, which names it and not the value.
+  await needs.getByRole("button", { name: "Add a header" }).click();
+  await page.getByRole("textbox", { name: "The header's name" }).fill("X-Key");
+  await page.getByLabel("Its value").fill(SECRET);
+  await page.getByRole("button", { name: "Save as a secret" }).click();
+  await expect(page.locator("#st-conf-h")).toHaveText("Give linear a new header?");
+  await expect(page.getByRole("dialog")).toContainText("X-Key");
+  await expect(page.getByRole("dialog")).not.toContainText(SECRET);
+  expect(mock.settingsHost!.secrets).toHaveLength(1);
+  await confirmWith(page, "Give linear a new header");
+  await expect(needs.locator("li")).toHaveCount(2);
+  await needs.getByRole("button", { name: "Remove X-Team" }).click();
+  await expect(needs.locator("li")).toHaveCount(1);
+  expect(mock.settingsHost!.secrets.map((s) => [s.name, s.length])).toEqual([["X-Team", SECRET.length], ["X-Key", SECRET.length]]);
+  expect(await page.content()).not.toContain(SECRET);
 });
 
 test("the registry's switch is a direct change, at once", async ({ page }) => {

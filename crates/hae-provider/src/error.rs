@@ -47,7 +47,8 @@ pub enum ProviderError {
     /// 400; the message is shown verbatim (it is informative).
     #[error("bad request: {message}")]
     BadRequest { message: String },
-    /// 400 naming body fields the server does not accept (`Unsupported parameter(s): `x``).
+    /// 400 naming body fields the server does not accept (`Unsupported parameter(s): `x``), or
+    /// the form of `thinking` the model refuses (`thinking.type.disabled`, T105-001).
     /// Core retries once without them ([`crate::ChatRequest::without_param`]).
     #[error("bad request: {message}")]
     UnsupportedParam { names: Vec<String>, message: String },
@@ -183,11 +184,7 @@ impl ProviderError {
             },
             500..=599 => Self::Server { status, message },
             400 if is_context_overflow(&message) => Self::ContextOverflow { message },
-            400 if !unsupported_params(&message).is_empty() => Self::UnsupportedParam {
-                names: unsupported_params(&message),
-                message,
-            },
-            400 => Self::BadRequest { message },
+            400 => bad_request(message),
             402 | 407 => Self::Refused { status, message },
             _ => Self::BadRequest {
                 message: format!("HTTP {status}: {message}"),
@@ -297,6 +294,47 @@ fn error_message(body: &str) -> String {
         })
         .map(str::to_owned)
         .unwrap_or_else(|| body.trim().to_owned())
+}
+
+/// A 400: `UnsupportedParam` when it names what to leave out, so the caller retries without it.
+pub(crate) fn bad_request(message: String) -> ProviderError {
+    let names = match refused_thinking(&message) {
+        Some(name) => vec![name.to_owned()],
+        None => unsupported_params(&message),
+    };
+    if names.is_empty() {
+        ProviderError::BadRequest { message }
+    } else {
+        ProviderError::UnsupportedParam { names, message }
+    }
+}
+
+/// The form of `thinking` an Anthropic 400 refuses for the model, as `ChatRequest::without_param`
+/// names it (T105-001). The texts are those of Anthropic's docs (thinking/turn-off/
+/// troubleshooting, thinking-troubleshooting, extended-thinking/troubleshooting; 2026-12-27);
+/// quotes are skipped, since Claude Code repeats the error as escaped JSON.
+fn refused_thinking(message: &str) -> Option<&'static str> {
+    let text: String = (message.chars())
+        .filter(|c| !matches!(c, '"' | '\\'))
+        .collect();
+    [
+        (
+            "thinking.type.disabled is not supported",
+            "thinking.type.disabled",
+        ),
+        // Sonnet 5.5's own answer, which offers `between_tools`.
+        ("instead of {type: disabled}", "thinking.type.disabled"),
+        (
+            "thinking.type.enabled is not supported",
+            "thinking.type.enabled",
+        ),
+        (
+            "adaptive thinking is not supported",
+            "thinking.type.adaptive",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(said, name)| text.contains(said).then_some(name))
 }
 
 /// The backticked names after `Unsupported parameter` (NVIDIA: "Validation: Unsupported

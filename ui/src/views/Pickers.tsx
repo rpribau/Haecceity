@@ -100,6 +100,7 @@ export function ModelPicker({ models, settings }: { models: ModelChoice[]; setti
   const blocks = useStore(slot, (s) => s.blocks);
   const favorites = useStore(app, (s) => s.favorites);
   const sessions = useStore(app, (s) => s.sessions);
+  useEffect(() => void controller?.refreshModels(), []);
   const noKey = keyless(blocks, models, settings);
   const current = findModel(models, settings?.model);
   const sections = modelSections(models, favorites, recentModels(models, sessions), query);

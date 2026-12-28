@@ -1,11 +1,11 @@
-# The gate of docs/RELEASING.md on every push to main and to a development branch (`dev/**`, SB2: the owner allows
+# The gate of docs/RELEASING.md on every push to main and to a development branch (`dev/**`: the owner allows
 # them on the public repository so Linux-only code runs before it merges): fmt, clippy, tests, and the tests of the
 # install script and of the public-tree export.
 name: ci
 
 on:
   push:
-    branches: [main, 'dev/**']
+    branches: [main, "dev/**"]
 
 permissions:
   contents: read
@@ -24,6 +24,7 @@ jobs:
       matrix:
         os: [ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,9 +35,9 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
-      - name: zsh (the shell-rule tests run commands under bash and zsh; the Linux image has no zsh)
+      - name: zsh (the shell-rule tests run commands under bash and zsh; the Linux image has no zsh) and ripgrep (T104's cost)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends zsh
+        run: sudo apt-get install -y --no-install-recommends zsh ripgrep
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install
@@ -45,19 +46,16 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Isolation diagnostics (Linux, SB2)
-        # The kernel, its Landlock ABI, the user-namespace switches and the cost of a child, in the log even when every
-        # test passes.
-        if: runner.os == 'Linux'
-        run: cargo test -p hae --locked --test isolation linux::diagnostics_of_this_kernel -- --ignored --nocapture
       - name: Tests
         env:
-          # SB1, SB2: on both runners a mode other than full fails the isolation tests instead of skipping them
-          # (ubuntu-22.04 allows unprivileged user namespaces and has Landlock).
+          # SB1, T104: a mode other than full fails the isolation tests instead of skipping them.
           HAE_TEST_EXPECT_ISOLATION: full
         run: |
           df -h /
           cargo test --workspace --locked --no-fail-fast
+      - name: What the isolation costs (printed, no limit)
+        if: ${{ !cancelled() }}
+        run: cargo test -p hae --locked --test t104 -- --ignored --nocapture cost
       - name: Disk after the build
         if: always()
         run: df -h /
@@ -65,3 +63,34 @@ jobs:
         run: sh scripts/test-install.sh
       - name: The public-tree export and its scan
         run: sh scripts/test-public-tree.sh
+
+  # T104: the Linux isolation is written per processor and leans on the kernel, so its tests also run on the other
+  # processor a release is built for and on a newer Ubuntu (24.04 restricts user namespaces, which it does not use).
+  isolation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: zsh and ripgrep (as in the gate)
+        run: sudo apt-get install -y --no-install-recommends zsh ripgrep
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          uname -a
+      - name: Clippy of the isolation
+        run: cargo clippy -p hae-isolation --all-targets --locked -- -D warnings
+      - name: The isolation's tests
+        env:
+          HAE_TEST_EXPECT_ISOLATION: full
+        run: |
+          cargo test -p hae-isolation --locked --no-fail-fast
+          cargo test -p hae --locked --no-fail-fast --test isolation --test t95 --test t104
+      - name: What it costs in a release build, as people have it (printed, no limit)
+        if: ${{ !cancelled() }}
+        run: cargo test --release -p hae --locked --test t104 -- --ignored --nocapture cost

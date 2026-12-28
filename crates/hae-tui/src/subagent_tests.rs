@@ -22,6 +22,10 @@ mod round_b;
 mod t87;
 /// The retest of T87 (T89).
 mod t89;
+/// The retest of T89 (T90).
+mod t90;
+/// The retest of T90 (T91).
+mod t91;
 
 const SIZES: [(u16, u16); 6] = [
     (120, 40),

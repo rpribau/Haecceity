@@ -88,8 +88,11 @@ jobs:
           # No key on the runner: doctor reports the missing key and exits 1; anything else is a failure.
           status=0
           mkdir -p "$RUNNER_TEMP/home"
-          HOME="$RUNNER_TEMP/home" target/release/hae doctor || status=$?
+          HOME="$RUNNER_TEMP/home" target/release/hae doctor > doctor.txt || status=$?
+          cat doctor.txt
           test "$status" -le 1
+          # T104: the binary a person gets holds the isolation on this system and processor.
+          grep -q '^ok    isolation   on: ' doctor.txt
       - name: Signature (macOS, reported only)
         if: runner.os == 'macOS'
         # The release is unsigned (owner decision, T51-001): this step says what the binary carries and never fails.

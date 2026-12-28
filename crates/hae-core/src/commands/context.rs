@@ -27,11 +27,12 @@ pub(super) fn gauge(usage: &Usage, window: u64) -> Option<(u64, u64)> {
     (window > 0 && used > 0).then(|| (used, used * 100 / window))
 }
 
-/// `12345 / 262144 tokens (4%)`, or that no step reported usage yet.
+/// `12345 / 262144 tokens (4%)`, or that no step reported usage yet, with the window.
 pub(super) fn line(ctx: &CommandCtx) -> String {
     let window = ctx.live.context_window;
     match gauge(&ctx.live.usage, window) {
         Some((used, pct)) => format!("{used} / {window} tokens ({pct}%)"),
+        None if window > 0 => format!("no model step yet (window {window} tokens)"),
         None => "no model step yet".to_owned(),
     }
 }

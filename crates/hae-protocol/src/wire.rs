@@ -195,6 +195,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("signin/start", "SignInStartParams", "SignInStartResult"),
     ("signin/status", "SignInStatusParams", "SignInStatusResult"),
     ("signin/cancel", "SignInStatusParams", "Empty"),
+    ("signin/out", "SignInStartParams", "Empty"),
     ("skills/install", "SkillInstallParams", "SkillInstallResult"),
 ];
 
@@ -953,6 +954,10 @@ pub struct SettingsGetResult {
     pub since: Vec<SettingsLogEntry>,
     /// The loader's warnings, escaped (§10.4).
     pub notes: Vec<String>,
+    /// ST7b, ST7c: what a person signs in to: each server at an address, `github.com` and each of
+    /// their forges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignInTarget>,
 }
 
 /// The person's own settings file.
@@ -1015,6 +1020,9 @@ pub struct SettingRow {
     pub project: ProjectMay,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub this_chat: Option<serde_json::Value>,
+    /// ST7a: the names of a secret map (`value`) that have no value now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unset: Option<Vec<String>>,
     /// The audit's §4.1: `false` answers `never` with "Not in this page yet." and the row keeps
     /// today's text.
     pub page: bool,
@@ -1413,6 +1421,10 @@ pub struct SecretSetResult {
     /// The log entry of the change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<u64>,
+    /// `[A16]`: a name the server did not have is confirmed first (`settings/confirm`); the host
+    /// keeps the value in memory until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<SettingsConfirmation>,
 }
 
 /// What a sign-in is for (ST7b, ST7c).
@@ -1422,6 +1434,28 @@ pub struct SecretSetResult {
 pub enum SignInWhat {
     Mcp,
     Forge,
+}
+
+/// One thing a person signs in to, and whether Haecceity holds a sign-in for it (never the sign-in).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignInTarget {
+    pub what: SignInWhat,
+    pub id: String,
+    pub held: SignInHeld,
+    /// Why it is not signed in to from the page, in the host's words; absent: `signin/start` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SignInHeld {
+    None,
+    SignedIn,
+    /// There is one and it is of no use any more: sign in again.
+    Again,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1437,9 +1471,16 @@ pub struct SignInStartParams {
 pub struct SignInStartResult {
     /// The flow, for `signin/status` and `signin/cancel`.
     pub flow: String,
-    /// The address the page opens in a new tab on the person's click.
+    /// The address the page opens in a new tab on the person's click. Absent: there is none, and
+    /// `signin/status` says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+    /// `open` as shown before the click: its scheme, host and path, whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The host of `open`, when it is not the server's or the forge's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<String>,
     /// A device flow's code the person types there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,

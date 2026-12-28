@@ -424,12 +424,19 @@ fn for_model_frames_cuts_whole_groups_and_caps() {
     assert!(full.starts_with(&frame()));
     assert!(!full.contains("groups omitted"), "{full}");
     insta::assert_snapshot!("for_model_open_package", full);
-    // A budget that holds the head and one group: the rest dropped whole, and said so.
-    let head_and_one = full.find("<-groups-").unwrap() + 40;
+    // A budget one short of it all: the last groups dropped whole, and said so.
+    let head_and_one = full.chars().count() - 1;
     let cut = for_model(&a, head_and_one);
     assert!(cut.chars().count() <= head_and_one);
     assert!(cut.contains("-contains->"), "{cut}");
-    assert!(cut.ends_with("groups omitted\n"), "{cut}");
+    // T107-003: which, and how one is read.
+    assert!(cut.contains("groups omitted: "), "{cut}");
+    assert!(
+        cut.contains(
+            "groups --in (1). Read one with `more`: hae knowledge more \"pkg:crates/core\" about --in"
+        ),
+        "{cut}"
+    );
     assert!(!cut.contains("(cut)"));
     // Smaller than the frame: a hard cut, exactly at the cap.
     let tiny = for_model(&a, 120);
@@ -735,7 +742,8 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     };
     let mut labels: Vec<&str> = found.hits.iter().map(|h| h.label.as_str()).collect();
     labels.sort();
-    assert_eq!(labels, ["alpha: parse_invoice", "beta: parse_invoice"]);
+    // T107-008: two folders of one repository are one row, this project's own.
+    assert_eq!(labels, ["alpha: parse_invoice"]);
     assert!(!ghost.join("core.sqlite").exists());
     assert!(
         !store_dir(&data, &ghost).exists(),
@@ -753,8 +761,8 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     };
     assert_eq!(found.hits.len(), 1);
 
-    // `/knowledge me`: three projects, one repository with two of them and both branches, the
-    // links between the two (repository, dependency, then symbol because they share both).
+    // `/knowledge me`: three projects, one repository with two of them and both branches. Its two
+    // folders are one entry, so nothing is linked (T101-003).
     let me = registry::me(&data);
     assert_eq!(me.projects.len(), 3);
     let hash = |name: &str| registry::project_hash(&tmp.path().join(name));
@@ -782,21 +790,176 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     let mut branches = repo.branches.clone();
     branches.sort();
     assert_eq!(branches, ["fix", "main"]);
-    let whys: Vec<(&str, &str, u64)> = (me.links.iter())
-        .map(|l| (l.why.as_str(), l.label.as_str(), l.count))
-        .collect();
-    assert_eq!(
-        whys,
-        [
-            ("repository", REPO, 1),
-            ("dependency", "cargo:serde", 1),
-            ("symbol", "parse_invoice", 1),
-        ]
-    );
+    assert!(me.links.is_empty(), "{:?}", me.links);
     assert!(me.cards.is_empty());
     // The JSON is `MeView`'s (TK0's shape) and holds no store path.
     let text = serde_json::to_string(&me).unwrap();
     assert!(!text.contains("core.sqlite"));
+}
+
+/// T107-014: the linked worktrees of a repository without a remote are one entry of `me`, and what
+/// two projects share is not said with the names of a minified file.
+#[test]
+fn t107_014_worktrees_without_a_remote_are_one_repository() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let main = base.join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&main, &["worktree", "add", "-q", "../side"]);
+    let other = base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "start"]);
+
+    let facts = registry::ProjectFacts {
+        symbols: (["$", "$$", "A", "createStore", "useState"].into_iter())
+            .map(|s| (s.to_owned(), ["web/app.js".to_owned()].into()))
+            .collect(),
+        files: [("web/app.js".to_owned(), "same".to_owned())].into(),
+        ..Default::default()
+    };
+    let rows: Vec<_> = [&main, &base.join("side"), &other]
+        .into_iter()
+        .map(|root| (registry::row(root, true, 1, 10), Some(facts.clone())))
+        .collect();
+    assert_eq!(
+        rows[0].0.repository.as_deref(),
+        Some(&*format!("repo:local/{}", registry::project_hash(&main))),
+        "the main folder keeps its key"
+    );
+    let me = hae_knowledge::query::me_view(&rows);
+    assert_eq!(me.repositories.len(), 2, "{:?}", me.repositories);
+    assert_eq!(me.links.len(), 1, "{:?}", me.links);
+    assert_eq!(me.links[0].label, "createStore, useState, $");
+    assert_eq!(me.links[0].count, 5);
+}
+
+/// T101-006: a file or symbol a teammate published says its repository and folder, alone in its
+/// list too; this project's own only when two share a name (A-K3).
+#[test]
+fn t101_006_a_published_file_says_its_repository() {
+    for (key, shown) in [
+        (
+            "file:git.lab/hae/orders:tests/__init__.py",
+            Some("x (orders/tests)"),
+        ),
+        ("file:git.lab/hae/orders:README.md", Some("x (orders)")),
+        (
+            "sym:git.lab/hae/orders:src/a.rs::T::run",
+            Some("x (orders/src/a.rs)"),
+        ),
+        ("file:src/lib.rs", None),
+        ("sym:src/lib.rs::run", None),
+        ("sym:crates/core/src/store.rs::open", None),
+    ] {
+        let mut list = [hae_knowledge::NodeRef {
+            id: 1,
+            key: key.into(),
+            kind: NodeKind::File,
+            label: "x".into(),
+            origin: hae_knowledge::Origin::Det,
+            evidence: Default::default(),
+            score: 0.0,
+            display: None,
+            why: None,
+            team: Default::default(),
+        }];
+        hae_knowledge::query::label_folders(&mut list);
+        assert_eq!(list[0].display.as_deref(), shown, "{key}");
+    }
+}
+
+/// T101-003: `contracts` defines `Order`; `orders` (two folders) imports it; `inventory` and
+/// `storefront` each keep a copy of the file. The import and the copies are `contracts`'s.
+#[test]
+fn t101_003_a_copied_shape_is_linked_to_the_repository_it_is_named_after() {
+    let row = |name: &str, at: u64, repo: Option<&str>| registry::Row {
+        hash: format!("{name}-{at}"),
+        root: format!("/work/{at}/{name}"),
+        repository: repo.map(str::to_owned),
+        default_branch: None,
+        last_session_at: Some(at),
+        nodes: 1,
+        missing_since: None,
+    };
+    let holds = |path: &str, sum: &str| registry::ProjectFacts {
+        symbols: [("Order".to_owned(), [path.to_owned()].into())].into(),
+        files: [(path.to_owned(), sum.to_owned())].into(),
+        ..Default::default()
+    };
+    let orders = || registry::ProjectFacts {
+        imports: [("contracts.order".to_owned(), "Order".to_owned())].into(),
+        ..Default::default()
+    };
+    let key = |name: &str| format!("repo:git.lab/hae/{name}");
+    let rows = |home: &str| {
+        let mut rows = vec![
+            (
+                row("inventory", 1, Some(&key("inventory"))),
+                Some(holds("src/contracts/order.py", "x")),
+            ),
+            (row("orders", 2, Some(&key("orders"))), Some(orders())),
+            (
+                row("storefront", 3, Some(&key("storefront"))),
+                Some(holds("contracts/order.py", "x")),
+            ),
+            (row("orders", 4, Some(&key("orders"))), Some(orders())),
+            (
+                row(home, 5, Some(&key(home))),
+                Some(holds("contracts/order.py", "x")),
+            ),
+        ];
+        rows.push((row("scratch", 6, None), None));
+        rows
+    };
+    let view = hae_knowledge::query::me_view(&rows("contracts"));
+    let entries: Vec<(&str, usize)> = (view.repositories.iter())
+        .map(|r| (r.label.as_str(), r.projects.len()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("hae/contracts", 1),
+            ("hae/inventory", 1),
+            ("hae/orders", 2),
+            ("hae/storefront", 1)
+        ]
+    );
+    assert_eq!(
+        view.repositories[2].projects,
+        ["orders-4", "orders-2"],
+        "newest first"
+    );
+    let mut lines = hae_knowledge::query::me_link_lines(&view);
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "hae/inventory ↔ hae/contracts: the same file defines Order",
+            "hae/orders → hae/contracts: uses contracts.order.Order",
+            "hae/storefront ↔ hae/contracts: the same file defines Order",
+        ]
+    );
+    // No repository bears the name: which of the three it was taken from is not known.
+    let view = hae_knowledge::query::me_view(&rows("shapes"));
+    assert!(
+        view.links.iter().all(|l| l.why == "symbol"),
+        "{:?}",
+        view.links
+    );
 }
 
 #[test]

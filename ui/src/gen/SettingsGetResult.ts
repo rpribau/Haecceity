@@ -3,6 +3,7 @@ import type { SettingMap } from "./SettingMap";
 import type { SettingRow } from "./SettingRow";
 import type { SettingsFile } from "./SettingsFile";
 import type { SettingsLogEntry } from "./SettingsLogEntry";
+import type { SignInTarget } from "./SignInTarget";
 
 export type SettingsGetResult = { file: SettingsFile, 
 /**
@@ -25,4 +26,9 @@ since: Array<SettingsLogEntry>,
 /**
  * The loader's warnings, escaped (§10.4).
  */
-notes: Array<string>, };
+notes: Array<string>, 
+/**
+ * ST7b, ST7c: what a person signs in to: each server at an address, `github.com` and each of
+ * their forges.
+ */
+sign_ins?: Array<SignInTarget>, };

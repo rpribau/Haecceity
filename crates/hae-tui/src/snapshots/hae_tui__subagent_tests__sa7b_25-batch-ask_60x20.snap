@@ -2,7 +2,6 @@
 source: crates/hae-tui/src/subagent_tests.rs
 expression: "frame(&mut s, w, h, false)"
 ---
-    explore  Find the retry wait and its callers.
                                           9s · 3.0k tokens
              1 call · read nothing
   ? explore  Find where Retry-After is parsed.
@@ -18,7 +17,8 @@ expression: "frame(&mut s, w, h, false)"
     for      ┃ .env
     always   would allow, until this subagent ends:
              ┃ .env
+  o allow once   a always   r don't allow
+  f don't, say why                           tab to answer
 
-▌ o allow once   a always   r don't allow
-  f don't, say why
+▌ enter queues a message                   esc stops all 2
   manual · 1 of 2 subagents 12s              2 waits   hae

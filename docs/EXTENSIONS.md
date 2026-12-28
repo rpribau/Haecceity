@@ -921,7 +921,7 @@ The changed text itself was not re-measured.
 
 The `learn` agent has 10 steps and cannot run `bash`, fetch URLs, delegate or load skills; it may change only
 `.hae/learned.md`, and that edit always asks (the TUI shows the diff; reject discards it). No config can
-widen these rules. `hae run "/learn"` works too, but without `--auto` the edit is rejected. A command of your own
+widen these rules. `hae run "/learn"` works too, but without `--auto` the edit is refused. A command of your own
 (not a project's) named `learn` replaces the built-in; `"agent": {"learn": {"disable": true}}` removes it.
 
 `.hae/learned.md` is plain text you can edit or delete. It is loaded into the system prompt of every session
@@ -1012,7 +1012,8 @@ A built-in is used only when its program is on `PATH`. Override or add servers b
 ### How it behaves
 
 One server per id, started on the first `edit`/`write` of a matching file and rooted at the project root. That first
-edit only starts the server and gets no diagnostics; later edits wait for the server's report (at most `wait_ms`). A
+edit only starts the server; it and every edit made while the server is still starting get no diagnostics (nothing is
+said about it). Edits after that wait for the server's report (at most `wait_ms`). A
 server that fails to start or exits is reported once, on the next edit, as `LSP <id> failed: <error>; no diagnostics
 from it this session`. Changes made through `bash` are not seen. Servers stop when hae exits.
 
@@ -1176,9 +1177,9 @@ a dialog open they do nothing). An approve key acts only while the last frame sh
 back up, or making the terminal shorter, takes the keys away until the end is on screen again. Such an ask waits when
 you pressed a key (typed, answered another dialog, switched back to the terminal) less than 1 s before it opened: then
 an approve key acts only after the dialog has shown its end for 750 ms with no key at all meanwhile (every key, a
-dropped one, auto-repeat, a scroll key and pasted text included, starts the wait again). An ask that opens while the
-prompt editor holds text leaves the keys there (TD3's focus rule): what you type goes on into your message, however
-long you pause, and Tab moves the keys to the ask (and restarts the wait). A lone ask that opens on an empty editor
+dropped one, auto-repeat, a scroll key and pasted text included, starts the wait again). An ask never takes the keys
+by itself (T103-001): what you type goes into your message, empty or not, however long you pause, and Tab moves the keys
+to the ask (and restarts the wait). A lone ask that opens on an empty editor
 while the keyboard is idle answers at the first approve key.
 While it waits the key line shows `wait…` with the approve keys dimmed, or `release the keys…` when keys keep
 arriving; a key pressed then is dropped, not kept for later, and keys sent to a dialog never reach the prompt.
@@ -1233,7 +1234,8 @@ other item stays pending, and stderr says so once per item, with the lines the d
   project_code: sh fmt.sh
 ```
 
-The exit code does not change. A project `verify.command` stays pending the same way; declare an eval's or CI's check
+A secret written in a server's command, environment or address is shown as `***` (T109-001); a hook's or a check's text
+is shown whole. The exit code does not change. A project `verify.command` stays pending the same way; declare an eval's or CI's check
 with `--check` or in `HAE_CONFIG_CONTENT` instead. `--format json` carries `trust_pending` events.
 
 ### An approved item's file is edited
@@ -1364,10 +1366,10 @@ The rules above cover what a project's files make hae do by themselves. These ga
    anything). What you can do in auto: set `"permission": {"bash": "ask"}` in your global config, and run untrusted
    repositories in the sandbox (`sandbox/`). `extensions.project: false` does not help against this: it only skips
    project files, and the model writes your files through `bash`.
-   On macOS the commands the agent runs are under the isolation
-   ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)): there the kernel refuses a write to hae's
-   global config, `mcp.json` or the trust store, and a read of a stored key or sign-in, however the path is built.
-   Everything else in this paragraph stays true there, and on Linux and Windows all of it does.
+   On macOS and Linux the commands the agent runs are under the isolation
+   ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)): there a write to hae's
+   global config, `mcp.json` or the trust store, and a read of a stored key or sign-in, is refused, however the path is built.
+   Everything else in this paragraph stays true there, and where the isolation is off (Windows) all of it does.
    The trust screen does not stop a program that runs as you: one that writes keys into the terminal (`tmux
    send-keys`) with pauses of more than 250 ms can open `/trust` and drive the screen like a person. Its timing rules
    only make accidental, held and pasted input harmless, and such a program can already run any command as you
@@ -1419,12 +1421,10 @@ The rules above cover what a project's files make hae do by themselves. These ga
 11. Look-alike characters are shown as they are: the trust screen cannot tell Latin `c` from Cyrillic `с`, or `fi` from
     `ﬁ`. Right-to-left letters are shown as they are, and a terminal that applies bidi may reorder the digits and
     punctuation next to them. A character the terminal's font lacks may draw as nothing.
-12. **The single-key dialog of ordinary asks (bash, edit, …) can still take a key you did not mean for it.** Trust
+12. **The single-key dialog of ordinary asks (bash, edit, …) can still take a key you did not mean for it, once you have pressed Tab.** Trust
     items never open a dialog; ordinary asks run the model's own tool calls under your rules, not code a repository
-    supplies. A lone ordinary ask that opens while the keyboard has been idle for 1 s answers the first approve key,
-    also the next letter of a prompt you resume typing after a pause (`a` approves "always"). An ordinary ask that opens
-    less than 1 s after a key waits for 750 ms with no key; one that opens while the prompt editor holds text leaves the
-    keys in the editor until you press Tab (TD3; T36-004's pause no longer answers it). The 750 ms wait is
+    supplies. No ask takes the keys by itself: Tab moves them to it (T103-001), and an approve key then acts only after
+    750 ms with no key. The 750 ms wait is
     measured from when hae writes the dialog, not from when your terminal shows it: a slow or stalled terminal or a
     remote link with a long round trip shortens what you actually see. Coming back to the terminal counts as a key
     only on terminals that send focus reports (not Terminal.app, nor tmux without `focus-events on`). A screen that is

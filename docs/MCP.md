@@ -2,8 +2,8 @@
 
 **In the page** (`hae serve --open`): **Settings › Connections › Add a server**, from the registry, at an address, or a
 program on this computer ([WEB-UI.md](WEB-UI.md#connections-add-a-server)). A server's name in the list opens its waits,
-its tools and **Remove**; the switch uses or stops it in this project. A sign-in, and a server that needs a secret, are
-still done with the commands below. The page and the commands write the same file.
+its tools, **What it needs to sign in** (below) and **Remove**; the switch uses or stops it in this project. A sign-in
+(OAuth) is still done with the commands below. The page and the commands write the same file.
 
 ## From the command line
 
@@ -61,6 +61,23 @@ is not: a cloned project's `hae.jsonc` can read it with `{env:}` and child proce
 through the server's `env`/`environment` under a secret-shaped name instead when the server accepts that (most read
 their key from the environment), and do not run sessions in a project you do not trust with such a server configured.
 
+## A server's secret typed in the page
+
+**Settings › Connections**, the server's name, **What it needs to sign in**: the headers of a server at an address, or the
+variables of a program, each **Set** or **Not set**. **Add its value** (or **Replace**) takes the value once; it is never
+shown again. For `Authorization`, a value of one word gets `Bearer ` before it.
+
+- The value is in `~/.local/share/hae/secrets/`, one file per value that only you can read; `mcp.json` (or your settings
+  file) holds a reference to it. It is not encrypted: another program that runs as you, outside Haecceity, can read it.
+- The model, its tools and commands cannot read that folder, in any mode; the server gets its own value only.
+- A name the server does not have yet is asked about first, and so is a variable that can load code (`PATH`,
+  `NODE_OPTIONS`, …). A server a project defines, one a layer above your files defines and one that runs outside the
+  isolation get no secret from the page.
+- **Remove** takes the name and the file away. If a secret file goes missing, the value is empty, a warning says so and
+  Haecceity still starts: type it again.
+- Removing the server, in the page or with `hae mcp remove`, deletes its secrets. A `hae` that a chat's command starts
+  does not read them.
+
 ## From the web page: the MCP Registry
 
 The web UI (`hae serve`) adds remote servers from the official MCP Registry (`registry.modelcontextprotocol.io`, or
@@ -71,8 +88,9 @@ the server `mcp_catalog.url` names in your own config): **Settings › Connectio
 - **Only remote servers** whose address the registry gives as public `https`, with headers you name a variable for.
   A server that needs a program on this machine (npm, PyPI, a container) is counted, not offered: add it as **A
   program on this computer**, or with `hae mcp add <name> -- <command>`.
-- **Variables, never values.** For each header you give the name of an environment variable; the entry holds
-  `{env:NAME}` and the page shows only whether it is set where `hae serve` runs. A variable that already holds
+- **Its values after the add.** The page asks for each header's value once the server is added (above). Or, under **Use
+  a variable of this computer**, you name an environment variable; the entry holds `{env:NAME}` and the page shows only
+  whether it is set where `hae serve` runs. A variable that already holds
   another credential (a provider's key, a forge token, a web search key, `HAE_*`, the TLS and proxy variables) is
   refused: write such an entry with `hae mcp add` if you mean it.
 - **What is shown is what is written.** The page shows the exact entry before the add; the add is refused unless that
@@ -144,21 +162,27 @@ On macOS and Linux a local server runs, like every command the agent runs, insid
 `<data_dir>/mcp-auth/`, the stored model keys or the other sign-ins, and cannot write `mcp.json`, `hae.jsonc` or
 the trust store. The server's program is looked up on Haecceity's own `PATH` (only the check that it exists uses the
 server's `PATH` and `cwd`), and it starts inside the isolation however it is found. Remote servers and `hae mcp
-login` are not affected: the sign-in runs in Haecceity itself. The browser is opened by `/usr/bin/open` outside the
-isolation, or, with `$BROWSER` set, by the program it names when that is an absolute path (or a name in
-`/usr/bin:/bin:/usr/sbin:/sbin`) whose file and folders your own commands cannot write; any other `$BROWSER` is
-started inside the isolation.
+login` are not affected: the sign-in runs in Haecceity itself. The browser is opened by the system's own opener (`/usr/bin/open`, `xdg-open`) outside the
+isolation, or, with `$BROWSER` set, by the program it names, when its file and folders are ones your own commands cannot
+write; any other `$BROWSER` is started inside the isolation.
+
+A server that loads a `.env` file of its own does not get it inside unless your own `permission.read` rules allow the file:
+[PROVIDERS.md](PROVIDERS.md#env-files-and-the-agents-commands).
 
 A local server that must sign in through a browser by itself, or keep a token in a folder of Haecceity's, fails
 inside. Name it in `isolation.outside` in your settings file, by hand (`"isolation": {"outside": ["mcp:<name>"]}`) and it
-starts with no policy, reading and writing as you, with `PATH` set to `/usr/bin:/bin:/usr/sbin:/sbin`; a project server of the same name does not get this. Give its
-`command` as an absolute path to a program in a folder the agent's commands cannot write (`/usr/bin/…`): a
-program found on your `PATH`, a relative path, a script in your home folder or the project, or one that starts with
-`#!/usr/bin/env` starts inside, and Haecceity says so at start. `npx`, `uvx` and `node server.js` act on files the
-agent can edit: they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
-that session with `HAE_ISOLATION=off`. On Linux the isolation is the same where the kernel allows it (user namespaces
-and Landlock, [PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands)); on Windows, and where Haecceity says
-it is off, servers run as they did.
+starts with no policy, reading and writing as you; a project server of the same name does not get this. **It runs outside
+only when its program is installed where your account cannot write** (`/usr/bin/…`), whether `command` names it by its
+full path or by a bare name. One that your account can write (`npx`, `uvx` or `node` from Homebrew, anything in
+`~/.local/bin`) still starts, inside the isolation, because a command the agent runs could replace it, and Haecceity says
+so at start: install it where your account cannot write, or name such a copy, to run it outside. A relative path, `env`,
+and a script that starts with `#!/usr/bin/env` start inside too. A server outside gets your `PATH` without its relative
+and empty entries, the open projects, their worktrees and the temporary folders, unless its own `environment` sets one;
+what it starts by name itself is not checked ([PROVIDERS.md](PROVIDERS.md#the-isolation-of-the-agents-commands), Known
+limits). Wherever they are installed, `npx`, `uvx` and `node server.js` act on files the
+agent can edit: outside, they give the agent your keys, so do not list them. `hae mcp test` and `hae mcp get --probe` start a listed server outside, as a session does. Or start
+that session with `HAE_ISOLATION=off`. On Windows, and wherever Haecceity says the isolation is off, servers run
+as they did.
 
 ## Importing servers from another tool
 
@@ -188,7 +212,7 @@ What changes on the way, each shown under the server it applies to:
   `${VAR:-default}` → `{env:VAR}` (the default is dropped); `${userHome}` → `{env:HOME}`; VS Code's `${input:id}` →
   `{env:ID}` (set that variable yourself); Codex `env_vars`, `bearer_token_env_var` and `env_http_headers` become
   `{env:}` references too. A server using `${workspaceFolder}`, another `${…}` form or a `{file:}` is not imported
-  (add it by hand).
+  (add it in the page, **Settings › Connections**).
 - **Secrets in clear are not copied**: the rule of `hae mcp add` (every header value, an env value or flag named
   like a key, token, secret, password…, URL user info or such a query parameter). Such a server is listed as not
   imported, naming the value but never showing it; `--literal` copies it in clear (`mcp.json` is 0600).

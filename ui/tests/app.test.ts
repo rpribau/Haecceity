@@ -65,6 +65,32 @@ describe("controller", () => {
     expect(app.getState().yoloAllowed).toBe(true);
   });
 
+  it("a session that cannot open is said on the page, which stops saying Connecting (T94-001)", async () => {
+    const mock = createMockWire({ pace: 5 });
+    const sockets: FakeSocket[] = [];
+    const socket = mockFactory(mock, sockets);
+    const c = new Controller({
+      url: "ws://x/ws",
+      token: MOCK_DEFAULTS.token,
+      socket: (url) => {
+        const s = socket(url);
+        const send = s.send.bind(s);
+        s.send = (data: string) => {
+          const m = JSON.parse(data) as { id: number; method: string };
+          if (m.method !== "session/open") return send(data);
+          const error = { code: -32603, message: "the engine stopped before it started: no such agent" };
+          queueMicrotask(() => s.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: m.id, error }) } as MessageEvent));
+        };
+        return s;
+      },
+      search: "",
+      setTimer: (run) => timers.push(run),
+      now: () => 0,
+    });
+    await c.connect();
+    expect(connection.getState()).toMatchObject({ status: "closed", message: expect.stringContaining("no such agent") });
+  });
+
   it("sends a prompt, queues the next while busy, and shows each when its turn starts", async () => {
     const { c } = await connected();
     expect(c.submit("first", none)).toBe(true);

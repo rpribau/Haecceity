@@ -10,6 +10,8 @@ use hae_knowledge::{Store, Trust};
 use hae_team::chat::*;
 use hae_team::*;
 
+include!("../../hae-protocol/tests/fixtures/shapes.rs");
+
 const REPO: &str = "repo:github.com/acme/billing";
 
 fn scope() -> Scope {
@@ -119,6 +121,93 @@ fn every_refusal_names_its_reason() {
         ..draft("notes", PieceKind::Note, "ok", &note, &scope)
     };
     assert!(refused(bad).contains("not a file of the repository"));
+}
+
+/// T107-006: a passage, a note and a published title with a secret in it are refused, slashes in
+/// the secret or not; with a path they are built.
+#[test]
+fn t107_006_a_secret_with_slashes_is_refused_and_a_path_is_not() {
+    let scope = scope();
+    let build = |said: &str, title: Option<&str>| {
+        let src = [(SaidBy::Person, said)];
+        [("notes", PieceKind::Note), ("excerpts", PieceKind::Excerpt)].map(|(level, kind)| {
+            let d = PieceDraft {
+                published: title.map(|t| ("s:9f2a0b1c2d3e4f50", t)),
+                ..draft(level, kind, said, &src, &scope)
+            };
+            build_piece(&d, "i", NOW)
+        })
+    };
+    for secret in SECRETS {
+        let said = format!("use {secret} now");
+        for piece in build(&said, None) {
+            let why = piece.unwrap_err();
+            assert!(why.contains("shaped like a credential"), "{secret}: {why}");
+        }
+        for piece in build("a plain sentence", Some(&said)) {
+            assert!(
+                piece.unwrap_err().contains("title cannot leave"),
+                "{secret}"
+            );
+        }
+    }
+    // A URL's user and password are taken out of the text before the person reads it.
+    for (url, password) in URLS {
+        let said = format!("use {url} now");
+        for piece in build(&said, None)
+            .into_iter()
+            .chain(build(&said, Some(&said)))
+        {
+            let bytes = piece.map(|p| p.bytes).unwrap_or_default();
+            for part in password.split(['/', '@', '?']).filter(|p| p.len() > 1) {
+                assert!(!bytes.contains(part), "{part}: {bytes}");
+            }
+        }
+    }
+    for path in PATHS {
+        let said = format!("read {path} now");
+        for piece in build(&said, Some(&said)) {
+            assert!(piece.unwrap().bytes.contains(path), "{path}");
+        }
+    }
+}
+
+/// T107-017: a passage, a note and a published title with a secret in a link's path are refused;
+/// a link's query is taken out before the person reads the piece; an ordinary link leaves.
+#[test]
+fn t107_017_a_secret_in_a_link_does_not_leave() {
+    let scope = scope();
+    let build = |said: &str, title: &str| {
+        let src = [(SaidBy::Person, said)];
+        [("notes", PieceKind::Note), ("excerpts", PieceKind::Excerpt)].map(|(level, kind)| {
+            let d = PieceDraft {
+                published: Some(("s:9f2a0b1c2d3e4f50", title)),
+                ..draft(level, kind, said, &src, &scope)
+            };
+            build_piece(&d, "i", NOW)
+        })
+    };
+    for (link, _) in PATH_LINKS {
+        let said = format!("see {link} now");
+        for piece in build(&said, "ok") {
+            let why = piece.unwrap_err();
+            assert!(why.contains("shaped like a credential"), "{link}: {why}");
+        }
+        for piece in build("a plain sentence", link) {
+            assert!(piece.unwrap_err().contains("title cannot leave"), "{link}");
+        }
+    }
+    for (link, secret) in QUERY_LINKS {
+        for piece in build(&format!("see {link} now"), "ok") {
+            let bytes = piece.unwrap().bytes;
+            assert!(!bytes.contains(secret), "{bytes}");
+        }
+    }
+    for link in PLAIN_LINKS {
+        for piece in build(&format!("see {link} now"), "ok") {
+            assert!(piece.unwrap().bytes.contains(link), "{link}");
+        }
+    }
 }
 
 #[test]

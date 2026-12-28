@@ -484,7 +484,7 @@ fn change<T>(
 
 /// The key folder exists, is a real folder of this user and no one else can write it; created
 /// 0700 when missing.
-fn folder(dir: &Path) -> Result<(), KeyFileError> {
+pub(crate) fn folder(dir: &Path) -> Result<(), KeyFileError> {
     if fs::symlink_metadata(dir).is_err() {
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent).map_err(|_| KeyFileError::Io)?;
@@ -511,6 +511,12 @@ fn folder(dir: &Path) -> Result<(), KeyFileError> {
 /// The file at `file`, checked on the open handle: a regular file of this user, 0600 or
 /// stricter, at most 64 KiB, the same file the path names without a link (`[P2]`), this JSON.
 fn read(file: &Path) -> Result<BTreeMap<String, Stored>, &'static str> {
+    decode(&read_private(file)?)
+}
+
+/// The bytes of a private file of this user, with the checks of [`read`] (ST7a: a secret file's
+/// too).
+pub(crate) fn read_private(file: &Path) -> Result<Vec<u8>, &'static str> {
     let before = fs::symlink_metadata(file).map_err(|_| "it cannot be opened")?;
     if before.file_type().is_symlink() {
         return Err("it is a link");
@@ -554,7 +560,7 @@ fn read(file: &Path) -> Result<BTreeMap<String, Stored>, &'static str> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("it is larger than 64 KiB");
     }
-    decode(&bytes)
+    Ok(bytes)
 }
 
 #[derive(serde::Deserialize)]
@@ -639,14 +645,14 @@ fn clean_stale(dir: &Path) {
 
 /// `[P2]` The real path of `dir` (or of its nearest existing parent, with the rest appended) is
 /// inside one of `project`. One exception, for `hae run` from the home folder: the **default** key
-/// folder (`<home>/.local/share/hae/model-keys`) under a project that is the home folder or above
+/// folder (`<home>/.local/share/hae/model-keys`, or `secrets` beside it, ST7a) under a project that is the home folder or above
 /// it. T56-005: a folder that was moved (`XDG_DATA_HOME`) is never exempt, whatever `HOME` says.
 pub(crate) fn in_project(dir: &Path, project: &[&Path]) -> bool {
     let real = real_path(dir);
     let home = std::env::home_dir().map(|h| real_path(&h));
     let default = home
         .as_ref()
-        .is_some_and(|h| real == h.join(".local/share/hae").join(DIR));
+        .is_some_and(|h| real.parent() == Some(h.join(".local/share/hae").as_path()));
     project.iter().any(|p| {
         let p = real_path(p);
         real.starts_with(&p) && !(default && home.as_ref().is_some_and(|h| h.starts_with(&p)))
@@ -664,7 +670,7 @@ pub(crate) fn refused_place(dir: &Path, project: &[&Path]) -> bool {
             .any(|a| fs::symlink_metadata(a.join(".git")).is_ok())
 }
 
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = path;
     loop {
@@ -690,7 +696,7 @@ fn current_uid() -> Option<u32> {
 }
 
 /// Unpredictable enough for a temporary file's name (`create_new` refuses a clash anyway).
-fn random() -> u64 {
+pub(crate) fn random() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(

@@ -641,6 +641,12 @@ fn a_file_says_which_chats_made_it_and_unknown_is_a_sentence() {
     );
     key(&mut s, KeyCode::Esc);
     assert_eq!(knowledge(key(&mut s, KeyCode::Enter)), "open ses:c1");
+    // T107-001: chats past the answer's limit are counted
+    let mut many = made_file();
+    many["answer"]["more"] = json!(6);
+    let out = frame(&mut on_file(many), 80, 24, false);
+    assert!(out.contains("made in 9"), "{out}");
+    assert!(out.contains("6 older: hae knowledge made"), "{out}");
     let mut s = on_file(made_unknown());
     let out = frame(&mut s, 80, 24, false);
     assert!(out.contains("made in 0"), "{out}");
@@ -649,6 +655,23 @@ fn a_file_says_which_chats_made_it_and_unknown_is_a_sentence() {
         "{out}"
     );
     assert!(!out.contains("nothing here yet"), "{out}");
+}
+
+/// T100: a teammate's chat says whose it is, what it did to the file and the commit its record
+/// lists; the row is the team store's, so its id must not pass for one of this map.
+#[test]
+fn a_teammates_chat_says_whose_it_is() {
+    let mut made = made_file();
+    let mut session = noderef(10, "ses:s:00c0ffee", "session", "Retry", "det", json!({}));
+    session["by"] = json!("acct:git.example/bob");
+    let commit = noderef(40, "commit:a41c09e5d1", "commit", "x", "det", json!({}));
+    made["answer"]["chats"] = json!([{"session": session, "day": "2026-12-22", "turns": [],
+        "change": "edited", "commits": [{"commit": commit, "how": "listed"}]}]);
+    let group = crate::chats::made_group(&made).unwrap();
+    assert_eq!(group.members[0].id, None);
+    let out = frame(&mut on_file(made), 80, 24, false);
+    assert!(out.contains("22 Dec, by bob: edited the file"), "{out}");
+    assert!(out.contains("commits a41c09e listed"), "{out}");
 }
 
 #[test]

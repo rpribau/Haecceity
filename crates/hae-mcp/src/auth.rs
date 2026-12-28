@@ -330,30 +330,43 @@ pub fn http_client() -> Result<reqwest::Client, String> {
 
 /// HTTPS, or plain HTTP to this machine only (a local development server).
 fn allowed(url: &reqwest::Url) -> bool {
-    let loopback = || {
-        let host = url.host_str().unwrap_or_default();
-        host == "localhost"
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    };
     match url.scheme() {
         "https" => true,
-        "http" => loopback(),
+        "http" => loopback(url),
         _ => false,
     }
 }
 
-fn parse_url(text: &str, what: &str) -> Result<reqwest::Url, AuthError> {
-    let url = reqwest::Url::parse(text)
-        .map_err(|_| failed(format!("{what} is not a URL: {}", untrusted(text))))?;
-    if !allowed(&url) {
+fn loopback(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// [`parse_url`] of an address `server` named. ST7b: a server elsewhere does not send Haecceity,
+/// or the browser, to a program of this computer.
+fn named_url(server: &reqwest::Url, text: &str, what: &str) -> Result<reqwest::Url, AuthError> {
+    let url = parse_url(text, what)?;
+    if loopback(&url) && !loopback(server) {
         return Err(failed(format!(
-            "{what} must use HTTPS: {}",
-            untrusted(text)
+            "{what} is on this computer, and {} is not; refused",
+            host(server)
         )));
+    }
+    Ok(url)
+}
+
+fn parse_url(text: &str, what: &str) -> Result<reqwest::Url, AuthError> {
+    // The server's own address may hold a token (T109-001).
+    let shown = || untrusted(&hae_protocol::text::hide_server_url(text));
+    let url = reqwest::Url::parse(text)
+        .map_err(|_| failed(format!("{what} is not a URL: {}", shown())))?;
+    if !allowed(&url) {
+        return Err(failed(format!("{what} must use HTTPS: {}", shown())));
     }
     Ok(url)
 }
@@ -472,7 +485,11 @@ pub async fn discover(http: &reqwest::Client, resource: &str) -> Result<Discover
         .as_deref()
         .and_then(|c| challenge_param(c, "resource_metadata"))
     {
-        candidates.push(parse_url(&url, "the protected-resource metadata URL")?);
+        candidates.push(named_url(
+            &server,
+            &url,
+            "the protected-resource metadata URL",
+        )?);
     }
     let path = server.path().trim_end_matches('/');
     let mut well_known = server.clone();
@@ -512,7 +529,7 @@ pub async fn discover(http: &reqwest::Client, resource: &str) -> Result<Discover
         .and_then(|v| v.as_str())
         .ok_or_else(|| failed("the protected-resource metadata names no authorization server"))?
         .to_owned();
-    let issuer_url = parse_url(&issuer, "the authorization server")?;
+    let issuer_url = named_url(&server, &issuer, "the authorization server")?;
     let advertised = prm
         .get("scopes_supported")
         .and_then(|s| s.as_array())
@@ -576,7 +593,7 @@ pub async fn discover(http: &reqwest::Client, resource: &str) -> Result<Discover
     let endpoint = |key: &str| -> Result<Option<String>, AuthError> {
         match string(&meta, key) {
             Some(url) => {
-                parse_url(&url, key)?;
+                named_url(&server, &url, key)?;
                 Ok(Some(url))
             }
             None => Ok(None),
@@ -746,9 +763,9 @@ pub fn pasted(text: &str) -> Option<Callback> {
     Some(callback_from(&url))
 }
 
-const PAGE_OK: &str = "<!doctype html><title>Haecceity</title><p>Signed in. You can close this window and go back to the terminal.";
+const PAGE_OK: &str = "<!doctype html><title>Haecceity</title><p>Signed in. You can close this window and go back to Haecceity.";
 const PAGE_FAIL: &str =
-    "<!doctype html><title>Haecceity</title><p>Sign-in did not complete. Go back to the terminal.";
+    "<!doctype html><title>Haecceity</title><p>Sign-in did not complete. Go back to Haecceity.";
 
 /// Accepts connections on `listener` until one sends a full request within [`CALLBACK_READ`];
 /// answers that one request and returns its target. A connection that sends nothing is closed.
@@ -1263,6 +1280,22 @@ impl StreamableHttpClient for AuthedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_elsewhere_names_no_program_of_this_computer() {
+        let url = |u: &str| reqwest::Url::parse(u).unwrap();
+        let away = url("https://mcp.example.com/mcp");
+        let here = url("http://127.0.0.1:4000/mcp");
+        for local in [
+            "http://127.0.0.1:3000/a",
+            "http://localhost/a",
+            "https://[::1]/a",
+        ] {
+            assert!(named_url(&away, local, "x").is_err(), "{local}");
+            assert!(named_url(&here, local, "x").is_ok(), "{local}");
+        }
+        assert!(named_url(&away, "https://login.example.net/a", "x").is_ok());
+    }
 
     #[test]
     fn challenge_params() {

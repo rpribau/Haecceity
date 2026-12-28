@@ -249,7 +249,7 @@ describe("the page against the mock wire", () => {
     await act(async () => field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     await until(() => document.querySelector(".cat-json")?.textContent?.includes("{env:MCP_MY_ACME}") ?? false, "the new entry");
     expect(gets()).toBe(before + 1);
-    expect(document.querySelector(".cat-consequence")!.textContent).toBe("The value of $MCP_MY_ACME is sent to mcp.acme.dev with every request.");
+    expect(document.querySelector(".cat-consequence")!.textContent).toBe("Its value is sent to mcp.acme.dev with every request.");
   });
 
   it("refusals in words: the registry down with Try again, the catalog off without", async () => {

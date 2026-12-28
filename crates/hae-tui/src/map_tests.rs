@@ -524,6 +524,59 @@ fn scope_cycles_project_me_team() {
 }
 
 #[test]
+fn t97_007_the_me_page_says_how_projects_are_linked() {
+    let (mut s, _) = opened();
+    key(&mut s, KeyCode::Char('s'));
+    reply(
+        &mut s,
+        json!({"projects": [{"hash": "a", "name": "orders", "display": "work/orders", "nodes": 9},
+                            {"hash": "b", "name": "contracts", "nodes": 3}],
+               "repositories": [], "cards": [],
+               "links": [{"from": "a", "to": "b", "why": "uses", "label": "contracts.Order", "count": 1},
+                         {"from": "a", "to": "b", "why": "dependency", "label": "pypi:requests", "count": 1}]}),
+    );
+    let out = draw(&mut s, 80, 24);
+    assert!(
+        out.contains("work/orders uses contracts: contracts.Order"),
+        "{out}"
+    );
+    assert!(!out.contains("pypi:requests"), "{out}");
+}
+
+#[test]
+fn t101_001_a_row_says_what_its_link_rests_on() {
+    let row = json!({"detail": "card", "evidence": {"session": "s1"}, "author": "acct:g/bob",
+                     "why": "its title says \"Money\""});
+    assert_eq!(meta_of(&row, None), "card, its title says \"Money\"");
+}
+
+#[test]
+fn t101_003_the_me_page_has_one_entry_per_repository() {
+    let (mut s, _) = opened();
+    key(&mut s, KeyCode::Char('s'));
+    reply(
+        &mut s,
+        json!({"projects": [{"hash": "a", "name": "orders", "display": "a/orders", "nodes": 9},
+                            {"hash": "b", "name": "orders", "display": "b/orders", "nodes": 9, "missing": true},
+                            {"hash": "c", "name": "contracts", "nodes": 3},
+                            {"hash": "d", "name": "scratch", "nodes": 2}],
+               "repositories": [{"key": "repo:g/hae/contracts", "label": "hae/contracts", "projects": ["c"], "branches": []},
+                                {"key": "repo:g/hae/orders", "label": "hae/orders", "projects": ["a", "b"], "branches": []}],
+               "cards": [],
+               "links": [{"from": "repo:g/hae/orders", "to": "repo:g/hae/contracts", "why": "uses", "label": "contracts.Order", "count": 1}]}),
+    );
+    let out = draw(&mut s, 110, 30);
+    for line in [
+        "repositories 2",
+        "2 folders: a/orders, b/orders",
+        "projects 1",
+        "hae/orders uses hae/contracts: contracts.Order",
+    ] {
+        assert!(out.contains(line), "{line}\n{out}");
+    }
+}
+
+#[test]
 fn every_frame_fits_at_every_width() {
     for (w, h) in [
         (40, 16),

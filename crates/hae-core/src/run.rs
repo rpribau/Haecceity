@@ -51,7 +51,7 @@ use crate::verdict;
 use crate::{
     AgentProfile, CoreError, EngineDeps, EnvInfo, Ledger, MAX_STEPS_PROMPT, PermissionManager,
     Session, SessionStore, TurnRecord, backoff_delay, build_system_prompt, default_ruleset,
-    evaluate, expand_command, is_overflow, load_instructions, prune, resolve_agents,
+    evaluate, is_overflow, load_instructions, prune, resolve_agents,
 };
 use hae_config::{CommandConfig, InstalledSkill};
 use hae_protocol::{TrustDecision, TrustKind};
@@ -73,6 +73,9 @@ const UNCHECKED_REMINDER: &str = "<system-reminder>\nNothing has run since the l
 const FAILING_REMINDER: &str = "<system-reminder>\nThe last command after your last change failed: `{program}` exited {code}. Fix it, or end the turn and say it fails.\n</system-reminder>";
 /// Appended to the fifth edit/write result in a row with no bash call in between.
 const VERIFY_NOTE: &str = "\n\n<system-reminder>\n5 edits since the last build or test run. Consider running it now.\n</system-reminder>";
+/// The result of a call that never started: an earlier one of its step was rejected (T99-003).
+const NOT_RUN: &str =
+    "Not run and not asked: an earlier call of this step was rejected, which ended the turn.";
 /// Edit/write calls without a bash call that trigger `VERIFY_NOTE`.
 const EDITS_BEFORE_NUDGE: u32 = 5;
 /// Steps in a row cut off at the output limit before the turn fails (T19-001).
@@ -99,6 +102,9 @@ const DONE_WORDS: &[&str] = &[
 /// Appended to the newest user or tool message while plan mode is on: each turn, every 5th step,
 /// and when the model was not told (v0.2.1 §B5, V0.2.1-PLAN-FIX §4).
 pub(crate) const PLAN_ON_REMINDER: &str = "<system-reminder>\nPlan mode is on. You are planning, not doing. Nothing you do now may change the project.\nAllowed: read, grep, glob, list; bash only for read-only commands (ls, cat, git status, git diff, rg); ask_user; exit_plan.\nDenied: creating, writing, deleting or opening files, and any command that changes something. Do not try it; put the step in the plan.\nDo this, in order:\n1. If the request does not say what to build, where it goes, or what it must contain, call ask_user first. One question, 2 to 4 options.\n2. Read only what the plan needs.\n3. Call exit_plan with the plan: numbered steps still to do, the files, how to check the result. Do no step before the user approves.\n</system-reminder>";
+/// Follows [`PLAN_ON_REMINDER`] where nobody approves the plan (T108-003): `exit_plan` ends such a
+/// run, so what the model kept for later is never written.
+pub(crate) const PLAN_ALONE: &str = "\n\n<system-reminder>\nNobody is at the keyboard: this run ends when you call exit_plan or ask_user, and you write nothing after it.\nIf the request is a question, or asks for an explanation, a briefing or a review: write it in full as your answer and do not call exit_plan.\nIf the request is to change something: call exit_plan once, and put in `plan` everything that was asked for, also an answer or a briefing it asks for beside the steps. Never write that something follows.\n</system-reminder>";
 /// Appended when plan mode was left by a mode change, not by an approved plan.
 pub(crate) const PLAN_OFF_REMINDER: &str = "<system-reminder>\nPlan mode is off. You may edit files and run commands again, within the user's permissions.\n</system-reminder>";
 /// `/learn` in plan mode: its agent could never write `learned.md` under the hard deny.
@@ -141,17 +147,17 @@ pub(crate) async fn run(
     }
     // TK4: the start sync in the background, then the timer (§5.5).
     if let Some(team) = &engine.team {
-        let first = team.clone();
-        tokio::spawn(async move {
-            if let Err(e) = first.sync().await {
-                tracing::info!(error = %e, "team: start sync");
-            }
-        });
+        team.sync_at_start();
         team.start_timer();
     }
     if let Some(warning) = engine.kc.as_ref().and_then(|kc| kc.take_warning()) {
         tracing::warn!("{warning}");
         engine.error(warning).await;
+    }
+    if let Some(note) = engine.kc.as_ref().and_then(|kc| kc.take_note()) {
+        tracing::info!("{note}");
+        // T107-012: said as the config's warnings are; nothing failed.
+        engine.error(format!("config: {note}")).await;
     }
     engine.save().await;
     engine.forward_mcp_status();
@@ -185,6 +191,7 @@ pub(crate) async fn run(
         }
     }
     engine.save().await;
+    engine.provider.chat_ended(&engine.session.id);
     // CH2 (CHATS-IN-ONTOLOGY.md §10.4): a backfill still reading stops at its next chat.
     if let Some(kc) = &engine.kc {
         kc.stop_backfill();
@@ -195,7 +202,11 @@ pub(crate) async fn run(
         if let Some(kc) = &engine.kc {
             kc.settled().await;
         }
+        if let Some(turn) = engine.team_turn.take() {
+            let _ = turn.await;
+        }
         team.shutdown();
+        team.close().await;
     }
     let managers = std::mem::take(&mut *lock(&engine.mcp));
     for manager in managers {
@@ -277,8 +288,40 @@ async fn route(
             } if trust.on_arrival(kind, id, decision).await => {}
             // `Busy::Now` commands are answered here, also while a turn runs.
             // T74-001: while a turn runs, also the reads of `Busy::Wait` commands.
+            // T93-002, T93-003: the Team place's writes, on their own thread: a push takes as
+            // long as the network does, and Stop must not wait for it. Also between turns where a
+            // person drives the engine, so none waits behind another the engine is running.
+            Op::Command { name, args }
+                if crate::commands::beside(&name, &args)
+                    && commands
+                        .as_ref()
+                        .is_some_and(|c| turn.strong_count() > 1 || lock(c).config_write) =>
+            {
+                let Some(ctx) = commands.as_ref().map(|c| lock(c).clone()) else {
+                    continue;
+                };
+                let running = turn.strong_count() > 1;
+                let (events, work) = (modes.events.clone(), work.clone());
+                tokio::task::spawn_blocking(move || {
+                    let (reply, then) = crate::commands::answer_beside(&ctx, &name, &args, running);
+                    for op in then {
+                        match (op, &ctx.team) {
+                            // The engine takes no op until the turn ends.
+                            (Op::TeamSync {}, Some(team)) if running => team.sync_asked(),
+                            (op, _) => {
+                                let _ = work.send(op);
+                            }
+                        }
+                    }
+                    let _ = events.blocking_send(reply);
+                });
+            }
             Op::Command { name, args }
                 if commands.is_some()
+                    // T99-001: work a leaving front end waits for goes to the engine.
+                    && commands.as_ref().is_none_or(|c| {
+                        crate::commands::finish::of(&lock(c), &name, &args).is_none()
+                    })
                     && (crate::commands::runs_now(&name)
                         || (turn.strong_count() > 1
                             && crate::commands::reads_only(&name, &args))) =>
@@ -405,6 +448,8 @@ struct CallGate {
     events: mpsc::Sender<AgentEvent>,
     /// The patterns of the call's `bash` ask: one per simple command, the trace's programs.
     bash_patterns: Mutex<Vec<String>>,
+    /// The `.env` files the command names, once their `read` ask is through (T95-001).
+    env_files: Mutex<Vec<PathBuf>>,
     /// Installed skills: a `bash` command naming one of their files runs only while the skill is
     /// approved, and its ask names the skill (TR4).
     installed: Arc<Vec<InstalledSkill>>,
@@ -509,7 +554,52 @@ fn skill_paths(script: &str, root: &Path, dirs: &[&Path]) -> Vec<PathBuf> {
 /// that names one (by its name, or a path that resolves into it) is refused.
 // shortcut: no shell evaluation, like the memory guard: a path a command builds at run time is
 // not seen; the askpass nonce (T48-016) and the hidden variables keep the tokens off that path.
+/// fix-T91r: the judge of the one door (`hae_config::opened::open_judged`): the opened object is
+/// a place of the credential table (every `no_read` row of the isolation is one of them), as
+/// written or resolved, or another name of a file of one (T90-006's device and inode), in both
+/// isolation modes. `Some` with what refused it.
+fn door_judge(real: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = if meta.is_file() && meta.nlink() > 1 {
+        serde_json::json!({ "links": { "dev": meta.dev(), "ino": meta.ino() } })
+    } else {
+        serde_json::Value::Null
+    };
+    let hard_link = !metadata.is_null();
+    let ask = PermissionAsk {
+        permission: keys::READ.to_owned(),
+        patterns: vec![real.to_string_lossy().into_owned()],
+        always: Vec::new(),
+        metadata,
+    };
+    if !hard_link && crate::permission::is_secret_file(real) {
+        return Some(crate::permission::SECRET_FILE.to_owned());
+    }
+    credentials(&ask, Path::new("/"), None)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// fix-T91r: [`door_judge`] made the judge of every reader of `hae_config::opened` (once; at the
+/// start of `hae` and of every engine).
+pub fn install_door() {
+    hae_config::opened::set_judge(door_judge);
+}
+
+/// T90-002: `real` (where the kernel says an opened file is) is a place of the credential gate.
+pub(crate) fn no_read_place(real: &Path, root: &Path) -> bool {
+    let ask = PermissionAsk {
+        permission: keys::READ.to_owned(),
+        patterns: vec![real.to_string_lossy().into_owned()],
+        always: Vec::new(),
+        metadata: serde_json::Value::Null,
+    };
+    credentials(&ask, root, None).is_err()
+}
+
 fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Result<(), ToolError> {
+    // T108-001: a command's words are read from the folder it runs in.
+    let root = &crate::permission::runs_in(&request.metadata, root);
     let mut places = crate::permission::credentials();
     // The engine's own data folder, when it is not the person's (a test, `--profile`).
     if let Some(data) = data
@@ -596,6 +686,9 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
                 .find_map(|real| hit(&real.to_string_lossy()))
         };
         if let Some(place) = named.or_else(resolved).or_else(globbed).or_else(expanded) {
+            if place.label == crate::permission::SECRET_FILE {
+                return Err(secret_file_refusal(&place.name));
+            }
             return Err(ToolError::Failed(format!(
                 "refused: the command names {} (sign-in tokens, keys, and the knowledge and \
                  session stores are never read by a command; the knowledge and session tools \
@@ -605,7 +698,15 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         }
         // T56-002: a recursive read (`grep -r`, `rg`, `find`, `tar`, `cp -r`, …) of a folder that
         // holds one (the data folder, the home folder, `/`), or of a folder it cannot resolve.
-        if let Some(why) = recursive_over(&script_all, root, &places) {
+        // T110-002: the lines of a commit message (`-m "$(cat <<'EOF' …)"`) are no paths.
+        let command = request.metadata["command"].as_str().unwrap_or_default();
+        let without = hae_tools::builtin::without_messages(command);
+        let read = if without == command {
+            &script_all
+        } else {
+            &without
+        };
+        if let Some(why) = recursive_over(read, root, &places) {
             return Err(ToolError::Failed(format!(
                 "refused: {why} (sign-in tokens and keys are never read by a command; search a \
                  folder that does not hold Haecceity's data folder, such as the project)"
@@ -618,6 +719,21 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
     {
         return Ok(());
     }
+    // T90-006: a file with several names is judged as the file: another name (a hard link) of a
+    // file of a credential place is refused whatever name opened it.
+    let links = &request.metadata["links"];
+    if let (Some(dev), Some(ino)) = (links["dev"].as_u64(), links["ino"].as_u64())
+        && let Some(place) = linked_credential(&places, dev, ino)
+    {
+        return Err(ToolError::PermissionDenied {
+            permission: request.permission.clone(),
+            pattern: format!(
+                "{} (another name of a file of {})",
+                request.patterns.first().map_or("", String::as_str),
+                place.label
+            ),
+        });
+    }
     let mut paths = request.patterns.clone();
     paths.extend(request.metadata["path"].as_str().map(str::to_owned));
     let absolute: Vec<String> = paths
@@ -625,7 +741,10 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         .map(|p| root.join(p).to_string_lossy().into_owned())
         .collect();
     for path in absolute.iter().chain(&real_paths(&paths, root)) {
-        if hit(path).is_some() {
+        if let Some(place) = hit(path) {
+            if place.label == crate::permission::SECRET_FILE {
+                return Err(secret_file_refusal(path));
+            }
             return Err(ToolError::PermissionDenied {
                 permission: request.permission.clone(),
                 pattern: path.clone(),
@@ -633,6 +752,67 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         }
     }
     Ok(())
+}
+
+/// T90-006: the credential place one of whose files is the file `dev`/`ino`. The places that hold
+/// keys and tokens are walked (a few files each); the sessions, chats and knowledge folders and the
+/// team clones are not (thousands of files, chat text rather than keys). shortcut: a walk per ask
+/// of a file with several names (rare outside a pnpm store); cache by folder mtime if that shows.
+fn linked_credential(
+    places: &[crate::permission::Credential],
+    dev: u64,
+    ino: u64,
+) -> Option<&crate::permission::Credential> {
+    use std::os::unix::fs::MetadataExt;
+    const WALKED: usize = 2000;
+    fn walk(
+        at: &Path,
+        depth: usize,
+        budget: &mut usize,
+        hit: &dyn Fn(&std::fs::Metadata) -> bool,
+    ) -> bool {
+        let Ok(meta) = at.symlink_metadata() else {
+            return false;
+        };
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        if meta.is_file() {
+            return hit(&meta);
+        }
+        meta.is_dir()
+            && depth > 0
+            && std::fs::read_dir(at)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| walk(&e.path(), depth - 1, budget, hit))
+    }
+    let big = ["knowledge", "sessions", "chats"];
+    let hit = |m: &std::fs::Metadata| m.dev() == dev && m.ino() == ino;
+    places.iter().find(|place| {
+        if place.name == crate::permission::PIECES
+            || big.iter().any(|b| place.name.ends_with(&format!("/{b}")))
+        {
+            return false;
+        }
+        let mut budget = WALKED;
+        place.patterns.iter().any(|p| {
+            let p = p.strip_suffix("/*").unwrap_or(p);
+            expand_glob(Path::new(p))
+                .iter()
+                .any(|found| walk(found, 4, &mut budget, &hit))
+        })
+    })
+}
+
+/// T90-003: what the model is told when it reaches a config file that holds a key.
+fn secret_file_refusal(path: &str) -> ToolError {
+    ToolError::Failed(format!(
+        "refused: {}",
+        crate::permission::secret_file_warning(Path::new(path))
+    ))
 }
 
 /// The folders a command's words are read from: `root`, and each folder a `cd`/`pushd` leads to,
@@ -655,21 +835,39 @@ fn command_bases(script: &str, root: &Path) -> Vec<PathBuf> {
     bases
 }
 
-/// T54-019: `name` matches the shell pattern `pattern` (`*`, `?`, `[a-z]`, `[!x]`), one path component.
-fn glob_match(name: &str, pattern: &str) -> bool {
+/// T54-019: `name` matches the shell pattern `pattern` (`*`, `?`, `[a-z]`, `[!x]`), one path component,
+/// or is written exactly so (a folder called `[id]`). T110-001: a `[` that nothing closes is itself; a
+/// set only the shell knows (`[[:alpha:]]`, `[$x]`) takes any character.
+pub(crate) fn glob_match(name: &str, pattern: &str) -> bool {
     fn go(n: &[char], p: &[char]) -> bool {
         match p.first() {
             None => n.is_empty(),
             Some('*') => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
             Some('?') => !n.is_empty() && go(&n[1..], &p[1..]),
             Some('[') => {
-                let Some(end) = p.iter().skip(2).position(|c| *c == ']').map(|i| i + 2) else {
-                    return !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]);
-                };
-                let (negate, set) = match p[1] {
-                    '!' | '^' => (true, &p[2..end]),
-                    _ => (false, &p[1..end]),
-                };
+                let negate = matches!(p.get(1), Some('!' | '^'));
+                let from = 1 + usize::from(negate);
+                let (mut end, mut any) = (from, false);
+                // A `]` that comes first is one of the set.
+                while p.get(end) != Some(&']') || end == from {
+                    let Some(c) = p.get(end) else {
+                        return n.first() == Some(&'[') && go(&n[1..], &p[1..]);
+                    };
+                    any |= ['$', '`'].contains(c);
+                    let class = (*c == '[').then(|| p.get(end + 1)).flatten();
+                    let closes = |mark: &char| {
+                        let rest = p.get(end + 2..)?;
+                        rest.windows(2).position(|w| w[0] == *mark && w[1] == ']')
+                    };
+                    match class
+                        .filter(|m| [':', '.', '='].contains(m))
+                        .and_then(closes)
+                    {
+                        Some(at) => (end, any) = (end + at + 4, true),
+                        None => end += 1,
+                    }
+                }
+                let set = &p[from..end];
                 let Some(c) = n.first() else { return false };
                 let mut inside = false;
                 let mut i = 0;
@@ -682,13 +880,13 @@ fn glob_match(name: &str, pattern: &str) -> bool {
                         i += 1;
                     }
                 }
-                inside != negate && go(&n[1..], &p[end + 1..])
+                (any || inside != negate) && go(&n[1..], &p[end + 1..])
             }
             Some(c) => n.first() == Some(c) && go(&n[1..], &p[1..]),
         }
     }
     let (n, p): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
-    go(&n, &p)
+    name == pattern || go(&n, &p)
 }
 
 /// T56-002: the real paths a glob `pattern` (absolute) matches now, `*`, `?` and `[…]` per
@@ -760,7 +958,9 @@ const GIT_READS: &[&str] = &[
 /// The words [`recursive_over`] looks at. T75-001: a quoted argument is one word, so the `/` of
 /// `sed 's/^/  /'` is not the root folder. It is read as more words when it may be run: it names a
 /// recursive reader or holds a substitution, or the script has `xargs` (which splits its input).
-fn reader_words(script: &str) -> Vec<String> {
+/// The flag: the word is only text ([`crate::gate_words::told`], T103-006), so a variable in it is
+/// no path; what a substitution in it runs is read as any other command.
+fn reader_words(script: &str) -> Vec<(String, bool)> {
     let cut = |s: &str| -> Vec<String> {
         s.split(|c: char| c.is_whitespace() || ";&|()<>".contains(c))
             .map(|w| w.trim_matches(['\'', '"']).to_owned())
@@ -768,10 +968,23 @@ fn reader_words(script: &str) -> Vec<String> {
             .collect()
     };
     let splits_input = script.contains("xargs");
-    crate::gate_words::unexpanded(script)
+    crate::gate_words::told(script)
         .into_iter()
-        .flat_map(|word| {
+        .flat_map(|(word, text)| {
             let inner = cut(&word);
+            if text && !splits_input {
+                let mut out: Vec<(String, bool)> = (crate::gate_words::substitutions(&word))
+                    .iter()
+                    .flat_map(|run| reader_words(run))
+                    .collect();
+                let ran: Vec<String> = out.iter().map(|(w, _)| w.clone()).collect();
+                out.extend(
+                    (inner.into_iter())
+                        .filter(|w| !ran.contains(w))
+                        .map(|w| (w, true)),
+                );
+                return out;
+            }
             let run = splits_input
                 || word.contains("$(")
                 || word.contains('`')
@@ -779,7 +992,8 @@ fn reader_words(script: &str) -> Vec<String> {
                     let w = w.trim_start_matches(['!', '`']);
                     READERS.contains(&w.rsplit('/').next().unwrap_or(w))
                 });
-            if run { inner } else { vec![word] }
+            let words = if run { inner } else { vec![word] };
+            words.into_iter().map(|w| (w, false)).collect()
         })
         .collect()
 }
@@ -789,6 +1003,45 @@ const READERS: &[&str] = &[
     "rg", "ag", "ack", "find", "fd", "tar", "zip", "rsync", "grep", "egrep", "fgrep", "git", "cp",
     "scp",
 ];
+
+/// T99-007: the words `cd`/`pushd` lead to, when nothing reads the folder the script is in: its only
+/// recursive readers are `git -C <a folder that is there>`, whose tree is read as its own word.
+/// Any doubt (another reader, a substitution, `xargs`) gives none: the folder counts as read.
+fn only_walked_through(script: &str, root: &Path) -> Vec<String> {
+    let (mut here, mut walked) = (root.to_path_buf(), Vec::new());
+    if script.contains("$(") || script.contains('`') || script.contains("xargs") {
+        return walked;
+    }
+    let known = crate::gate_words::literals(script);
+    let values = |w: &str| crate::gate_words::with_literals(w, &known);
+    for words in crate::gate_words::commands(script) {
+        let words: Vec<&str> = (words.iter().map(String::as_str))
+            .skip_while(|w| ["do", "then", "else"].contains(w))
+            .collect();
+        // a variable whose values the script does not say
+        if words.iter().any(|w| values(w).is_none()) {
+            return Vec::new();
+        }
+        match words.as_slice() {
+            ["cd" | "pushd", to] => {
+                here = here.join(to);
+                walked.push((*to).to_owned());
+            }
+            ["git", "-C", dir, ..]
+                if values(dir)
+                    .is_some_and(|dirs| dirs.iter().all(|dir| here.join(dir).is_dir())) => {}
+            words => {
+                let reads = |w: &&str| {
+                    (w.split(|c: char| !c.is_alphanumeric())).any(|w| READERS.contains(&w))
+                };
+                if matches!(words.first(), Some(&("cd" | "pushd"))) || words.iter().any(reads) {
+                    return Vec::new();
+                }
+            }
+        }
+    }
+    walked
+}
 
 /// T56-002: why `script` reads a credential place recursively: a recursive reader (`grep -r`,
 /// `rg`, `find`, `tar`, `zip`, `rsync`, `cp -r`, …) with a folder that holds one of `places`
@@ -801,9 +1054,13 @@ fn recursive_over(
     root: &Path,
     places: &[crate::permission::Credential],
 ) -> Option<String> {
-    let words = reader_words(script);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let program = |w: &str| w.rsplit('/').next().unwrap_or(w).to_owned();
+    let read = reader_words(script);
+    let words: Vec<&str> = read.iter().map(|(w, _)| w.as_str()).collect();
+    let program = |w: &str| {
+        // `` `grep -r …` ``: the word keeps its backtick
+        let w = w.trim_start_matches('`');
+        w.rsplit('/').next().unwrap_or(w).to_owned()
+    };
     let short_flag = |w: &str, f: char| w.starts_with('-') && !w.starts_with("--") && w.contains(f);
     let recursive = words.iter().enumerate().any(|(at, w)| {
         let rest = &words[at + 1..];
@@ -838,28 +1095,47 @@ fn recursive_over(
     let home = std::env::var("HOME").ok();
     let bases = command_bases(script, root);
     let (mut roots, mut unresolved) = (Vec::new(), None);
-    for word in words.iter().filter(|w| !w.starts_with('-')) {
-        if word.contains(['$', '`']) {
-            unresolved.get_or_insert(*word);
+    let mut walked = only_walked_through(script, root);
+    let known = crate::gate_words::literals(script);
+    for (word, text) in read.iter().filter(|(w, _)| !w.starts_with('-')) {
+        if let Some(at) = walked.iter().position(|w| w == word) {
+            walked.swap_remove(at);
             continue;
         }
-        let word = match (word.strip_prefix('~'), &home) {
-            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-                format!("{home}{rest}")
-            }
-            _ => (*word).to_owned(),
+        // T95-005: nor is a field of `awk '{print $3}'` a path; as an argument of a `sh -c` or a
+        // function, `$1` is another word of this line.
+        let field = |after: &str| {
+            after.starts_with(|c: char| c.is_ascii_digit()) || after.starts_with("NF}")
         };
-        roots.extend(
-            bases
-                .iter()
-                .filter_map(|b| b.join(&word).canonicalize().ok()),
-        );
+        if word.contains('$') && !word.contains(['`', '(']) && word.split('$').skip(1).all(field) {
+            continue;
+        }
+        let Some(values) = crate::gate_words::with_literals(word, &known) else {
+            if !text {
+                unresolved.get_or_insert(word.as_str());
+            }
+            continue;
+        };
+        for word in values {
+            let word = match (word.strip_prefix('~'), &home) {
+                (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                    format!("{home}{rest}")
+                }
+                _ => word,
+            };
+            roots.extend(
+                bases
+                    .iter()
+                    .filter_map(|b| b.join(&word).canonicalize().ok()),
+            );
+        }
     }
     // A word it cannot resolve may be the folder when no other word is one (`grep -r x "$D"`).
     if roots.is_empty() {
         if let Some(word) = unresolved {
             return Some(format!(
-                "a recursive read of `{word}`, a path it cannot resolve"
+                "this command reads whole folders and `{word}` may be a path it cannot resolve before \
+                 the command runs; run the part it comes from on its own, then write its result here"
             ));
         }
         roots.push(root.to_path_buf());
@@ -882,6 +1158,324 @@ fn recursive_over(
     })
 }
 
+/// T95-004, T95-011: the `.env` files (paths in the work tree) whose kept content `script` can print
+/// past the attributes that make them binary to git ([`raw_git`]). None when no repository it may
+/// run in ever kept one.
+fn kept_env_files(script: &str, root: &Path) -> Vec<String> {
+    let mut dirs = raw_git(script, root, 0);
+    dirs.sort();
+    dirs.dedup();
+    let mut kept: Vec<String> = dirs
+        .iter()
+        .flat_map(|dir| crate::commands::env_files_git_keeps(dir))
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept
+}
+
+/// The `git` subcommands that print no file's lines, or none of a file with the `-diff` attribute.
+/// Any other is judged by [`raw_git`], and one it does not know asks: an alias it cannot read, a
+/// program `git-<name>`, a subcommand git adds later.
+const GIT_HIDES: &[&str] = &[
+    "am",
+    "apply",
+    "branch",
+    "bundle",
+    "check-attr",
+    "check-ignore",
+    "check-mailmap",
+    "check-ref-format",
+    "cherry",
+    "cherry-pick",
+    "clean",
+    "clone",
+    "commit-graph",
+    "commit-tree",
+    "count-objects",
+    "credential",
+    "describe",
+    "fetch",
+    "filter-branch",
+    "for-each-ref",
+    "for-each-repo",
+    "fsck",
+    "gc",
+    "hash-object",
+    "help",
+    "hook",
+    "index-pack",
+    "init",
+    "interpret-trailers",
+    "lfs",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "maintenance",
+    "merge",
+    "merge-base",
+    "mv",
+    "name-rev",
+    "notes",
+    "pack-objects",
+    "pack-refs",
+    "patch-id",
+    "prune",
+    "pull",
+    "push",
+    "read-tree",
+    "rebase",
+    "remote",
+    "repack",
+    "request-pull",
+    "rev-list",
+    "revert",
+    "rm",
+    "shortlog",
+    "show-branch",
+    "show-ref",
+    "sparse-checkout",
+    "stripspace",
+    "submodule",
+    "subtree",
+    "switch",
+    "symbolic-ref",
+    "tag",
+    "unpack-objects",
+    "update-ref",
+    "var",
+    "verify-commit",
+    "verify-pack",
+    "verify-tag",
+    "version",
+    "worktree",
+    "write-tree",
+];
+
+/// Programs that run the command they are given, so a `git` after one is a command too.
+const RUNNERS: &[&str] = &[
+    "caffeinate",
+    "command",
+    "doas",
+    "env",
+    "exec",
+    "git",
+    "nice",
+    "nohup",
+    "parallel",
+    "setsid",
+    "stdbuf",
+    "sudo",
+    "time",
+    "timeout",
+    "watch",
+    "xargs",
+];
+
+/// A program's name without its folder.
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// The folders in which `script` runs a git that prints objects or patches as they are: `cat-file`,
+/// `archive`, `merge-tree` and the like; `blame` of a file it does not name; a blob by its id; an
+/// option that calls every file text (`--text`, `--binary`); other attributes, or an external diff;
+/// an alias of any of these, and a subcommand not known here.
+// shortcut: words, as `recursive_over`: git started by a script or a program is not seen; its
+// attributes still hold.
+fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
+    let lower = script.to_ascii_lowercase();
+    let holds = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let lists_ids = holds(&[
+        "ls-tree",
+        "ls-files",
+        "--objects",
+        "--raw",
+        "--batch",
+        "hash-object",
+    ]);
+    let mut commands: Vec<(Vec<String>, bool)> = (crate::gate_words::commands(script).into_iter())
+        .map(|c| (c, true))
+        .collect();
+    let other_view = holds(&[
+        "git_config",
+        "git_attr",
+        "core.attributesfile",
+        "attr.tree",
+        "--attr-source",
+        "external_diff",
+        "diff.external",
+        "--ext-diff",
+    ]) || (commands.iter())
+        .any(|(c, _)| c.iter().any(|w| w == "env") && c.iter().any(|w| w == "-i" || w == "-"));
+    // A word that holds commands of its own: `sh -c '…'`, `eval '…'`, `rebase -x '…'`, `-c alias.a='!…'`.
+    let inner: Vec<_> = (commands.iter())
+        .flat_map(|(c, _)| {
+            let shell =
+                (c.iter()).any(|w| ["sh", "bash", "zsh", "dash", "eval"].contains(&base_name(w)));
+            (c.iter()).filter_map(move |w| Some((&w[w.find("git ")?..], shell)))
+        })
+        .flat_map(|(w, shell)| {
+            (crate::gate_words::commands(w).into_iter()).map(move |c| (c, shell))
+        })
+        .collect();
+    commands.extend(inner);
+    let known = crate::gate_words::literals(script);
+    let computed = crate::gate_words::computed(script);
+    let bases = command_bases(script, root);
+    let mut dirs = Vec::new();
+    for (words, is_command) in &commands {
+        for at in (0..words.len()).filter(|at| base_name(&words[*at]) == "git") {
+            let (mut args, mut into) = (&words[at + 1..], Vec::new());
+            while let Some(flag) = args.first().filter(|a| a.starts_with('-')) {
+                let takes = ["-C", "-c", "--git-dir", "--work-tree", "--attr-source"];
+                let value = takes
+                    .contains(&flag.as_str())
+                    .then(|| args.get(1))
+                    .flatten();
+                if flag == "-C" {
+                    into.extend(value.map(PathBuf::from));
+                }
+                args = &args[(1 + usize::from(value.is_some())).min(args.len())..];
+            }
+            let Some((sub, args)) = args.split_first() else {
+                continue;
+            };
+            let to = |base: &PathBuf| into.iter().fold(base.clone(), |dir, next| dir.join(next));
+            let here: Vec<PathBuf> = bases.iter().map(to).collect();
+            // Each argument with its variables filled in; `None` for one only the shell, `xargs` or
+            // `find -exec` knows.
+            let before = &words[..at];
+            let fed = before.iter().any(|w| w == "xargs" || w == "parallel");
+            let values = |a: &String| {
+                (!a.contains("{}"))
+                    .then(|| crate::gate_words::with_literals(a, &known))
+                    .flatten()
+            };
+            let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
+            let unnamed = |a: &String| {
+                values(a).is_none_or(|v| v.iter().any(|v| hae_config::guarded_read(v)))
+            };
+            // `-pa`: the letters before one that takes a value.
+            let valued = if sub == "grep" {
+                "ABCOefm"
+            } else {
+                "BCGLMOSUXln"
+            };
+            // T110-002: a word a `$(…)` gives may be the id of a blob, or `--text`, unless what it runs
+            // prints commits.
+            let inlined = |a: &String| crate::gate_words::inline(a, &computed);
+            let unknown_word = || {
+                (args.iter().filter(|a| !a.starts_with('-')))
+                    .flat_map(|a| crate::gate_words::substitutions(&inlined(a)))
+                    .any(|run| !crate::gate_words::prints_revisions(&run))
+            };
+            let as_text = || {
+                has(&["--text", "--binary"])
+                    || unknown_word()
+                    || args.iter().any(|a| {
+                        let short = a.strip_prefix('-').filter(|a| !a.starts_with('-'));
+                        (short.and_then(|a| a.split(|c| valued.contains(c)).next()))
+                            .is_some_and(|a| a.contains('a'))
+                    })
+            };
+            // `<commit>:<file>` prints the file as it is (`:!<file>`, `:(…)<file>` is a pathspec).
+            let unnamed_file = || {
+                (args.iter()).any(|a| {
+                    a.contains(':')
+                        && ![":(", ":!", ":^"].iter().any(|p| a.starts_with(p))
+                        && unnamed(a)
+                })
+            };
+            let unnamed_id = || {
+                lists_ids && (fed || has(&["--stdin"]) || args.iter().any(|a| values(a).is_none()))
+            };
+            let raw = match sub.as_str() {
+                "cat-file" => !has(&["-t", "-s", "-e"]),
+                "archive" | "checkout-index" | "difftool" | "fast-export" | "format-patch"
+                | "mergetool" | "mktree" | "send-email" | "unpack-file" | "upload-archive" => true,
+                "merge-file" => has(&["--object-id"]),
+                "merge-tree" => {
+                    !has(&["--write-tree"])
+                        && (args.iter()).filter(|a| !a.starts_with('-')).count() != 2
+                }
+                "update-index" => has(&["--cacheinfo", "--index-info"]),
+                "replace" => has(&["-e", "--edit"]),
+                "rerere" => has(&["diff"]),
+                "rev-parse" => unnamed_file(),
+                "stash" => has(&["show", "list"]) && (other_view || as_text()),
+                "config" => args.iter().any(|a| a.starts_with("--blob")),
+                // They ignore the attributes: a file it names asks by its name.
+                "blame" | "annotate" => fed || args.iter().any(unnamed),
+                "show" | "diff" | "grep" => {
+                    other_view || as_text() || unnamed_id() || (sub == "show" && unnamed_file())
+                }
+                "log" | "reflog" | "whatchanged" | "diff-tree" | "diff-index" | "diff-files"
+                | "range-diff" | "bisect" => other_view || as_text(),
+                // The changes they show with these heed the attributes too.
+                "status" | "commit" | "add" | "stage" | "checkout" | "reset" | "restore" => {
+                    other_view && has(&["-p", "--patch", "-v", "-vv", "--verbose"])
+                }
+                sub if GIT_HIDES.contains(&sub) => false,
+                sub => {
+                    let runs = before.iter().all(|w| w.contains('='))
+                        || RUNNERS.contains(&base_name(&before[0]))
+                        || before.iter().any(|w| w.starts_with("-exec") || w == "-ok")
+                        || ["do", "then", "else", "if", "while", "until", "!", "{"]
+                            .contains(&before[0].as_str());
+                    if !is_command || !runs {
+                        continue;
+                    }
+                    match here
+                        .iter()
+                        .find_map(|dir| git_setting(dir, &format!("alias.{sub}")))
+                    {
+                        Some(alias) if depth < 4 => {
+                            let line = match alias.strip_prefix('!') {
+                                Some(line) => format!("{line} {}", args.join(" ")),
+                                None => format!("git {alias} {}", args.join(" ")),
+                            };
+                            dirs.extend(here.iter().flat_map(|dir| raw_git(&line, dir, depth + 1)));
+                            false
+                        }
+                        _ => true,
+                    }
+                }
+            };
+            let by_id = || {
+                let ids: Vec<String> = (args.iter())
+                    .flat_map(|a| values(a).unwrap_or_else(|| vec![inlined(a)]))
+                    .collect();
+                let ids = (ids.iter()).flat_map(|a| a.split(|c: char| !c.is_ascii_alphanumeric()));
+                let mut ids: Vec<&str> = ids
+                    .filter(|a| a.len() >= 4 && a.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                (ids.iter()).any(|id| here.iter().any(|d| crate::commands::is_blob(d, id)))
+            };
+            if raw || by_id() {
+                dirs.extend(here);
+            }
+        }
+    }
+    dirs
+}
+
+/// What the person's or the repository's git config sets `key` to; `None` when it is not set.
+pub(crate) fn git_setting(dir: &Path, key: &str) -> Option<String> {
+    use hae_config::child::Class;
+    let out = hae_config::child::std_command_as("git", Class::EngineGit)
+        .args(["config", "--get", key])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let value = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !value.is_empty()).then_some(value)
+}
+
 impl CallGate {
     /// T47-001: a `bash` command naming the trust store or a config file (when it is not provably
     /// read-only), or a `.env` file, first asks what the edit or read tool would ask for that path:
@@ -892,25 +1486,53 @@ impl CallGate {
     async fn guarded_paths(&self, request: &PermissionAsk) -> Result<(), ToolError> {
         let writes = crate::permission::plan_read_only(&request.patterns).is_err();
         let mut words = request.patterns.clone();
-        words.extend(request.metadata["command"].as_str().map(str::to_owned));
-        // The engine's working directory, which the memory guard carries; else the project root.
-        let cwd = self
-            .memory
-            .as_ref()
-            .map_or(self.root.as_path(), |(_, cwd)| cwd);
-        let (mut edits, mut reads) = (Vec::new(), Vec::new());
-        for path in crate::memory::named(&words, cwd)
-            .into_iter()
-            .flat_map(|(_, p)| p)
-        {
-            let path = path.to_string_lossy().into_owned();
-            if writes && crate::permission::guarded_edit(&path) && !edits.contains(&path) {
-                edits.push(path.clone());
+        // T95-012: what the command only says (a commit message, an `echo`, the pattern of a `grep`)
+        // names no file. The whole command says which that is, so its pieces do not count then.
+        if let Some(command) = request.metadata["command"].as_str() {
+            let named = hae_tools::builtin::without_text(command);
+            if named != command {
+                words.clear();
             }
-            // The read rules are written in lower case (`*.env`): asked in that spelling.
-            let path = path.to_lowercase();
-            if crate::permission::guarded_read(&path) && !reads.contains(&path) {
-                reads.push(path);
+            words.push(named);
+        }
+        let cwd = &crate::permission::runs_in(&request.metadata, &self.root);
+        let (mut edits, mut files) = (Vec::new(), Vec::new());
+        let mut reads: Vec<String> = Vec::new();
+        let real_root = crate::isolation::resolve(&self.root);
+        let git = words.iter().any(|w| w.contains("git"));
+        for (token, path) in crate::memory::named(&words, cwd)
+            .into_iter()
+            .flat_map(|(token, paths)| paths.into_iter().map(move |p| (token.clone(), p)))
+        {
+            // T95-010: `git show HEAD:.env` names the file `.env`, not one called `HEAD:.env`.
+            let path = match token.rsplit_once(':') {
+                Some((_, file)) if git && !path.exists() => cwd.join(file.trim_start_matches("./")),
+                _ => path,
+            };
+            // T95-016: a backslash the shell or a pattern (`awk '/\.env/'`) takes out is no part of
+            // the name.
+            let escaped = cfg!(unix) && token.contains('\\') && !path.exists();
+            let path = match escaped {
+                true => PathBuf::from(path.to_string_lossy().replace('\\', "")),
+                false => path,
+            };
+            let spelled = path.to_string_lossy().into_owned();
+            if writes && crate::permission::guarded_edit(&spelled) && !edits.contains(&spelled) {
+                edits.push(spelled.clone());
+            }
+            // Judged by its name below the project, as the `read` tool judges it.
+            let below = (path.strip_prefix(&self.root))
+                .or_else(|_| path.strip_prefix(&real_root))
+                .unwrap_or(&path);
+            if crate::permission::guarded_read(&below.to_string_lossy())
+                && !(escaped && !path.exists())
+            {
+                files.push(crate::isolation::resolve(&path));
+                // `named` gives the file's real name before the one the command uses: one line for
+                // both when they differ in case only (T95-010).
+                if !reads.iter().any(|r| r.eq_ignore_ascii_case(&spelled)) {
+                    reads.push(spelled);
+                }
             }
         }
         for (permission, patterns) in [(keys::EDIT, edits), (keys::READ, reads)] {
@@ -918,20 +1540,52 @@ impl CallGate {
                 continue;
             }
             self.manager.denied(request)?;
+            // T110-001: the dialog shows the command, not the patterns: the words name the file.
+            let names = patterns.join(", ");
             let ask = PermissionAsk {
                 permission: permission.to_owned(),
                 patterns,
                 always: Vec::new(),
                 metadata: serde_json::json!({
                     "command": request.metadata["command"],
-                    "message": "this command names a file Haecceity guards",
-                    "because": "this command names a file Haecceity guards: one that shapes what runs in later sessions or commands, or a key or token file",
+                    "message": format!("this command names a file Haecceity guards: {names}"),
+                    "because": format!("this command names {names}, which Haecceity guards: a file that shapes what runs in later sessions or commands, or a key or token file"),
                 }),
             };
             self.manager
                 .ask_for(Some(self.call_id.clone()), ask)
                 .await?;
         }
+        // T95-004: what git keeps of a `.env` file and this command would print past the
+        // attributes every child's git has ([`hae_config::child::git_attributes`]).
+        let script = words.join("\n");
+        if self.manager.mode() != PermissionMode::Yolo && script.contains("git") {
+            let root = cwd.to_owned();
+            let kept = tokio::task::spawn_blocking(move || kept_env_files(&script, &root)).await;
+            let kept: Vec<String> = kept.unwrap_or_default();
+            if !kept.is_empty() {
+                self.manager.denied(request)?;
+                let because = format!(
+                    "this git command can print what the repository keeps of a .env file ({}) in a commit, a stash or the index; a plain `git show`, `git diff` or `git log -p` leaves such a file out",
+                    kept.join(", ")
+                );
+                let ask = PermissionAsk {
+                    permission: keys::READ.to_owned(),
+                    patterns: kept,
+                    always: Vec::new(),
+                    metadata: serde_json::json!({
+                        "command": request.metadata["command"],
+                        "message": because,
+                        "because": because,
+                    }),
+                };
+                self.manager
+                    .ask_for(Some(self.call_id.clone()), ask)
+                    .await?;
+            }
+        }
+        // T95-001: allowed, by the person or their rules: the kernel lets this command read these.
+        *lock(&self.env_files) = files;
         Ok(())
     }
 
@@ -947,7 +1601,8 @@ impl CallGate {
         // T42-005: any word whose real path is inside a pending skill's folder (a file or a
         // folder, read from the project root or from a directory the command `cd`s into) is
         // refused too: `cd <skill>/scripts && sh q.sh` names no skill file as a word.
-        for path in skill_paths(&script, &self.root, &dirs) {
+        let start = crate::permission::runs_in(&request.metadata, &self.root);
+        for path in skill_paths(&script, &start, &dirs) {
             let Some(installed) = self.installed.iter().find(|i| path.starts_with(&i.dir)) else {
                 continue;
             };
@@ -963,7 +1618,7 @@ impl CallGate {
                 )));
             }
         }
-        let files = crate::permission::bound_files(&script, &self.root, &dirs, &[]);
+        let files = crate::permission::bound_files(&script, &start, &dirs, &[]);
         let mut shown = Vec::new();
         for (path, hash) in &files {
             // `""`: the command cannot be parsed; it may name anything, so no skill is assumed
@@ -986,7 +1641,9 @@ impl CallGate {
                     path.escape_debug()
                 )));
             }
-            let head: Vec<String> = std::fs::read_to_string(path)
+            // fix-T91r: the one door (with the isolation off a command could link it elsewhere).
+            let head: Vec<String> = hae_config::opened::read_no_link(Path::new(path))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default()
                 .lines()
                 .take(8)
@@ -1015,7 +1672,8 @@ impl CallGate {
     /// T54-016: see [`crate::written`].
     fn written_files(&self, request: &mut PermissionAsk) {
         let files = self.manager.unasked_edits();
-        if files.is_empty() {
+        // T95-009: a command that only reads runs none of them (`cat .env`).
+        if files.is_empty() || crate::permission::plan_read_only(&request.patterns).is_ok() {
             return;
         }
         let mut script = request.patterns.join("\n");
@@ -1024,7 +1682,10 @@ impl CallGate {
             script.push_str(command);
         }
         let words = crate::gate_words::plain(&script);
-        let bases = command_bases(&script, &self.root);
+        let bases = command_bases(
+            &script,
+            &crate::permission::runs_in(&request.metadata, &self.root),
+        );
         if let Some(note) = crate::written::note(&files, &words, &bases, &self.root) {
             request.metadata["written"] = note.text.into();
             if let Some(reason) = note.reason {
@@ -1040,9 +1701,9 @@ impl PermissionGate for CallGate {
         self.images
     }
 
-    fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    fn child_env(&self, start: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         let mut env = if self.manager.mode() == PermissionMode::Plan {
-            crate::permission::plan_child_env(&self.root)
+            crate::permission::plan_child_env(start)
         } else {
             Vec::new()
         };
@@ -1052,6 +1713,18 @@ impl PermissionGate for CallGate {
             env.push((hae_protocol::UNDER_SESSION.into(), Some("1".into())));
         }
         env
+    }
+
+    fn env_reads(&self) -> hae_config::child::EnvReads {
+        use hae_config::child::EnvReads;
+        match self.manager.mode() {
+            PermissionMode::Yolo => EnvReads::All,
+            _ => EnvReads::Allowed(lock(&self.env_files).clone()),
+        }
+    }
+
+    fn ask_quote(&self, read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
+        self.ask(read)
     }
 
     fn ask(&self, mut request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
@@ -1082,6 +1755,7 @@ impl PermissionGate for CallGate {
                 .into_iter()
                 .filter_map(|(f, ask)| f.as_ref().map(|(d, c)| (d, c, ask)))
             {
+                let cwd = &crate::permission::runs_in(&request.metadata, cwd);
                 let named = match request.permission.as_str() {
                     keys::EDIT => crate::memory::touches(
                         dir,
@@ -1280,6 +1954,9 @@ struct Engine {
     session: Session,
     /// Turn-scoped overrides from a custom command.
     turn_agent: Option<String>,
+    /// The team's part of the last turn's end (the branch's card, the proposer): the engine's end
+    /// waits for it before the session's work record is built (T99-001).
+    team_turn: Option<tokio::task::JoinHandle<()>>,
     turn_model: Option<String>,
     /// The command whose `model` is `turn_model` (SUBAGENTS `[B3]`).
     turn_command: Option<String>,
@@ -1478,7 +2155,8 @@ impl ChildContext {
         let restrictions = self.restrictions_of(agent);
         let floor = floor(
             &agent.name,
-            &self.spill_dir,
+            // Its own folders are `external_directory` rules, which are not asked about here.
+            Vec::new(),
             &self.trusted_permission,
             &self.trusted_agent_permission,
         );
@@ -1586,6 +2264,7 @@ impl ChildContext {
                 ..Session::default()
             },
             turn_agent: None,
+            team_turn: None,
             turn_model: None,
             turn_command: None,
             person_task: None,
@@ -1776,7 +2455,12 @@ impl Engine {
         }
         let (agents, mut startup_warnings) = resolve_agents(&config)?;
         startup_warnings.splice(0..0, deps.config.warnings);
+        // T90-003: a config file with a key written in it is closed to the model, and said.
+        let secret_files = crate::permission::note_secret_files(&command_config);
+        startup_warnings
+            .extend((secret_files.iter()).map(|f| crate::permission::secret_file_warning(f)));
         startup_warnings.extend(reserved);
+        startup_warnings.extend(crate::home_warning(&deps.config.project_root).map(str::to_owned));
         // T60-002: a listed server whose program a command could replace starts inside.
         startup_warnings.extend(crate::isolation::outside_warnings(
             &config,
@@ -1856,12 +2540,15 @@ impl Engine {
             ));
             session.agent = default_agent;
         }
-        let instructions = load_instructions(
+        let instructions: Vec<(PathBuf, String)> = load_instructions(
             &deps.config.project_root,
             &deps.cwd,
             &config,
             &mut startup_warnings,
-        );
+        )
+        .into_iter()
+        .map(|(path, text)| (path, crate::permission::hide_held(&text, &secrets)))
+        .collect();
         let mut trust_rules = default_ruleset();
         trust_rules
             .0
@@ -1950,8 +2637,15 @@ impl Engine {
                 sessions: Some(deps.store.clone()),
                 secrets: secrets.clone(),
             };
-            crate::knowledge::KnowledgeCore::new(store, opts, events.clone(), tier)
-                .with_team(team_store.as_ref().map(|t| t.store()))
+            crate::knowledge::KnowledgeCore::new(store, opts, events.clone(), tier).with_team(
+                team_store.as_ref().map(|t| {
+                    Arc::new(crate::team_read::TeamRead::new(
+                        &**t,
+                        config.team.stalled_days,
+                        &deps.config.project_root,
+                    ))
+                }),
+            )
         });
         let team = team_store.map(|store| {
             if let Some(state) = deps.trust_state_dir.as_deref() {
@@ -1966,6 +2660,11 @@ impl Engine {
                     config: config.team.clone(),
                     project: kc.as_ref().map(|kc| kc.store().clone()),
                     project_root: deps.config.project_root.clone(),
+                    history: crate::knowledge::extract_config(
+                        &config.knowledge,
+                        &deps.config.project_root,
+                        secrets.clone(),
+                    ),
                     person: deps.trust_screen,
                     secrets: secrets.clone(),
                     trust: Some(trust_state.clone()),
@@ -2024,6 +2723,7 @@ impl Engine {
             saved_messages: session.messages.len(),
             session,
             turn_agent: None,
+            team_turn: None,
             turn_model: None,
             turn_command: None,
             person_task: None,
@@ -2093,6 +2793,13 @@ impl Engine {
             thinking: self.session.thinking,
         })
         .await;
+        // A resumed chat's last step, for `/context` and `/status` (T99-005).
+        if let Some(commands) = &self.commands {
+            let window = self.limits(&self.effective_model()).0;
+            let live = &mut lock(commands).live;
+            live.usage = self.session.last_usage;
+            live.context_window = window;
+        }
     }
 
     /// `Op::NewSession` / `Op::LoadSession` (CM6): save the session and continue with `session`
@@ -2103,6 +2810,9 @@ impl Engine {
     /// and LSP servers, the permission mode, the ledger and the trust approvals stay.
     async fn switch_session(&mut self, mut session: Session, cancel: &CancellationToken) {
         self.save().await;
+        if session.id != self.session.id {
+            self.provider.chat_ended(&self.session.id);
+        }
         if !self.agents.get(&session.agent).is_some_and(is_primary) {
             self.error(format!(
                 "session agent '{}' is not available; using '{}'",
@@ -2309,13 +3019,13 @@ impl Engine {
     }
 
     /// Agent rules, and apart from them a subagent's caller's (T82-002), each with an allow for
-    /// the spill directory, which truncation hints point at. The manager spells path rules per
+    /// the folders the engine points the model at. The manager spells path rules per
     /// request (`PermissionManager::decide`).
     fn apply_ruleset(&self) {
         let mut rules = self.agent().permission.clone();
-        rules.0.push(self.spill_rule());
+        rules.0.extend(self.own_folders());
         let mut inherited = self.restrictions.clone();
-        inherited.0.push(self.spill_rule());
+        inherited.0.extend(self.own_folders());
         self.permissions.set_inherited(inherited);
         self.permissions.set_ruleset(rules, &self.project_root);
         self.permissions.set_floor(self.floor(&self.agent().name));
@@ -2323,28 +3033,76 @@ impl Engine {
 
     /// Whether an `@path` file may be inlined: inside the project, or allowed by the
     /// `external_directory` ask for its directory, as the read tool asks (T42-006).
-    async fn outside_allowed(&self, path: &Path, cancel: &CancellationToken) -> bool {
-        // `within` compares real paths (a link inside the project can point outside)
-        if hae_config::within(&self.project_root, path) {
-            return true;
-        }
-        let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let dir = real.parent().unwrap_or(&real);
-        let pattern = format!("{}/*", dir.to_string_lossy().trim_end_matches('/'));
-        let ask = PermissionAsk {
-            permission: keys::EXTERNAL_DIRECTORY.to_owned(),
-            patterns: vec![pattern.clone()],
-            always: vec![pattern],
-            metadata: serde_json::json!({ "filepath": real, "parentDir": dir }),
-        };
-        tokio::select! {
-            r = PermissionGate::ask(&*self.permissions, ask) => r.is_ok(),
-            _ = cancel.cancelled() => false,
-        }
+    /// The gate a tool call asks through: the rules, the credential gate and the store folders'
+    /// forced asks.
+    fn call_gate(&self, call_id: String) -> Arc<CallGate> {
+        Arc::new(CallGate {
+            manager: self.permissions.clone(),
+            call_id,
+            trust: self.trust_state.clone(),
+            root: self.project_root.clone(),
+            mcp: self.mcp.clone(),
+            lsp: self.lsp.clone(),
+            events: self.events.clone(),
+            bash_patterns: Mutex::default(),
+            env_files: Default::default(),
+            installed: self.installed.clone(),
+            memory: crate::memory::dir(&self.store).map(|dir| (dir, self.cwd.clone())),
+            knowledge: (self.store.dir.parent())
+                .map(|data| (hae_knowledge::knowledge_dir(data), self.cwd.clone())),
+            team: (self.store.dir.parent())
+                .map(|data| (hae_team::team_root(data), self.cwd.clone())),
+            images: self.profile(&self.effective_model()).images,
+        })
     }
 
-    fn spill_rule(&self) -> PermissionRule {
-        spill_rule(&self.spill_dir)
+    /// T90-001: a file the person's message or command names (`@path`, from `cwd`), read through
+    /// the `read` tool's decision on the opened object; `None` when nothing is there.
+    async fn person_read(
+        &self,
+        path: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, ToolError> {
+        let ctx = ToolContext {
+            session_id: self.session.id.clone(),
+            call_id: String::new(),
+            project_root: self.project_root.clone(),
+            cwd: self.cwd.clone(),
+            cancel: cancel.child_token(),
+            permissions: self.call_gate(String::new()),
+            todos: self.todos.clone(),
+            limits: OutputLimits {
+                max_lines: self.config.tool_output.max_lines,
+                max_bytes: self.config.tool_output.max_bytes,
+            },
+            spill_dir: self.spill_dir.clone(),
+        };
+        let full = self.cwd.join(path);
+        let read = hae_tools::builtin::read_judged(&ctx, &full);
+        let bytes = tokio::select! {
+            r = read => r?,
+            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+        };
+        Ok(
+            bytes
+                .map(|b| crate::permission::hide_held(&String::from_utf8_lossy(&b), &self.secrets)),
+        )
+    }
+
+    /// The folders outside the project the engine itself points the model at, allowed: the spill
+    /// directory, and the scratch folder this chat has of the turn's provider (T103-009, T108-004).
+    fn own_folders(&self) -> Vec<PermissionRule> {
+        let (provider, _) = self.config.parse_model_ref(&self.effective_model());
+        let scratch = self.provider.scratch(&provider, self.chat());
+        (std::iter::once(self.spill_dir.clone()).chain(scratch))
+            .map(|dir| {
+                rule(
+                    keys::EXTERNAL_DIRECTORY,
+                    &format!("{}/*", dir.display()),
+                    PermissionAction::Allow,
+                )
+            })
+            .collect()
     }
 
     /// `permission.skill` denies `name` for `agent` (its rules, the session's, or the floor).
@@ -2465,7 +3223,7 @@ impl Engine {
     fn floor(&self, agent: &str) -> Ruleset {
         floor(
             agent,
-            &self.spill_dir,
+            self.own_folders(),
             &self.trusted_permission,
             &self.trusted_agent_permission,
         )
@@ -2477,6 +3235,11 @@ impl Engine {
         let same =
             self.config.parse_model_ref(&model) == self.config.parse_model_ref(&self.session_ref());
         (!same).then(|| crate::task::shown(&model))
+    }
+
+    /// The chat this engine works for: a subagent's is its caller's.
+    fn chat(&self) -> &str {
+        self.parent_session.as_deref().unwrap_or(&self.session.id)
     }
 
     fn effective_model(&self) -> String {
@@ -2621,9 +3384,13 @@ impl Engine {
                         _ => Effort::High,
                     })
                 } else {
-                    // OpenRouter documents `none`; elsewhere only where the profile says so.
-                    (kind == K::OpenRouter || profile.effort_none == Some(true))
-                        .then_some(Effort::None)
+                    // OpenRouter documents `none`, but not for a model that must reason;
+                    // elsewhere only where the profile says so.
+                    match (kind, profile.effort_none) {
+                        (_, Some(true)) | (K::OpenRouter, None) => Some(Effort::None),
+                        (K::OpenRouter, Some(false)) => Some(Effort::Low),
+                        _ => None,
+                    }
                 };
             }
             K::Anthropic => {
@@ -3165,8 +3932,14 @@ impl Engine {
                 // WE12: `/web search|fetch|crawl` await the web engine, outside the context's lock.
                 let network = (self.commands.as_ref())
                     .and_then(|c| crate::commands::web::network(&lock(c), &name, &args));
+                let finish = (self.commands.as_ref())
+                    .and_then(|c| crate::commands::finish::of(&lock(c), &name, &args));
                 let (reply, then) = match (&self.commands, network) {
                     (_, Some(job)) => job.answer(cancel).await,
+                    _ if finish.is_some() => match finish {
+                        Some(job) => job.answer(cancel).await,
+                        None => return true,
+                    },
                     (Some(commands), None) => {
                         crate::commands::answer(&lock(commands), &name, &args)
                     }
@@ -3273,17 +4046,6 @@ impl Engine {
                         .await;
                     return true;
                 }
-                // T42-006: a user's command reads a file outside the project only after the
-                // `external_directory` ask the read tool would raise.
-                for path in &outside {
-                    let full = self.project_root.join(path);
-                    if full.is_file() && !self.outside_allowed(&full, cancel).await {
-                        let message = format!("/{name}: reading {path} was not allowed");
-                        self.refuse_command(message.clone(), TurnEnd::PermissionRejected)
-                            .await;
-                        return true;
-                    }
-                }
                 // The template is the item (§4.6): approved once, it runs with any arguments;
                 // pending, nothing runs and no turn reaches the model.
                 if project
@@ -3297,7 +4059,39 @@ impl Engine {
                     .await;
                     return true;
                 }
-                match expand_command(&command, &arguments, &self.project_root).await {
+                // T42-006, T90-001: each `@path` is read through the `read` tool's decision (the
+                // outside ask, the credential gate, the rules), after the trust check above.
+                let mut files = std::collections::HashMap::new();
+                for path in crate::command::refs(&command, &arguments) {
+                    match self.person_read(&path, cancel).await {
+                        Ok(Some(content)) => {
+                            files.insert(path, content);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let rejected = matches!(e, ToolError::Rejected { .. });
+                            let shown = hae_protocol::visible(&path);
+                            let message = if rejected {
+                                format!("/{name}: reading {shown} was not allowed")
+                            } else {
+                                format!("/{name}: {shown} was not read: {e}")
+                            };
+                            let end = if rejected {
+                                TurnEnd::PermissionRejected
+                            } else {
+                                TurnEnd::Failed {
+                                    message: message.clone(),
+                                }
+                            };
+                            self.refuse_command(message, end).await;
+                            return true;
+                        }
+                    }
+                }
+                let read = |path: &str| files.get(path).cloned();
+                match crate::command::expand_with(&command, &arguments, &self.project_root, &read)
+                    .await
+                {
                     Ok(text) => {
                         let agent = command.agent.filter(|a| self.agents.contains_key(a));
                         self.turn_command = Some(name);
@@ -3406,6 +4200,7 @@ impl Engine {
                 if let Some(team) = &self.team {
                     team.session_ended_after(&self.session.id, self.kc.clone());
                 }
+                self.provider.chat_ended(&self.session.id);
             }
             Op::TeamSync {} => match self.team.clone() {
                 Some(team) => {
@@ -3454,14 +4249,22 @@ impl Engine {
                 self.error(crate::commands::task::file_here(name)).await;
             }
         }
-        let mut refused = Vec::new();
+        // T90-001: each `@file` read through the `read` tool's decision; one refused is said.
+        let mut files: Vec<(String, String)> = Vec::new();
         for (_, _, path) in crate::command::file_refs(&text) {
-            let full = self.cwd.join(&path);
-            if full.is_file() && !self.outside_allowed(&full, cancel).await {
-                refused.push(path);
+            if files.iter().any(|(p, _)| *p == path) {
+                continue;
+            }
+            match self.person_read(&path, cancel).await {
+                Ok(Some(content)) => files.push((path, content)),
+                Ok(None) => {}
+                Err(e) => {
+                    let shown = hae_protocol::visible(&path);
+                    self.error(format!("@{shown} was not read: {e}")).await;
+                }
             }
         }
-        let text = expand_user_input(&text, &self.cwd, &refused);
+        let text = expand_user_input(&text, &files);
         self.retrieve_next = true;
         self.turn(text, None, None, cancel).await;
     }
@@ -3548,7 +4351,8 @@ impl Engine {
             // §8.3 step 4: the block is recomputed now and frozen for the turn.
             team.turn_began();
             team.turn_started(&self.session.id);
-            team.turn_block(*lock(&self.mode));
+            let review = self.agent().name == crate::agent::REVIEW_AGENT;
+            team.turn_block(*lock(&self.mode), review);
         }
         if let Some(web) = &self.web {
             web.web.new_turn(&self.session.id);
@@ -3561,8 +4365,8 @@ impl Engine {
         // A `/task` turn is named by what the person typed, not by the engine's sentence (SA7a W13).
         let named = hae_protocol::text::person_task(&text).map_or(text.as_str(), |(_, b)| b);
         if self.session.title.is_none() {
-            let first = named.lines().next().unwrap_or("").trim();
-            self.session.title = Some(first.chars().take(50).collect());
+            let first = named.lines().map(str::trim).find(|l| !l.is_empty());
+            self.session.title = first.map(|l| l.chars().take(50).collect());
         }
         if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none()) {
             // A turn not typed by the user (`/learn`, a skill) is named by its first line.
@@ -3617,12 +4421,12 @@ impl Engine {
             // The proposer after the turn's observations are stored; its question goes through
             // the outbox, so it never lands inside the next turn's events (§6.3).
             let (team, kc, session) = (team.clone(), self.kc.clone(), self.session.id.clone());
-            tokio::spawn(async move {
+            self.team_turn = Some(tokio::spawn(async move {
                 if let Some(kc) = kc {
                     kc.settled().await;
                 }
                 team.turn_finished(&session).await;
-            });
+            }));
         }
         let total = self.session.total_usage;
         let record = TurnRecord {
@@ -3649,16 +4453,23 @@ impl Engine {
         self.finished_turns.push(record);
     }
 
-    /// The verdict of a turn that ended `Completed` or `MaxSteps` (§B3), emitted as
-    /// `TurnVerdict` and recorded in the trace; a subagent judges only its own records. The
-    /// ledger takes it from the event. `None` for other ends or with `verify.report` off.
+    /// The verdict of a turn that ended `Completed` or `MaxSteps` (§B3), or that a rejected ask
+    /// ended after it changed or ran something (T99-003), emitted as `TurnVerdict` and recorded in
+    /// the trace; a subagent judges only its own records. The ledger takes it from the event.
+    /// `None` for other ends or with `verify.report` off.
     async fn verdict(&self, end: &TurnEnd, wall_ms: u64) -> Option<Evidence> {
-        if !self.config.verify.report || !matches!(end, TurnEnd::Completed | TurnEnd::MaxSteps) {
+        let rejected = *end == TurnEnd::PermissionRejected;
+        if !self.config.verify.report
+            || !(rejected || matches!(end, TurnEnd::Completed | TurnEnd::MaxSteps))
+        {
             return None;
         }
         let trace = self.trace.as_ref()?;
         let child = self.trace_child();
         let mut verdict = self.judge_now()?;
+        if rejected && verdict.changed_files == 0 && verdict.last_run.is_none() {
+            return None;
+        }
         verdict.wall_ms = wall_ms;
         trace.append(&TraceRecord::Verdict {
             turn: trace.turn(),
@@ -4238,8 +5049,15 @@ impl Engine {
         let mut registry = self.tools.clone();
         let mut mcp_names = HashSet::new();
         let mut mcp_instructions = Vec::new();
+        let mode = *lock(&self.mode);
         // `[B12]`: no server reaches a shared child, whenever it connects or whatever it lists.
-        for manager in lock(&self.mcp).iter().filter(|_| !self.shared) {
+        // T103-005: an unattended review only looks, so it is offered no MCP tool.
+        let review_alone = agent.name == crate::agent::REVIEW_AGENT
+            && matches!(mode, PermissionMode::Yolo | PermissionMode::Auto);
+        for manager in lock(&self.mcp)
+            .iter()
+            .filter(|_| !review_alone && !self.shared)
+        {
             for tool in manager.tools() {
                 let name = tool.name().to_owned();
                 if registry.register(tool).is_ok() {
@@ -4248,7 +5066,7 @@ impl Engine {
             }
             mcp_instructions.extend(manager.instructions());
         }
-        let plan = *lock(&self.mode) == PermissionMode::Plan;
+        let plan = mode == PermissionMode::Plan;
         if self.parent_call.is_none() {
             let agents = delegatable(
                 &self.agents,
@@ -4270,6 +5088,7 @@ impl Engine {
                     told_plan: self.told_plan.clone(),
                     planning: self.planning.clone(),
                     events: self.events.clone(),
+                    alone: !self.questions,
                 }));
             }
             // Wherever a person can answer: the TUI in every mode, any front end in plan mode
@@ -4306,7 +5125,7 @@ impl Engine {
         if let Some(team) = &self.team {
             let _ = registry.register(Arc::new(crate::team::TeamKnowledgeTool {
                 kc: kc.cloned(),
-                team: team.store(),
+                team: team.reader(),
                 hint: self.config.knowledge.hint,
             }));
         } else if let Some(kc) = kc {
@@ -4436,6 +5255,11 @@ impl Engine {
         if let Some(block) = self
             .team
             .as_ref()
+            .filter(|t| {
+                // The person's own rules may give the review agent a tool that acts.
+                !t.withheld(mode)
+                    || (tools.iter()).all(|t| crate::agent::REVIEW_TOOLS.contains(&t.name.as_str()))
+            })
             .map(|t| t.block())
             .filter(|b| !b.is_empty())
         {
@@ -4465,6 +5289,7 @@ impl Engine {
             });
         }
         let mut request = ChatRequest {
+            chat: self.chat().to_owned(),
             max_tokens: Some(self.limits(&reference).1),
             messages,
             // A profile that says the model takes no tools (models.dev, discovery) sends none.
@@ -4656,6 +5481,7 @@ impl Engine {
         live_text: bool,
         out: &mut StepOutput,
     ) -> Result<(), Option<(ProviderError, bool)>> {
+        let reference = self.config.model_ref(&request.provider, &request.model);
         // `biased`: a turn cancelled before it starts must not stream anything.
         let mut stream = tokio::select! {
             biased;
@@ -4690,6 +5516,13 @@ impl Engine {
                     }
                 }
                 E::ToolCall(call) => out.calls.push(call),
+                E::ContextWindow(window) => {
+                    lock(&self.knowledge.discovered)
+                        .entry(reference.clone())
+                        .or_default()
+                        .get_or_insert_default()
+                        .context_window = Some(window);
+                }
                 E::Usage(usage) => out.usage = Some(usage),
                 E::Finish(reason) => out.finish = Some(reason),
             }
@@ -4996,23 +5829,7 @@ impl Engine {
             .contains(&permission_key(&call.name));
         let scan_since = scan_since.or_else(|| planning.then(SystemTime::now));
         tracing::debug!(tool = %call.name, call_id = %call.id, "tool call started");
-        let gate = Arc::new(CallGate {
-            manager: self.permissions.clone(),
-            call_id: call.id.clone(),
-            trust: self.trust_state.clone(),
-            root: self.project_root.clone(),
-            mcp: self.mcp.clone(),
-            lsp: self.lsp.clone(),
-            events: self.events.clone(),
-            bash_patterns: Mutex::default(),
-            installed: self.installed.clone(),
-            memory: crate::memory::dir(&self.store).map(|dir| (dir, self.cwd.clone())),
-            knowledge: (self.store.dir.parent())
-                .map(|data| (hae_knowledge::knowledge_dir(data), self.cwd.clone())),
-            team: (self.store.dir.parent())
-                .map(|data| (hae_team::team_root(data), self.cwd.clone())),
-            images: self.profile(&self.effective_model()).images,
-        });
+        let gate = self.call_gate(call.id.clone());
         let tool_cancel = cancel.child_token();
         let limits = OutputLimits {
             max_lines: self.config.tool_output.max_lines,
@@ -5023,7 +5840,9 @@ impl Engine {
         let mut input = None;
         let execute = async {
             if rejected_before {
-                return Err(ToolError::Rejected { feedback: None });
+                return Err(ToolError::Rejected {
+                    feedback: Some(NOT_RUN.to_owned()),
+                });
             }
             if let Some(failures) = doom {
                 lock(&self.turn_record).doom_asks += 1;
@@ -5120,6 +5939,11 @@ impl Engine {
                     metadata,
                 },
             )) => {
+                // T90-003: a value the engine holds as a secret never leaves in a result. A
+                // best-effort filter, not a boundary: a transformed value passes.
+                let output = crate::permission::hide_held(&output, &self.secrets);
+                let title = crate::permission::hide_held(&title, &self.secrets);
+                let metadata = crate::permission::hide_held_json(metadata, &self.secrets);
                 let output = if mcp_names.contains(&name) {
                     truncate_output(&output, &limits, TruncateDirection::Head, &self.spill_dir)
                         .unwrap_or(output)
@@ -5431,10 +6255,10 @@ impl Engine {
                 _ => None,
             });
         if let Some(content) = newest {
-            let reminder = if plan {
-                PLAN_ON_REMINDER
-            } else {
-                PLAN_OFF_REMINDER
+            let reminder = &match plan {
+                true if self.questions => PLAN_ON_REMINDER.to_owned(),
+                true => format!("{PLAN_ON_REMINDER}{PLAN_ALONE}"),
+                false => PLAN_OFF_REMINDER.to_owned(),
             };
             // A retried request (overflow, thinking off) is not reminded twice.
             if content.ends_with(reminder) {
@@ -5460,9 +6284,12 @@ impl Engine {
     ) -> Result<(), StepError> {
         tracing::info!(auto, "compaction started");
         self.emit(AgentEvent::CompactionStarted { auto }).await;
+        // `/compact` can be the first thing a resumed chat does.
+        self.discover_model().await;
         let reference = self.effective_model();
         let (provider, model) = self.config.parse_model_ref(&reference);
         let request = ChatRequest {
+            chat: self.chat().to_owned(),
             max_tokens: Some(self.limits(&reference).1),
             // Thinking off, in the model's own way; an unknown model gets no field (PV0).
             reasoning: self.reasoning(&self.profile(&reference), &reference, true),
@@ -5486,7 +6313,6 @@ impl Engine {
         };
         let result = self.call_model(request, cancel, false, false).await;
         tracing::info!(auto, ok = result.is_ok(), "compaction finished");
-        self.emit(AgentEvent::CompactionFinished).await;
         let summary = match result {
             Ok(out) if !out.content.trim().is_empty() => out.content,
             Ok(_) => {
@@ -5501,6 +6327,8 @@ impl Engine {
             }
             Err(e) => return Err(e),
         };
+        // Said only when there is a summary: the error that follows a failed one ends it (T103-011).
+        self.emit(AgentEvent::CompactionFinished).await;
         // The harness's own digest after the model's summary (§B6); a subagent's lists its own.
         let summary = match (&self.trace, self.judge_now()) {
             (Some(trace), Some(verdict)) => {
@@ -6159,25 +6987,17 @@ fn told_plan(session: &Session) -> bool {
     }
 }
 
-fn spill_rule(spill_dir: &Path) -> PermissionRule {
-    rule(
-        keys::EXTERNAL_DIRECTORY,
-        &format!("{}/*", spill_dir.display()),
-        PermissionAction::Allow,
-    )
-}
-
-/// The rules `agent`'s session rules cannot loosen: hae's defaults with the spill-dir
-/// allow, a built-in's own rules, then the non-project ones, which may loosen those
-/// (T25-003, T27-008, T30-006).
+/// The rules `agent`'s session rules cannot loosen: hae's defaults with the allow
+/// for its own folders ([`Engine::own_folders`]), a built-in's own rules, then the non-project
+/// ones, which may loosen those (T25-003, T27-008, T30-006).
 fn floor(
     agent: &str,
-    spill_dir: &Path,
+    own_folders: Vec<PermissionRule>,
     trusted: &Ruleset,
     trusted_agents: &BTreeMap<String, Ruleset>,
 ) -> Ruleset {
     let mut floor = default_ruleset();
-    floor.0.push(spill_rule(spill_dir));
+    floor.0.extend(own_folders);
     floor.0.extend(builtin_rules(agent));
     floor.0.extend(trusted.0.iter().cloned());
     if let Some(rules) = trusted_agents.get(agent) {
@@ -6752,6 +7572,7 @@ mod t33 {
         let manager = Arc::new(PermissionManager::new("s".into(), plan.clone(), tx));
         manager.set_ruleset(plan, &root);
         let gate = CallGate {
+            env_files: Default::default(),
             manager,
             call_id: "c".into(),
             trust: trust.clone(),
@@ -6807,6 +7628,7 @@ mod t33 {
         ));
         manager.set_ruleset(default_ruleset(), &root);
         let gate = CallGate {
+            env_files: Default::default(),
             manager: manager.clone(),
             call_id: "c".into(),
             trust: trust.clone(),
@@ -6894,6 +7716,7 @@ mod t33 {
         ));
         manager.set_ruleset(ask_edits, &root);
         let gate = CallGate {
+            env_files: Default::default(),
             manager: manager.clone(),
             call_id: "c".into(),
             trust: trust.clone(),
@@ -7369,6 +8192,275 @@ mod t56_tests {
                 credentials(&bash(command), &root, Some(&data)).is_ok(),
                 "{command}"
             );
+        }
+    }
+
+    /// T95-005: a variable set from a command, a word only printed and the fields of `awk` are no
+    /// folder to read; the same variable given to the reader still is one it cannot resolve.
+    #[test]
+    fn t95_005_what_a_command_sets_or_prints_is_not_what_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (data, root) = (home.join(".local/share/hae"), home.join("work/app"));
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for command in [
+            "x=$(printf %s one); git show HEAD",
+            "E=$(printf .%s env); git stash list",
+            "x=$(date); git log -1; echo \"at $x\"",
+            "git log --oneline | awk '{print $1, $NF}'",
+        ] {
+            let got = credentials(&bash(command), &root, Some(&data));
+            assert!(got.is_ok(), "{command}: {got:?}");
+        }
+        let at = data.display();
+        for command in [
+            "D=$(cat where); grep -r planted \"$D\"".to_owned(),
+            "D=$(cat where); echo \"$D\"; grep -r planted $D".to_owned(),
+            "echo $D | xargs grep -r planted".to_owned(),
+            "x=$(grep -r planted $D)".to_owned(),
+            format!("x=$(grep -r planted {at})"),
+            format!("sh -c 'grep -r planted $1' _ {at}"),
+            format!("set -- {at}; grep -r planted $1"),
+        ] {
+            assert!(
+                credentials(&bash(&command), &root, Some(&data)).is_err(),
+                "{command}"
+            );
+        }
+    }
+
+    /// T99-007: a folder a command only walks through (`cd` above the key folder, then `git -C
+    /// <a project>`) is not read; as soon as anything else could read it, it is.
+    #[test]
+    fn t99_007_a_folder_only_walked_through_is_not_a_recursive_read_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let data = home.join(".local/share/hae");
+        let root = home.join("work/app");
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        for d in ["a/contracts", "a/.git", "b/contracts", "plain"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let at = home.display();
+        let ask = |command: &str| PermissionAsk {
+            patterns: hae_tools::builtin::bash_command_patterns(command),
+            ..bash(command)
+        };
+        for command in [
+            format!(
+                "cd {at}; ls a b 2>&1; cat b/contracts/*.py; echo ---; \
+                 diff -r a/contracts b/contracts 2>&1; git -C a status --short; \
+                 git -C a log --oneline -3"
+            ),
+            format!("cd {at} && git -C a diff HEAD~1"),
+        ] {
+            let got = credentials(&ask(&command), &root, Some(&data));
+            assert!(got.is_ok(), "{command}: {got:?}");
+        }
+        for command in [
+            format!("cd {at}; git -C a log -1; grep -r planted ."),
+            format!("cd {at}; git -C a log -1; rg planted"),
+            format!("cd {at}; git -C a log -1; time rg planted"),
+            format!("cd {at}; git log -1"),
+            format!("cd {at}; git -C . log -1"),
+            format!("cd {at}; git -C a log {at}"),
+            format!("cd {at}; git -C a log -1 $(rg planted)"),
+            format!("cd {at}; git -C a log -1; ls | xargs grep -r planted"),
+            format!("cd {at}; git -C a log -1; sh -c 'rg planted'"),
+            format!("cd {at}; git -C missing log -1"),
+        ] {
+            assert!(
+                credentials(&ask(&command), &root, Some(&data)).is_err(),
+                "{command}"
+            );
+        }
+    }
+
+    /// T103-006: `$?`, a variable whose values are in the line and text a command only prints are
+    /// no recursive read of the key folder; a variable nobody can say, or one that holds the
+    /// folder above the keys, still is.
+    #[test]
+    fn t103_006_numbers_known_variables_and_printed_text_are_not_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let root = data.join("work/orders");
+        for repo in ["orders", "contracts", "inventory"] {
+            std::fs::create_dir_all(data.join("work").join(repo)).unwrap();
+        }
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        let (work, above) = (data.join("work"), data.display().to_string());
+        let work = work.display();
+        let check = |command: &str| credentials(&bash(command), &root, Some(&data));
+        let refused: Vec<String> = [
+            r#"git diff A..HEAD --stat && diff a.py ../contracts/a.py; echo "diff exit $?""#.to_owned(),
+            format!(r#"python3 -m unittest 2>&1; echo "exit $?"; for r in contracts inventory; do echo "$r: $(git -C {work}/$r status --short --ignored)"; done; git status --short; git diff"#),
+            r#"for r in contracts inventory; do echo "=== $r"; git -C ../$r status -sb; git -C ../$r log --oneline -6; done"#.to_owned(),
+            format!(r#"C={work}/contracts; for f in shapes.py __init__.py; do git -C "$C" show 07ddf84:contracts/$f | diff -q - contracts/$f && echo "$f: same"; done; git -C "$C" rev-parse --short HEAD"#),
+            "x=$(date); git show HEAD".to_owned(),
+            "E=$(printf .%s env); git stash list".to_owned(),
+        ]
+        .iter()
+        .filter_map(|c| check(c).err().map(|e| format!("{c}: {e}")))
+        .collect();
+        assert!(refused.is_empty(), "{refused:#?}");
+        for command in [
+            &format!("C={above}; grep -r planted $C"),
+            &format!("C={above}; grep -r planted \"$C\""),
+            &format!("for d in {work} {above}; do grep -r planted $d; done"),
+            "C=../..; git -C $C grep planted; grep -r planted \"$C\"",
+            "C='x ../..'; grep -r planted $C",
+            "read C; grep -r planted $C",
+            "C=.; read C; grep -r planted $C",
+            "C=.; eval 'C=../..'; grep -r planted $C",
+            "C=.; C+=./..; grep -r planted $C",
+            "for d in ../*; do grep -r planted $d; done",
+            "x=$(grep -r planted ../..); git show HEAD",
+            "echo \"$(grep -r planted ../..)\"",
+            "echo `grep -r planted ../..`",
+            "echo `grep -r $X planted`",
+            "echo \"`grep -r planted ../..`\"",
+            "echo ../.. | xargs grep -r planted",
+            "x=$(pwd); git show HEAD; grep -r planted $x",
+            "git -C \"$X\" grep planted",
+            "GIT_WORK_TREE=$X git add -A",
+            "git log $(ls -d ../..)",
+        ] {
+            assert!(check(command).is_err(), "{command}");
+        }
+    }
+
+    /// T95-013: `$PWD` is the folder the command is in, unless a `cd` left for one it does not say.
+    #[test]
+    fn t95_013_the_folder_it_is_in_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let root = data.join("work/orders");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        let check = |command: &str| credentials(&bash(command), &root, Some(&data));
+        for command in [
+            "C=$PWD; git -C \"$C\" show --stat HEAD",
+            "C=\"${PWD}/src\"; git -C $C log",
+            "git -C \"$PWD\" diff",
+            "cd src && C=$PWD && grep -r x $C",
+        ] {
+            assert!(check(command).is_ok(), "{command}: {:?}", check(command));
+        }
+        for command in [
+            "cd ../.. && C=$PWD; grep -r planted $C",
+            "cd ../..; git -C $PWD grep planted",
+            "C=$PWD/../..; grep -r planted $C",
+            "cd \"$X\"; C=$PWD; git -C \"$C\" grep planted",
+            "cd -; grep -r planted $PWD",
+            "popd; grep -r planted $PWD",
+            "PWD=$X; grep -r planted $PWD",
+            "read PWD; grep -r planted $PWD",
+            "C=$PWDX; grep -r planted $C",
+            "C=$OLDPWD; grep -r planted $C",
+        ] {
+            assert!(check(command).is_err(), "{command}");
+        }
+    }
+
+    /// T110-002: a `$(…)` is judged as the command it is, and what it gives git is a revision or a
+    /// message; given to a reader, or to git as a folder, it is still a path nobody can say.
+    #[test]
+    fn t110_002_what_a_substitution_gives_git_is_no_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (data, root) = (home.join(".local/share/hae"), home.join("work/app"));
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let ask = |command: &str| PermissionAsk {
+            patterns: hae_tools::builtin::bash_command_patterns(command),
+            ..bash(command)
+        };
+        let message = "it's \"read\" / write (a `b` $c)\n\n1) x / y\n- ~ and ..";
+        let refused: Vec<String> = [
+            "git diff $(git merge-base main HEAD)".to_owned(),
+            "git diff --stat $(git rev-parse HEAD~1)".into(),
+            "git log --oneline \"$(git merge-base main HEAD)..HEAD\"".into(),
+            "git show \"$(git rev-parse HEAD)\"".into(),
+            "git diff $(git merge-base HEAD~1 HEAD)...HEAD --stat".into(),
+            "base=$(git merge-base HEAD~1 HEAD); git diff \"$base\"..HEAD".into(),
+            "for c in $(git rev-list HEAD~3..HEAD); do git show --stat $c; done".into(),
+            "git commit -q --allow-empty -m \"$(printf one)\"".into(),
+            "git add $(git ls-files -m) && git commit -m x".into(),
+            format!("git commit -m \"$(cat <<'EOF'\n{message}\nEOF\n)\""),
+            format!(
+                "git add -A && git commit -qam \"$(cat <<\"X\"\n{message}\nX\n)\" && git log -1"
+            ),
+            "git commit -m \"$(cat <<EOF\nread / write\nEOF\n)\"".into(),
+        ]
+        .iter()
+        .filter_map(|c| {
+            Some(format!(
+                "{c}: {}",
+                credentials(&ask(c), &root, Some(&data)).err()?
+            ))
+        })
+        .collect();
+        assert!(refused.is_empty(), "{refused:#?}");
+        let at = data.display();
+        for command in [
+            format!("git diff $(grep -r planted {at})"),
+            format!("git show $(find {at})"),
+            format!("git commit -m \"$(grep -r planted {at})\""),
+            format!("git commit -m \"$(cat <<EOF\n$(grep -r planted {at})\nEOF\n)\""),
+            format!("git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; grep -r planted {at}"),
+            format!("git diff $(git merge-base main HEAD) {at}"),
+            "git diff $(cat a) $(cat b)".into(),
+            "git diff --no-index $(git describe) x".into(),
+            "git diff $(git merge-base main HEAD) $X".into(),
+            "for d in $(cat where); do grep -r planted $d; done".into(),
+            "for d in $(cat where); do git diff $d $d; done".into(),
+            "git -C $(cat where) grep planted".into(),
+            "git diff $(git describe); grep -r planted $(cat where)".into(),
+            "D=$(cat where); git log $D; grep -r planted $D".into(),
+            "D=$(cat where); git -C $D log".into(),
+            "grep -r planted $(git describe)".into(),
+            "git show $X".into(),
+        ] {
+            let got = credentials(&ask(&command), &root, Some(&data));
+            assert!(got.is_err(), "{command}");
+        }
+        // The refusal says which word, and what to do.
+        let why = credentials(&ask("git diff $(cat a) $(cat b)"), &root, Some(&data));
+        let why = why.unwrap_err().to_string();
+        assert!(why.contains("write its result here"), "{why}");
+    }
+
+    /// T110-001: the sets of the shell's patterns.
+    #[test]
+    fn t110_001_glob_match_reads_sets_as_the_shell() {
+        for (name, pattern) in [
+            ("b", "[]b]"),
+            ("]", "[]b]"),
+            ("a", "[!]b]"),
+            ("k", "[[:alpha:]]"),
+            ("k]", "[[:alpha:]x]]"),
+            ("[id]", "[id]"),
+            ("i", "[id]"),
+            ("[", "["),
+            ("a[b", "a[b"),
+        ] {
+            assert!(glob_match(name, pattern), "{name} {pattern}");
+        }
+        for (name, pattern) in [
+            ("b", "[!]b]"),
+            ("ab", "[ab]"),
+            ("x", "["),
+            ("x", "[]"),
+            ("x", "[["),
+            ("c", "[ab]"),
+        ] {
+            assert!(!glob_match(name, pattern), "{name} {pattern}");
         }
     }
 

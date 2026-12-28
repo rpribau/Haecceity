@@ -6,7 +6,7 @@
 //! the thread's stack.
 
 use super::lang::{self, Act, At, Import};
-use super::{Context, ExtractConfig, FileOut, Language, cap, join, parent, resolve_rel};
+use super::{Context, ExtractConfig, FileOut, Language, cap, elsewhere, join, parent, resolve_rel};
 use crate::types::{NodeKind, Relation};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -234,6 +234,29 @@ fn walk_tree(
     for (import, line) in imports {
         if let Some(dst) = resolve_import(cfg, ctx, &out.path, &import) {
             out.edge(&file, &dst, Relation::Imports, "tree-sitter", Some(line));
+        } else if let Import::Py {
+            module,
+            level: 0,
+            names,
+        } = &import
+        {
+            // Neither the project's nor declared: maybe another project's (T97-002).
+            if names.is_empty() {
+                out.reference(
+                    &file,
+                    &elsewhere::import(module, "*"),
+                    Relation::Imports,
+                    line,
+                );
+            }
+            for name in names {
+                out.reference(
+                    &file,
+                    &elsewhere::import(module, name),
+                    Relation::Imports,
+                    line,
+                );
+            }
         }
     }
     defs
@@ -301,7 +324,7 @@ fn resolve_import(
                     .map(|d| d.key())
             }
         }
-        Import::Py { module, level } => {
+        Import::Py { module, level, .. } => {
             let rel_module = module.replace('.', "/");
             let candidates = |root: &str| {
                 let base = if rel_module.is_empty() {

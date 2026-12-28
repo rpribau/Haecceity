@@ -832,6 +832,23 @@ fn api(
                 .collect();
             paged(s, list, query, path)
         }
+        // T99-002: everyone who can push, the organisation's teams included; no pages.
+        ("GET", ["repos", o, r, "assignees"]) => {
+            let repo = format!("{o}/{r}");
+            if visible(s, &repo, &who).is_none() {
+                return not_found();
+            }
+            let list: Vec<&Value> = (s.users.iter())
+                .filter(|(login, _)| {
+                    let team = |t: &Team| {
+                        t.org == *o && rank(&t.permission) >= 2 && t.members.contains(login)
+                    };
+                    rank(&s.gitea_role(&repo, login)) >= 2 || s.gitea.teams.iter().any(team)
+                })
+                .map(|(_, user)| user)
+                .collect();
+            reply(200, json!(list))
+        }
         ("GET", ["repos", o, r, "issues"]) => {
             let repo = format!("{o}/{r}");
             if visible(s, &repo, &who).is_none() {

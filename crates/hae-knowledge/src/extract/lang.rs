@@ -35,6 +35,8 @@ pub(crate) enum Import {
     Py {
         module: String,
         level: usize,
+        /// What `from module import …` names (`*` for all of it); empty for `import module`.
+        names: Vec<String>,
     },
     Go(String),
     /// `source file` / `. file`
@@ -355,7 +357,11 @@ fn python(node: Node, src: &str, at: At) -> Act {
                     "aliased_import" => field(n, "name", src),
                     _ => None,
                 })
-                .map(|module| Import::Py { module, level: 0 })
+                .map(|module| Import::Py {
+                    module,
+                    level: 0,
+                    names: Vec::new(),
+                })
                 .collect();
             Act::Import(imports)
         }
@@ -363,9 +369,21 @@ fn python(node: Node, src: &str, at: At) -> Act {
             Some(m) => {
                 let t = text(m, src);
                 let level = t.chars().take_while(|c| *c == '.').count();
+                let mut cursor = node.walk();
+                let mut names: Vec<String> = node
+                    .children_by_field_name("name", &mut cursor)
+                    .filter_map(|n| match n.kind() {
+                        "aliased_import" => field(n, "name", src),
+                        _ => Some(text(n, src).to_owned()),
+                    })
+                    .collect();
+                if names.is_empty() {
+                    names.push("*".into());
+                }
                 Act::Import(vec![Import::Py {
                     module: t[level..].to_owned(),
                     level,
+                    names,
                 }])
             }
             None => Act::None,

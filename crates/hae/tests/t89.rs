@@ -261,6 +261,8 @@ async fn t89_a_read_raced_with_no_ask_reads_no_stored_key() {
         &[("T89_KEY", &key_s)],
     )
     .await;
+    // Not vacuous: the bash job, the forty calls and the stop all answered.
+    assert!(run.tool_results().len() >= 42, "{run:?}");
     let hits = (run.tool_results().iter())
         .filter(|(o, _)| o.contains(PLANTED))
         .count();
@@ -309,6 +311,8 @@ async fn t89_a_grep_raced_with_no_ask_reads_no_stored_key() {
         &[("T89_DIR", &dir)],
     )
     .await;
+    // Not vacuous: the bash job, the forty calls and the stop all answered.
+    assert!(run.tool_results().len() >= 42, "{run:?}");
     let hits = (run.tool_results().iter())
         .filter(|(o, _)| o.contains(PLANTED))
         .count();
@@ -613,6 +617,60 @@ async fn t89_a_file_replaced_while_its_ask_is_open_is_not_reported_written() {
 // ---------------------------------------------------------------------------------------------
 // (e) T87-006: what one "always" on a person's own file of the config folder allows.
 // ---------------------------------------------------------------------------------------------
+
+/// T89-003: an "always" on a script of the config folder would let every later write of it pass
+/// unseen, and a listed hook can run it outside the isolation. The editor takes "always" whenever
+/// it is offered; expected: none is offered and the second write is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn t89_a_second_write_of_a_config_folder_script_is_asked_again() {
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let home = p.home.path().canonicalize().unwrap();
+    let script = home.join("config/hae/hooks/t89.sh");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    let write = |id| (id, "write", json!({"filePath": script, "content": id}));
+    let server = MockNvidia::start(vec![
+        calls(&[write("one")]),
+        calls(&[write("two")]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let mut acp = Acp::start(&p, &config(&server, json!({})), &[]).await;
+    acp.prompt("go", &mut |ask| {
+        if options(ask).iter().any(|o| o == "allow_always") {
+            "allow_always".into()
+        } else {
+            "allow_once".into()
+        }
+    })
+    .await;
+    // Both writes ran (approved once each), and each was asked.
+    assert_eq!(
+        std::fs::read_to_string(&script).unwrap(),
+        "two",
+        "{}",
+        acp.all()
+    );
+    for id in ["one", "two"] {
+        let asks: Vec<_> = (acp.asks().into_iter())
+            .filter(|a| {
+                // The write's own `edit` ask: the folder's `external_directory` ask lifts nothing.
+                let call = &a["params"]["toolCall"];
+                call["toolCallId"] == id
+                    && call["title"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("edit:"))
+            })
+            .collect();
+        assert!(!asks.is_empty(), "write {id} was not asked: {}", acp.all());
+        assert!(
+            asks.iter()
+                .all(|a| !options(a).iter().any(|o| o == "allow_always")),
+            "\"always\" offered: {asks:?}"
+        );
+    }
+}
 
 /// T89-003: the person keeps a hook script in the config folder and lists the hook to run
 /// outside the isolation (`isolation.outside`, a hook that needs the person's programs). The

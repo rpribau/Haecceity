@@ -66,7 +66,8 @@ impl Tool for GlobTool {
 
             let (walk_root, pattern) = (root.clone(), args.pattern.clone());
             let mut files = tokio::task::spawn_blocking(move || {
-                let mut files: Vec<_> = (search::files(&real, &[pattern])?.iter())
+                let found = search::below(&real, search::files(&real, &[pattern])?);
+                let mut files: Vec<_> = (found.iter())
                     .map(|f| search::shown(&walk_root, &real, f))
                     .collect();
                 search::sort_by_mtime(&mut files);

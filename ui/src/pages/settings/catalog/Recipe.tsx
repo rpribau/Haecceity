@@ -1,7 +1,7 @@
 // The recipe (MOCKS-031 decisions 4-7): the registry name is the heading; where the requests go is the one important
-// thing; the publisher's words stand behind a rule, never where the page speaks; each header gets the name of an
-// environment variable (never a value) and the page says, in its own words, that the value goes to that host with
-// every request; "What will be written" is the host's own entry. The add is at the end, gated as Review's approve
+// thing; the publisher's words stand behind a rule, never where the page speaks; each header's
+// value is typed after the add, once, and kept as a secret (ST7a), and the page says, in its own words, that it goes to
+// that host with every request (a variable of this computer can stand for it, under its own disclosure); "What will be written" is the host's own entry. The add is at the end, gated as Review's approve
 // is (TrustGate: the end on screen, 300 ms still after the last render, a visible focused window, a person's own
 // pointer or key). MC3's deviation 1: the entry shown is a `catalog/get` with this remote and these variables, and
 // the add sends exactly those; any change of them is a new get, and so a new wait.
@@ -307,7 +307,7 @@ export function Recipe() {
               {r.inputs.map((i) => (
                 <InputRow key={i.key} input={i} host={host} value={vars[i.key] ?? ""} set={shown?.set} refused={previewError} onChange={(val) => setVars((old) => ({ ...old, [i.key]: val }))} />
               ))}
-              <p className="fine2">Name a variable; set its value where hae serve runs. Haecceity never takes a value in this page.</p>
+              <p className="fine2">You type each value once, on the next page. It is kept as a secret and never shown again.</p>
             </>
           ) : (
             <p className="panel-note cat-noinputs">It needs no key. If it asks you to sign in, that is not done from this page yet.</p>
@@ -396,27 +396,26 @@ function InputRow({ input: i, host, value, set, refused, onChange }: { input: Ca
         </span>
       </p>
       {i.description && <p className="cat-quote">{visible(i.description)}</p>}
-      <div className="cat-var-row">
-        <label htmlFor={fid}>Environment variable</label>
-        <input
-          id={fid}
-          className="field mono cat-var"
-          value={text}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="VARIABLE_NAME"
-          aria-describedby={`${fid}-state`}
-          onChange={(e) => setText(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), commit())}
-        />
-        <span id={`${fid}-state`}>{state}</span>
-      </div>
-      {named && !hostRefused && (
-        <p className="cat-consequence">
-          The value of <code>${value}</code> is sent to {host} with every request.
-        </p>
-      )}
+      {named && !hostRefused && <p className="cat-consequence">Its value is sent to {host} with every request.</p>}
+      <details className="st-more" open={hostRefused || undefined}>
+        <summary>Use a variable of this computer</summary>
+        <div className="cat-var-row">
+          <label htmlFor={fid}>Environment variable</label>
+          <input
+            id={fid}
+            className="field mono cat-var"
+            value={text}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="VARIABLE_NAME"
+            aria-describedby={`${fid}-state`}
+            onChange={(e) => setText(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), commit())}
+          />
+          <span id={`${fid}-state`}>{state}</span>
+        </div>
+      </details>
     </div>
   );
 }

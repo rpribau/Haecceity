@@ -187,13 +187,17 @@ fn role_name(role: ForgeRole) -> &'static str {
     }
 }
 
+/// Where a person signs in to `host` (as shown): the page's place first.
+fn sign_in_first(host: &str) -> String {
+    format!(
+        "Sign in to {host} first: web page, Settings › Team and forges › Sign in, or hae forge login {host}"
+    )
+}
+
 /// The sentence for a forge failure: the product's, never the forge's words (T58-010).
 fn forge_refusal(e: &ForgeError, host: &str) -> Refused {
     match e {
-        ForgeError::NeedsLogin => Refused::new(
-            Reason::NotSignedIn,
-            format!("Sign in to {host} first, in a terminal: hae forge login {host}"),
-        ),
+        ForgeError::NeedsLogin => Refused::new(Reason::NotSignedIn, sign_in_first(host)),
         ForgeError::Unsupported => Refused::new(
             Reason::UnsupportedForge,
             format!("Teams work on GitHub and on your own Gitea; {host} is neither here"),
@@ -221,7 +225,7 @@ fn address(env: &Env, remote: &str) -> Result<Address, Refused> {
         return Err(Refused::new(
             Reason::UnsupportedForge,
             format!(
-                "{shown} must be the plain address: no user name, token, query or fragment in it (sign in with hae forge login instead)"
+                "{shown} must be the plain address: no user name, token, query or fragment in it (you sign in to a forge in Settings › Team and forges, or with hae forge login)"
             ),
         ));
     }
@@ -298,10 +302,7 @@ pub fn plan(env: &Env, verb: Verb, remote: &str, lead_keys: &[String]) -> TeamPl
         None => {
             return bare(Refused::new(
                 Reason::NotSignedIn,
-                format!(
-                    "Sign in to {0} first, in a terminal: hae forge login {0}",
-                    visible(&a.entry)
-                ),
+                sign_in_first(&visible(&a.entry)),
             ));
         }
     };
@@ -488,17 +489,8 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
                 Ok(parts) => parts,
                 Err(_) => return Confirmed::Refused(push_refused()),
             };
-            if !lead_keys.is_empty()
-                && let Ok(mut state) = hae_team::state::State::load(&team)
-            {
-                for fp in lead_keys {
-                    if !state.anchors.contains(fp) {
-                        state.anchors.push(fp.clone());
-                    }
-                }
-                if state.save(&team).is_err() {
-                    return Confirmed::Refused(push_refused());
-                }
+            if !lead_keys.is_empty() && hae_team::anchor_leads(&team, lead_keys).is_err() {
+                return Confirmed::Refused(push_refused());
             }
             hae_team::repo::join(&team, &p.account, &login, now, kind)
         }
@@ -648,10 +640,7 @@ pub fn collaborators(env: &Env) -> Result<Collaborators, Refused> {
     if signed_in(env.config, env.data_dir, &a.entry, &a.slug.host).is_none() {
         return Err(Refused::new(
             Reason::NotSignedIn,
-            format!(
-                "Sign in to {0} first, in a terminal: hae forge login {0}",
-                visible(&a.entry)
-            ),
+            sign_in_first(&visible(&a.entry)),
         ));
     }
     let adapter: std::sync::Arc<dyn Forge> =

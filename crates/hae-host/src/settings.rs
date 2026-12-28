@@ -1,6 +1,6 @@
 //! The host's settings verbs (SETTINGS-UI.md §6, §8, ST2): `settings/get`, `set`, `confirm`,
-//! `undo`, `seen` and `file`. The secret, sign-in and skill verbs stay stubs (`not_yet`) until
-//! ST7a to ST7d.
+//! `undo`, `seen` and `file`, and (ST7a) `secrets/set` and `secrets/remove`; [`signin`] has
+//! ST7b's and ST7c's sign-ins. The skill verb stays a stub (`not_yet`) until ST7d.
 //!
 //! **Who is a person.** Every verb that writes passes [`gate::settings_write`]: a paired
 //! WebSocket a person reads with the trust screen, never stdio (so never ACP, `--stdio` or a
@@ -41,17 +41,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use hae_config::keys::Secret;
 use hae_config::settings::{self as table, Guard, Kind, MAPS, MapDef, NOT_IN_PAGE, ROWS, Row};
 use hae_config::settings_log::{self as log, Viewer, url_shown};
 use hae_config::write::{self, ABSENT, Change, Snapshot, WriteError};
-use hae_config::{ConfigError, ConfigOrigin, LoadOptions, LoadedConfig, mcp_write};
+use hae_config::{ConfigError, ConfigOrigin, LoadOptions, LoadedConfig, mcp_write, secrets};
 use hae_protocol::visible;
 use hae_protocol::wire::{
-    Empty, RpcError, SettingClass, SettingMap, SettingOrigin, SettingRow, SettingsChangedParams,
-    SettingsConfirmLine, SettingsConfirmParams, SettingsConfirmation, SettingsFile,
-    SettingsFileFix, SettingsFileParams, SettingsFileState, SettingsGetParams, SettingsGetResult,
-    SettingsRefusal, SettingsSaved, SettingsSeenParams, SettingsSetParams, SettingsSetResult,
-    SettingsUndoParams, codes,
+    Empty, RpcError, SecretRemoveParams, SecretSetParams, SecretSetResult, SettingClass,
+    SettingMap, SettingOrigin, SettingRow, SettingsChangedParams, SettingsConfirmLine,
+    SettingsConfirmParams, SettingsConfirmation, SettingsFile, SettingsFileFix, SettingsFileParams,
+    SettingsFileState, SettingsGetParams, SettingsGetResult, SettingsRefusal, SettingsSaved,
+    SettingsSeenParams, SettingsSetParams, SettingsSetResult, SettingsUndoParams, codes,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -60,6 +61,9 @@ use tokio::time::Instant;
 
 use crate::Slots;
 use crate::gate::{self, ConfirmCheck};
+
+mod signin;
+pub use signin::{signin_cancel, signin_out, signin_start, signin_status};
 
 #[cfg(test)]
 mod tests;
@@ -105,6 +109,8 @@ pub struct Served {
     direct: VecDeque<Instant>,
     /// Confirmations drawn in the last minute (R3).
     confirms: VecDeque<Instant>,
+    /// ST7b, ST7c: its sign-in, running or just over.
+    signin: Option<signin::Flow>,
 }
 
 /// A confirmation drawn and not yet used.
@@ -122,6 +128,13 @@ struct Pending {
 enum Pend {
     /// A change set (`settings/set`, or `settings/undo` of `undoes`).
     Changes { reqs: Vec<Req>, undoes: Option<u64> },
+    /// ST7a, `secrets/set`: the change that writes the reference, and the value, which waits in
+    /// memory only (`Secret` prints nothing).
+    Secret {
+        req: Req,
+        id: String,
+        secret: Arc<Secret>,
+    },
     /// `settings/file { fix: private }`.
     Private,
 }
@@ -131,6 +144,9 @@ enum Pend {
 pub struct Memory {
     conns: Mutex<HashMap<String, Served>>,
     terminal: Mutex<Option<Terminal>>,
+    /// Sign-ins started in the last minute, by any connection.
+    signins: Mutex<VecDeque<Instant>>,
+    signin_wait: Mutex<Option<std::time::Duration>>,
 }
 
 impl std::fmt::Debug for Memory {
@@ -285,6 +301,8 @@ struct Ctx {
     listed: Option<BTreeSet<String>>,
     /// Servers both the settings file and the server list define: changed by neither here.
     doubled: BTreeSet<String>,
+    /// The forge hosts a sign-in runs for now (`[A11]`).
+    signing_in: Vec<String>,
 }
 
 impl Ctx {
@@ -323,6 +341,7 @@ impl Ctx {
             secrets,
             listed,
             doubled,
+            signing_in: host.settings().signing_in(),
         }
     }
 
@@ -438,7 +457,7 @@ fn list_error(path: &[String], e: &mcp_write::McpFileError) -> RpcError {
         E::Defined(_) | E::InFile { .. } => bad_value(path, "a name no other server uses"),
         E::Literal(_) => bad_value(
             path,
-            "values with no password or token in them (a server's secret is not typed here yet)",
+            "values with no password or token in them (a secret is typed in What it needs to sign in)",
         ),
         E::Invalid(_) => bad_value(path, "a server Haecceity can start"),
         _ => file_refused("your list of servers cannot be written now"),
@@ -694,6 +713,7 @@ fn label(path: &[String]) -> String {
         "forge.*.kind" => "Kind",
         "forge.*.allow_private" => "It is on my own network",
         "forge.*.ca_file" => "Its certificate",
+        "forge.*.client_id" => "Its sign-in app",
         "web.enabled" => "Search the web and read pages",
         "web.allow_domains" => "Only these sites",
         "web.deny_domains" => "Never these sites",
@@ -818,12 +838,13 @@ fn spellings(host: &str) -> Vec<String> {
     all
 }
 
-/// `[A11]`: a host Haecceity holds a sign-in for: a stored one (under any of its spellings), or
-/// a set token variable.
+/// `[A11]`: a host Haecceity holds a sign-in for: a stored one (under any of its spellings), one
+/// that is being made now, or a set token variable.
 fn signed_in(ctx: &Ctx, configs: &[&Value], host: &str) -> bool {
     let stored = spellings(host).iter().any(|h| {
         std::fs::read_dir(ctx.data.join(hae_forge::auth::AUTH_DIR).join(h))
             .is_ok_and(|mut d| d.next().is_some())
+            || ctx.signing_in.contains(h)
     });
     let host = host.to_ascii_lowercase();
     let token = configs.iter().any(|c| {
@@ -866,6 +887,8 @@ struct Plan {
     keys: Vec<String>,
     /// ST6m: written in the server list, not the settings file.
     list: Option<ListWrite>,
+    /// ST7a: one name of a server's headers or variables, whose value is the host's reference.
+    secret: bool,
 }
 
 /// What a path names: one row, or a whole entry of a map.
@@ -1238,12 +1261,25 @@ fn plan(
     reqs: &[Req],
     served: Option<(&ServedPaths, &HashSet<Vec<String>>)>,
 ) -> Result<Plan, RpcError> {
+    plan_with(ctx, snap, reqs, served, false)
+}
+
+/// [`plan`]; `secret`: `reqs` is the one change [`secret_plan`] made, not the page's.
+fn plan_with(
+    ctx: &Ctx,
+    snap: &Snapshot,
+    reqs: &[Req],
+    served: Option<(&ServedPaths, &HashSet<Vec<String>>)>,
+    secret: bool,
+) -> Result<Plan, RpcError> {
     let (user_dir, state, options) = ctx.writable()?;
     if reqs.is_empty() || reqs.len() > MAX_CHANGES {
         return Err(refuse(SettingsRefusal::BadValue, "send 1 to 16 changes"));
     }
-    for req in reqs {
-        target(ctx, req)?;
+    if !secret {
+        for req in reqs {
+            target(ctx, req)?;
+        }
     }
     for (path, checked) in certificates_of(user_dir, reqs) {
         if let Err(e) = checked {
@@ -1391,6 +1427,10 @@ fn plan(
     } else {
         None
     };
+    if secret {
+        let alone = alone.as_ref().map(|(before, _, _)| before);
+        secret_goes_to_its_own_server(&reqs[0].path, &before, alone)?;
+    }
     // T81-004: a field of a server nothing defines is an add, and an add is the whole entry, with
     // the server list's checks. So is an add while that list cannot be read.
     for req in reqs
@@ -1436,10 +1476,10 @@ fn plan(
         None => None,
     };
     let (mut class, mut weakening, mut means) = classify(ctx, snap, &before, &after, reqs)?;
-    invariant(ctx, &before, &after)?;
+    invariant(ctx, snap, &before, &after)?;
     if let Some((before, after, _)) = &alone {
         let (other, weak, why) = classify(ctx, snap, before, after, reqs)?;
-        invariant(ctx, before, after)?;
+        invariant(ctx, snap, before, after)?;
         if other == SettingClass::Confirmed {
             class = other;
         }
@@ -1484,6 +1524,7 @@ fn plan(
         lines,
         keys: reqs.iter().map(|r| table::shown_key(&r.path)).collect(),
         list,
+        secret,
     })
 }
 
@@ -1742,7 +1783,12 @@ fn starts_outside(loaded: &LoadedConfig) -> BTreeMap<(&'static str, String), Val
     found
 }
 
-fn invariant(ctx: &Ctx, before: &LoadedConfig, after: &LoadedConfig) -> Result<(), RpcError> {
+fn invariant(
+    ctx: &Ctx,
+    snap: &Snapshot,
+    before: &LoadedConfig,
+    after: &LoadedConfig,
+) -> Result<(), RpcError> {
     let (b, a) = (config_json(&before.config), config_json(&after.config));
     let p = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
     let strings = |v: Value| -> BTreeSet<String> {
@@ -1908,7 +1954,15 @@ fn invariant(ctx: &Ctx, before: &LoadedConfig, after: &LoadedConfig) -> Result<(
             .map(|(_, p)| p.clone())
             .collect()
     };
-    if !after.env_used.is_subset(&before.env_used) || !files(after).is_subset(&files(before)) {
+    // ST7a: `substitutions` names one place per value, so of two secrets with the same value the
+    // second shows only once the first is replaced; one the files refer to already is not new.
+    let written = secrets::ids(&ctx.data, &snap.value);
+    let held = files(before);
+    let new_file = files(after).into_iter().any(|p| {
+        let ids = secrets::ids(&ctx.data, &Value::String(p.clone()));
+        !held.contains(&p) && (ids.is_empty() || !ids.is_subset(&written))
+    });
+    if !after.env_used.is_subset(&before.env_used) || new_file {
         return Err(refuse(SettingsRefusal::BadValue, READS));
     }
     Ok(())
@@ -2053,6 +2107,21 @@ fn served_class(
     (row.class, why)
 }
 
+/// ST7a: the names of a secret map that hold no value now: empty, or made from a variable or a
+/// secret file that is not there (`Bearer {env:TOKEN}` with no `TOKEN`).
+fn unset(ctx: &Ctx, path: &[String], map: &Value) -> Vec<String> {
+    let written = ctx.loaded.written.get(&path[..path.len() - 1].join("."));
+    (map.as_object().into_iter().flatten())
+        .filter(|(_, v)| {
+            let v = v.as_str().unwrap_or_default();
+            let pieces = written.and_then(|w| w.get(v));
+            v.trim().is_empty()
+                || pieces.is_some_and(|p| p.iter().any(|piece| piece.value().is_empty()))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// The rows of the table as they are now, entries of maps included; `only`: the rows at or
 /// under these paths.
 fn rows(ctx: &Ctx, snap: Option<&Snapshot>, only: Option<&[Vec<String>]>) -> Vec<SettingRow> {
@@ -2091,6 +2160,8 @@ fn rows(ctx: &Ctx, snap: Option<&Snapshot>, only: Option<&[Vec<String>]>) -> Vec
                 origin_shown,
                 project: row.project,
                 this_chat: None,
+                unset: matches!(row.kind, Kind::SecretMap(_))
+                    .then(|| unset(ctx, &path, &at(&effective, &path))),
                 page: row.page,
                 why,
                 path,
@@ -2277,6 +2348,7 @@ pub async fn get(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcE
         recent,
         since,
         notes,
+        sign_ins: signin::sign_ins(&ctx),
     })
 }
 
@@ -2307,14 +2379,14 @@ pub async fn set(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcE
         .collect();
     let reqs = certificates(&ctx, &snap, reqs)?;
     let plan = plan(&ctx, &snap, &reqs, Some((&paths, &maps)))?;
-    decide(
+    to_value(decide(
         slots,
         conn,
         &ctx,
         &snap,
         plan,
         Pend::Changes { reqs, undoes: None },
-    )
+    )?)
 }
 
 /// A decided plan: written when direct, drawn as a confirmation when not.
@@ -2325,12 +2397,12 @@ fn decide(
     snap: &Snapshot,
     plan: Plan,
     what: Pend,
-) -> Result<Value, RpcError> {
+) -> Result<SettingsSetResult, RpcError> {
     let memory = slots.host().settings();
     let now = Instant::now();
     let undoes = match &what {
         Pend::Changes { undoes, .. } => *undoes,
-        Pend::Private => None,
+        Pend::Secret { .. } | Pend::Private => None,
     };
     if plan.class == SettingClass::Direct {
         let ok = memory.with(conn, |s| {
@@ -2346,8 +2418,11 @@ fn decide(
                 "too many changes at once; wait a moment",
             ));
         }
-        let saved = write_plan(slots, conn, ctx, &plan, undoes)?;
-        return to_value(SettingsSetResult {
+        let saved = match &what {
+            Pend::Secret { id, secret, .. } => write_secret(slots, conn, ctx, &plan, id, secret)?,
+            _ => write_plan(slots, conn, ctx, &plan, undoes)?,
+        };
+        return Ok(SettingsSetResult {
             saved: Some(saved),
             confirm: None,
         });
@@ -2385,7 +2460,7 @@ fn decide(
             what,
         });
     });
-    to_value(SettingsSetResult {
+    Ok(SettingsSetResult {
         saved: None,
         confirm: Some(confirmation),
     })
@@ -2405,17 +2480,31 @@ fn write_plan(
     let old = match &plan.list {
         Some(l) => {
             let entry_path = ["mcp".to_owned(), l.name.clone()];
-            mcp_write::replace_user_server(user_dir, &l.name, l.entry.as_ref(), &l.expect)
-                .map_err(|e| list_error(&entry_path, &e))?;
+            let held =
+                mcp_write::replace_user_server(user_dir, &l.name, l.entry.as_ref(), &l.expect)
+                    .map_err(|e| list_error(&entry_path, &e))?;
+            if plan.secret
+                && let (Some(old), Some(new)) = (&held, &l.entry)
+            {
+                crate::catalog::follow_line(&ctx.data, user_dir, &l.name, old, new);
+            }
             after_list(slots, ctx, l, plan.class == SettingClass::Confirmed);
             l.old.clone()
         }
         None => {
-            write::apply(user_dir, &plan.changes)
-                .map_err(|e| write_error(&e))?
-                .old
+            let applied = match plan.changes.as_slice() {
+                [change] if plan.secret => write::apply_secret(user_dir, change),
+                changes => write::apply(user_dir, changes),
+            };
+            applied.map_err(|e| write_error(&e))?.old
         }
     };
+    // ST7a: a secret the files no longer refer to (replaced, removed, its server removed) goes,
+    // after the write (`[A15]`).
+    let held: Value = old.iter().flatten().cloned().collect();
+    if !secrets::forget(&ctx.data, user_dir, &held) {
+        tracing::warn!("settings: a secret no longer used stays in the secret folder");
+    }
     let rev = doc_snapshot(user_dir).map(|s| s.rev).unwrap_or_default();
     let class = match plan.class {
         SettingClass::Confirmed => log::Class::Confirmed,
@@ -2443,6 +2532,11 @@ fn write_plan(
         0
     });
     let fresh = Ctx::new(slots);
+    // T90-003: a key just written in a file closes it to the model at once (and one moved out
+    // opens it again).
+    if fresh.load_error.is_none() {
+        hae_core::note_secret_files(&fresh.loaded);
+    }
     let snap = doc_snapshot(user_dir).ok();
     let paths: Vec<Vec<String>> = plan.changes.iter().map(|c| c.path.clone()).collect();
     let rows = rows(&fresh, snap.as_ref(), Some(&paths));
@@ -2586,6 +2680,25 @@ pub async fn confirm(slots: &Slots, conn: &str, params: Value) -> Result<Value, 
                 confirm: None,
             })
         }
+        Pend::Secret { req, id, secret } => {
+            let snap = snapshot(&ctx)?;
+            let plan = secret_plan(&ctx, &snap, &req)?;
+            if view_hash(&plan, &snap.rev, None) != pending.hash {
+                return Err(refuse(
+                    SettingsRefusal::Changed,
+                    "your settings changed while this was open; nothing was changed",
+                ));
+            }
+            let plan = Plan {
+                class: SettingClass::Confirmed,
+                ..plan
+            };
+            let saved = write_secret(slots, conn, &ctx, &plan, &id, &secret)?;
+            to_value(SettingsSetResult {
+                saved: Some(saved),
+                confirm: None,
+            })
+        }
         Pend::Private => {
             make_private(&ctx)?;
             let (user_dir, _, _) = ctx.writable()?;
@@ -2629,7 +2742,7 @@ pub async fn undo(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
         .ok_or_else(|| nothing("this changed again since; nothing was undone"))?;
     let reqs = undo_reqs(entry, &snap).map_err(nothing)?;
     let plan = plan(&ctx, &snap, &reqs, None)?;
-    decide(
+    to_value(decide(
         slots,
         conn,
         &ctx,
@@ -2639,7 +2752,7 @@ pub async fn undo(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
             reqs,
             undoes: Some(p.entry),
         },
-    )
+    )?)
 }
 
 /// `settings/seen` (`[A8]` (a)): "Keep it" for these weakenings, on the page's surface only.
@@ -2678,6 +2791,7 @@ pub async fn file(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
     let plan = Plan {
         changes: Vec::new(),
         list: None,
+        secret: false,
         class: SettingClass::Confirmed,
         weakening: false,
         means: vec![
@@ -2696,7 +2810,7 @@ pub async fn file(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
         rev,
         value: Value::Null,
     };
-    decide(slots, conn, &ctx, &snap, plan, Pend::Private)
+    to_value(decide(slots, conn, &ctx, &snap, plan, Pend::Private)?)
 }
 
 /// A revision of a loose file (its bytes), so a confirm sees a change made since.
@@ -2735,35 +2849,289 @@ fn make_private(ctx: &Ctx) -> Result<(), RpcError> {
     Ok(())
 }
 
+// ---- Secrets (ST7a) ----------------------------------------------------------------------------
+
+/// The longest value kept (characters).
+const MAX_SECRET: usize = 8192;
+/// A header that decides where a request goes or where it ends is no place for a secret.
+const FRAMING: [&str; 8] = [
+    "host",
+    "connection",
+    "content-length",
+    "content-type",
+    "transfer-encoding",
+    "te",
+    "trailer",
+    "upgrade",
+];
+const NOT_YOURS: &str =
+    "This server is not one of your own list, so nothing you type here is given to it.";
+const ELSEWHERE: &str = "Another settings file changes what this server is, so its secrets are not \
+                         changed here.";
+
+/// The path of one name in a server's headers or variables, checked: the server is one entry of
+/// the person's own files and of the kind that has them (`[A15]`: servers only).
+fn secret_path(
+    ctx: &Ctx,
+    snap: &Snapshot,
+    path: &[String],
+    name: &str,
+) -> Result<Vec<String>, RpcError> {
+    let [section, server, field] = path else {
+        return Err(refuse(
+            SettingsRefusal::UnknownKey,
+            "this version of Haecceity has no such setting",
+        ));
+    };
+    let header = field == "headers";
+    if section != "mcp" || !(header || field == "environment") {
+        return Err(never(path, NOT_IN_PAGE));
+    }
+    if ctx.doubled.contains(server) {
+        return Err(never(path, MCP_TWICE));
+    }
+    let Some(entry) = snap.get(&path[..2]).filter(|e| e.is_object()) else {
+        return Err(never(path, NOT_YOURS));
+    };
+    if (entry["type"] == "remote") != header {
+        return Err(bad_value(
+            path,
+            "headers of an address, or variables of a program",
+        ));
+    }
+    let word = |ok: fn(u8) -> bool| (1..=128).contains(&name.len()) && name.bytes().all(ok);
+    let ok = if header {
+        word(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            && !FRAMING.contains(&name.to_ascii_lowercase().as_str())
+    } else {
+        word(|b| b.is_ascii_alphanumeric() || b == b'_') && !name.as_bytes()[0].is_ascii_digit()
+    };
+    if !ok {
+        return Err(bad_value(
+            path,
+            if header {
+                "the name of a header that can carry a secret"
+            } else {
+                "a name of letters, digits and _"
+            },
+        ));
+    }
+    let held = entry[field].as_object();
+    // A header's name has no case: never the same one twice.
+    let same = |k: &&String| {
+        if header {
+            k.eq_ignore_ascii_case(name)
+        } else {
+            *k == name
+        }
+    };
+    let known = held.and_then(|m| m.keys().find(same));
+    if known.is_none() && held.is_some_and(|m| m.len() >= if header { 16 } else { 32 }) {
+        return Err(bad_value(path, "no more names"));
+    }
+    let name = known.cloned().unwrap_or_else(|| name.to_owned());
+    Ok([path, &[name]].concat())
+}
+
+/// The words before the value a server wants (`Bearer `), kept in the settings: those the entry has
+/// before its reference, or `Bearer ` for an `Authorization` typed as one word.
+fn secret_prefix(name: &str, old: Option<&str>, secret: &str) -> String {
+    let scheme = |s: &str| {
+        s.strip_suffix(' ')
+            .is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric()))
+    };
+    let written = old
+        .and_then(|o| o.split_once('{'))
+        .filter(|(before, rest)| scheme(before) && rest.find('}') == Some(rest.len() - 1));
+    if let Some((before, _)) = written {
+        return before.to_owned();
+    }
+    if !name.eq_ignore_ascii_case("authorization") || secret.contains(' ') {
+        return String::new();
+    }
+    // A value written by hand: `Token abc`.
+    old.and_then(|o| o.split_once(' '))
+        .map(|(word, _)| format!("{word} "))
+        .filter(|w| scheme(w))
+        .unwrap_or_else(|| "Bearer ".to_owned())
+}
+
+/// T81, T85: what is typed for a server is given to the server the person's own files define, and
+/// to no other layer's idea of it; and nothing outside the isolation gets a new value from here.
+fn secret_goes_to_its_own_server(
+    path: &[String],
+    before: &LoadedConfig,
+    alone: Option<&LoadedConfig>,
+) -> Result<(), RpcError> {
+    let server = path[1].as_str();
+    let what = |l: &LoadedConfig| {
+        let config = config_json(&l.config);
+        ["type", "url", "command", "cwd", "oauth"].map(|f| at(&config, &["mcp", server, f]))
+    };
+    if before.project_mcp_servers.contains(server)
+        || alone.is_some_and(|alone| what(alone) != what(before))
+    {
+        return Err(never(path, ELSEWHERE));
+    }
+    let item = ("mcp", server.to_owned());
+    if [Some(before), alone]
+        .into_iter()
+        .flatten()
+        .any(|l| starts_outside(l).contains_key(&item))
+    {
+        return Err(never(
+            path,
+            "This server runs outside the isolation, so nothing you type here is given to it.",
+        ));
+    }
+    Ok(())
+}
+
+/// Decides `req`, the one change of a secret verb: [`plan`]'s checks, `[A16]`'s class and the view.
+/// A name the server has is direct; a new one is confirmed, and so is a variable that decides what
+/// code a program runs, whether new or not.
+fn secret_plan(ctx: &Ctx, snap: &Snapshot, req: &Req) -> Result<Plan, RpcError> {
+    let mut plan = plan_with(ctx, snap, std::slice::from_ref(req), None, true)?;
+    let (server, name) = (visible(&req.path[1]), visible(&req.path[3]));
+    let header = req.path[2] == "headers";
+    let new = snap.get(&req.path).is_none();
+    let code = !header && hae_core::loads_code(&req.path[3]);
+    if req.value.is_none() {
+        plan.class = SettingClass::Direct;
+        return Ok(plan);
+    }
+    if new || code {
+        plan.class = SettingClass::Confirmed;
+    }
+    let what = if header { "header" } else { "variable" };
+    plan.title = if new {
+        format!("Give {server} a new {what}?")
+    } else {
+        format!("Replace a {what} of {server}?")
+    };
+    plan.lines = vec![SettingsConfirmLine {
+        label: format!("The {what}"),
+        before: None,
+        after: name,
+        mono: true,
+    }];
+    plan.means = vec![
+        if header {
+            format!("{server} is sent this header with every request, in every new chat.")
+        } else {
+            format!(
+                "{server} starts with this variable in every new chat. A variable's name can \
+                 change how a program runs (for example NODE_OPTIONS), so Haecceity asks."
+            )
+        },
+        "Its value is what you typed. It is kept as a secret and never shown again.".to_owned(),
+    ];
+    Ok(plan)
+}
+
+/// Writes the secret's own file, then the reference ([`write_plan`]); a reference that is not
+/// written takes the file with it.
+fn write_secret(
+    slots: &Slots,
+    conn: &str,
+    ctx: &Ctx,
+    plan: &Plan,
+    id: &str,
+    secret: &Secret,
+) -> Result<SettingsSaved, RpcError> {
+    let host = slots.host();
+    secrets::save(&ctx.data, &[host.project_root(), host.cwd()], id, secret)
+        .map_err(|e| file_refused(&e.to_string()))?;
+    write_plan(slots, conn, ctx, plan, None).inspect_err(|_| {
+        secrets::delete(&ctx.data, id);
+    })
+}
+
+fn secret_result(r: SettingsSetResult) -> Result<Value, RpcError> {
+    to_value(SecretSetResult {
+        saved: r.saved.is_some(),
+        entry: r.saved.map(|s| s.entry).filter(|e| *e > 0),
+        confirm: r.confirm,
+    })
+}
+
+/// `secrets/set` (§8.5, `[A15]`, `[A16]`): the value goes to a file of its own
+/// (`hae_config::secrets`) and the settings get a reference to it. No reply, record or line of the
+/// terminal holds the value.
+pub async fn secret_set(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcError> {
+    let info = slots.conn_info(conn)?;
+    gate::settings_write(&info).map_err(gate::settings_error)?;
+    let SecretSetParams { path, name, secret } = parse(params)?;
+    // Trimmed: a paste brings its line break.
+    let mut secret = Secret::new(secret.trim().to_owned());
+    let ctx = Ctx::new(slots);
+    let snap = snapshot(&ctx)?;
+    let path = secret_path(&ctx, &snap, &path, &name)?;
+    let old = snap.get(&path).and_then(Value::as_str);
+    let mut prefix = String::new();
+    if path[2] == "headers" {
+        prefix = secret_prefix(&path[3], old, secret.expose());
+        // The word typed again before the value: once is enough.
+        let typed = secret.expose();
+        if (typed.get(..prefix.len())).is_some_and(|t| t.eq_ignore_ascii_case(&prefix)) {
+            secret = Secret::new(typed[prefix.len()..].trim_start().to_owned());
+        }
+    }
+    let text = secret.expose();
+    let ok = (1..=MAX_SECRET).contains(&text.chars().count())
+        && !text.chars().any(char::is_control)
+        && (path[2] != "headers" || text.is_ascii());
+    if !ok {
+        return Err(bad_value(
+            &path[..3],
+            "a value of one line, of 1 to 8192 letters, digits and signs",
+        ));
+    }
+    let id = secrets::new_id();
+    let reference = secrets::reference(&ctx.data, &id).ok_or_else(|| {
+        file_refused("the folder Haecceity keeps secrets in has a name it cannot use")
+    })?;
+    let req = Req {
+        h: snap.h(&path),
+        value: Some(Value::String(format!("{prefix}{reference}"))),
+        path,
+    };
+    let plan = secret_plan(&ctx, &snap, &req)?;
+    let secret = Arc::new(secret);
+    let what = Pend::Secret { req, id, secret };
+    secret_result(decide(slots, conn, &ctx, &snap, plan, what)?)
+}
+
+/// `secrets/remove`: the reference is written out first, then the file is deleted (`[A15]`).
+pub async fn secret_remove(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcError> {
+    let info = slots.conn_info(conn)?;
+    gate::settings_write(&info).map_err(gate::settings_error)?;
+    let p: SecretRemoveParams = parse(params)?;
+    let ctx = Ctx::new(slots);
+    let snap = snapshot(&ctx)?;
+    let path = secret_path(&ctx, &snap, &p.path, &p.name)?;
+    if snap.get(&path).is_none() {
+        return Err(bad_value(&path[..3], "a name this server has"));
+    }
+    let req = Req {
+        h: snap.h(&path),
+        value: None,
+        path,
+    };
+    let plan = secret_plan(&ctx, &snap, &req)?;
+    let reqs = vec![req];
+    let what = Pend::Changes { reqs, undoes: None };
+    secret_result(decide(slots, conn, &ctx, &snap, plan, what)?)
+}
+
 fn not_yet() -> Result<Value, RpcError> {
-    Err(refusal(
+    Err(refuse(
         SettingsRefusal::NotYet,
         "this version of Haecceity cannot do this from the page yet",
-        None,
     ))
 }
 
-/// Stub signature of the verbs later packages fill: `(slots, conn, params)`.
-macro_rules! stubs {
-    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
-        $(#[$doc])*
-        pub async fn $name(_slots: &Slots, _conn: &str, _params: Value) -> Result<Value, RpcError> {
-            not_yet()
-        }
-    )*};
+/// `skills/install`: a stub until ST7d.
+pub async fn skill_install(_: &Slots, _: &str, _: Value) -> Result<Value, RpcError> {
+    not_yet()
 }
-
-stubs!(
-    /// `secrets/set` (ST7a).
-    secret_set,
-    /// `secrets/remove` (ST7a).
-    secret_remove,
-    /// `signin/start` (ST7b, ST7c).
-    signin_start,
-    /// `signin/status` (ST7b, ST7c).
-    signin_status,
-    /// `signin/cancel` (ST7b, ST7c).
-    signin_cancel,
-    /// `skills/install` (ST7d).
-    skill_install,
-);

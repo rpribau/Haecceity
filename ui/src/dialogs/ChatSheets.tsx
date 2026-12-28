@@ -224,7 +224,7 @@ function CardSheet({ s }: { s: Extract<Sheet, { kind: "card" }> }) {
     if (!trustedOk(e) || !view || stale || busy) return;
     setBusy(true);
     chatCommand("card", args(view.hash)).then(
-      (r) => (setMade(r.text.includes(": queued (") ? W.cardQueued : W.cardDone), s.done?.()),
+      () => (setMade(W.cardDone), s.done?.()),
       (x) => (setSent(refusalText(x)), setBusy(false)),
     );
   };
@@ -241,7 +241,7 @@ function CardSheet({ s }: { s: Extract<Sheet, { kind: "card" }> }) {
         <>
           <Cancel />
           <span className="grow" />
-          <button type="button" className="btn btn-primary" disabled={!view || stale || busy || !!bad} onClick={(e) => ok(e.nativeEvent)}>
+          <button type="button" className="btn btn-primary" disabled={!view || stale || busy || !!bad} aria-busy={busy} onClick={(e) => ok(e.nativeEvent)}>
             {W.cardGo}
           </button>
         </>

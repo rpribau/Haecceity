@@ -9,7 +9,11 @@ reasoning, and whether temperature is accepted. The MIT notice of models.dev goe
 Haecceity never fetches models.dev at runtime; measured built-in profiles win over this data
 (crates/hae-provider/src/profile.rs).
 
-Usage: python3 -I scripts/refresh-models.py [api.json]
+With --keep-missing, an entry the file already has and models.dev no longer lists stays as it is
+(a provider, a proxy or a local endpoint may still serve it): use it for a release. Without it the
+file is exactly what models.dev lists.
+
+Usage: python3 -I scripts/refresh-models.py [--keep-missing] [api.json]
 """
 
 import datetime
@@ -74,7 +78,9 @@ def trim(model):
 
 
 def main(argv):
-    data = load(argv)
+    keep = "--keep-missing" in argv
+    data = load([a for a in argv if a != "--keep-missing"])
+    old = json.loads(OUT.read_text())["providers"] if keep else {}
     providers = {}
     for provider in PROVIDERS:
         models = (data.get(provider) or {}).get("models") or {}
@@ -83,6 +89,10 @@ def main(argv):
             for model_id, model in sorted(models.items())
             if is_chat(model) and trim(model).get("context")
         }
+        missing = {i: row for i, row in old.get(provider, {}).items() if i not in providers[provider]}
+        providers[provider] = dict(sorted({**providers[provider], **missing}.items()))
+        if missing:
+            print(f"kept, not on models.dev: {provider} {', '.join(sorted(missing))}")
     snapshot = {
         "source": URL,
         "fetched": datetime.date.today().isoformat(),

@@ -3,7 +3,7 @@
 //! byte of the temporary data and state folders searched), not by a list of calls. In order:
 //!
 //! 1. **Shared copies**: the chat's published work record and each piece of it this person
-//!    shared are withdrawn (`Verb::Withdraw`, queued when offline), and their rows deleted from
+//!    shared are withdrawn (`Verb::Withdraw`; one not pushed is reported as still shared), and their rows deleted from
 //!    this machine's team store.
 //! 2. **The store**: every row of the chat deleted, the search index's terms with them, the file
 //!    rewritten and its log truncated, and a tombstone (`KnowledgeCore::forget_chat`).
@@ -94,7 +94,6 @@ pub struct Report {
     pub nodes: u64,
     pub edges: u64,
     pub withdrawn: Vec<String>,
-    pub queued: bool,
     pub notes_unlinked: usize,
     pub notes_dropped: usize,
     pub files: Vec<String>,
@@ -273,16 +272,23 @@ pub fn forget(
     if let Some(team) = team {
         for packet in shared_of(team, &chat.id) {
             match team.withdraw(&packet) {
-                Ok(out) => {
-                    r.queued |= out.starts_with("queued");
-                    r.withdrawn.push(packet.clone());
-                }
-                Err(e) => r.errors.push(format!("withdraw {packet}: {e}")),
+                Ok(_) => r.withdrawn.push(packet.clone()),
+                // Nothing is kept for a later sync (T93-004): the person has to ask again.
+                Err(e) => r.errors.push(format!(
+                    "{packet} is still shared with the team, `/team withdraw {packet}` takes it \
+                     back: {e}"
+                )),
             }
             if let Err(e) = team.store().forget_session(&packet, now) {
                 r.errors
                     .push(format!("the team store's rows of {packet}: {e}"));
             }
+        }
+        // What the chat did to this machine's board (T96-002): its links name the reference.
+        let reference = hae_team::packet::session_ref(&team.paths().hash, &chat.id);
+        if let Err(e) = team.store().forget_session(&reference, now) {
+            r.errors
+                .push(format!("the team store's rows of this chat: {e}"));
         }
         team.forget_local(&chat.id);
         r.files.extend(outbox_packets(team, &chat.id));
@@ -383,13 +389,8 @@ pub fn said(chat: &Chat, r: &Report) -> String {
     }
     if !r.withdrawn.is_empty() {
         lines.push(format!(
-            "{} shared items withdrawn{}; they stay in the team repository's history",
-            r.withdrawn.len(),
-            if r.queued {
-                " (queued: sent at the next sync, see /team)"
-            } else {
-                ""
-            }
+            "{} shared items withdrawn; they stay in the team repository's history",
+            r.withdrawn.len()
         ));
     }
     for f in &r.not_reached {

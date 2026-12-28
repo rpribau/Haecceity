@@ -65,6 +65,15 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
         };
         row(SetupCheckLevel::Warn, "config", w.clone(), Some(fix.into()))
     }));
+    // T90-003: a key written in a config file closes the file to the model.
+    rows.extend(hae_core::secret_files(loaded).iter().map(|file| {
+        row(
+            SetupCheckLevel::Warn,
+            "key written in a settings file",
+            hae_core::secret_file_warning(file),
+            Some("save it in the web page: Settings › Providers and keys".into()),
+        )
+    }));
     rows.extend(crate::catalog::url_problem(loaded).map(|why| {
         row(
             SetupCheckLevel::Warn,
@@ -226,36 +235,45 @@ pub fn isolation_rows(
     use SetupCheckLevel::*;
     use hae_config::child::{Mode, Reason};
     let what = "isolation";
-    let fix = |why: &Reason| match why {
+    let fix = |why: &Reason| {
+        match why {
         Reason::Disabled => {
             Some("remove \"isolation\": {\"children\": \"off\"} from your settings file".into())
         }
         Reason::Env => Some("start hae without HAE_ISOLATION=off".into()),
-        // SB2 (Q6): the one step that changes it, and what it changes for the whole system.
-        Reason::NoNamespaces => Some(
-            "Ubuntu 24.04 and later refuse user namespaces to unconfined programs; an \
-             administrator can lift that for every program (sudo sysctl \
-             kernel.apparmor_restrict_unprivileged_userns=0). In a container: nothing to do"
+        Reason::Root if cfg!(target_os = "linux") => Some(
+            "run hae as a normal user (in a container: a user of its own, not root)".into(),
+        ),
+        Reason::OldKernel(_) => Some(
+            "use a system with Linux 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9)"
                 .into(),
         ),
-        Reason::NoLandlock => Some(
-            "needs Linux 5.19 or later with Landlock enabled at boot (landlock in the lsm= list)"
+        Reason::NoPtrace => Some(
+            "an administrator can set kernel.yama.ptrace_scope to 1, for the whole system".into(),
+        ),
+        Reason::NoSeccomp => Some(
+            "let the container's seccomp profile allow seccomp, ptrace and process_vm_readv (Docker's own does)"
+                .into(),
+        ),
+        Reason::AlreadySandboxed if cfg!(target_os = "linux") => Some(
+            "start hae outside the other sandbox; in WSL use networkingMode=NAT in .wslconfig"
                 .into(),
         ),
         _ => None,
+    }
     };
     let mut rows = vec![match mode {
         Some(Mode::Full) => row(
             Ok,
             what,
-            "on: the commands the agent runs cannot read your stored keys or change Haecceity's settings",
+            "on: the commands the agent runs cannot read your stored keys or .env files, or change Haecceity's settings",
             None,
         ),
         Some(Mode::ProcessOnly(why)) => row(
             Warn,
             what,
             format!(
-                "partly on: {}; the commands the agent runs cannot reach other processes, but can read your stored keys",
+                "partly on: {}; the commands the agent runs cannot reach other processes, but can read your stored keys and .env files",
                 why.sentence()
             ),
             fix(why),
@@ -264,17 +282,16 @@ pub fn isolation_rows(
             Warn,
             what,
             format!(
-                "off: {}; the commands the agent runs can read your stored keys and change Haecceity's settings",
+                "off: {}; the commands the agent runs can read your stored keys and .env files and change Haecceity's settings",
                 why.sentence()
             ),
             fix(why),
         ),
         None => row(Warn, what, "not decided", None),
     }];
-    // SB2: on Linux the children's Landlock domain refuses `/proc/<engine>/environ` (L2), so a
-    // key in Haecceity's environment is out of their reach while the mode is not off.
-    let environ_closed =
-        cfg!(target_os = "linux") && matches!(mode, Some(Mode::Full | Mode::ProcessOnly(_)));
+    // T104: on Linux the supervisor refuses `/proc/<engine>/environ`, so a key in Haecceity's
+    // environment is out of the children's reach (the start-up probe looks).
+    let environ_closed = cfg!(target_os = "linux") && mode == Some(&Mode::Full);
     if !keys_in_env.is_empty() && !environ_closed {
         let stored = if mode == Some(&Mode::Full) {
             Some("hae key set keeps it where those commands cannot read it".into())

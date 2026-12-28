@@ -21,11 +21,11 @@ const forgeRow = (host: string, field: string, r: Omit<HostRowFixture, "key">): 
   key: `forge."${host}".${field}`,
   path: ["forge", host, field],
   pattern: `forge.*.${field}`,
-  label: { kind: "Kind", allow_private: "It is on my own network", ca_file: "Its certificate" }[field],
+  label: { kind: "Kind", allow_private: "It is on my own network", ca_file: "Its certificate", client_id: "Its sign-in app" }[field],
   ...r,
 });
 
-/** A forge's three rows; `signedIn`: served `never` with "Sign out of … first" ([A11]). */
+/** A forge's rows; `signedIn`: served `never` with "Sign out of … first" ([A11]). */
 function forge(host: string, mine: { kind?: string; allow_private?: boolean; ca_file?: string } | null, signedIn = false): HostRowFixture[] {
   const never = signedIn ? { class: "never" as const, why: `Sign out of ${host} first.` } : {};
   // The real host's lines (crates/hae-host/src/settings.rs `view` and ST6d's certificate lines).
@@ -65,6 +65,15 @@ function forge(host: string, mine: { kind?: string; allow_private?: boolean; ca_
       view: () => ({ title: "Change “Its certificate”?", means: ["Haecceity then trusts the certificates this authority signs, for this host.", "Compare the fingerprint with the one your administrator gave you. If they differ, do not confirm."], weakening: true, mono: true }),
       ...never,
     }),
+    forgeRow(host, "client_id", {
+      kind: { kind: "text", max: 256 },
+      value: mine ? "haecceity-app" : null,
+      default: null,
+      ...(mine ? { mine: "haecceity-app" } : {}),
+      class: "confirmed",
+      view: () => ({ title: "Change “Its sign-in app”?", means: ["The sign-in to this host registers as this app."], mono: true }),
+      ...never,
+    }),
   ];
 }
 
@@ -84,6 +93,10 @@ const COPY = "/Users/me/.config/hae/forge-ca/git.home.lan-4f2a91c07b3e5d18.pem";
 export function teamHost(signedIn = false): SettingsHostFixture {
   return {
     ...hostFixture,
+    signIns: [
+      { what: "forge", id: "git.home.lan", held: signedIn ? "signed_in" : "none" },
+      { what: "forge", id: "github.com", held: "none" },
+    ],
     rows: [...hostFixture.rows, ...teamRows, ...forge("git.home.lan", { kind: "gitea", allow_private: true, ca_file: COPY }, signedIn), ...forge("git.lab.lan", null)],
   };
 }

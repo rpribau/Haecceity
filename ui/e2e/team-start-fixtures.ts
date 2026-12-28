@@ -57,7 +57,7 @@ export function startStore(fx: StartFixture) {
         return { ...base, repository: "github.acme.example/acme/tamarind", host: "github.acme.example", kind: "github" };
     }
     const common = { ...base, repository: "github.com/acme/tamarind", host: "github.com", kind: "github", suggested: SUGGESTED, new_repository: "https://github.com/new" };
-    if (f.state === "not_signed_in") return { ...common, sign_in: "hae forge login github.com" };
+    if (f.state === "not_signed_in") return { ...common, sign_in: "hae forge login github.com", forge: "github.com" };
     const signed = { ...common, signed_in: { account: "acct:github.com/alice" } };
     return f.state === "configured" ? { ...signed, configured: SUGGESTED } : signed;
   }

@@ -142,6 +142,7 @@ test.describe("add, Undo, a new chat, Remove", () => {
     await search(page, "weather");
     await page.locator('.cat-row[data-name="io.github.alice/weather"]').click();
     await expect(page.locator(".cat-host")).toHaveText(PUBLIC);
+    await page.getByText("Use a variable of this computer").click();
     const field = page.getByRole("textbox", { name: "Environment variable" });
     await expect(field).toHaveValue("MCP_WEATHER_API_KEY");
     // The publisher asks for the model's key: not in the catalog's MCP_ namespace, refused before any click (T54-003).
@@ -151,7 +152,7 @@ test.describe("add, Undo, a new chat, Remove", () => {
     await field.fill("MCP_WEATHER_KEY");
     await field.press("Enter");
     await expect(page.locator(".cat-input")).toContainText("Set");
-    await expect(page.locator(".cat-consequence")).toHaveText(`The value of $MCP_WEATHER_KEY is sent to ${PUBLIC} with every request.`);
+    await expect(page.locator(".cat-consequence")).toHaveText(`Its value is sent to ${PUBLIC} with every request.`);
     await expect(page.locator(".cat-json")).toContainText('"Authorization": "Bearer {env:MCP_WEATHER_KEY}"');
     await page.locator(".end-rule").scrollIntoViewIfNeeded();
     await expect(addButton(page)).toBeEnabled();
@@ -167,6 +168,7 @@ test.describe("add, Undo, a new chat, Remove", () => {
     // Again, then a new chat lists it (its config is read when the chat starts).
     await page.getByRole("button", { name: "Back to the results" }).click();
     await page.locator('.cat-row[data-name="io.github.alice/weather"]').click();
+    await page.getByText("Use a variable of this computer").click();
     await page.getByRole("textbox", { name: "Environment variable" }).fill("MCP_WEATHER_KEY");
     await page.getByRole("textbox", { name: "Environment variable" }).press("Enter");
     await expect(page.locator(".cat-json")).toContainText("{env:MCP_WEATHER_KEY}");

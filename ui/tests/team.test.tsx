@@ -387,10 +387,10 @@ describe("the team map and Me", () => {
     );
     applyMe(t, me);
     expect(t.concepts.map((c) => c.key)).toEqual([...CONCEPTS.map((c) => c.key), ME]);
-    expect(t.children(ME)).toEqual(["project:aaaa000000000000", "project:bbbb000000000000"]);
+    // T101-003: the repository, then the folder without one.
+    expect(t.children(ME)).toEqual(["repo:github.com/acme/billing", "project:bbbb000000000000"]);
     expect(t.name("project:bbbb000000000000")).toBe("tax (folder gone)");
-    expect(t.children("project:aaaa000000000000")).toEqual(["repo:github.com/acme/billing"]);
-    expect(t.children("repo:github.com/acme/billing")).toEqual(["branch:github.com/acme/billing@main", "branch:github.com/acme/billing@fix-export"]);
+    expect(t.children("repo:github.com/acme/billing")).toEqual(["project:aaaa000000000000", "branch:github.com/acme/billing@main", "branch:github.com/acme/billing@fix-export"]);
     // The page's own nodes are never asked of the store.
     expect(t.openable("project:aaaa000000000000")).toBe(false);
     expect(t.openable("repo:github.com/acme/billing")).toBe(false);
@@ -458,15 +458,19 @@ describe("the Team place against the mock wire", () => {
   });
 
   it("the head says the state; the tabs move with the arrow keys; hostile titles are text", async () => {
-    const mock = await connect({ team: teamFixture() });
+    const data = teamFixture();
+    Object.assign(data.status, { refused: ['comment acme/billing#9: "hello": the forge refused it (not found); not kept'] });
+    const mock = await connect({ team: data });
     act(() => showTeam("directives"));
     const root = await mount(<Team />);
     await settle(10);
     expect(root.querySelector(".team-name")!.textContent).toBe("billing");
     expect(root.textContent).toContain("1 session waits for your answer");
     expect(root.textContent).toContain("1 file withheld");
+    // T106-002: what the forge refused is said with its text
+    expect(root.textContent).toContain('Not sent: comment acme/billing#9: "hello"');
     // `/team` first (the sidebar may ask it too), then the three views.
-    expect(mock.team!.sent.filter((c) => c !== "/team")).toEqual(["/kanban", "/team triage", "/ontology"]);
+    expect(mock.team!.sent.filter((c) => c !== "/team")).toEqual(["/kanban --all", "/team triage", "/ontology"]);
     const tabs = [...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
     expect(tabs).toEqual(["Map", "Board", "Triage1 to triage", "Directives1 new", "Ontology"]);
     expect(root.textContent).toContain(HOSTILE_TITLE.replace("‮", "\\u{202e}"));

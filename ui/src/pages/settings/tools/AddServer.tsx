@@ -154,7 +154,7 @@ function Form({ how, env }: { how: "address" | "program"; env: ControlEnv }) {
       {how === "address" ? (
         <>
           <Field id="srv-url" label="Address" placeholder="https://" value={url} set={setUrl} mono />
-          <p className="fine2">A server that needs a token, or asks you to sign in, cannot be finished from this page yet.</p>
+          <p className="fine2">If it needs a token, you type it on its own page once it is added.</p>
         </>
       ) : (
         <>

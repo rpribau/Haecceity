@@ -83,7 +83,7 @@ fn init_join_publish_sync_between_two_machines() {
 
     // A second sync with nothing new applies nothing.
     assert_eq!(lead.sync(NOW + 4_100).applied, 0);
-    assert_eq!(alice.state().published, 1);
+    assert_eq!(build::published(&alice.team, &alice.account), 1);
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn an_offline_publish_stays_in_the_outbox_and_leaves_the_clone_clean() {
         let key = format!("ses:{}", packet.session.reference);
         assert!(alice.store.node(&key).unwrap().is_some(), "{key}");
     }
-    assert_eq!(alice.state().published, 2);
+    assert_eq!(build::published(&alice.team, &alice.account), 2);
 }
 
 /// A push the remote refuses (a hook), three times: the lead verb reports `Queued`, the clone

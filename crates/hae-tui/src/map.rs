@@ -364,6 +364,10 @@ fn file(path: &str) -> &str {
 /// or the commit.
 fn meta_of(m: &Value, here: Option<&str>) -> String {
     let detail = clean(s(&m["detail"]).trim()).replace('_', " ");
+    // T101-001: what the link rests on says more than where the thing is.
+    if let Some(why) = m["why"].as_str() {
+        return format!("{detail}, {}", clean(why));
+    }
     let ev = &m["evidence"];
     let mut out = match (ev["path"].as_str(), ev["start"].as_u64()) {
         (Some(p), Some(start)) if Some(p) == here => format!("{detail} :{start}"),
@@ -1097,23 +1101,81 @@ impl MapPlace {
                 self.stale = true;
             }
             Want::Me => {
-                let projects: Vec<Member> = (data["projects"].as_array().into_iter().flatten())
-                    .map(|p| Member {
-                        id: None,
-                        to: None,
-                        key: None,
-                        name: clean(s(&p["name"])),
-                        meta: if p["missing"].as_bool() == Some(true) {
-                            "its folder is gone".into()
-                        } else {
-                            plural(n(&p["nodes"]), "thing", "things")
-                        },
-                        mark: Mark::Fact,
-                        path: None,
-                        rejected: false,
-                        ..Member::default()
+                // What tells two folders of one name apart, when the engine gives it (T97-002).
+                let shown = |p: &Value| clean(s(p.get("display").unwrap_or(&p["name"])));
+                let rows = |key: &str| data[key].as_array().into_iter().flatten();
+                // T101-003: a link joins repositories, or folders without one.
+                let called = |id: &Value| {
+                    let folder = || rows("projects").find(|p| p["hash"] == *id).map(shown);
+                    (rows("repositories").find(|r| r["key"] == *id))
+                        .map(|r| clean(s(&r["label"])))
+                        .or_else(folder)
+                        .unwrap_or_else(|| clean(s(id)))
+                };
+                // T97-007: the links the web's Me map draws. A library both declare is in
+                // `/knowledge me`'s text.
+                let links = rows("links")
+                    .filter_map(|l| {
+                        let (from, to) = (called(&l["from"]), called(&l["to"]));
+                        let label = clean(s(&l["label"]));
+                        match s(&l["why"]) {
+                            "uses" => Some(format!("{from} uses {to}: {label}")),
+                            "mentions" => Some(format!("{from} names {to} in {label}")),
+                            _ => None,
+                        }
                     })
                     .collect();
+                let gone = |p: &Value| p["missing"].as_bool() == Some(true);
+                let member = |name: String, meta: String| Member {
+                    name,
+                    meta,
+                    mark: Mark::Fact,
+                    ..Member::default()
+                };
+                let repositories = rows("repositories").map(|r| {
+                    let folders: Vec<String> = (r["projects"].as_array().into_iter().flatten())
+                        .filter_map(|h| rows("projects").find(|p| p["hash"] == *h))
+                        .map(|p| match gone(p) {
+                            true => format!("{} (gone)", shown(p)),
+                            false => shown(p),
+                        })
+                        .collect();
+                    let meta = format!(
+                        "{}: {}",
+                        plural(folders.len() as u64, "folder", "folders"),
+                        folders.join(", ")
+                    );
+                    member(clean(s(&r["label"])), meta)
+                });
+                let alone = |p: &&Value| {
+                    !rows("repositories").any(|r| {
+                        (r["projects"].as_array()).is_some_and(|on| on.contains(&p["hash"]))
+                    })
+                };
+                let projects = rows("projects").filter(alone).map(|p| {
+                    let meta = match gone(p) {
+                        true => "its folder is gone".into(),
+                        false => plural(n(&p["nodes"]), "thing", "things"),
+                    };
+                    member(shown(p), meta)
+                });
+                let lists: [(&str, Vec<Member>); 2] = [
+                    ("repositories", repositories.collect()),
+                    ("projects", projects.collect()),
+                ];
+                let mut groups: Vec<Group> = (lists.into_iter())
+                    .filter(|(_, members)| !members.is_empty())
+                    .map(|(verb, members)| Group {
+                        verb: verb.into(),
+                        total: members.len() as u64,
+                        members,
+                        more: None,
+                        after: Vec::new(),
+                    })
+                    .collect();
+                if let Some(last) = groups.last_mut() {
+                    last.after = links;
+                }
                 let page = Page {
                     key: None,
                     id: None,
@@ -1122,13 +1184,7 @@ impl MapPlace {
                     mark: Mark::Fact,
                     place: "your projects on this machine".into(),
                     text: String::new(),
-                    groups: vec![Group {
-                        verb: "projects".into(),
-                        total: projects.len() as u64,
-                        members: projects,
-                        more: None,
-                        after: Vec::new(),
-                    }],
+                    groups,
                 };
                 self.stack.truncate(1);
                 self.stack.push(Stop {

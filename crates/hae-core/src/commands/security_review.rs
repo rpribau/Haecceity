@@ -13,7 +13,7 @@ pub(super) const COMMAND: Builtin = Builtin {
         name: "security-review",
         summary: "review the changes for vulnerabilities, read-only",
         group: Group::Review,
-        args: "[base]",
+        args: "[base|A..B|A...B]",
         class: Class::Prompt,
         run: Run::Turn,
         ..CommandDef::DEFAULT

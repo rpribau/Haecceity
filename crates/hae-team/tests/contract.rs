@@ -78,6 +78,7 @@ fn packet_json() {
             path: "crates/billing/src/timeout.rs".into(),
             change: Change::Edited,
             symbols: vec!["retry_after".into(), "Timeout::new".into()],
+            more_symbols: 0,
         }
     );
     assert_eq!(
@@ -198,6 +199,51 @@ fn vocabulary_json_keeps_unknown_fields() {
     assert_eq!((LABEL_MAX, DEFINITION_MAX), (60, 300));
 }
 
+/// T107-004: a merge leaves the merged word as another name; a lead takes it off, and it is then
+/// no name of the concept.
+#[test]
+fn t107_004_another_name_is_taken_off_a_concept() {
+    use hae_team::vocabulary::OntologyVerb;
+    let mut v: Vocabulary = serde_json::from_value(json!({
+        "v": 1, "version": 1,
+        "concepts": [
+            {"slug": "price", "label": "Price", "status": "active", "locked": false,
+             "aliases": [], "since": "2026-12-01"},
+            {"slug": "order", "label": "Order", "status": "active", "locked": false,
+             "aliases": ["Hold"], "since": "2026-12-01"}
+        ]
+    }))
+    .unwrap();
+    let lead = "acct:git.lab/lead";
+    let merge = OntologyVerb::Merge {
+        from: "order".into(),
+        into: "price".into(),
+    };
+    v.apply(&merge, lead, "2026-12-02").unwrap();
+    assert!(
+        v.concept("price")
+            .unwrap()
+            .aliases
+            .contains(&"Order".into())
+    );
+    let off = |alias: &str| OntologyVerb::Unalias {
+        slug: "price".into(),
+        alias: alias.into(),
+    };
+    v.apply(&off("order"), lead, "2026-12-02").unwrap();
+    assert!(
+        !v.concept("price")
+            .unwrap()
+            .aliases
+            .contains(&"Order".into())
+    );
+    let err = v
+        .apply(&off("order"), lead, "2026-12-02")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("has no other name"), "{err}");
+}
+
 /// §8.3's frontmatter (as JSON; the file is YAML-like frontmatter and a body).
 #[test]
 fn directive_json_and_caps() {
@@ -297,6 +343,7 @@ fn team_status_json() {
         (DirectiveState::Live, "live"),
         (DirectiveState::Muted, "muted"),
         (DirectiveState::Expired, "expired"),
+        (DirectiveState::Replaced, "replaced"),
         (DirectiveState::Held, "held"),
     ] {
         assert_eq!(serde_json::to_value(state).unwrap(), json!(name));

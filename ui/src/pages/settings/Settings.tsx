@@ -279,7 +279,9 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   // T53-002: New chat or a switch changes the slot under an open Settings: load again from the chat that is open.
   const slotId = useStore(slot, (s) => s.slot);
   useEffect(() => {
-    if (ready) reload();
+    if (!ready) return;
+    reload();
+    void controller?.refreshModels();
   }, [ready, slotId]);
   // §7.3: read the file again when the window comes back and when another window wrote (no file watcher).
   useEffect(() => {

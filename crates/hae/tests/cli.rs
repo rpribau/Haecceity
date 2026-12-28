@@ -426,7 +426,7 @@ mod permission_mode {
     use serde_json::json;
 
     const PLAN: &str = "1. Edit `a.txt`: add THREE.\n2. Run the tests.";
-    const FEEDBACK: &str = "not available in a headless plan run; use read, grep, glob, list";
+    const FEEDBACK: &str = "refused: this needs a person's yes, and nobody is at the keyboard";
 
     /// Outside a git repository `--yolo` exits 2 before anything starts, also with
     /// `IS_SANDBOX=1` (which only lifts the root refusal) and without asking the API.
@@ -473,29 +473,31 @@ mod permission_mode {
         assert!(server.requests().is_empty());
     }
 
-    /// `--permission-mode plan --auto` (and `--agent plan --auto`) exits 2: approving asks would
-    /// let bash change files in a plan run.
+    /// T103-003: `--auto` in plan mode (and `--agent plan --auto`) lets the plan read beside the
+    /// project and nothing more: a command that writes is still denied.
     #[tokio::test(flavor = "multi_thread")]
-    async fn permission_mode_plan_conflicts_with_auto() {
+    async fn permission_mode_plan_stays_plan_with_auto() {
         let p = Project::new();
-        let server = MockNvidia::start(vec![]).await;
-        let cfg = config(&server, json!({}));
         for args in [
             &["run", "--permission-mode", "plan", "--auto", "x"][..],
             &["--permission-mode", "plan", "run", "--auto", "x"],
             &["run", "--agent", "plan", "--auto", "x"],
         ] {
-            let run = hae(&p, &cfg, args).await;
-            assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
-            assert!(run.stderr.contains("--auto"), "{run:?}");
+            let touch = json!({"command": "touch pwned"});
+            let script = vec![calls(&[("b", "bash", touch)]), answer("a plan")];
+            let server = MockNvidia::start(script).await;
+            let run = hae(&p, &config(&server, json!({})), args).await;
+            assert!(run.success, "{args:?}: {run:?}");
+            let told = tool_messages(&server.requests()[1]).pop().unwrap().1;
+            assert!(told.contains("not read-only"), "{args:?}: {told}");
+            assert!(!p.path("pwned").exists(), "{args:?}");
         }
-        assert!(server.requests().is_empty());
     }
 
     /// A headless plan run: no edit tools and `exit_plan` offered; a writing bash is denied in the
     /// engine without an ask (T39-001; the model keeps planning, nothing runs); `exit_plan` is
-    /// rejected without feedback, the
-    /// turn ends `PermissionRejected` with exit 0 and the plan is the text on stdout.
+    /// rejected without feedback, the turn ends with exit 0, the plan is the text on stdout and
+    /// nothing calls that an error or a rejection (T103-008).
     #[tokio::test(flavor = "multi_thread")]
     async fn permission_mode_plan_prints_the_plan() {
         let p = Project::new();
@@ -515,7 +517,9 @@ mod permission_mode {
         assert_eq!(run.code, Some(0), "{run:?}");
         assert_eq!(run.stdout.trim(), PLAN, "{run:?}");
         assert!(
-            run.stderr.contains("[turn ended] PermissionRejected"),
+            run.stderr.contains("[plan] the run ends with its plan")
+                && !run.stderr.contains("exit_plan:")
+                && !run.stderr.contains("PermissionRejected"),
             "{run:?}"
         );
         assert!(!run.stderr.contains("rejected bash"), "{run:?}");
@@ -567,7 +571,9 @@ mod permission_mode {
                     "{run:?}"
                 );
                 assert!(
-                    run.stderr.contains("[turn ended] PermissionRejected"),
+                    run.stderr.contains("[question] nobody answers in this run")
+                        && !run.stderr.contains("ask_user:")
+                        && !run.stderr.contains("PermissionRejected"),
                     "{run:?}"
                 );
             } else {

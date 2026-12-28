@@ -551,6 +551,8 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       break;
     case "error":
       if (e.message === ONE_AT_A_TIME) return { ...s, oneAtATime: true };
+      // `/compact` outside a turn that failed says only its error (T103-011).
+      if (!s.busy) s = { ...s, compacting: false };
       break;
     case "retrying":
       return { ...s, retry: { attempt: e.attempt, delayMs: e.delay_ms, message: e.message } };

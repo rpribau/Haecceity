@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PermissionMode, PermissionReply, PermissionRequest } from "../gen";
 import { Diff } from "../render/Diff";
 import { Icon } from "../icons/Icon";
-import { app, MODE_WORDS, modeCycle, toast } from "../state/app";
+import { app, cardWords, MODE_WORDS, modeCycle, toast } from "../state/app";
 import { askKind, askRuns, markMine, metaText, pages, questionOptions, refusalText } from "../state/dialogs";
 import type { CardProposed } from "../state/slot";
 import { slot, useStore } from "../state/store";
@@ -218,11 +218,15 @@ const waitingNote = (index: number, total: number) => `${index + 1} of ${total} 
 const QUOTE_LIKE =
   /[\p{Pi}\p{Pf}"\u00a8\u02ba\u02dd\u02ee\u02f5\u02f6\u030b\u030e\u05f2-\u05f4\u1cd3\u201a\u201e\u2032-\u2037\u2057\u275b-\u2760\u2e42\u3003\u301d-\u301f\uff02\uff07\u{1f676}-\u{1f678}]/gu;
 
+/** The TUI's `single_quote_like`: the apostrophe, grave and acute accents, modifier letters prime, apostrophe and acute, saltillo. */
+const SINGLE_QUOTE_RUN = /['`\u00b4\u02b9\u02bc\u02ca\ua78c]{2,}/gu;
+
 /** A subagent's label as the ask shows it: model text, quoted, one line, cut at 60 (SUBAGENTS.md §7.2). */
 export function childLabel(label: string): string {
   // T82-007, T87-010: a label cannot close its own quotes, with `"` or anything drawn as one (the TUI's
   // `quote_like`: quotation marks, primes, ditto marks, gershayim, the double yod (T89-009), the Vedic nihshvasa, the double acute, ornament and CJK quotes).
-  const v = visible(label).replace(QUOTE_LIKE, "'");
+  // T90-007: two or more look-alikes of `'` in a row read as `"`: each run becomes one `'`.
+  const v = visible(label).replace(QUOTE_LIKE, "'").replace(SINGLE_QUOTE_RUN, "'");
   return `“${v.length > 60 ? `${v.slice(0, 59)}…` : v}”`;
 }
 
@@ -600,18 +604,15 @@ export function CardHost({ pending, busy }: { pending: PermissionRequest[]; busy
   return null;
 }
 
-/** The card's number from its key (`card:github.com/acme/billing#42` → `42`; a team-only card keeps its key). */
-export function cardNumber(card: string): string {
-  return card.includes("#") ? card.slice(card.lastIndexOf("#") + 1) : card;
-}
-
 /** TKL, the proposer's question at the work line (KNOWLEDGE-CORE-2 §6.3): Yes links this chat to the card, No card
  * says none, Later leaves it a "maybe". The ask's rules hold: never focused by itself, no global key; inside it (Tab
  * reaches it) Enter on the card itself is Yes, `n` is No card, Esc is Later, each only on a person's trusted key. */
 export function CardQuestion({ ask, offline }: { ask: CardProposed; offline: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const n = visible(cardNumber(ask.card));
+  const words = cardWords(ask.card, ask.title);
+  const name = visible(words.name);
+  const command = visible(words.command);
   const answer = (card: string | null, confirmed: boolean) => {
     if (busy || offline || !controller) return;
     setBusy(true);
@@ -619,7 +620,7 @@ export function CardQuestion({ ask, offline }: { ask: CardProposed; offline: boo
     controller.send({ type: "card_link", request_id: ask.request_id, card, confirmed }).then(
       () => {
         slot.setState((s) => (s.card?.request_id === ask.request_id ? { ...s, card: null } : s));
-        toast(card ? `Linked this chat to card #${n}.` : confirmed ? `No card for this chat. /card ${n} links it after all.` : `Later: /card ${n} links this chat at any time.`);
+        toast(card ? `Linked this chat to card ${name}.` : confirmed ? `No card for this chat. ${command} links it after all.` : `Later: ${command} links this chat at any time.`);
       },
       (e) => {
         setBusy(false);
@@ -647,7 +648,7 @@ export function CardQuestion({ ask, offline }: { ask: CardProposed; offline: boo
     >
       <div className="ask-head">
         <h2 className="ask-q" id={id}>
-          On card #{n} “{visible(ask.title.replace(/\s+/g, " "))}”?
+          On card {words.number ? `${name} ` : ""}“{visible(ask.title.replace(/\s+/g, " "))}”?
         </h2>
         <span className="ask-n">{Math.round(ask.share * 100)}% of the vote</span>
       </div>

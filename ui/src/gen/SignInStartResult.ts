@@ -6,9 +6,18 @@ export type SignInStartResult = {
  */
 flow: string, 
 /**
- * The address the page opens in a new tab on the person's click.
+ * The address the page opens in a new tab on the person's click. Absent: there is none, and
+ * `signin/status` says why.
  */
 open?: string | null, 
+/**
+ * `open` as shown before the click: its scheme, host and path, whole.
+ */
+address?: string | null, 
+/**
+ * The host of `open`, when it is not the server's or the forge's own.
+ */
+elsewhere?: string | null, 
 /**
  * A device flow's code the person types there.
  */

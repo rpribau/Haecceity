@@ -19,7 +19,9 @@ pub mod store;
 pub mod types;
 pub mod words;
 
-pub use extract::{ExtractConfig, Language, extract_files, extract_memory, extract_project};
+pub use extract::{
+    ExtractConfig, Language, extract_files, extract_memory, extract_project, home_or_above,
+};
 pub use fake::FakeTier;
 pub use map::{MapFacts, map_block};
 pub use mem::MemStore;
@@ -28,8 +30,8 @@ pub use model::{
 };
 pub use observe::{Observation, observe, observe_with};
 pub use query::{
-    Answer, Found, Group, Link, More, NodeRef, Opened, Overview, PathAnswer, Query, Recent, Scope,
-    Seeds,
+    Answer, Found, Group, Link, More, NodeRef, Opened, Overview, PathAnswer, Query, Recent, Record,
+    RecordFile, Scope, Seeds, Team,
 };
 pub use sqlite::SqliteStore;
 pub use store::{EXPIRED_KEEP_DAYS, PURGE_PASS_LIMIT, Store, expired_cutoff};

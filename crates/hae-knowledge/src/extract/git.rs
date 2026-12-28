@@ -12,12 +12,14 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(2);
 pub(crate) const STDOUT_CAP: u64 = 4 * 1024 * 1024;
+/// How long a git's output may stay open after it has exited (T88-001).
+const OUTPUT_DRAIN: Duration = Duration::from_secs(10);
 pub(crate) const COMMITS: u32 = 500;
 
 /// The commits of the last [`COMMITS`] and their `touches` edges to walked files; the
@@ -114,6 +116,8 @@ pub struct Identity {
     pub head: Option<String>,
     /// `origin/HEAD`'s branch, when the clone knows it.
     pub default_branch: Option<String>,
+    /// The branch the current one was made from ([`base_of`]).
+    pub base: Option<String>,
 }
 
 impl Identity {
@@ -131,9 +135,19 @@ impl Identity {
 }
 
 /// The project's [`Identity`], `None` outside a git repository (or `git` absent, or past the
-/// deadline). At most five commands, one 2 s deadline for all of them.
+/// deadline). At most seven commands, one 2 s deadline for all of them.
 pub fn identity(root: &Path) -> Option<Identity> {
     identity_with("git", root, DEADLINE)
+}
+
+/// The folder of the repository `root` is a linked worktree of (`<folder>/.git/worktrees/<name>`,
+/// checked by [`crate::safe_git::locate`]): without a remote it names them all (T107-014).
+fn main_folder(root: &Path) -> Option<PathBuf> {
+    let repo = crate::safe_git::locate(root, true).ok()??;
+    let trees = repo.git_dir.parent()?;
+    let common = trees.parent()?;
+    let linked = trees.file_name()? == "worktrees" && common.file_name()? == ".git";
+    (linked && repo.git_dir.join("commondir").is_file()).then(|| common.parent().map(Into::into))?
 }
 
 pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> Option<Identity> {
@@ -183,7 +197,10 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
             (format!("repo:{id}"), label, Some(id))
         }
         None => (
-            format!("repo:local/{}", crate::registry::project_hash(root)),
+            format!(
+                "repo:local/{}",
+                crate::registry::project_hash(&main_folder(root).unwrap_or_else(|| root.into()))
+            ),
             folder(),
             None,
         ),
@@ -193,6 +210,8 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
     if expired.get() {
         return None;
     }
+    // After the check: a slow reflog costs the base, not the identity.
+    let base = (branch.as_deref()).and_then(|b| base_of(b, default_branch.as_deref(), git));
     Some(Identity {
         repository,
         label: cap(&label, 100),
@@ -200,7 +219,122 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
         branch: branch.map(|b| cap(&b, 100)),
         head,
         default_branch,
+        base,
     })
+}
+
+/// T106-003: the branch `branch` was made from, as this clone's reflog says (`git switch -c`,
+/// `git checkout -b`), else the default branch; none for the default branch itself, and none
+/// when neither is known. A name only, never a guess from the commits.
+fn base_of(
+    branch: &str,
+    default: Option<&str>,
+    git: impl Fn(&[&str]) -> Option<String>,
+) -> Option<String> {
+    if default == Some(branch) {
+        return None;
+    }
+    let log = |of: &str| git(&["log", "-g", "--format=%gs", of, "--"]);
+    let made = log(&format!("refs/heads/{branch}")).and_then(|l| {
+        let first = l.lines().last()?;
+        Some(first.strip_prefix("branch: Created from ")?.to_owned())
+    });
+    let made = match made.as_deref() {
+        // `git switch -c <branch>`: where HEAD was then.
+        Some("HEAD") => log("HEAD").and_then(|l| {
+            let to = format!(" to {branch}");
+            (l.lines().rev())
+                .find_map(|l| l.strip_prefix("checkout: moving from ")?.strip_suffix(&to))
+                .map(str::to_owned)
+        }),
+        _ => made,
+    };
+    let made = made.map(|m| {
+        let m = m.strip_prefix("refs/remotes/").unwrap_or(&m);
+        let m = m.strip_prefix("refs/heads/").unwrap_or(m);
+        m.strip_prefix("origin/").unwrap_or(m).to_owned()
+    });
+    // A commit id or an expression (`HEAD~2`) is no branch; the remote's own copy is no base.
+    (made.filter(|m| m != branch && is_branch(m)))
+        .or_else(|| default.map(str::to_owned))
+        .map(|b| cap(&b, 100))
+}
+
+/// A name the reflog gives as a branch: not a commit id nor an expression (`HEAD~2`).
+fn is_branch(name: &str) -> bool {
+    name != "HEAD"
+        && !(name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit()))
+        && !name.contains(['~', '^', ':', '@', '{', ' '])
+}
+
+/// T109-002: where a chat's work ended, as its record says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ended {
+    pub branch: Option<String>,
+    /// As [`Identity::base`] is decided, for `branch`.
+    pub base: Option<String>,
+    pub head: Option<String>,
+}
+
+/// The branch the last of `commits` (the chat's, oldest first) was made on, as this folder's
+/// reflog of HEAD says, and that commit. A commit it does not hold (made in another worktree, or
+/// expired): the last of `commits` and the branch checked out now (`id`). No commit: `id` as it is.
+pub fn ended_on(root: &Path, id: &Identity, commits: &[String]) -> Ended {
+    let Some(last) = commits.last() else {
+        return Ended {
+            branch: id.branch.clone(),
+            base: id.base.clone(),
+            head: id.head.clone(),
+        };
+    };
+    let git = |args: &[&str]| {
+        Some(output("git", root, args, DEADLINE)?.trim().to_owned()).filter(|s| !s.is_empty())
+    };
+    let log =
+        git(&["log", "-g", "-n", "5000", "--format=%H %gs", "HEAD", "--"]).unwrap_or_default();
+    let lines = || log.lines().rev().filter_map(|l| l.split_once(' '));
+    // `git switch` and `git branch -m` of the branch checked out: (the branch left, the one after).
+    let moved = |entry: &str| -> Option<(String, String)> {
+        let (from, to) = (entry.strip_prefix("checkout: moving from "))
+            .or_else(|| entry.strip_prefix("Branch: renamed "))?
+            .split_once(" to ")?;
+        let name = |b: &str| b.strip_prefix("refs/heads/").unwrap_or(b).to_owned();
+        Some((name(from), name(to)))
+    };
+    // Before the first move the branch was the one it left.
+    let mut on = lines()
+        .find_map(|(_, entry)| moved(entry))
+        .map(|(from, _)| from)
+        .or_else(|| id.branch.clone());
+    let mut made: Option<(Option<String>, &str)> = None;
+    for (sha, entry) in lines() {
+        if let Some((from, to)) = moved(entry) {
+            if let Some((branch, _)) = &mut made
+                && entry.starts_with("Branch: ")
+                && *branch == Some(from)
+            {
+                *branch = Some(to.clone());
+            }
+            on = Some(to);
+        } else if (["commit", "cherry-pick", "revert", "rebase"].iter())
+            .any(|verb| entry.starts_with(verb))
+            || entry.contains("(pick)")
+        {
+            // Not a pull, a merge or a reset: those bring a commit made somewhere else.
+            if commits.iter().any(|c| c == sha) {
+                made = Some((on.clone(), sha));
+            }
+        }
+    }
+    let (branch, head) = made.unwrap_or((None, last));
+    let branch = (branch.filter(|b| is_branch(b) && !b.starts_with("origin/")))
+        .map(|b| cap(&b, 100))
+        .or_else(|| id.branch.clone());
+    Ended {
+        base: (branch.as_deref()).and_then(|b| base_of(b, id.default_branch.as_deref(), git)),
+        branch,
+        head: Some(head.to_owned()),
+    }
 }
 
 /// The `Repository`, `Forge` (`Repository hosted_on Forge`) and current `Branch` (`Branch
@@ -245,10 +379,11 @@ pub fn identity_batch(id: &Identity, session: Option<&str>, at: u64) -> Batch {
     }
     let branch = id.branch_key();
     if let (Some(key), Some(name)) = (&branch, &id.branch) {
-        let extra = match &id.head {
-            Some(head) => serde_json::json!({ "head": head }),
-            None => serde_json::json!({}),
-        };
+        let mut extra = serde_json::Map::new();
+        for (k, v) in [("head", &id.head), ("base", &id.base)] {
+            extra.extend(v.as_ref().map(|v| (k.to_owned(), v.as_str().into())));
+        }
+        let extra = serde_json::Value::Object(extra);
         batch.nodes.push(det_node(
             key,
             NodeKind::Branch,
@@ -366,13 +501,14 @@ pub(crate) fn output(
 ) -> Option<String> {
     let mut child = command(program, root, args)?.spawn().ok()?;
     let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         // Past the cap the rest is drained so git does not block on a full pipe.
         let mut limited = stdout.take(STDOUT_CAP);
         let _ = limited.read_to_end(&mut buf);
         let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
-        buf
+        let _ = tx.send(buf);
     });
     let start = Instant::now();
     let status = loop {
@@ -388,7 +524,9 @@ pub(crate) fn output(
             }
         }
     };
-    let buf = reader.join().ok()?;
+    // T88-001: a helper git started may hold the output open after git has exited; past
+    // `OUTPUT_DRAIN` the answer is none, not a wait for ever.
+    let buf = rx.recv_timeout(OUTPUT_DRAIN).ok()?;
     if !status?.success() {
         return None;
     }
@@ -794,6 +932,31 @@ mod tests {
         );
     }
 
+    /// T88-001: a helper that git started keeps the output open after git has exited. The read
+    /// gives up after `OUTPUT_DRAIN` (10 s); it does not wait for the helper (30 s here).
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_keeps_the_output_open_does_not_hold_the_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("git");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 30 &\necho done\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let got = output(
+            fake.to_str().unwrap(),
+            tmp.path(),
+            &["status"],
+            Duration::from_secs(120),
+        );
+        assert_eq!(got, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn identity_reads_what_git_says() {
@@ -855,6 +1018,120 @@ mod tests {
             repo.unwrap().extra,
             serde_json::json!({ "remote": "github.com/Acme/billing" })
         );
+    }
+
+    /// T106-003: a branch's base is the branch it was made from, else the default branch.
+    #[test]
+    fn a_branch_knows_what_it_was_made_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(tmp.path())
+                .env("HOME", tmp.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let base = || {
+            let id = identity_with("git", tmp.path(), Duration::from_secs(30)).unwrap();
+            let batch = identity_batch(&id, None, 7);
+            let branch = batch.nodes.iter().find(|n| n.kind == NodeKind::Branch);
+            let of = branch.unwrap().extra.get("base").cloned();
+            of.map(|b| b.as_str().unwrap().to_owned())
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        assert_eq!(base(), None, "main came from nothing");
+        for (make, from) in [
+            (&["switch", "-q", "-c", "feat/a"][..], Some("main")),
+            (&["checkout", "-q", "-b", "feat/b"], Some("feat/a")),
+            (&["switch", "-q", "-c", "fix/c", "main"], Some("main")),
+            // a commit is no branch, and this clone knows no default one
+            (&["switch", "-q", "-c", "fix/d", "HEAD~0"], None),
+        ] {
+            git(make);
+            assert_eq!(base().as_deref(), from, "{make:?}");
+        }
+        git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        assert_eq!(base().as_deref(), Some("main"), "the default branch");
+        git(&["switch", "-q", "-c", "fix/e", "--no-track", "origin/main"]);
+        assert_eq!(base().as_deref(), Some("main"));
+        git(&["switch", "-q", "main"]);
+        assert_eq!(base(), None, "the default branch has none");
+    }
+
+    /// T109-002: a chat's work ended on the branch of its last commit, whatever is checked out.
+    #[test]
+    fn t109_002_a_chats_work_ended_where_its_last_commit_was_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(tmp.path())
+                .env("HOME", tmp.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let commit = |what: &str| {
+            git(&["commit", "-q", "--allow-empty", "-m", what]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let ended = |commits: &[&String]| {
+            let id = identity_with("git", tmp.path(), Duration::from_secs(30)).unwrap();
+            let commits: Vec<String> = commits.iter().map(|c| (*c).clone()).collect();
+            let e = ended_on(tmp.path(), &id, &commits);
+            (e.branch.unwrap(), e.base, e.head.unwrap())
+        };
+        let on = |branch: &str, base: Option<&str>, head: &String| {
+            (branch.to_owned(), base.map(str::to_owned), head.clone())
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let first = commit("one");
+        assert_eq!(ended(&[&first]), on("main", None, &first), "never moved");
+        git(&["switch", "-q", "-c", "14-order"]);
+        assert_eq!(
+            ended(&[]),
+            on("14-order", Some("main"), &first),
+            "no commit"
+        );
+        let a = commit("a");
+        git(&["switch", "-q", "main"]);
+        assert_eq!(ended(&[&a]), on("14-order", Some("main"), &a));
+        // Merged since, and other work after it: neither moves the chat.
+        git(&["merge", "-q", "--ff-only", "14-order"]);
+        let other = commit("other");
+        assert_eq!(ended(&[&a]), on("14-order", Some("main"), &a));
+        // Two branches: the last commit's.
+        git(&["switch", "-q", "-c", "15-tax"]);
+        let b = commit("b");
+        git(&["switch", "-q", "14-order"]);
+        assert_eq!(ended(&[&a, &b]), on("15-tax", Some("main"), &b));
+        // A branch renamed after it.
+        git(&["switch", "-q", "15-tax"]);
+        git(&["branch", "-m", "15-vat"]);
+        assert_eq!(ended(&[&b]).0, "15-vat");
+        // Made with no branch, and unknown to this folder's reflog: the one checked out.
+        git(&["checkout", "-q", "--detach"]);
+        let loose = commit("loose");
+        git(&["switch", "-q", "14-order"]);
+        assert_eq!(ended(&[&loose]), on("14-order", Some("main"), &loose));
+        let unknown = "a".repeat(40);
+        assert_eq!(ended(&[&unknown]), on("14-order", Some("main"), &unknown));
+        assert_eq!(ended(&[&first, &other]).0, "main");
     }
 
     fn email(name: &str) -> String {

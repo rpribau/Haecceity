@@ -174,6 +174,9 @@ pub fn show_turn(
         lines.push("tools (outputs are not shown):".to_owned());
         lines.extend(calls.iter().map(|c| format!("  {}", v(c))));
     }
+    if journal.contains(&Line::Failed { turn: n }) {
+        lines.push("this turn failed: it ended with an error".to_owned());
+    }
     lines.push("answer:".to_owned());
     lines.extend(answer.lines().map(|l| format!("  {}", v(l))));
     let truncated = lines.len() > SHOW_TURN_LINES;
@@ -254,11 +257,19 @@ pub fn fill_made(
     let current = path.as_deref().and_then(|p| {
         crate::chat_prov::blob_paths(project_root, &[p.to_owned()], max_file_bytes)
             .first()
-            .and_then(|_| std::fs::read_to_string(project_root.join(p)).ok())
+            // T90-002: read through what was opened, never out of the project.
+            .and_then(|_| {
+                hae_config::opened::read_text_in(project_root, &project_root.join(p)).ok()
+            })
+            .map(|(_, text)| text)
     });
     let deadline = Instant::now() + STILL_THERE_BUDGET;
     let mut last_blob: Option<String> = None;
     for chat in &mut made.chats {
+        // T100-002: a teammate's chat has no journal here, and says its own reason.
+        if chat.session.team.by.is_some() {
+            continue;
+        }
         let id = chat.session.key.trim_start_matches("ses:").to_owned();
         let lines = data_dir
             .and_then(|d| journal::journal_path(d, &id))
@@ -363,8 +374,8 @@ pub fn chat_counts(
 }
 
 /// `/knowledge made <name>` (§4.3): the store's answer with [`fill_made`]; a commit the map
-/// does not hold is a sentence too (`history not read` with git off, else older than the
-/// commits read).
+/// does not hold is a sentence too (`history not read` with git off, else not
+/// among the commits read).
 pub fn made_answer(
     core: &crate::knowledge::KnowledgeCore,
     name: &str,
@@ -390,7 +401,7 @@ pub fn made_answer(
         }
         Answer::NotFound { name } if is_commit_id(&name) => {
             let why = if core.reads_git() {
-                unknown::OLDER_THAN_READ
+                unknown::NOT_AMONG_READ
             } else {
                 unknown::HISTORY_NOT_READ
             };
@@ -406,8 +417,7 @@ pub fn made_answer(
 
 /// 7 to 40 hex digits, optionally `commit:`-prefixed.
 pub fn is_commit_id(name: &str) -> bool {
-    let id = name.strip_prefix("commit:").unwrap_or(name);
-    (7..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit())
+    hae_knowledge::query::commit_key(name).is_some()
 }
 
 #[cfg(test)]

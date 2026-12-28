@@ -221,12 +221,24 @@ impl Hooks {
             duration_ms: started.elapsed().as_millis() as u64,
             stdout,
         };
+        let (class, line, git) = match class {
+            // T84-003: a line whose program a command could replace starts inside, as a server
+            // does. T91-001: one that runs git gets Haecceity's own git environment, or starts
+            // inside.
+            Class::Outside => match crate::isolation::outside_line(&hook.command).and_then(|line| {
+                crate::isolation::outside_git(&hook.command, &self.dir).map(|git| (line, git))
+            }) {
+                Ok((line, git)) => (class, Some(line), git),
+                Err(_) => (Class::Model, None, Vec::new()),
+            },
+            _ => (class, None, Vec::new()),
+        };
         // shortcut: POSIX `sh` only, as `command.rs::run_shell`; add `cmd /C` with Windows.
         let mut cmd = CommandWrap::from(hae_config::child::command_as("sh", class));
         {
             let c = cmd.command_mut();
             c.arg("-c")
-                .arg(&hook.command)
+                .arg(line.as_ref().unwrap_or(&hook.command))
                 .current_dir(&self.dir)
                 .env("HAE_PROJECT_DIR", &self.dir)
                 .env("HAE_SESSION_ID", self.session_id())
@@ -238,6 +250,12 @@ impl Hooks {
                 c.env_remove(name);
             }
             c.env(hae_protocol::UNDER_SESSION, "1");
+            for (name, value) in &git {
+                match value {
+                    Some(value) => c.env(name, value),
+                    None => c.env_remove(name),
+                };
+            }
             if let Some(dir) = &hook.plugin_dir {
                 c.env("HAE_PLUGIN_DIR", dir);
             }

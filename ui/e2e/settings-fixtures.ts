@@ -172,7 +172,7 @@ export function serverRows(name: string, value: { type: string; url?: string; co
   return [
     { ...f("type", { kind: "choice", values: ["local", "remote"] }, null, false), value: value.type, mine: value.type, origin: origin as never },
     remote ? { ...f("url", { kind: "text", max: 2048 }, null, false), value: value.url ?? "", mine: value.url ?? "", origin: origin as never } : { ...f("command", { kind: "words", max: 64 }, [], false), value: value.command ?? [], mine: value.command ?? [], origin: origin as never },
-    f(remote ? "headers" : "environment", { kind: "secret_map", max: 16 }, null, false),
+    { ...f(remote ? "headers" : "environment", { kind: "secret_map", max: 16 }, null, false), unset: (value.unset as string[] | undefined) ?? [] },
     f("required", { kind: "bool" }, false),
     f("include", { kind: "list", max: 256, item_max: 256 }, []),
     f("exclude", { kind: "list", max: 256, item_max: 256 }, []),
@@ -184,8 +184,8 @@ export function serverRows(name: string, value: { type: string; url?: string; co
 }
 
 export const serverHostRows: HostRowFixture[] = [
-  ...serverRows("github", { type: "remote", url: "https://api.githubcopilot.com/…", startup_timeout_ms: 30000 }),
-  ...serverRows("linear", { type: "remote", url: "https://mcp.linear.app/…" }),
+  ...serverRows("github", { type: "remote", url: "https://api.githubcopilot.com/…", headers: ["Authorization"], startup_timeout_ms: 30000 }),
+  ...serverRows("linear", { type: "remote", url: "https://mcp.linear.app/…", headers: ["X-Team"], unset: ["X-Team"] }),
   ...serverRows("docs", { type: "local", command: ["docs-server", "--stdio"] }, "project"),
   { key: "mcp_catalog.enabled", kind: { kind: "bool" }, value: true, default: true, applies: "now" },
 ];
@@ -211,6 +211,11 @@ export const hostFixture: SettingsHostFixture = {
     { id: 40, at_ms: 1_789_990_000_000, surface: "cli", class: "direct", weakening: false, changes: [{ key: "mcp.docs.headers", path: ["mcp", "docs", "headers"], old: null, new: { set: true }, hidden: true }], can_undo: false },
   ],
   since: [41],
+  signIns: [
+    { what: "mcp", id: "github", held: "signed_in" },
+    { what: "mcp", id: "linear", held: "none" },
+    { what: "forge", id: "github.com", held: "none" },
+  ],
 };
 
 export const settingsOptions: MockWireOptions = {

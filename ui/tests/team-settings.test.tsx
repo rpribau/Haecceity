@@ -95,7 +95,7 @@ describe("Settings › Team and forges against the mock wire", () => {
     const items = [...forges.querySelectorAll("li")];
     expect(items.map((li) => li.querySelector("b")?.textContent)).toEqual(["github.com", "git.home.lan"]);
     expect(items[0]!.textContent).toContain("Built in");
-    expect(items[0]!.querySelector("button")).toBeNull(); // github.com has no sheet ([A11])
+    expect([...items[0]!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign in"]); // github.com has no sheet ([A11])
     expect(items[1]!.textContent).toContain("Gitea");
     expect(items[1]!.textContent).toContain("Not signed in");
     expect(items[1]!.textContent).toContain("On your own network · your own certificate");

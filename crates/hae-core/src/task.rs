@@ -1124,6 +1124,8 @@ pub(crate) struct ExitPlanTool {
     pub told_plan: Arc<AtomicBool>,
     pub planning: Arc<Planning>,
     pub events: mpsc::Sender<AgentEvent>,
+    /// Nobody can approve: the run ends with the call (T108-003).
+    pub alone: bool,
 }
 
 impl Tool for ExitPlanTool {
@@ -1134,7 +1136,12 @@ impl Tool for ExitPlanTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: keys::EXIT_PLAN.to_owned(),
-            description: "Present your plan to the user and wait for approval. Call it once, after reading and before doing anything. The plan lists steps not yet done: the files to create or change, numbered steps, how to check the result. Never describe work already done.".to_owned(),
+            description: if self.alone {
+                "End this run with your plan. Nobody approves it here and nothing you write after it is seen, so `plan` holds everything the request asks for: the steps not yet done (the files to create or change, numbered steps, how to check the result) and any answer or briefing it asks for beside them. Not for a question: write its answer instead of calling this. Never describe work already done."
+            } else {
+                "Present your plan to the user and wait for approval. Call it once, after reading and before doing anything. The plan lists steps not yet done: the files to create or change, numbered steps, how to check the result. Never describe work already done."
+            }
+            .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1339,6 +1346,7 @@ mod tests {
             told_plan: Arc::new(AtomicBool::new(true)),
             planning: Arc::default(),
             events: mpsc::channel(8).0,
+            alone: false,
         };
         let ctx = ToolContext {
             session_id: "s".into(),

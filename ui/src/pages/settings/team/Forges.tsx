@@ -15,6 +15,7 @@ import { hostRow, settingsData, type SettingsData } from "../data";
 import { Row, wordsFor } from "../Row";
 import { change, notes } from "../save";
 import type { RowControlProps, RowDef } from "../sections";
+import { SignIn, signIn, SignInButton, targetOf } from "../signin/SignIn";
 import { blockedBy } from "../FileState";
 
 /** Which forge screen is open in place of the section's body: none, "Add your own Gitea", or one host's sheet. */
@@ -28,13 +29,20 @@ export function openAddGitea(): void {
   show({ kind: "add" });
 }
 
+/** One forge's sheet from elsewhere (the Team place's sign-in, for a Gitea's sign-in app). */
+export function openForge(host: string): void {
+  openPage("settings", "team");
+  show({ kind: "host", host });
+}
+
 /** The largest certificate file the host takes (`forge_ca::MAX_BYTES`). */
 const MAX_PEM = 64 * 1024;
 
 export interface Forge {
   host: string;
   kind: string | null;
-  /** The host holds a sign-in for it: its rows are `never` with "Sign out of … first" ([A11]). */
+  /** The host holds a sign-in for it, or one is being made: its rows are `never` with "Sign out of … first" ([A11]). */
+  locked: boolean;
   signedIn: boolean;
   private: boolean;
   certificate: boolean;
@@ -53,10 +61,13 @@ export function forgesOf(data: SettingsData): Forge[] {
   return [...hosts].sort().map((host) => {
     const ap = forgeRow(data, host, "allow_private");
     const kind = forgeRow(data, host, "kind")?.value;
+    const locked = !!ap && ap.class === "never" && !!ap.why?.startsWith("Sign out of");
+    const held = targetOf(data, "forge", host)?.held;
     return {
       host,
       kind: typeof kind === "string" ? kind : null,
-      signedIn: !!ap && ap.class === "never" && !!ap.why?.startsWith("Sign out of"),
+      locked,
+      signedIn: held ? held === "signed_in" : locked,
       private: ap?.value === true,
       certificate: typeof forgeRow(data, host, "ca_file")?.value === "string",
     };
@@ -128,6 +139,7 @@ export function ForgeList(_: RowControlProps) {
             <b>github.com</b>
             <span className="origin st-ml">Built in</span>
             <p className="d">The public GitHub</p>
+            <SignIn what="forge" id="github.com" />
           </div>
         </li>
         {forges.map((f) => (
@@ -141,6 +153,7 @@ export function ForgeList(_: RowControlProps) {
               <p className="d">{[f.private ? "On your own network" : null, f.certificate ? "your own certificate" : null].filter(Boolean).join(" · ") || "On the public internet"}</p>
             </div>
             <div className="acts">
+              {!f.signedIn && targetOf(data, "forge", f.host)?.why == null && <SignInButton what="forge" id={f.host} onStarted={() => show({ kind: "host", host: f.host })} />}
               <button type="button" className="btn btn-ghost btn-sm" aria-label={`Open ${visible(f.host)}`} onClick={() => show({ kind: "host", host: f.host })}>
                 Open
               </button>
@@ -332,12 +345,24 @@ function Certificate({ host: row, blocked }: RowControlProps) {
 const NETWORK: RowDef = { id: "forge-network", label: "It is on my own network", meaning: "Haecceity then connects to this address even though it is not on the public internet.", key: "forge.*.allow_private" };
 const CERTIFICATE: RowDef = { id: "forge-certificate", label: "It uses our own certificate", meaning: "Haecceity then trusts the certificates this authority signs, for this address only.", key: "forge.*.ca_file", control: Certificate };
 
-/** One forge's sheet ([A11]): signed in, a note in place of its controls; else its network and its certificate. */
+const SIGN_IN: RowDef = { id: "forge-signin", label: "Sign in", meaning: "Haecceity then reads and writes your team's files there as you." };
+const APP: RowDef = {
+  id: "forge-app",
+  label: "Its sign-in app",
+  meaning: "Signing in needs it once. An administrator of this Gitea makes it in Site administration › Applications: name Haecceity, redirect address http://127.0.0.1/callback, Confidential client off. Type the client ID it shows.",
+  key: "forge.*.client_id",
+  none: "None yet",
+};
+
+/** One forge's sheet ([A11]): signing in (ST7c); signed in, a note in place of its controls; else its sign-in app, its
+ * network and its certificate. */
 function HostSheet({ host }: { host: string }) {
   const data = useStore(settingsData, (s) => s);
   const f = forgesOf(data).find((x) => x.host === host);
   const env = { models: [], agents: [] };
   const blocked = blockedBy(data.host?.file);
+  const flow = useStore(signIn, (s) => s.flow);
+  const busy = flow?.what === "forge" && flow.id === host && ["asking", "open", "waiting"].includes(flow.phase);
   return (
     <>
       <Back />
@@ -347,13 +372,17 @@ function HostSheet({ host }: { host: string }) {
       <p className="lede">{`${kindWord(f?.kind ?? null)} · ${f?.signedIn ? "signed in" : "not signed in"}`}</p>
       {!f ? (
         <p className="fine2">This forge is no longer in your settings.</p>
-      ) : f.signedIn ? (
+      ) : (
+        <Row id="set-team-forge-signin" section="team" row={SIGN_IN} env={env} blocked={blocked} value={<SignIn what="forge" id={host} />} />
+      )}
+      {!f || busy ? null : f.locked ? (
         <p className="note">
           <b>{`Sign out of ${visible(host)} first. `}</b>
-          While you are signed in, its network and its certificate are not changed here: a new certificate could hand your sign-in to another machine.
+          While you are signed in, its network, its certificate and its sign-in app are not changed here: a new certificate could hand your sign-in to another machine.
         </p>
       ) : (
         <>
+          {f.kind === "gitea" && <Row id={`set-team-forge-app`} section="team" row={APP} host={forgeRow(data, host, "client_id")} env={env} blocked={blocked} />}
           <Row id={`set-team-forge-network`} section="team" row={NETWORK} host={forgeRow(data, host, "allow_private")} env={env} blocked={blocked} />
           <Row id={`set-team-forge-certificate`} section="team" row={CERTIFICATE} host={forgeRow(data, host, "ca_file")} env={env} blocked={blocked} />
         </>

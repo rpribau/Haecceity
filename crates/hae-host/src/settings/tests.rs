@@ -110,6 +110,7 @@ fn fixture(env: &[(&str, &str)]) -> Fixture {
         secrets: Vec::new(),
         listed: Some(BTreeSet::new()),
         doubled: BTreeSet::new(),
+        signing_in: Vec::new(),
     };
     Fixture { dir, ctx }
 }
@@ -121,8 +122,13 @@ impl Fixture {
     }
 
     fn invariant(&self, before: Value, after: Value) -> Result<(), String> {
-        invariant(&self.ctx, &self.load(before), &self.load(after))
-            .map_err(|e| e.data.unwrap()["reason"].as_str().unwrap().to_owned())
+        invariant(
+            &self.ctx,
+            &snapshot(&self.ctx).unwrap(),
+            &self.load(before),
+            &self.load(after),
+        )
+        .map_err(|e| e.data.unwrap()["reason"].as_str().unwrap().to_owned())
     }
 }
 

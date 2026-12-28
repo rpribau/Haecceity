@@ -129,6 +129,10 @@
       "params": "#/$defs/SignInStatusParams",
       "result": "#/$defs/Empty"
     },
+    "signin/out": {
+      "params": "#/$defs/SignInStartParams",
+      "result": "#/$defs/Empty"
+    },
     "skills/install": {
       "params": "#/$defs/SkillInstallParams",
       "result": "#/$defs/SkillInstallResult"
@@ -3762,6 +3766,17 @@
           "format": "uint64",
           "minimum": 0,
           "description": "The log entry of the change."
+        },
+        "confirm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsConfirmation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`[A16]`: a name the server did not have is confirmed first (`settings/confirm`); the host\nkeeps the value in memory until then."
         }
       },
       "required": [
@@ -4486,6 +4501,16 @@
           "$ref": "#/$defs/ProjectMay"
         },
         "this_chat": true,
+        "unset": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "ST7a: the names of a secret map (`value`) that have no value now."
+        },
         "page": {
           "type": "boolean",
           "description": "The audit's §4.1: `false` answers `never` with \"Not in this page yet.\" and the row keeps\ntoday's text."
@@ -4823,6 +4848,13 @@
             "type": "string"
           },
           "description": "The loader's warnings, escaped (§10.4)."
+        },
+        "sign_ins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignInTarget"
+          },
+          "description": "ST7b, ST7c: what a person signs in to: each server at an address, `github.com` and each of\ntheir forges."
         }
       },
       "required": [
@@ -5419,6 +5451,22 @@
       ],
       "description": "`setup/status`."
     },
+    "SignInHeld": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none",
+            "signed_in"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "again",
+          "description": "There is one and it is of no use any more: sign in again."
+        }
+      ]
+    },
     "SignInStartParams": {
       "type": "object",
       "properties": {
@@ -5447,7 +5495,21 @@
             "string",
             "null"
           ],
-          "description": "The address the page opens in a new tab on the person's click."
+          "description": "The address the page opens in a new tab on the person's click. Absent: there is none, and\n`signin/status` says why."
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`open` as shown before the click: its scheme, host and path, whole."
+        },
+        "elsewhere": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The host of `open`, when it is not the server's or the forge's own."
         },
         "code": {
           "type": [
@@ -5504,6 +5566,33 @@
       "required": [
         "state"
       ]
+    },
+    "SignInTarget": {
+      "type": "object",
+      "properties": {
+        "what": {
+          "$ref": "#/$defs/SignInWhat"
+        },
+        "id": {
+          "type": "string"
+        },
+        "held": {
+          "$ref": "#/$defs/SignInHeld"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it is not signed in to from the page, in the host's words; absent: `signin/start` takes it."
+        }
+      },
+      "required": [
+        "what",
+        "id",
+        "held"
+      ],
+      "description": "One thing a person signs in to, and whether Haecceity holds a sign-in for it (never the sign-in)."
     },
     "SignInWhat": {
       "type": "string",

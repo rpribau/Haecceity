@@ -16,7 +16,7 @@ use crate::{Capture, Captured, Tool, ToolContext, ToolError, ToolOutput};
 mod permission;
 
 use permission::Analysis;
-pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words};
+pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words, without_messages, without_text};
 
 /// The patterns the permission ask of `command` carries (one per simple command, then the
 /// [`UNPARSED`] / [`INTERPRETER_INPUT`] markers), for reading a stored call without running it
@@ -249,14 +249,13 @@ impl Tool for BashTool {
                     Vec::new()
                 };
                 always.dedup();
-                super::ask(
-                    &ctx,
-                    keys::BASH,
-                    patterns,
-                    always,
-                    json!({ "command": args.command, "description": args.description }),
-                )
-                .await?;
+                let mut metadata =
+                    json!({ "command": args.command, "description": args.description });
+                // T108-001: the gate reads the command's words from the folder it runs in.
+                if workdir != ctx.project_root {
+                    metadata["workdir"] = workdir.to_string_lossy().into();
+                }
+                super::ask(&ctx, keys::BASH, patterns, always, metadata).await?;
             }
 
             let timeout_ms = args.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);
@@ -288,6 +287,14 @@ impl Tool for BashTool {
                 output.push('\n');
                 output.push_str(hint);
             }
+            if under_policy && env_refused(&output) {
+                output.push_str(ENV_HINT);
+                // git's own words when it stops at a tracked `.env` file that changed.
+                if output.contains("fatal: cannot hash") || output.contains("unable to index file")
+                {
+                    output.push_str(ENV_GIT_HINT);
+                }
+            }
             Ok(ToolOutput {
                 title: args.description.unwrap_or_else(|| args.command.clone()),
                 output,
@@ -317,8 +324,9 @@ async fn run(
     ctx: &ToolContext,
 ) -> Result<RunResult, ToolError> {
     let (shell, flag) = shell();
-    let child_env = ctx.permissions.child_env();
-    let mut cmd = CommandWrap::from(hae_config::child::command(&shell));
+    let child_env = ctx.permissions.child_env(workdir);
+    let reads = ctx.permissions.env_reads();
+    let mut cmd = CommandWrap::from(hae_config::child::command_reading(&shell, &reads));
     {
         let c = cmd.command_mut();
         c.arg(flag)
@@ -605,6 +613,9 @@ fn always_pattern(command: &str) -> Option<String> {
 /// found" (measured, Swift 6.4: `swift test` inside, the same package passing outside).
 fn self_sandbox_hint(output: &str, under_policy: bool) -> Option<&'static str> {
     let sandboxed = output.contains("sandbox_apply: Operation not permitted")
+        // T104, Linux: bubblewrap and `unshare -m`, at their first mount.
+        || output.contains("bwrap: Failed to make / slave: Operation not permitted")
+        || output.contains("filesystem propagation: Operation not permitted")
         || (output.contains("external macro implementation type")
             && output.contains("could not be found"));
     (under_policy && sandboxed).then_some(
@@ -613,9 +624,48 @@ fn self_sandbox_hint(output: &str, under_policy: bool) -> Option<&'static str> {
     )
 }
 
+/// T95-001: what a command that ran into a closed `.env` file tells the model. T95-008: in a run
+/// with nobody to ask, asking gains nothing, so it says that first.
+const ENV_HINT: &str = "\nCommands cannot read or change .env files here unless the person allows it. \
+    Go on without it and say in your answer what you needed. Only if the person is here to answer: a \
+    command that names the file asks them; in an unattended run that is refused. Do not try to reach it \
+    another way.";
+
+/// T95-014: git needs the lines of a changed file for its diff, and stops at the first it cannot read.
+const ENV_GIT_HINT: &str = "\ngit stopped at such a file and showed nothing of the others. Leave the \
+    .env files out: `git diff -- ':(top)' ':(top,exclude,icase)*.env' ':(top,exclude,icase)*.env.*'` \
+    (the same after `git add -A --`).";
+
+/// Whether a line of `output` says a `.env` file was refused, as the usual programs word it.
+fn env_refused(output: &str) -> bool {
+    output
+        .lines()
+        .filter(|l| l.to_ascii_lowercase().contains("operation not permitted"))
+        .flat_map(|l| l.split(|c: char| c.is_whitespace() || "'\"`:,()".contains(c)))
+        .any(hae_config::guarded_read)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_env_file_is_told_from_any_other_refusal() {
+        for refused in [
+            "grep: ./.env: Operation not permitted",
+            "PermissionError: [Errno 1] Operation not permitted: '.env'",
+            "Error: EPERM: operation not permitted, open '/w/app/.env.local'",
+        ] {
+            assert!(env_refused(refused), "{refused}");
+        }
+        for other in [
+            "cat: /x/keys.json: Operation not permitted",
+            "wrote .env\nps: Operation not permitted",
+            "see .env.example",
+        ] {
+            assert!(!env_refused(other), "{other}");
+        }
+    }
 
     #[test]
     fn a_program_that_sandboxes_itself_gets_the_hint_only_under_the_policy() {

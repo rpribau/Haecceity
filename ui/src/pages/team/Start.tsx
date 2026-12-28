@@ -15,7 +15,8 @@ import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import { Gated } from "../Review";
 import { useAddGate } from "../settings/catalog/Recipe";
-import { openAddGitea } from "../settings/team/Forges";
+import { SignIn } from "../settings/signin/SignIn";
+import { openAddGitea, openForge } from "../settings/team/Forges";
 import { parseCollaborators, parseDone, parsePlan, type Collaborators, type Refused, type TeamDone, type TeamPlan, type TeamStart, type Verb } from "./data";
 import { accountWords, addressProblem, confirmArgs, hostOf, planArgs, slugOf, W } from "./words";
 import { teamCommand } from "./state";
@@ -256,7 +257,7 @@ function Home({
           />
           <h3 className="team-sub">{W.signIn.title(host)}</h3>
           <p>{W.signIn.body}</p>
-          {s.sign_in && <Command text={s.sign_in} label={W.signIn.copy} />}
+          {s.forge && <SignIn what="forge" id={s.forge} onDone={reload} />}
           <div className="detail-actions">
             <button
               type="button"
@@ -268,6 +269,11 @@ function Home({
             >
               {W.signIn.again}
             </button>
+            {s.kind === "gitea" && s.forge && (
+              <button type="button" className="btn btn-ghost" onClick={() => openForge(s.forge!)}>
+                {W.signIn.settings}
+              </button>
+            )}
             <span className="grow" />
             <JoinLink onClick={toJoin} />
           </div>

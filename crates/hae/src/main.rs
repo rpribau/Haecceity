@@ -4,18 +4,19 @@
 //!   TUI, starting in `--yolo` > `--permission-mode` > `tui.permission_mode` > `manual`. `--yolo`
 //!   is refused (exit 2) as root without `IS_SANDBOX=1` and outside a git repository.
 //! - `hae run [--format text|json] [--auto] "<prompt>"` — headless: one turn, events to stdout
-//!   (JSON lines with `--format json`), used for evals. Without `--auto` every `ask` is rejected;
-//!   with it every `ask` is answered `Once`, except a doom-loop ask on a call that failed twice,
-//!   which is rejected with feedback; the 5th such rejection of one call ends the turn
-//!   (`PermissionRejected`, exit code [`DOOM_EXIT`]), and a forced ask (the trust store, a config
+//!   (JSON lines with `--format json`), used for evals. Without `--auto` every `ask` is refused
+//!   with feedback and the turn goes on (T103-002); with it every `ask` is answered `Once`, except
+//!   a doom-loop ask on a call that failed twice. A doom-loop ask is refused with feedback; the
+//!   5th such refusal of one call ends the turn (`PermissionRejected`, exit code [`DOOM_EXIT`]);
+//!   and except a forced ask (the trust store, a config
 //!   file, a `.env` read, `bound_file`, an all-projects search, the memory, knowledge and team
 //!   folders: `hae_core::responder::unattended`, T47-001), which is rejected. `allow`/`deny`
 //!   rules from the config always apply. A trust ask (`project_code`, `mcp_project_server`: code a project config defines) is
 //!   rejected even with `--auto` (T24-001). `--check CMD` declares the turn's check
 //!   (`verify.command`, CLI layer); exit code [`CHECK_EXIT`] when it fails. Starts in
-//!   `--permission-mode` or `auto`; in plan mode (also `--agent plan`, which conflicts with `--auto`)
-//!   every ask is rejected with feedback, and `exit_plan` and `ask_user` without, the plan or the
-//!   question printed on stdout. The hidden `--questions` (A2, to measure the model) offers
+//!   `--permission-mode` or `auto`; in plan mode (also `--agent plan`) every ask is
+//!   rejected with feedback (with `--auto`, reading outside the project is approved, nothing else),
+//!   and `exit_plan` and `ask_user` end the turn, the plan or the question printed on stdout. The hidden `--questions` (A2, to measure the model) offers
 //!   `ask_user` outside plan mode and answers it "nobody can answer", the question on stderr.
 //! - `hae doctor` — checks the setup without needing a key (config, data directories, the
 //!   main provider's key by name, its model list, git, the web bundle); exit 0 or 1.
@@ -157,16 +158,17 @@ impl From<ModeArg> for PermissionMode {
 enum Command {
     /// Run one turn headless and print the events to stdout.
     #[command(
-        after_help = "Exit status:\n  0  the turn finished (completed, rejected, interrupted or max steps)\n  \
-                            1  the turn failed, or the engine stopped without finishing it, or the turn ended with no answer and no tool call after its reminders\n  \
+        after_help = "Exit status:\n  0  the turn finished (completed, interrupted or max steps), or a plan run ended with its plan or its question\n  \
+                            1  the turn failed or could not start (a file or command it needs is not approved), or the engine stopped without finishing it, or the turn ended with no answer and no tool call after its reminders\n  \
                             2  invalid command line\n  \
-                            3  --auto stopped a doom loop: one failing call rejected 5 times\n  \
+                            3  the run stopped a turn that got nowhere: one repeated call refused 5 times, or 30 requests refused in a row\n  \
                             4  the declared check (verify.command or --check) failed, or with verify.strict the verdict is failing, unchecked or no_change"
     )]
     Run {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
-        /// Answer every permission `ask` with "once" (default: reject). `deny` rules still apply;
+        /// Answer every permission `ask` with "once" (default: refuse it, tell the model, and go on).
+        /// In plan mode this allows reading outside the project and nothing else. `deny` rules still apply;
         /// asks to run code a project config defines, and forced asks (the trust store, config
         /// files, `.env` reads, Haecceity's memory, knowledge and team folders), are still rejected.
         #[arg(long)]
@@ -191,7 +193,7 @@ enum Command {
     Doctor,
     /// List the chat models a provider offers, as model references.
     Models {
-        /// Provider id (default `nvidia`): a built-in or a `providers` key.
+        /// Provider id (default: the provider of your model): a built-in or a `providers` key.
         #[arg(long)]
         provider: Option<String>,
     },
@@ -247,11 +249,16 @@ enum Command {
     /// Join, sync and publish to the team knowledge repository; the ontology, directives and
     /// the roster (docs/TEAM.md). Never calls a model; reads the forge (signing keys, issues and
     /// pull requests) when you are signed in to it.
+    #[command(after_help = "To see what the team holds (no model is called):\n  \
+        hae run \"/team\"          your role, the directives, what waits\n  \
+        hae run \"/ontology\"      the concepts and their proposals\n  \
+        hae run \"/kanban --all\"  the cards of every repository\n\
+        The people of the roster: Team in the web UI (hae serve).")]
     Team {
         #[command(subcommand)]
         command: team_cmd::TeamCommand,
     },
-    /// Sign in to a forge (GitHub in 0.3.0) for the team layer: issues and pull requests on the
+    /// Sign in to a forge (GitHub or a Gitea) for the team layer: issues and pull requests on the
     /// board, roles and signing keys, `/card close|comment`, and the team clone's https pushes.
     Forge {
         #[command(subcommand)]
@@ -370,11 +377,26 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(hae_config::child::LAUNCH_ARG.as_ref()) {
         return launch::run();
     }
+    // T103-007: `hae … | head` closes the pipe while a command prints: `print!` panics then. The
+    // panic still unwinds (a running turn is dropped as before), without a word.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !closed_pipe(info.payload()) {
+            previous(info);
+        }
+    }));
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(start()),
+        Ok(runtime) => {
+            let run = std::panic::AssertUnwindSafe(|| runtime.block_on(start()));
+            std::panic::catch_unwind(run).unwrap_or_else(|panic| match closed_pipe(&*panic) {
+                // what a shell reports for a program its closed pipe stopped (128 + SIGPIPE)
+                true => ExitCode::from(141),
+                false => std::panic::resume_unwind(panic),
+            })
+        }
         Err(e) => {
             eprintln!("hae: cannot start the runtime: {e}");
             ExitCode::FAILURE
@@ -382,7 +404,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// Whether a panic is `print!` or `eprint!` finding its pipe closed.
+fn closed_pipe(panic: &(dyn std::any::Any + Send)) -> bool {
+    panic
+        .downcast_ref::<String>()
+        .is_some_and(|m| m.starts_with("failed printing to std") && m.contains("Broken pipe"))
+}
+
 async fn start() -> ExitCode {
+    // fix-T91r: every reader of a file sent on judges it by the credential table from the start.
+    hae_core::install_door();
     // SB2 `[SA1]`: on Linux the launcher is the running program itself, whatever its path holds
     // now (a command cannot swap the file the engine starts outside every policy).
     let running = std::path::Path::new("/proc/self/exe");
@@ -628,7 +659,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         cli.agent.as_deref(),
         check,
     )?;
-    // SB0: the isolation of every child, decided before the first one starts.
+    // SB0: the isolation of every child, decided before the first one starts; T90-003: with the
+    // config files that hold a key among its rows.
+    hae_core::note_secret_files(&loaded);
     hae_core::isolation::set_for_process(Some(&loaded.config.isolation));
     if let Some(remote) = loaded.config.team.repository.as_deref() {
         team_askpass(remote, &loaded.config);
@@ -735,7 +768,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 
     let (format, auto, questions, prompt) = match cli.command {
         Some(Command::Models { provider }) => {
-            let id = provider.as_deref().unwrap_or(hae_config::DEFAULT_PROVIDER);
+            // T99-009: the provider of the model in use, as every other command means it.
+            let id = provider.unwrap_or_else(|| {
+                let model = loaded.config.model.as_deref().unwrap_or(DEFAULT_MODEL);
+                loaded.config.parse_model_ref(model).0
+            });
+            let id = id.as_str();
             let claude = match id == hae_config::CLAUDE_SUBSCRIPTION {
                 true => hae_host::claude_listing(&loaded, &options.env).await,
                 false => None,
@@ -765,8 +803,24 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             questions,
             prompt,
             ..
-        }) => (format, auto, questions, Some(prompt.join(" "))),
-        None => (Format::Text, false, false, None),
+        }) => {
+            let prompt = prompt.join(" ");
+            if prompt.trim().is_empty() {
+                usage_error("the prompt is empty: hae run \"<what to do>\"");
+            }
+            (format, auto, questions, Some(prompt))
+        }
+        None => {
+            use std::io::IsTerminal;
+            if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                eprintln!(
+                    "hae: the terminal UI needs a terminal; without one use `hae run \"<what to \
+                     do>\"` (`hae --help` lists the commands)"
+                );
+                return Ok(ExitCode::from(2));
+            }
+            (Format::Text, false, false, None)
+        }
         Some(
             Command::Learn { .. }
             | Command::Trace { .. }
@@ -799,11 +853,6 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         &loaded.config,
         prompt.is_some(),
     );
-    if prompt.is_some() && auto && mode == PermissionMode::Plan {
-        // Approving asks would let bash change files in a plan run.
-        usage_error("--permission-mode plan (or agent plan) cannot be used with --auto");
-    }
-
     // Validate everything the engine would only report as an event, so errors reach stderr
     // before the TUI takes the screen.
     let model = loaded
@@ -871,6 +920,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Some(first) => headless(handle, first, format, auto, plan, questions, strict).await,
         None => {
             let EngineHandle { ops, events, task } = handle;
+            let host = std::sync::Arc::new(host);
             let catalogs = host.catalogs();
             let mut state = hae_tui::AppState::new(tui);
             state.set_project(project_view(&host));
@@ -890,10 +940,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             state.set_commands(catalogs.commands.iter().map(Into::into).collect());
             state.set_builtins(catalogs.core_builtins.clone());
             // UIB1: starred models first, in the table's order otherwise.
-            let mut models = host.models();
-            let favorites = &host.loaded().config.ui.favorite_models;
-            models.sort_by_key(|m| !favorites.iter().any(|f| m.answers_to(f)));
-            state.set_models(models);
+            let source = host.clone();
+            state.set_model_source(Box::new(move || {
+                let mut models = source.models();
+                let favorites = &source.loaded().config.ui.favorite_models;
+                models.sort_by_key(|m| !favorites.iter().any(|f| m.answers_to(f)));
+                models
+            }));
             state.set_pinned_models(catalogs.pinned.clone());
             state.restore(&history);
             state.set_mode(mode);
@@ -1040,11 +1093,11 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
         let value = serde_json::json!({
             "project": store.project(),
             "store": store.dir(),
-            "approvals": store.approvals().collect::<Vec<_>>(),
+            "approvals": store.approvals().map(|a| a.shown()).collect::<Vec<_>>(),
             "ignored": store.problems,
             "user": {
                 "store": user.dir(),
-                "approvals": user.approvals().collect::<Vec<_>>(),
+                "approvals": user.approvals().map(|a| a.shown()).collect::<Vec<_>>(),
                 "ignored": user.problems,
             },
         });
@@ -1057,7 +1110,7 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
             approval.kind.as_str().to_owned(),
             visible(&approval.id),
             civil_date(approval.approved_at),
-            visible(&approval.summary),
+            visible(&approval.shown().summary),
         ]);
     }
     match store.dir() {
@@ -1074,7 +1127,7 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
             approval.kind.as_str().to_owned(),
             visible(&approval.id),
             civil_date(approval.approved_at),
-            visible(&approval.summary),
+            visible(&approval.shown().summary),
         ]);
     }
     if let (Some(dir), true) = (user.dir(), mine.len() > 1) {
@@ -1538,7 +1591,7 @@ fn commands(loaded: &hae_config::LoadedConfig, json: bool) -> Result<ExitCode> {
 /// One turn: send the first op, print events until `TurnFinished`, answer permission asks.
 /// Exit code 1 when the turn failed (including no answer after the reminders) or the engine stopped
 /// without finishing it, [`DOOM_EXIT`]
-/// when the doom stop ended it, [`CHECK_EXIT`] when the declared check failed or `strict` rejects
+/// when the doom stop (or too many refusals in a row) ended it, [`CHECK_EXIT`] when the declared check failed or `strict` rejects
 /// the verdict.
 async fn headless(
     handle: EngineHandle,
@@ -1576,9 +1629,30 @@ async fn headless(
     let mut check_failed = false;
     // SUBAGENTS SA2 (§8.6): the label of each running `task` call, for its child's lines.
     let mut labels = std::collections::HashMap::new();
+    // The answer's last line is still open: the plan or question after it starts on its own (T108-003).
+    let mut mid_line = false;
+    let mut last_error = None;
     while let Some(event) = events.recv().await {
+        match &event {
+            AgentEvent::TextDelta { text } if !text.is_empty() => mid_line = !text.ends_with('\n'),
+            AgentEvent::PermissionRequested { request }
+                if format == Format::Text
+                    && std::mem::take(&mut mid_line)
+                    && [keys::EXIT_PLAN, keys::ASK_USER].contains(&request.permission.as_str()) =>
+            {
+                println!("\n");
+            }
+            _ => {}
+        }
         match format {
             Format::Json => println!("{}", serde_json::to_string(&event)?),
+            // The plan or the question is the run's result: its end is not told as an error.
+            Format::Text if responder.delivered() && ends_with_result(&event) => {}
+            // A refused command (`/review` with nothing to review) is said once (T108-005).
+            Format::Text if matches!(&event, AgentEvent::TurnFinished { reason: TurnEnd::Failed { message } } if last_error.as_ref() == Some(message)) =>
+            {
+                println!();
+            }
             Format::Text => {
                 child_lines(&event, &mut labels);
                 print_text(&event, auto, plan)
@@ -1589,6 +1663,9 @@ async fn headless(
                 eprintln!("{notice}");
             }
             let _ = ops.send(reply).await;
+        }
+        if let AgentEvent::Error { message } = &event {
+            last_error = Some(message.clone());
         }
         match event {
             AgentEvent::TurnVerdict { verdict } => {
@@ -1621,7 +1698,11 @@ async fn headless(
                     code = ExitCode::from(DOOM_EXIT);
                 } else if check_failed {
                     code = ExitCode::from(CHECK_EXIT);
-                } else if !matches!(reason, TurnEnd::Failed { .. }) {
+                } else if match reason {
+                    TurnEnd::Failed { .. } => false,
+                    TurnEnd::PermissionRejected => responder.delivered(),
+                    _ => true,
+                } {
                     code = ExitCode::SUCCESS;
                 }
                 break;
@@ -1629,8 +1710,21 @@ async fn headless(
             _ => {}
         }
     }
+    // Nothing reads them now, and a full channel would hold the engine's end (T99-001).
+    drop(events);
     shutdown(ops, task).await;
     Ok(code)
+}
+
+/// The end of a plan run that gave its plan or question: the refused call and the turn's end.
+fn ends_with_result(event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::ToolCallFinished {
+            title, is_error, ..
+        } => *is_error && [keys::EXIT_PLAN, keys::ASK_USER].contains(&title.as_str()),
+        AgentEvent::TurnFinished { reason } => *reason == TurnEnd::PermissionRejected,
+        _ => false,
+    }
 }
 
 /// A multi-line stderr note (tool output, error messages): each line made `visible`, the line
@@ -1736,9 +1830,15 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
             ..
         } => {
             // Nothing here approves it (TR2 §7): it stays pending and does not run.
+            // T99-010: an item already in the person's own files needs a rule there, not a move.
+            let how = match request.metadata["scope"] == "user" {
+                true => {
+                    "approve it in the TUI: /trust, or with a permission rule in your own config"
+                }
+                false => "approve it in the TUI: /trust, or allow it in a non-project config",
+            };
             eprintln!(
-                "[trust] pending {} {} (approve it in the TUI: /trust, or allow it in a \
-                 non-project config)",
+                "[trust] pending {} {} ({how})",
                 item.kind().as_str(),
                 visible(&item.id)
             );
@@ -1794,12 +1894,22 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
                 }
             }
         }
-        AgentEvent::PermissionRequested { request } if plan => eprintln!(
-            "[permission] {}rejected {} {} (headless plan run)",
-            asker(request),
-            visible(&request.permission),
-            visible(&request.patterns.join(" "))
-        ),
+        AgentEvent::PermissionRequested { request } if plan => {
+            let outside = request.permission == keys::EXTERNAL_DIRECTORY;
+            if !(outside && auto) {
+                eprintln!(
+                    "[permission] {}rejected {} {} ({})",
+                    asker(request),
+                    visible(&request.permission),
+                    visible(&request.patterns.join(" ")),
+                    if outside {
+                        "use --auto to allow reading there"
+                    } else {
+                        "headless plan run"
+                    }
+                )
+            }
+        }
         AgentEvent::PermissionRequested { request }
             if hae_core::responder::unattended(&request.permission, &request.patterns)
                 != hae_core::responder::Unattended::Once =>

@@ -1336,3 +1336,78 @@ fn agent_instructions_key_loads() {
     assert_eq!(loaded.config.agent["c"].instructions, Some(false));
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
 }
+
+/// ST7a, `[A15]`: a reference to a secret file. The person's own settings read it; one that cannot be
+/// read (settings copied to another computer) is an empty value and a warning that shows no path, never a
+/// load that fails; a project's settings read none, wherever they say it is.
+#[cfg(unix)]
+#[test]
+fn a_reference_into_the_secret_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let mut fx = Fixture::new();
+    fx.write("repo/.git/HEAD", "");
+    let data = fx.path("data");
+    fx.options
+        .env
+        .insert("XDG_DATA_HOME".into(), data.display().to_string());
+    let file = data.join("hae/secrets").join(ID);
+    let reference = format!("{{file:{}}}", file.display());
+    let entry = json!({"mcp": {"docs": {"type": "remote", "url": "https://docs.example/mcp",
+        "headers": {"Authorization": format!("Bearer {reference}")}}}});
+    fx.write("global/hae.jsonc", &entry.to_string());
+    let header = |l: &hae_config::LoadedConfig| match &l.config.mcp["docs"] {
+        McpServerConfig::Remote { headers, .. } => headers["Authorization"].clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(header(&loaded), "Bearer ");
+    let warned: Vec<_> = (loaded.warnings.iter())
+        .filter(|w| w.contains("a secret typed in Settings is not used"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{:?}", loaded.warnings);
+    assert!(!warned[0].contains(ID), "{warned:?}");
+
+    fx.write(&format!("data/hae/secrets/{ID}"), "planted-st7a-secret");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(header(&loaded), "Bearer planted-st7a-secret");
+    assert!(!format!("{:?}", loaded.warnings).contains("not used"));
+    // Others can read it: not used, as a key file is not.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(header(&load(&fx.options).unwrap()), "Bearer ");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A project: by the path, by a link of its own, and with the data folder inside it.
+    std::os::unix::fs::symlink(data.join("hae/secrets"), fx.path("repo/alias")).unwrap();
+    std::fs::copy(&file, fx.path("repo/plain")).unwrap();
+    for path in [file.display().to_string(), format!("alias/{ID}")] {
+        fx.write(
+            "repo/hae.json",
+            &json!({"instructions": [format!("{{file:{path}}}")]}).to_string(),
+        );
+        let loaded = load(&fx.options).unwrap();
+        assert!(
+            !format!("{:?}", loaded.config).contains("instructions: [\"planted"),
+            "{path}"
+        );
+        assert!(
+            format!("{:?}", loaded.warnings).contains("which a project never reads"),
+            "{path}: {:?}",
+            loaded.warnings
+        );
+    }
+    let inside = fx.path("repo/data");
+    std::fs::create_dir_all(inside.join("hae")).unwrap();
+    std::fs::rename(data.join("hae/secrets"), inside.join("hae/secrets")).unwrap();
+    fx.options
+        .env
+        .insert("XDG_DATA_HOME".into(), inside.display().to_string());
+    fx.write(
+        "repo/hae.json",
+        &json!({"instructions": [format!("{{file:data/hae/secrets/{ID}}}")]}).to_string(),
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert!(format!("{:?}", loaded.warnings).contains("which a project never reads"));
+}

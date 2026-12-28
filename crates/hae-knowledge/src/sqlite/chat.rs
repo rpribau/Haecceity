@@ -95,7 +95,7 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
                     how,
                 });
             }
-            (NodeKind::Card, NodeKind::Session, Relation::Links) => {
+            (NodeKind::Card, NodeKind::Session, Relation::Links) if e.counts() => {
                 if let Some(session) = src.key.strip_prefix("ses:") {
                     chats.entry(session.to_owned()).or_default();
                 }
@@ -162,16 +162,19 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
                 day: day(ses.valid_from),
                 turns,
                 commits,
+                change: None,
                 unknown: None,
             },
         ));
     }
     out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.session.key.cmp(&b.1.session.key)));
+    let more = out.len().saturating_sub(limit.max(1) as usize) as u32;
     let chats: Vec<MadeIn> = (out.into_iter())
-        .take(limit.clamp(1, crate::query::MADE_MAX) as usize)
+        .take(limit.max(1) as usize)
         .map(|(_, c)| c)
         .collect();
     Ok(Made {
+        more,
         subject: NodeRef::of(subject, 0.0),
         unknown: chats.is_empty().then(|| unknown::NO_CHAT.to_owned()),
         chats,
@@ -180,13 +183,14 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
 }
 
 /// The chat lines `recent` puts first (§5): the chats that changed a file, a symbol, a commit
-/// or a card. Nothing for any other kind.
-pub(super) fn recent_chats(c: &Connection, node: &Node) -> Sql<Vec<MadeIn>> {
+/// or a card, and how many more. Nothing for any other kind.
+pub(super) fn recent_chats(c: &Connection, node: &Node) -> Sql<(Vec<MadeIn>, u32)> {
     match node.kind {
         NodeKind::File | NodeKind::Symbol | NodeKind::Commit | NodeKind::Card => {
-            Ok(made(c, node, crate::query::MADE_LIMIT)?.chats)
+            let made = made(c, node, crate::query::RECENT_CHATS)?;
+            Ok((made.chats, made.more))
         }
-        _ => Ok(Vec::new()),
+        _ => Ok(Default::default()),
     }
 }
 
@@ -462,16 +466,13 @@ pub(super) fn chats(c: &Connection, limit: u32) -> Sql<Vec<ChatRow>> {
         for (_, how) in produced(c, ses.id)? {
             match how {
                 How::Made => made += 1,
-                How::Carried => carried += 1,
+                How::Carried | How::Listed => carried += 1,
                 How::Probable => probable += 1,
             }
         }
-        let cards = ends(
-            c,
-            &edges_where(c, "src = ?1 AND relation = 'links'", [ses.id])?,
-            false,
-            NodeKind::Card,
-        )?;
+        let mut links = edges_where(c, "src = ?1 AND relation = 'links'", [ses.id])?;
+        links.retain(Edge::counts);
+        let cards = ends(c, &links, false, NodeKind::Card)?;
         out.push(ChatRow {
             session: NodeRef::of(&ses, 0.0),
             day: day(ses.valid_from),

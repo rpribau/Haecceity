@@ -17,6 +17,8 @@ pub struct State {
     pub account: Option<String>,
     /// The commit whose files are applied to the team store.
     pub last_applied: Option<String>,
+    /// The [`crate::build::ROWS`] the team store was filled with.
+    pub rows: u32,
     /// Unix seconds of the last sync that reached the remote.
     pub last_sync: Option<u64>,
     pub offline: bool,
@@ -26,6 +28,8 @@ pub struct State {
     pub identities: BTreeMap<String, crate::Identity>,
     /// The highest verified vocabulary version.
     pub vocabulary_version: Option<u64>,
+    /// That vocabulary, verified: verifying it again walks the whole history (T107-013).
+    pub vocabulary: Option<crate::Vocabulary>,
     /// Lead key fingerprints this person accepted out of band (`join --lead-key`, the
     /// `team_key` trust item): the first roster's second anchor (§5.2).
     pub anchors: Vec<String>,
@@ -56,9 +60,12 @@ pub struct State {
     pub withheld: Vec<Withheld>,
     /// Applied packets per `<login> <YYYY-MM-DD>` (the daily cap, audit F13).
     pub packets_per_day: BTreeMap<String, u32>,
-    /// Records withdrawn by a signed line (T48-001, T48-009), never applied again:
-    /// `<login>/<packet id>`, `directive:<id>`, `card:<id>`.
+    /// Records withdrawn by a signed line (T48-001, T48-009), or replaced by a later record of
+    /// the same chat (T106-001), never applied again: `<login>/<packet id>`, `directive:<id>`,
+    /// `card:<id>`.
     pub withdrawn: BTreeSet<String>,
+    /// One chat, one record (T106-001): `<login> <session ref>` → its record files.
+    pub records: BTreeMap<String, ChatRecords>,
     /// Contested claims this reader decided (T48-014), kept across rebuilds so that no later
     /// commit changes them: `id <packet id>` and `ses <session ref>` → the owning packet file,
     /// `card <id>` → the team card's owner account.
@@ -66,14 +73,25 @@ pub struct State {
     /// The team history holds a merge commit (T48-019): shown in `/team status` and the Team
     /// place ([`crate::views::MERGED_NOTE`]).
     pub merged: bool,
-    /// Packets this machine published.
-    pub published: u64,
     /// `team.detail_days` and `team.max_packets_per_day` as the person configured them
     /// (`configure`); the defaults otherwise.
     pub detail_days: Option<u32>,
     pub max_packets_per_day: Option<u32>,
+    /// Directives (`directive:<id>`) this store held before a rebuild cleared it: not new when
+    /// they are applied again (T102-010).
+    #[serde(skip)]
+    pub known_directives: BTreeSet<String>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The record files of one chat of one person, by the commit that first held each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatRecords {
+    /// The one that stands for the chat; when it is withdrawn the chat's work is.
+    pub newest: String,
+    /// Since when the chat's work is in the repository.
+    pub first: String,
 }
 
 impl State {

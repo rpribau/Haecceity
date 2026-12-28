@@ -328,7 +328,7 @@ line says so on every section, new chats go on with the settings Haecceity had, 
 
 **What is not in the page yet** has the tag "Not in this page yet" and shows its value only: your rules, hooks, your own
 agents and commands, language servers, the check that proves the project works, a model's fine tuning, a provider's
-address and headers, a server's secret and sign-in, the team's waits and limits, the background reader, your own search
+address and headers, a server's sign-in, the team's waits and limits, the background reader, your own search
 server, the terminal's keys. Those are changed in the settings file (next), or with the commands under "In the terminal
 only".
 
@@ -351,8 +351,12 @@ sets or limits a value, the row says so and keeps your own choice for your other
 
 Each ends with the question of `hae serve` ("Add the server …?"), and the server starts in your next chat. A server's
 name in the list opens its own sheet: the tools it offers, whether a chat stops when it cannot start, its waits, and
-**Remove**. The switch in the list uses or stops it in this project only. A server that needs a sign-in or a secret can
-be added, but the sign-in is still done in a terminal ([MCP.md](MCP.md)).
+**Remove**. The switch in the list uses or stops it in this project only.
+
+**What it needs to sign in**, in the same sheet, takes a token or a key the server needs: **Add its value**, type it once,
+**Save as a secret**. It is kept on this computer, sent only to that server and never shown again; **Replace** and
+**Remove** are beside it, and a new name is asked about first ([MCP.md](MCP.md#a-servers-secret-typed-in-the-page)). A
+server that opens a sign-in page of its own is still signed in to from a terminal ([MCP.md](MCP.md)).
 
 **From the registry.** The catalog opens in place of the section (the section list stays; "‹ Connections" goes back).
 Nothing is asked until you submit a search (three to 64
@@ -362,13 +366,14 @@ the version and its age, then the publisher's title and description behind a rul
 cannot be added from here follow under "Not addable from here" with the reason, and those that need a program on
 this machine are only counted. Opening one shows its recipe: the registry name as the heading (never the publisher's
 title), **where your requests go** in large type with the whole address under it, the publisher's words behind the
-rule as plain text (escaped, no link, no image), and for each header the name of an environment variable (the host's
-suggestion first), **Set** or **Not set** where `hae serve` runs, and in the page's own words "The value of $NAME is
-sent to <host> with every request"; a variable that already holds another credential is refused before any click.
+rule as plain text (escaped, no link, no image), and for each header, in the page's own words, "Its value is sent
+to <host> with every request". You type the values once the server is added. **Use a variable of this computer** is for
+a value you keep in an environment variable: its name (the host's suggestion first), **Set** or **Not set** where `hae
+serve` runs; one that already holds another credential is refused before any click.
 "What will be written" is the host's own entry; **Add this server** is at the end, enabled once the end of the
 details has been on screen and 300 ms have passed, from your click or a key whose focus arrived by Tab (a script's
 click adds nothing). A refusal says why in words; a record the registry changed in between is read again. After an
-add: the file, the entry, **Undo** and **New chat** (this chat goes on without it). Connections then lists it ("Starts in your next chat" until a new chat loads it)
+add: **What it needs to sign in** (each value typed once, as above), the file, the entry, **Undo** and **New chat** (this chat goes on without it). Connections then lists it ("Starts in your next chat" until a new chat loads it)
 with "From the registry: <name> <version>" (its recipe, which says when the registry's record changed since) and
 **Remove**; any other server of yours is removed in its sheet.
 
@@ -411,7 +416,9 @@ Every label and line is project or model text, shown as text with hidden charact
 the project has no map yet, the engine's words are shown ("No knowledge map for this project yet.").
 
 When this machine holds more than one project's store (`/knowledge me`), the map has a sixth concept, **Me**: your
-projects, each with its repository, the branches you worked on and your cards. This window serves one project, so
+projects, each with its repository, the branches you worked on and your cards, and a line between two projects when one
+uses or names the other or both are one repository ([the rule](KNOWLEDGE.md#what-links-two-projects)); a project's
+inspector says it in words. This window serves one project, so
 another project's own map opens from that project's `hae serve`.
 
 ## Team
@@ -493,12 +500,12 @@ Pairing).
 
 ## In the terminal only
 
-The page takes one kind of secret, in one place: a model provider's key, in the set-up, sent once to `hae serve` on
-this machine over the paired connection (not encrypted; it does not leave this machine), written to your key file and
-never sent back. Every other secret and sign-in stays in the terminal:
+The page takes two kinds of secret: a model provider's key, in the set-up, and the value a server needs, in
+**Settings › Connections**. Each is sent once to `hae serve` on this machine over the paired connection (not encrypted;
+it does not leave this machine), written to a file only you can read and never sent back. Every other secret and sign-in
+stays in the terminal:
 
-- `hae mcp login <server>` (and `logout`): MCP sign-in. A server that needs a secret in a header or a variable:
-  `hae mcp add <name> <url> --header 'NAME={env:VAR}'` ([MCP.md](MCP.md)).
+- `hae mcp login <server>` (and `logout`): MCP sign-in ([MCP.md](MCP.md)).
 - `hae mcp import`: copy the servers of another tool.
 - `hae forge login <host>`: the sign-in to GitHub or your own Gitea ([TEAM.md](TEAM.md)).
 - `hae skills install <identifier>` and the other `skills` commands.
@@ -550,7 +557,7 @@ or remote script (CSP). No TLS: loopback only, by design.
 - A command line (`/review …`) appears only in the tab that sent it; a turn a command starts can mark a waiting prompt
   as started one turn early until the turn ends (the transcript is right afterwards).
 - A queued prompt cannot be withdrawn.
-- MCP and forge sign-in, installing skills and every secret but a model provider's key stay in the terminal
+- MCP and forge sign-in, installing skills and every secret but a model provider's key and a server's value stay in the terminal
   (above); the settings the page does not take yet are listed under [Settings](#settings).
 - The set-up's key crosses from the browser to `hae serve` unencrypted, on this machine only (root can read loopback
   traffic); a key is not wiped from the browser tab's memory; a page that was taken over can replace or remove a saved

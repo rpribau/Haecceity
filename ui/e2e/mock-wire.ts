@@ -23,6 +23,7 @@ import type {
   Snapshot,
 } from "../src/gen";
 import { createCatalogHost, type CatalogOptions } from "./catalog-fixtures";
+import { serverRows } from "./settings-fixtures";
 import { createSettingsHost, type SettingsHostFixture } from "./settings-host";
 import { knowledgeStore } from "./knowledge-fixtures";
 import { chatsStore, type ChatsOptions } from "./chats-fixtures";
@@ -860,9 +861,17 @@ export function createMockWire(options: MockWireOptions = {}) {
         case "catalog/add":
         case "catalog/remove":
           if (!catalog) return error(m.id, -32601, "method not found");
-          return void catalog.handle(m.method, p).then((r) => ("result" in r ? respond(m.id, r.result) : error(m.id, ...r.error)));
+          return void catalog.handle(m.method, p).then((r) => {
+            if (m.method === "catalog/add" && "result" in r) {
+              const { local_name, entry } = r.result as { local_name: string; entry: string };
+              const headers = Object.keys((JSON.parse(entry) as { headers?: Record<string, string> }).headers ?? {});
+              settingsHost?.addServer(serverRows(local_name, { type: "remote", url: "", ...(headers.length ? { headers, unset: headers } : {}) }));
+            }
+            if (m.method === "catalog/remove" && "result" in r) settingsHost?.dropServer((p as { local_name: string }).local_name);
+            return "result" in r ? respond(m.id, r.result) : error(m.id, ...r.error);
+          });
         default:
-          if (m.method.startsWith("settings/")) {
+          if (m.method.startsWith("settings/") || m.method.startsWith("secrets/") || m.method.startsWith("signin/")) {
             const a = settingsHost ? settingsHost.handle(m.method, p, conn.id) : { error: [-32023, "settings: not in this version yet", { reason: "not_yet" }] as [number, string, unknown] };
             return "error" in a ? error(m.id, ...a.error) : respond(m.id, a.result);
           }

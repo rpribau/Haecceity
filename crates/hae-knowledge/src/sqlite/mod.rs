@@ -448,7 +448,18 @@ fn init(conn: &mut Connection, root: &Path, now: u64) -> Sql<Option<u64>> {
     put.execute(params!["format_version", KC_FORMAT_VERSION.to_string()])?;
     put.execute(params!["project_root", root.display().to_string()])?;
     put.execute(params!["created_at", now.to_string()])?;
+    // T97-002: what a file says of another project was not kept before, so an existing store's
+    // Python and Markdown files are read again once (a language the walk never reports). No
+    // format step: an older build reads this store as it always did.
+    let first = put.execute(params!["reads_elsewhere", "1"])? > 0;
     drop(put);
+    if first {
+        tx.execute(
+            "UPDATE files SET language = language || ' (before T97)' \
+             WHERE language IN ('python', 'markdown')",
+            [],
+        )?;
+    }
     tx.commit()?;
     Ok(None)
 }
@@ -815,6 +826,13 @@ fn parents_of_kind(c: &Connection, id: i64, kind: NodeKind) -> Sql<Vec<String>> 
 // ---- apply ----
 
 fn expire_node(c: &Connection, id: i64, now: u64) -> Sql<u64> {
+    expire_node_but(c, id, now, false)
+}
+
+/// [`expire_node`] that leaves live, with `keep_chats`, what a chat did to the node
+/// (`source = 'engine'` `touches` edges): a file that is not in the folder today (another
+/// branch, or deleted) was still changed by that chat (T102-004).
+fn expire_node_but(c: &Connection, id: i64, now: u64, keep_chats: bool) -> Sql<u64> {
     let n = c
         .prepare_cached(
             "UPDATE nodes SET valid_to = ?1, expired_at = ?1 WHERE id = ?2 AND valid_to IS NULL",
@@ -824,9 +842,10 @@ fn expire_node(c: &Connection, id: i64, now: u64) -> Sql<u64> {
         return Ok(0);
     }
     c.prepare_cached(
-        "UPDATE edges SET valid_to = ?1, expired_at = ?1 WHERE valid_to IS NULL AND (src = ?2 OR dst = ?2)",
+        "UPDATE edges SET valid_to = ?1, expired_at = ?1 WHERE valid_to IS NULL AND (src = ?2 OR dst = ?2) \
+         AND NOT (?3 AND source = 'engine' AND relation = 'touches' AND evidence_session != '')",
     )?
-    .execute(params![i(now), id])?;
+    .execute(params![i(now), id, keep_chats])?;
     Ok(1)
 }
 
@@ -863,7 +882,8 @@ fn expire_file(
     let mut expired = 0;
     for (id, key) in nodes {
         if !keep_nodes.contains(key.as_str()) {
-            expired += expire_node(c, id, now)?;
+            // Nothing kept: the whole file is gone.
+            expired += expire_node_but(c, id, now, keep_nodes.is_empty())?;
         }
     }
     Ok(expired)
@@ -1322,10 +1342,12 @@ fn derive_produced(c: &Connection, session: Option<&str>, now: u64) -> Sql<()> {
         return Ok(());
     }
     let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
+    // A commit still holds a file that left the folder with a branch (T102-004).
     let commits: Vec<CommitRow> = c
         .prepare_cached(
             "SELECT n.key, n.valid_from, f.key, e.extra FROM edges e JOIN nodes n ON n.id = e.src \
-             JOIN nodes f ON f.id = e.dst WHERE e.relation = 'touches' AND e.valid_to IS NULL \
+             JOIN nodes f ON f.id = e.dst WHERE e.relation = 'touches' \
+             AND (e.valid_to IS NULL OR f.valid_to IS NOT NULL) \
              AND n.kind = 'commit' AND n.valid_to IS NULL AND f.kind = 'file'",
         )?
         .query_map([], |r| {
@@ -1991,6 +2013,13 @@ impl Store for SqliteStore {
                 [id],
             )?;
             Ok(true)
+        })
+    }
+
+    fn unlink(&self, id: i64, now: u64) -> Result<bool> {
+        self.write(|c| {
+            expire_edge(c, id, now)?;
+            Ok(c.changes() > 0)
         })
     }
 

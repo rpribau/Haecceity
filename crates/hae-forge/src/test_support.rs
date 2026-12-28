@@ -107,6 +107,7 @@ pub fn issue(number: u64, title: &str, updated_at: u64) -> WorkItem {
         url: format!("https://example.invalid/issues/{number}"),
         is_pull: false,
         linked_issues: Vec::new(),
+        references: Vec::new(),
         head_branch: None,
         merged: false,
     }

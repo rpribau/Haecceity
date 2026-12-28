@@ -147,6 +147,18 @@ async fn two_people_init_join_vouch_sync_and_a_directive() {
     )
     .await;
     assert_eq!(json_line(&run)["outcome"], "pushed", "{run:?}");
+    // T107-010: a lead approves it by the id `/ontology` lists
+    assert!(team(&lead, &configured, &["sync"]).await.success);
+    let lead_paths = hae_team::TeamPaths::new(&lead.home.path().join("data/hae"), &url);
+    let proposals = || hae_team::build::proposals(&lead_paths, 1).unwrap();
+    let id = proposals()[0].id.clone();
+    let run = team(&lead, &configured, &["ontology", "approve", &id, "--json"]).await;
+    assert_eq!(json_line(&run)["outcome"], "pushed", "{run:?}");
+    assert!(proposals().is_empty());
+    let vocabulary = hae_team::build::vocabulary(&lead_paths, 1)
+        .unwrap()
+        .unwrap();
+    assert!(vocabulary.concept("payments").is_some());
 
     let run = team(
         &lead,
@@ -180,15 +192,40 @@ async fn two_people_init_join_vouch_sync_and_a_directive() {
     assert!(run.success, "{run:?}");
     assert!(run.stdout.contains("1 new team directive(s)"), "{run:?}");
 
-    // A session this project's store does not hold builds nothing, and says so.
+    // A session this project's store does not hold builds nothing, and says so (T103-010).
     let run = team(
         &alice,
         &configured,
         &["publish", "--session", "nope", "--json"],
     )
     .await;
-    assert!(run.success, "{run:?}");
+    assert_eq!(run.code, Some(1), "{run:?}");
     assert_eq!(json_line(&run)["outcome"], "none", "{run:?}");
+    // Nor is a withdraw or a replacement of what the team does not have (T98-001, T98-002).
+    let run = team(&alice, &configured, &["withdraw", "nope"]).await;
+    assert!(
+        !run.success && run.stderr.contains("has no record nope"),
+        "{run:?}"
+    );
+    let run = team(
+        &lead,
+        &configured,
+        &[
+            "directive",
+            "new",
+            "--title",
+            "T",
+            "--body",
+            "B",
+            "--supersedes",
+            "nope",
+        ],
+    )
+    .await;
+    assert!(
+        !run.success && run.stderr.contains("no directive nope"),
+        "{run:?}"
+    );
 
     let run = team(&alice, &configured, &["rebuild", "--json"]).await;
     assert!(run.success, "{run:?}");

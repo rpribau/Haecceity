@@ -95,14 +95,19 @@ impl Provider for Discovering {
 
     fn discover(&self, provider: &str, model: &str) -> BoxFuture<'_, Option<ModelProfile>> {
         *self.asked.lock().unwrap() += 1;
-        let found = (provider, model) == ("ollama", "qwen3:8b");
-        Box::pin(async move {
-            found.then(|| ModelProfile {
+        let found = match (provider, model) {
+            ("ollama", "qwen3:8b") => Some(ModelProfile {
                 context_window: Some(40_960),
                 sources: vec!["discovered"],
                 ..ModelProfile::default()
-            })
-        })
+            }),
+            ("openrouter", "acme/must-reason") => Some(ModelProfile {
+                effort_none: Some(false),
+                ..ModelProfile::default()
+            }),
+            _ => None,
+        };
+        Box::pin(async move { found })
     }
 }
 
@@ -127,4 +132,33 @@ async fn discovery_is_asked_once_and_used() {
     assert_eq!(windows(&first), [40_960]);
     assert_eq!(h.provider.requests()[0].max_tokens, Some(10_240));
     assert_eq!(*provider.asked.lock().unwrap(), 1);
+}
+
+/// T105-001: on OpenRouter a model that must reason refuses effort `none`, so the compaction
+/// asks for `low`.
+#[tokio::test]
+async fn a_compaction_never_asks_a_model_that_must_reason_for_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = ScriptedProvider::new(vec![text("a"), text("the summary")]);
+    let mut deps = deps(
+        dir.path(),
+        inner.clone(),
+        fake_tools(),
+        json!({
+            "model": "openrouter/acme/must-reason",
+            "models": {"openrouter/acme/must-reason": {"reasoning": "openrouter"}},
+        }),
+    );
+    deps.provider = Arc::new(Discovering {
+        inner: inner.clone(),
+        asked: Mutex::new(0),
+    });
+    let mut h = Harness::from_deps(deps, inner, dir).await;
+    h.turn("one").await;
+    h.send(hae_protocol::Op::Compact).await;
+    while !matches!(recv(&mut h.handle).await, AgentEvent::CompactionFinished) {}
+    assert_eq!(
+        h.provider.requests()[1].reasoning.effort,
+        Some(hae_provider::Effort::Low)
+    );
 }

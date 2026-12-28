@@ -5,24 +5,33 @@ import { trustedOk } from "../../dialogs/gesture";
 import { refusalText } from "../../state/dialogs";
 import { teamCommand } from "./state";
 
-export function useAct(after: () => void) {
+export function useAct(after: () => void | Promise<void>) {
   const [error, setError] = useState<string | null>(null);
   const [said, say] = useState("");
   const [busy, setBusy] = useState(false);
   const act = useCallback(
-    (gesture: Event, name: string, args: string, done?: string) => {
+    (gesture: Event, name: string, args: string, done?: string, settled?: (ok: boolean) => void) => {
       if (!trustedOk(gesture)) return false;
       setBusy(true);
       setError(null);
+      // The pressed button says it is working (the views also say it in words).
+      const button = (gesture.target as Element | null)?.closest?.(".btn");
+      button?.setAttribute("aria-busy", "true");
+      let ok = false;
       teamCommand(name, args)
         .then(
           (reply) => {
+            ok = true;
             say(done ?? reply.text);
-            after();
+            return after();
           },
           (e) => setError(refusalText(e)),
         )
-        .finally(() => setBusy(false));
+        .finally(() => {
+          setBusy(false);
+          button?.removeAttribute("aria-busy");
+          settled?.(ok);
+        });
       return true;
     },
     [after],

@@ -281,7 +281,14 @@ fn reserved_modes(
 pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     INSERTED.with(|i| i.borrow_mut().clear());
     WRITTEN.with(|w| w.borrow_mut().clear());
+    GONE.with(|g| g.borrow_mut().clear());
     let mut result = load_layers(options);
+    if let Ok(loaded) = &mut result {
+        let gone = GONE.with(|g| std::mem::take(&mut *g.borrow_mut()));
+        loaded.warnings.extend(gone);
+        // T84-003: nothing of a project this process works in starts outside the isolation by name.
+        crate::child::workplaces(Some(&loaded.project_root));
+    }
     let mut hidden = INSERTED.with(|i| std::mem::take(&mut *i.borrow_mut()));
     // FR5: the stored keys join the record of inserted secrets, so no warning or error of the
     // loader can show one; the loaded config keeps where and when each was saved, no value.
@@ -355,10 +362,30 @@ thread_local! {
     static INSERTED: std::cell::RefCell<Vec<(String, String)>> = const {
         std::cell::RefCell::new(Vec::new())
     };
+    /// ST7a: what [`secret_file`] could not read since [`load`] began.
+    static GONE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Per config entry, every string a substitution changed since [`load`] began (T44-014).
     static WRITTEN: std::cell::RefCell<BTreeMap<String, Written>> = const {
         std::cell::RefCell::new(BTreeMap::new())
     };
+}
+
+/// ST7a: the content of a `{file:}` of the secret folder (`crate::secrets`). `[A15]`: one that
+/// cannot be read is an empty value and a warning, never a load that fails, so settings copied to
+/// another computer still open.
+fn secret_file(path: &Path) -> String {
+    crate::secrets::read(path).unwrap_or_else(|why| {
+        let warning = format!(
+            "a secret typed in Settings is not used: {why}. Type it again in Settings, Connections"
+        );
+        GONE.with(|g| {
+            let mut gone = g.borrow_mut();
+            if !gone.contains(&warning) {
+                gone.push(warning);
+            }
+        });
+        String::new()
+    })
 }
 
 /// One config entry's strings that a substitution changed: resolved → its parts, in order
@@ -452,7 +479,9 @@ impl Hide {
             },
             ConfigError::Invalid { at, message } => ConfigError::Invalid {
                 at: self.apply(&at),
-                message: self.apply(&message),
+                // serde quotes the value, which may be a server's command line or URL (T109-001);
+                // after the references are back, which stay.
+                message: hae_protocol::text::hide_credentials(&self.apply(&message)),
             },
             ConfigError::Substitution {
                 placeholder,
@@ -588,8 +617,20 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 key_names: &key_names,
                 warnings: &mut substitution_warnings,
             };
+            // T90-002: a project config that is, as opened, outside the project is not read.
             let value =
-                read_project_layer(&path, &options.env, &mut limit, &mut project_env_reads)?;
+                match read_project_layer(&path, &options.env, &mut limit, &mut project_env_reads) {
+                    Err(ConfigError::Io { source, .. })
+                        if source.to_string() == crate::opened::OUTSIDE =>
+                    {
+                        warnings.push(format!(
+                            "{}: links outside the project; not read",
+                            shown(&path)
+                        ));
+                        continue;
+                    }
+                    other => other?,
+                };
             steps.push(Step::Layer(ConfigOrigin::Project, Some(path), value));
         }
         steps.push(Step::Markdown(ConfigOrigin::Project, dir));
@@ -1171,7 +1212,10 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 }
                 // A project file must resolve inside the project (T25-001); global ones are the user's.
                 let inside = (origin == ConfigOrigin::Project).then_some(project_root.as_path());
-                for (path, value) in markdown_layers(&dir, inside, &shown, &mut markdown_warnings) {
+                let global = inside.is_none();
+                for (path, value) in
+                    markdown_layers(&dir, global, inside, &shown, &mut markdown_warnings)
+                {
                     apply(origin, Some(path), value, None);
                 }
             }
@@ -1181,9 +1225,14 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 if let Some(config) = config {
                     apply(origin, Some(plugin.manifest.clone()), config, Some(plugin));
                 }
-                // Laid out as in the global dir; containment was checked when it was read.
+                // Laid out as in the global dir. T91-002: a project plugin's files are judged
+                // against the project as opened (its check by name was earlier), every plugin's
+                // against the no-read places.
                 let dir = &plugin.info.dir;
-                for (path, value) in markdown_layers(dir, None, &shown, &mut markdown_warnings) {
+                let inside = (origin == ConfigOrigin::Project).then_some(project_root.as_path());
+                for (path, value) in
+                    markdown_layers(dir, true, inside, &shown, &mut markdown_warnings)
+                {
                     apply(origin, Some(path), value, Some(plugin));
                 }
             }
@@ -1817,8 +1866,10 @@ fn strip_project_code(
 /// that fails to parse or to deserialise alone is skipped with a warning; a later file of the
 /// same kind and name in the same root wins and the earlier one is named in a warning. With
 /// `project_root`, a file that resolves outside it (a symlink) is skipped with a warning (T25-001).
+/// `global`: laid out as the person's folder (`agents/`, `commands/`), as a plugin is.
 fn markdown_layers(
     root: &Path,
+    global: bool,
     project_root: Option<&Path>,
     shown: &dyn Fn(&Path) -> String,
     warnings: &mut Vec<String>,
@@ -1826,7 +1877,7 @@ fn markdown_layers(
     use crate::discover::{markdown_files, markdown_layer};
     let mut seen: BTreeMap<(&'static str, String), PathBuf> = BTreeMap::new();
     let mut layers = Vec::new();
-    for file in markdown_files(root, project_root.is_none(), shown, warnings) {
+    for file in markdown_files(root, global, shown, warnings) {
         if let Some(project_root) = project_root
             && escapes_root(project_root, &file.path)
         {
@@ -1837,7 +1888,7 @@ fn markdown_layers(
             continue;
         }
         let here = shown(&file.path);
-        let layer = match markdown_layer(&file, &here, warnings) {
+        let layer = match markdown_layer(&file, project_root, &here, warnings) {
             Ok(layer) => layer,
             Err(warning) => {
                 warnings.push(warning);
@@ -2019,7 +2070,7 @@ fn read_project_layer(
     limit: &mut Limit,
     env_reads: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> Result<serde_json::Value, ConfigError> {
-    let mut value = parse_file(path)?;
+    let mut value = parse_file_in(path, Some(limit.root))?;
     record_env_reads(&value, env_reads);
     let base_dir = path.parent().unwrap_or(Path::new("."));
     substitute_within(&mut value, env, base_dir, Some(limit))?;
@@ -2205,7 +2256,15 @@ fn env_names(value: &serde_json::Value, out: &mut BTreeSet<String>) {
 }
 
 fn parse_file(path: &Path) -> Result<serde_json::Value, ConfigError> {
-    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+    parse_file_in(path, None)
+}
+
+/// [`parse_file`] of a file opened once (T90-002); with `root`, a file inside it as written must
+/// be inside it as opened (a link swapped after the check is not followed out).
+fn parse_file_in(path: &Path, root: Option<&Path>) -> Result<serde_json::Value, ConfigError> {
+    // fix-T91r: through the one door, a layer's own key row aside.
+    let read = crate::opened::read_layer(root, path);
+    let text = read.map_err(|source| ConfigError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -2219,7 +2278,7 @@ pub fn escapes_root(root: &Path, path: &Path) -> bool {
 }
 
 /// `path` with `.` and `..` resolved without touching the file system.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut lexical = PathBuf::new();
     for component in path.components() {
@@ -2544,11 +2603,17 @@ fn substitute_str(
             }
         } else if let Some(file) = inner.strip_prefix("file:") {
             let path = base_dir.join(crate::paths::expand_home(file));
+            let secret = crate::secrets::is_ours(crate::keys::dir_in(env).as_deref(), &path);
             if let Some(limit) = limit.as_mut()
-                && !within(limit.root, &path)
+                && (secret || !within(limit.root, &path))
             {
+                let why = if secret {
+                    "is one of your secrets, which a project never reads"
+                } else {
+                    "is outside the project"
+                };
                 limit.warnings.push(format!(
-                    "{}: substitution {placeholder} is outside the project; replaced by nothing",
+                    "{}: substitution {placeholder} {why}; replaced by nothing",
                     base_dir.display()
                 ));
                 pieces.push(Piece::File {
@@ -2559,11 +2624,48 @@ fn substitute_str(
                 rest = &tail[end + 1..];
                 continue;
             }
-            let content =
-                std::fs::read_to_string(&path).map_err(|err| ConfigError::Substitution {
-                    placeholder: placeholder.to_owned(),
-                    message: format!("{}: {err}", path.display()),
-                })?;
+            let content = if secret {
+                secret_file(&path)
+            } else {
+                // T90-002: opened once; a project's `{file:}` whose opened file is outside the
+                // project (a link swapped after the check above) is not read.
+                let read = match limit.as_ref() {
+                    Some(limit) => crate::opened::read_text_in(limit.root, &path),
+                    None => crate::opened::read_judged(&path)
+                        .map(|(real, b)| (real, String::from_utf8_lossy(&b).into_owned())),
+                };
+                match read {
+                    Ok((_, text)) => text,
+                    Err(err)
+                        if [crate::opened::OUTSIDE, crate::opened::ENV_FILE]
+                            .contains(&err.to_string().as_str()) =>
+                    {
+                        if let Some(limit) = limit.as_mut() {
+                            let why = match err.to_string() == crate::opened::OUTSIDE {
+                                true => "outside the project",
+                                false => crate::opened::ENV_FILE,
+                            };
+                            limit.warnings.push(format!(
+                                "{}: substitution {placeholder} is {why}; replaced by nothing",
+                                base_dir.display()
+                            ));
+                        }
+                        pieces.push(Piece::File {
+                            path: file.to_owned(),
+                            read: None,
+                            value: String::new(),
+                        });
+                        rest = &tail[end + 1..];
+                        continue;
+                    }
+                    Err(err) => {
+                        return Err(ConfigError::Substitution {
+                            placeholder: placeholder.to_owned(),
+                            message: format!("{}: {err}", path.display()),
+                        });
+                    }
+                }
+            };
             let content = content.trim_end_matches(['\n', '\r']);
             INSERTED.with(|i| {
                 i.borrow_mut()

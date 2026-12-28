@@ -26,7 +26,7 @@ pub(crate) fn run() -> ExitCode {
     let _ = nix::unistd::setsid();
     let argv = match iso {
         Iso::Off => argv,
-        Iso::Policy(policy) => match platform::under(&policy, argv) {
+        Iso::Policy(policy) => match platform::under(policy, argv) {
             Ok(argv) => argv,
             Err(e) => {
                 eprintln!("hae: isolation: {e}");
@@ -39,32 +39,10 @@ pub(crate) fn run() -> ExitCode {
     ExitCode::from(127)
 }
 
-/// `[SA14]` A descriptor opened before the policy reads through every rule (measured), and
-/// macOS has no atomic `pipe2`: a pipe another thread of the engine made a moment before the
-/// spawn reaches the child open (measured: two in a hook). The launcher is one thread and
-/// owns nothing yet, so everything above stdio is closed before the policy applies (SB2: on
-/// Linux too, where a descriptor the engine inherited without close-on-exec reads through a mount).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn close_inherited() {
-    let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
-        .map(|dir| {
-            dir.flatten()
-                .filter_map(|e| e.file_name().to_str()?.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    for fd in fds.into_iter().filter(|fd| *fd > 2) {
-        // The listing's own descriptor is already closed: EBADF, ignored.
-        let _ = nix::unistd::close(fd);
-    }
-}
-
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-use other as platform;
 
 /// SB1 (docs/design/SANDBOX-CHILDREN.md §4.2): the child runs under `/usr/bin/sandbox-exec` (that
 /// path only) with a Seatbelt profile built from the policy. Paths reach the profile only as
@@ -73,14 +51,14 @@ use other as platform;
 pub(crate) mod macos {
     use std::ffi::CString;
 
-    use hae_config::child::{Place, Policy};
+    use hae_config::child::{EnvFiles, Place, Policy};
 
     /// The one `sandbox-exec` the launcher runs.
     pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
-    pub(super) fn under(policy: &Policy, argv: Vec<CString>) -> Result<Vec<CString>, String> {
-        super::close_inherited();
-        let (profile, params) = profile(policy);
+    pub(super) fn under(policy: Policy, argv: Vec<CString>) -> Result<Vec<CString>, String> {
+        close_inherited();
+        let (profile, params) = profile(&policy);
         let mut out = vec![arg(SANDBOX_EXEC)?, arg("-p")?, arg(&profile)?];
         for (key, value) in params {
             out.push(arg("-D")?);
@@ -88,6 +66,24 @@ pub(crate) mod macos {
         }
         out.extend(argv);
         Ok(out)
+    }
+
+    /// `[SA14]` A descriptor opened before the policy reads through every rule (measured), and
+    /// macOS has no atomic `pipe2`: a pipe another thread of the engine made a moment before the
+    /// spawn reaches the child open (measured: two in a hook). The launcher is one thread and
+    /// owns nothing yet, so everything above stdio is closed before the profile applies.
+    fn close_inherited() {
+        let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
+            .map(|dir| {
+                dir.flatten()
+                    .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for fd in fds.into_iter().filter(|fd| *fd > 2) {
+            // The listing's own descriptor is already closed: EBADF, ignored.
+            let _ = nix::unistd::close(fd);
+        }
     }
 
     fn arg(s: &str) -> Result<CString, String> {
@@ -105,6 +101,38 @@ pub(crate) mod macos {
             params.push((key.clone(), value.to_string_lossy().into_owned()));
             key
         };
+        // T95-001: `.env` files, before every other row, so what these open opens no protected
+        // place. The kernel judges the opened file, so the name a command uses does not matter; a
+        // rename, a removal and a hard link are refused with the read, since each leads to the same
+        // content under another name; T95-003: a write to one that is there too (it asks as a read
+        // does). Listing the file and making one stay possible.
+        for rule in &policy.env {
+            let (filter, folders) = match &rule.files {
+                EnvFiles::File(file) => {
+                    (format!("(literal (param \"{}\"))", param("E", file)), false)
+                }
+                EnvFiles::Named(pattern) => {
+                    let regex = param("E", std::path::Path::new(&wildcard_regex(pattern)));
+                    // `*.env.*` covers what a folder `x.env.d` holds: it keeps its name too. A
+                    // folder named `.env` (a Python environment) is as any other.
+                    (
+                        format!("(regex (param \"{regex}\"))"),
+                        pattern.ends_with('*'),
+                    )
+                }
+            };
+            let action = if rule.open { "allow" } else { "deny" };
+            p += &format!(
+                "({action} file-read-data file-write-data file-write-unlink file-link \
+                 (require-all (vnode-type REGULAR-FILE) {filter}))\n"
+            );
+            if folders {
+                p += &format!(
+                    "({action} file-write-unlink \
+                     (require-all (vnode-type DIRECTORY) {filter}))\n"
+                );
+            }
+        }
         for row in &policy.no_write {
             let w = param("W", row);
             p += &format!("(deny file-write* (subpath (param \"{w}\")))\n");
@@ -158,6 +186,33 @@ pub(crate) mod macos {
         (p, params)
     }
 
+    /// A wildcard pattern (`*`, `?`) as the profile's regular expression, letters in any case. A
+    /// leading `*` leaves the start open, so a line break in a folder's name hides nothing.
+    fn wildcard_regex(pattern: &str) -> String {
+        let (open, rest) = match pattern.strip_prefix('*') {
+            Some(rest) => ("", rest),
+            None => ("^", pattern),
+        };
+        let (rest, end) = match rest.strip_suffix('*') {
+            Some(rest) => (rest, ""),
+            None => (rest, "$"),
+        };
+        let mut regex = open.to_owned();
+        for c in rest.chars() {
+            match c {
+                '*' => regex.push_str(".*"),
+                '?' => regex.push('.'),
+                c if c.is_ascii_alphabetic() => {
+                    let (low, up) = (c.to_ascii_lowercase(), c.to_ascii_uppercase());
+                    regex.push_str(&format!("[{low}{up}]"));
+                }
+                c if c.is_ascii_punctuation() => regex.extend(['\\', c]),
+                c => regex.push(c),
+            }
+        }
+        regex + end
+    }
+
     /// `<T>/<one folder>/<N>` followed by `end` (`$`: the path itself; `/`: below it).
     fn named(t: &str, n: &str, end: &str) -> String {
         format!(
@@ -167,307 +222,15 @@ pub(crate) mod macos {
     }
 }
 
-/// SB2 (docs/design/SANDBOX-CHILDREN.md §4.2, docs/design/notes/SB2.md): Linux. The launcher is
-/// one thread with no runtime (`main`). It makes a user and mount namespace of its own and gives
-/// the policy's places their view in it: every folder a command could rename made a mount point
-/// (M5), each `no_write` row a read-only bind, each secret an empty unreadable tmpfs or a dead
-/// `/dev/null`. Then it enters a Landlock domain, for one rule: a child cannot ptrace, or reach
-/// through `/proc`, a process outside its domain, which is the only way around the mounts (L2,
-/// L8). A policy with no rows (`ProcessOnly`) gets the domain only. Every failure names its step
-/// and starts nothing; the engine's start-up probe reads the `namespace:` and `landlock:` ones.
-#[cfg(target_os = "linux")]
-pub(crate) mod linux {
+/// T104: Linux runs the program itself, behind the supervisor of `hae-isolation`.
+#[cfg(not(target_os = "macos"))]
+mod linux {
     use std::ffi::CString;
-    use std::path::{Path, PathBuf};
 
-    use hae_config::child::{Place, Policy};
-    use nix::mount::{MsFlags, mount};
-
-    /// The prefix of a refused namespace (steps 2 and 3): a container's seccomp profile, Ubuntu's
-    /// AppArmor rule for unprivileged user namespaces, a kernel built without them.
-    pub(crate) const NAMESPACE: &str = "namespace";
-    /// The prefix of a missing Landlock (before Linux 5.19, whose ABI 1 cannot grant `Refer`, or not enabled at boot).
-    pub(crate) const LANDLOCK: &str = "landlock";
-
-    /// Debug builds only: every step on stderr, for a test log read from CI alone.
-    pub(crate) const TRACE_ENV: &str = "HAE_TEST_LAUNCH_TRACE";
-
-    pub(super) fn under(policy: &Policy, argv: Vec<CString>) -> Result<Vec<CString>, String> {
-        super::close_inherited();
-        one_thread()?;
-        if *policy != Policy::default() {
-            links_hold(policy)?;
-            namespace(policy)?;
-        }
-        domain()?;
-        Ok(argv)
-    }
-
-    fn trace(what: &str) {
-        #[cfg(debug_assertions)]
-        if std::env::var_os(TRACE_ENV).is_some() {
-            eprintln!("hae: launch: {what}");
-        }
-        #[cfg(not(debug_assertions))]
-        let _ = what;
-    }
-
-    /// `unshare(CLONE_NEWUSER)` is refused to a process with threads; `main` starts the launcher
-    /// before any runtime, and this says so if that ever changes.
-    fn one_thread() -> Result<(), String> {
-        let threads = std::fs::read_dir("/proc/self/task").map_or(0, |d| d.count());
-        if threads == 1 {
-            Ok(())
-        } else {
-            Err(format!(
-                "the launcher has {threads} threads (a user namespace needs one)"
-            ))
-        }
-    }
-
-    /// A link among the anchors (a config folder linked into a dotfiles repository) must still
-    /// name a place of this policy. A command can re-point a link in a folder it may write and no
-    /// mount can stop that (Linux cannot pin a directory entry; macOS's rule does), so once one
-    /// moved every child is refused, the probe included (fail closed).
-    fn links_hold(policy: &Policy) -> Result<(), String> {
-        for anchor in &policy.anchors {
-            if !std::fs::symlink_metadata(anchor).is_ok_and(|m| m.file_type().is_symlink()) {
-                continue;
-            }
-            let to = std::fs::canonicalize(anchor)
-                .map_err(|e| format!("{} was moved: {e}", anchor.display()))?;
-            if !policy.anchors.contains(&to) && !policy.no_write.contains(&to) {
-                return Err(format!(
-                    "{} was moved: it now names {}",
-                    anchor.display(),
-                    to.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// Steps 2 to 5 of §4.2.
-    fn namespace(policy: &Policy) -> Result<(), String> {
-        use nix::sched::{CloneFlags, unshare};
-        let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-        unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS)
-            .map_err(|e| format!("{NAMESPACE}: unshare: {e}"))?;
-        // The child keeps its uid; setgroups is denied first, which an unprivileged gid_map needs.
-        for (file, text) in [
-            ("/proc/self/setgroups", "deny".to_owned()),
-            ("/proc/self/uid_map", format!("{uid} {uid} 1")),
-            ("/proc/self/gid_map", format!("{gid} {gid} 1")),
-        ] {
-            std::fs::write(file, text).map_err(|e| format!("{NAMESPACE}: {file}: {e}"))?;
-        }
-        // Nothing done here reaches the engine's namespace, and nothing of it reaches here.
-        mount(
-            None::<&str>,
-            "/",
-            None::<&str>,
-            MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-            None::<&str>,
-        )
-        .map_err(|e| format!("{NAMESPACE}: private /: {e}"))?;
-        trace(&format!("namespace made (uid {uid}, gid {gid})"));
-        for anchor in pinned(policy) {
-            bind(&anchor)?;
-        }
-        // The writable places first: the `no_write` bind above them is recursive, so they ride
-        // along writable, and its read-only remount changes that one mount only.
-        for place in &policy.writable {
-            for path in matches(place).into_iter().filter(|p| p.is_dir()) {
-                bind(&path)?;
-            }
-        }
-        for row in policy.no_write.iter().filter(|p| p.exists()) {
-            bind(row)?;
-            read_only(row, MsFlags::empty())?;
-        }
-        for place in &policy.no_read {
-            for path in matches(place) {
-                hide(&path)?;
-            }
-        }
-        for broker in policy.brokers.iter().filter(|b| b.is_dir()) {
-            hide(broker)?;
-        }
-        // The working folder inherited from the engine sits on the mount these now cover: a
-        // relative path from it would read under the tmpfs and write under the read-only bind.
-        // Entered again by its name, it is the one under the new mounts (or refused, inside a
-        // hidden place).
-        let cwd = std::env::current_dir().map_err(|e| format!("its folder: {e}"))?;
-        std::env::set_current_dir(&cwd)
-            .map_err(|e| format!("its folder {}: {e}", cwd.display()))?;
-        // Until exec this process holds every capability of its namespace, so the `chdir` above
-        // passes a hidden (mode 000) folder; `access` checks without them (the uid is not 0).
-        nix::unistd::access(&cwd, nix::unistd::AccessFlags::X_OK)
-            .map_err(|e| format!("its folder {}: {e}", cwd.display()))?;
-        Ok(())
-    }
-
-    /// The anchors a command could rename (their parent is writable), each made a mount point of
-    /// its own: `rename` and `rmdir` of a mount point are refused (EBUSY), so the paths of the
-    /// rows below keep naming what they named at start (M5, `[SA5]`). Outer first. None inside a
-    /// `no_write`, `no_read` or broker row: a mount of its own there would escape the read-only
-    /// bind above it.
-    fn pinned(policy: &Policy) -> Vec<PathBuf> {
-        let rows: Vec<&Path> = (policy.no_write.iter().map(PathBuf::as_path))
-            .chain(policy.brokers.iter().map(PathBuf::as_path))
-            .chain(policy.no_read.iter().filter_map(|p| match p {
-                Place::Folder(p) | Place::File(p) => Some(p.as_path()),
-                Place::Named { .. } => None,
-            }))
-            .collect();
-        let mut pins: Vec<PathBuf> = (policy.anchors.iter())
-            .filter(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.is_dir()))
-            .filter_map(|a| std::fs::canonicalize(a).ok())
-            .filter(|a| {
-                a.parent().is_some_and(|parent| {
-                    nix::unistd::access(parent, nix::unistd::AccessFlags::W_OK).is_ok()
-                })
-            })
-            .filter(|a| !rows.iter().any(|row| a.starts_with(row)))
-            .collect();
-        pins.sort_by_key(|a| (a.components().count(), a.clone()));
-        pins.dedup();
-        pins
-    }
-
-    /// The paths a place names now: itself when it exists; for a `Named` row every
-    /// `<under>/<entry>/<name>` that exists (read at each launch).
-    fn matches(place: &Place) -> Vec<PathBuf> {
-        match place {
-            Place::Folder(p) | Place::File(p) => {
-                Some(p.clone()).filter(|p| p.exists()).into_iter().collect()
-            }
-            Place::Named { under, name } => (std::fs::read_dir(under).into_iter().flatten())
-                .flatten()
-                .map(|entry| entry.path().join(name))
-                .filter(|p| p.exists())
-                .collect(),
-        }
-    }
-
-    fn bind(path: &Path) -> Result<(), String> {
-        mount(
-            Some(path),
-            path,
-            None::<&str>,
-            MsFlags::MS_BIND | MsFlags::MS_REC,
-            None::<&str>,
-        )
-        .map_err(|e| format!("bind {}: {e}", path.display()))?;
-        trace(&format!("bound {}", path.display()));
-        Ok(())
-    }
-
-    /// A folder: an empty tmpfs over it, read-only, mode 000 (`ls` and `cat` say "Permission
-    /// denied", and nothing is under it). A file: `/dev/null` over it on a `nodev` mount, so
-    /// opening it is refused rather than empty.
-    fn hide(path: &Path) -> Result<(), String> {
-        let fail = |e: nix::Error| format!("hide {}: {e}", path.display());
-        if path.is_dir() {
-            mount(
-                Some("tmpfs"),
-                path,
-                Some("tmpfs"),
-                MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
-                Some("mode=000,size=4k"),
-            )
-            .map_err(fail)?;
-        } else {
-            mount(
-                Some("/dev/null"),
-                path,
-                None::<&str>,
-                MsFlags::MS_BIND,
-                None::<&str>,
-            )
-            .map_err(fail)?;
-            read_only(
-                path,
-                MsFlags::MS_NODEV | MsFlags::MS_NOEXEC | MsFlags::MS_NOSUID,
-            )?;
-        }
-        trace(&format!("hidden {}", path.display()));
-        Ok(())
-    }
-
-    /// `path`'s mount made read-only (and `extra`), every flag it has kept: in a user namespace a
-    /// remount that drops `nosuid`, `nodev` or `noexec`, or changes the access-time rule, of a
-    /// mount it inherited is refused (the kernel's locked flags), so they are read back first.
-    fn read_only(path: &Path, extra: MsFlags) -> Result<(), String> {
-        use nix::sys::statvfs::{FsFlags, statvfs};
-        let fail = |e: nix::Error| format!("read-only {}: {e}", path.display());
-        let has = statvfs(path).map_err(fail)?.flags();
-        let mut flags = MsFlags::MS_REMOUNT | MsFlags::MS_BIND | MsFlags::MS_RDONLY | extra;
-        for (st, ms) in [
-            (FsFlags::ST_NOSUID, MsFlags::MS_NOSUID),
-            (FsFlags::ST_NODEV, MsFlags::MS_NODEV),
-            (FsFlags::ST_NOEXEC, MsFlags::MS_NOEXEC),
-            (FsFlags::ST_NOATIME, MsFlags::MS_NOATIME),
-            (FsFlags::ST_NODIRATIME, MsFlags::MS_NODIRATIME),
-            (FsFlags::ST_RELATIME, MsFlags::MS_RELATIME),
-        ] {
-            if has.contains(st) {
-                flags |= ms;
-            }
-        }
-        // A remount without an access-time flag means `relatime`; a `strictatime` mount must say so.
-        if !has.intersects(FsFlags::ST_NOATIME | FsFlags::ST_RELATIME) {
-            flags |= MsFlags::MS_STRICTATIME;
-        }
-        mount(None::<&str>, path, None::<&str>, flags, None::<&str>).map_err(fail)?;
-        trace(&format!("read-only {}", path.display()));
-        Ok(())
-    }
-
-    /// Step 6: a Landlock domain that handles one right nobody uses (making a block device) and
-    /// grants it everywhere, enforced with `no_new_privs`. It restricts no file; it exists for
-    /// the process rule of L2 and brings L3 (no `mount`, `umount`, `pivot_root`; setuid gains
-    /// nothing). `Refer` is granted everywhere too: every domain refuses a link or rename into
-    /// another folder (EXDEV) unless a rule grants it, and git stores each object that way
-    /// (`objects/tmp_obj_*` linked into `objects/xx/`). ABI 1 (Linux 5.13 to 5.18) cannot grant
-    /// it, so there the domain is not fully enforced and the answer is `NoLandlock`.
-    /// Docs: https://docs.kernel.org/userspace-api/landlock.html (`LANDLOCK_ACCESS_FS_REFER`).
-    fn domain() -> Result<(), String> {
-        use landlock::{
-            AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
-        };
-        let fail = |e: &dyn std::fmt::Display| format!("{LANDLOCK}: {e}");
-        let root = PathFd::new("/").map_err(|e| fail(&e))?;
-        let status = Ruleset::default()
-            .handle_access(AccessFs::MakeBlock | AccessFs::Refer)
-            .map_err(|e| fail(&e))?
-            .create()
-            .map_err(|e| fail(&e))?
-            .add_rule(PathBeneath::new(
-                root,
-                AccessFs::MakeBlock | AccessFs::Refer,
-            ))
-            .map_err(|e| fail(&e))?
-            .restrict_self()
-            .map_err(|e| fail(&e))?;
-        trace(&format!(
-            "landlock {:?}, no_new_privs {}",
-            status.landlock, status.no_new_privs
-        ));
-        if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
-            return Err(format!("{LANDLOCK}: not enforced ({:?})", status.landlock));
-        }
-        Ok(())
-    }
-}
-
-/// Neither macOS nor Linux: the engine decides `Off(NotBuilt)` and never hands a policy.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-mod other {
     pub(super) fn under(
-        _policy: &hae_config::child::Policy,
-        argv: Vec<std::ffi::CString>,
-    ) -> Result<Vec<std::ffi::CString>, String> {
-        Ok(argv)
+        policy: hae_config::child::Policy,
+        argv: Vec<CString>,
+    ) -> Result<Vec<CString>, String> {
+        hae_isolation::run(policy, &argv).map(|never| match never {})
     }
 }

@@ -11,3 +11,9 @@ Do this, in order:
 2. Read only what the plan needs.
 3. Call exit_plan with the plan: numbered steps still to do, the files, how to check the result. Do no step before the user approves.
 </system-reminder>
+
+<system-reminder>
+Nobody is at the keyboard: this run ends when you call exit_plan or ask_user, and you write nothing after it.
+If the request is a question, or asks for an explanation, a briefing or a review: write it in full as your answer and do not call exit_plan.
+If the request is to change something: call exit_plan once, and put in `plan` everything that was asked for, also an answer or a briefing it asks for beside the steps. Never write that something follows.
+</system-reminder>

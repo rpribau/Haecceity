@@ -38,9 +38,8 @@ async fn doctor_with_no_key_fails_on_the_key_only() {
         "                  fix: save a key: web page, Settings › Providers and keys, or hae key set nvidia; other ways and other providers: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md\n",
         "warn  models      not checked: no key\n",
         "ok    web bundle  web UI ",
-        // SB0: the isolation row ("off: not built") is the second warning; SB1, SB2: where it
-        // is on (macOS, Linux with namespaces and Landlock), an `ok` row.
-        if common::isolation_on_here() {
+        // SB1, T104: on macOS and Linux the isolation row is on, an `ok` row.
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             "6 ok, 1 warn, 1 fail\n"
         } else {
             "5 ok, 2 warn, 1 fail\n"

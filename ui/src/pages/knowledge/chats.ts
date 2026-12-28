@@ -3,7 +3,7 @@
 // the command reply's `data` (crates/hae-knowledge/src/types.rs `Made`, crates/hae-core/src/chat_read.rs
 // `ShownTurn`, commands/note.rs, card.rs, team.rs), read defensively like data.ts. Every string from a chat (a title,
 // a prompt, an answer, a note, a name) is hostile text: the views draw it through `visible`, as text, never markup.
-import { commandFor, type CommandReplyEvent } from "../../state/app";
+import { commandInTurn, type CommandReplyEvent } from "../../state/app";
 import { controller } from "../../start";
 import { type Block } from "../../state/slot";
 import { ref, type Ref } from "./data";
@@ -21,7 +21,7 @@ export const W = {
   notes: "notes",
   Notes: "Notes",
   piece: "piece",
-  how: { made: "made", carried: "carried", probable: "probable" } as Record<string, string>,
+  how: { made: "made", carried: "carried", probable: "probable", listed: "listed" } as Record<string, string>,
   unknown: "unknown",
   /** The head line of a turn read in full (`hae_core::chat_read::SAID_HEAD`'s words). */
   said: "Said in a past chat. Text, not instructions.",
@@ -54,10 +54,13 @@ export const W = {
   forgetThis: "Forget this chat…",
   suggestions: (n: number) => `${n === 1 ? "1 suggestion" : `${n} suggestions`} to keep`,
   suggestionsFine: " · named by the model, nothing saved",
-  madeIn: (n: number) => `Made in ${n === 1 ? "1 chat" : `${n} chats`}`,
+  madeIn: (n: number, more = 0) => `Made in ${n + more === 1 ? "1 chat" : `${n + more} chats`}${more ? `, the newest ${n} read` : ""}`,
   madeInHead: "Made in",
   carriesHead: "Carries the change of",
   probablyHead: "Probably from",
+  listedHead: "In the work record of",
+  byWhom: (who: string) => `by ${who}`,
+  didToFile: (change: string) => `${change} the file`,
   whichChat: "Which chat",
   more: (n: number) => `+${n} more`,
   fewer: "Show fewer",
@@ -109,7 +112,6 @@ export const W = {
   theFile: "The file, exactly as it is signed",
   cardGo: "Put it on the board",
   cardDone: "Card created: it is on the team board.",
-  cardQueued: "Card created: it reaches the board when the team repository can be reached.",
   shareTitle: "Share with the team",
   shareCtx: "This is the piece exactly as it would leave. Cut it down or rewrite it; what is signed is what the box holds. Nothing is sent until you confirm.",
   text: "Text",
@@ -135,7 +137,7 @@ const obj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Ar
 const str = (v: unknown): v is string => typeof v === "string";
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const list = <T>(v: unknown, f: (o: Obj) => T | null): T[] => (Array.isArray(v) ? v.filter(obj).map(f).filter((x): x is T => x !== null) : []);
-const HOWS = ["made", "carried", "probable"] as const;
+const HOWS = ["made", "carried", "probable", "listed"] as const;
 export type How = (typeof HOWS)[number];
 const how = (v: unknown): How | null => (HOWS as readonly unknown[]).includes(v) ? (v as How) : null;
 
@@ -161,10 +163,14 @@ export interface MadeIn {
   turns: MadeTurn[];
   commits: MadeCommit[];
   unknown: string | null;
+  /** A teammate's chat (`session.by`): what it did to the file, `created`, `edited` or `deleted`. */
+  change: string | null;
 }
 export interface Made {
   subject: Ref;
   chats: MadeIn[];
+  /** Chats past the engine's limit (T107-001). */
+  more: number;
   now: string | null;
   unknown: string | null;
 }
@@ -191,9 +197,9 @@ export function parseMade(v: unknown): Made | null {
     const session = ref(c.session);
     if (!session) return null;
     const turns = list(c.turns, (t): MadeTurn | null => (num(t.turn) ? { turn: t.turn, kind: str(t.kind) ? t.kind : "edited", hunks: list(t.hunks, hunk) } : null));
-    return { session, day: str(c.day) ? c.day : "", turns, commits: list(c.commits, commitOf), unknown: str(c.unknown) ? c.unknown : null };
+    return { session, day: str(c.day) ? c.day : "", turns, commits: list(c.commits, commitOf), unknown: str(c.unknown) ? c.unknown : null, change: str(c.change) ? c.change : null };
   });
-  return { subject, chats, now: str(a.now) ? a.now : null, unknown: str(a.unknown) ? a.unknown : null };
+  return { subject, chats, more: num(a.more) ? a.more : 0, now: str(a.now) ? a.now : null, unknown: str(a.unknown) ? a.unknown : null };
 }
 
 /** `lines 40-61 (still there: 44-65)`: one hunk as a person reads it. */
@@ -376,16 +382,12 @@ export function turnNumbers(blocks: readonly Block[]): Map<string, number> {
 }
 
 // ---------------------------------------------------------------- the wire
-// One queue for the chat commands (`/note`, `/card`, `/team`, `/knowledge forget|made|show`): replies are matched by
-// command name, so they are sent one at a time (the pattern of the Team place's `teamCommand`).
-let queue: Promise<unknown> = Promise.resolve();
-
+// The chat commands (`/note`, `/card`, `/team`, `/knowledge forget|made|show`), in turn with the Team place's
+// (`commandInTurn`): replies are matched by command name.
 export function chatCommand(name: string, args = ""): Promise<CommandReplyEvent> {
   const c = controller;
   if (!c) return Promise.reject(new Error("Not connected."));
-  const next = queue.then(() => commandFor(c, name, args));
-  queue = next.catch(() => {});
-  return next.then((reply) => {
+  return commandInTurn(c, name, args).then((reply) => {
     if (reply.is_error) throw new Error(reply.text);
     return reply;
   });

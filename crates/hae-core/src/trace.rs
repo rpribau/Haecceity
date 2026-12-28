@@ -106,7 +106,7 @@ const MASKING: &[&str] = &[
 /// `programs` of a command the bash analysis could not read.
 pub const UNPARSED_PROGRAM: &str = "<unparsed>";
 /// A path outside the project root.
-pub const OUTSIDE: &str = "<outside>";
+pub const OUTSIDE: &str = hae_knowledge::OUTSIDE;
 const REDACTED: &str = "<redacted>";
 
 pub use hae_protocol::{CallClass, ExitStatus};
@@ -975,20 +975,28 @@ pub(crate) fn simple_commands(text: &str) -> Vec<(Vec<String>, Vec<String>)> {
     commands
 }
 
-/// `path` relative to `root` (or to its real path), or [`OUTSIDE`].
+/// `path` relative to `root` (or to its real path), or [`OUTSIDE`]. A path that names the project
+/// through a link (`/var/…` for `/private/var/…`) is inside, as for the permission (T106-008).
 pub(crate) fn relative(path: &Path, root: &Path) -> String {
     let real = std::fs::canonicalize(root).ok();
-    std::iter::once(root)
-        .chain(real.as_deref())
-        .find_map(|r| path.strip_prefix(r).ok())
-        .filter(|p| !p.components().any(|c| c == std::path::Component::ParentDir))
-        .map_or_else(
-            || OUTSIDE.to_owned(),
-            |p| match p.to_string_lossy() {
+    let inside = |path: &Path| {
+        std::iter::once(root)
+            .chain(real.as_deref())
+            .find_map(|r| path.strip_prefix(r).ok())
+            .filter(|p| !p.components().any(|c| c == std::path::Component::ParentDir))
+            .map(|p| match p.to_string_lossy() {
                 s if s.is_empty() => ".".to_owned(),
                 s => s.into_owned(),
-            },
-        )
+            })
+    };
+    inside(path)
+        .or_else(|| {
+            let named = [path.to_string_lossy().into_owned()];
+            inside(Path::new(
+                crate::trust_state::real_paths(&named, root).first()?,
+            ))
+        })
+        .unwrap_or_else(|| OUTSIDE.to_owned())
 }
 
 /// Paths of a record, capped.
@@ -1536,6 +1544,13 @@ pub(crate) fn scan_tree_dirs(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
+            // fix-T91r: a name the walk met through a folder swapped for a link is not kept
+            // (only changed files are looked up again).
+            let changed_now = meta.modified().is_ok_and(changed_since)
+                || change_time(&meta).is_some_and(changed_since);
+            if changed_now && !hae_config::opened::name_below(root, path) {
+                continue;
+            }
             if meta.modified().is_ok_and(changed_since) {
                 delta.count += 1;
                 changed.push(relative(path, root));
@@ -1642,6 +1657,7 @@ fn protected_changes(
         let path = relative(entry.path(), root);
         if matches_any(&path, protected)
             && (entry.metadata()).is_ok_and(|m| m.modified().is_ok_and(&changed_since))
+            && hae_config::opened::name_below(root, entry.path())
         {
             found.push(path);
         }
@@ -1885,6 +1901,24 @@ mod tests {
         assert_eq!(relative(Path::new("/p/root/src/a.rs"), root), "src/a.rs");
         assert_eq!(relative(Path::new("/p/other/a.rs"), root), OUTSIDE);
         assert_eq!(relative(Path::new("/p/root/../x"), root), OUTSIDE);
+    }
+
+    /// T106-008: the file tools take the project by another name of its folder (`/var/…` on
+    /// macOS), so the record of what they did names the file too.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_link_to_the_project_is_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert_eq!(relative(&alias.join("a.rs"), &root), "a.rs");
+        assert_eq!(relative(&alias.join("new/b.rs"), &root), "new/b.rs");
+        assert_eq!(relative(&alias, &root), ".");
+        assert_eq!(relative(&dir.path().join("other.rs"), &root), OUTSIDE);
+        assert_eq!(relative(&alias.join("../other.rs"), &root), OUTSIDE);
     }
 
     #[test]

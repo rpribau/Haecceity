@@ -834,3 +834,36 @@ async fn catalog_add_records_the_persons_approval() {
     assert!(store.approves(&item("plain")));
     assert!(!store.approves(&item("byhand")));
 }
+
+/// ST7a: a secret typed for a server of the registry keeps it the registry's: `catalog/remove` still takes it,
+/// and its secret goes with it.
+#[tokio::test]
+async fn a_typed_secret_does_not_cut_a_server_from_its_registry_line() {
+    let w = world(json!({})).await;
+    let c = connect(&w.slots, browser());
+    get_then_add(
+        &w,
+        &c.id,
+        "io.github.alice/secret-header",
+        "alice",
+        json!({"Authorization": "MCP_FIXTURE_TOKEN"}),
+    )
+    .await
+    .unwrap();
+    let typed = json!({"path": ["mcp", "alice", "headers"], "name": "Authorization", "secret": "planted-st7a-registry"});
+    let got = hae_host::settings::secret_set(&w.slots, &c.id, typed)
+        .await
+        .unwrap();
+    assert_eq!(got["saved"], true, "{got}");
+    let count = || {
+        std::fs::read_dir(w.dir.path().join("data/secrets"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(count(), 1);
+    let removed = hae_host::catalog::remove(&w.slots, &c.id, json!({"local_name": "alice"}))
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], true);
+    assert_eq!(count(), 0);
+}

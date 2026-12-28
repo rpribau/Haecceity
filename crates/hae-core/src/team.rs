@@ -6,7 +6,7 @@
 //! - **Sync** (§5.5) at start, every `team.sync_minutes` while no turn runs, and on
 //!   `Op::TeamSync`; on a blocking thread, never inside a turn's events: `TeamUpdated` goes
 //!   through the same outbox rule as `KnowledgeUpdated` (held during a turn, sent after
-//!   `TurnFinished`). After each sync the kanban stores its statuses (`kanban::record`) and the
+//!   `TurnFinished`), except for a sync a person asked for during the turn (`sync_asked`, T93-003). After each sync the kanban stores its statuses (`kanban::record`) and the
 //!   retention pass expires detail rows older than `team.detail_days` (audit F12).
 //! - **The directive block** (§8.3 steps 4, 5, 7): recomputed at each turn start from the live
 //!   verified directives that apply to the session, frozen for the turn, placed after the memory
@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures::future::BoxFuture;
@@ -49,6 +49,7 @@ use hae_tools::{PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 /// The `Error` text for `Op::TeamSync` and `Op::CardLink` while no team is open.
 pub const TEAM_OFF: &str = "no team yet: start or join one in Team";
@@ -70,6 +71,12 @@ pub const TEAM_FRAME: &str = "Team knowledge, from the team repository: team gui
 /// A sync's deadline for the background job is the repository's own (5 s fetch); this many
 /// seconds between two background syncs at least, whatever `team.sync_minutes` says.
 const SYNC_MIN_SECS: u64 = 60;
+/// `/kanban` reads the forge again for a board whose rows are older than this many seconds, and
+/// asks it no more often than that (T102-008).
+const BOARD_OLD_SECS: u64 = 30;
+const SYNC_RUNNING: &str = "a team sync is already running";
+/// How long the engine's end waits for a sync or a forge write beside it.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// This machine's account in the team (`people/<login>/identity.json` lists its key).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +100,8 @@ pub trait TeamStore: Send + Sync {
     fn roster(&self) -> Option<Roster>;
     /// The verified vocabulary.
     fn vocabulary(&self) -> Option<Vocabulary>;
+    /// The work records of this person the team repository holds.
+    fn published(&self) -> u64;
     /// §5.3: the packet of a session, from the project store only (TK2's builder).
     fn build(&self, project: &dyn Store, input: &PacketInput<'_>) -> Result<Packet, Refusal> {
         hae_team::packet::build(project, input)
@@ -125,6 +134,11 @@ pub trait TeamStore: Send + Sync {
     fn set_local(&self, _what: &str, _value: &str) {}
     /// The person approved lead key `fingerprint` (a `team_key` item): it anchors the roster.
     fn approve_key(&self, _fingerprint: &str) {}
+    /// The forge's issues and pull requests of one repository of the scope, read now without a
+    /// sync (blocking); `false` when it was not read.
+    fn read_forge(&self, _repo: &str, _now: u64) -> bool {
+        false
+    }
 }
 
 /// The configured team on this machine: the clone at `<data_dir>/team/<hash>/repo/` and its
@@ -139,6 +153,8 @@ pub struct RepoTeam {
     /// The repository of the project the engine runs in (`repo:<id>`): mirrored when the
     /// roster's scope covers it, before any packet names it.
     project_repo: Option<String>,
+    /// The vocabulary verified at a head of the clone.
+    vocabulary: Mutex<Option<(String, Vocabulary)>>,
 }
 
 impl RepoTeam {
@@ -205,6 +221,7 @@ impl RepoTeam {
             forges: forge.map(|c| c.forge.clone()).unwrap_or_default(),
             data_dir: data_dir.to_owned(),
             project_repo: None,
+            vocabulary: Mutex::default(),
         })
     }
 
@@ -242,6 +259,16 @@ impl RepoTeam {
         out
     }
 
+    /// The links between people, cards and repositories, from what the store now holds.
+    fn connect(&self, now: u64) {
+        if let Err(e) = crate::team_links::connect(&*self.store, now) {
+            tracing::warn!(error = %e, "team: the links between cards were not worked out");
+        }
+        if let Err(e) = crate::team_links::name_commits(&*self.store, &self.data_dir, now) {
+            tracing::warn!(error = %e, "team: the commits keep their ids for names");
+        }
+    }
+
     /// `state.forge_keys` from the forge (route (a) of §3.5); `true` when it changed.
     fn store_forge_keys(
         &self,
@@ -253,6 +280,7 @@ impl RepoTeam {
         if keys.is_empty() {
             return false;
         }
+        let _one = hae_team::lock_clone(&self.paths);
         let Ok(mut state) = hae_team::state::State::load(&self.paths) else {
             return false;
         };
@@ -282,12 +310,28 @@ impl RepoTeam {
         let Some(leads) = crate::team_forge::leads(forge, rt, &slug, &self.logins()) else {
             return;
         };
-        if leads != state.forge_leads {
+        // Read again: another sync or write may have saved while the forge answered.
+        let _one = hae_team::lock_clone(&self.paths);
+        if let Ok(fresh) = hae_team::state::State::load(&self.paths) {
+            state = fresh;
+        }
+        if state.roster.is_none() && leads != state.forge_leads {
             state.forge_leads = leads;
             if let Err(e) = state.save(&self.paths) {
                 tracing::warn!(error = %e, "team: state.json not written");
             }
         }
+    }
+
+    /// The board, the triage and the map read the store: what this machine pushed is there before
+    /// the reply (T78-001), a published record too (T96-002, T98-007).
+    fn written(&self, outcome: &VerbOutcome, now: u64) {
+        if matches!(outcome, VerbOutcome::Pushed { .. })
+            && let Err(e) = hae_team::apply_written(&self.paths, &*self.store, now)
+        {
+            tracing::warn!(error = %e, "team: the write reaches the board at the next sync");
+        }
+        self.connect(now);
     }
 
     fn team_extra(&self, key: &str) -> Option<Value> {
@@ -345,6 +389,8 @@ impl TeamStore for RepoTeam {
     }
 
     fn set_local(&self, what: &str, value: &str) {
+        // A sync saves this state too, and may run beside this (T93-003).
+        let _one = hae_team::lock_clone(&self.paths);
         let Ok(mut state) = hae_team::state::State::load(&self.paths) else {
             return;
         };
@@ -372,6 +418,7 @@ impl TeamStore for RepoTeam {
     }
 
     fn approve_key(&self, fingerprint: &str) {
+        let _one = hae_team::lock_clone(&self.paths);
         let Ok(mut state) = hae_team::state::State::load(&self.paths) else {
             return;
         };
@@ -384,7 +431,26 @@ impl TeamStore for RepoTeam {
     }
 
     fn vocabulary(&self) -> Option<Vocabulary> {
-        serde_json::from_value(self.team_extra("vocabulary")?).ok()
+        let head = hae_team::repo::rev_parse(&self.paths.clone_dir(), "HEAD").ok()?;
+        // T107-013: the last sync verified it. A distrusted lead's is told apart below only.
+        if let Ok(state) = hae_team::state::State::load(&self.paths)
+            && state.last_applied.as_ref() == Some(&head)
+            && state.distrusted.is_empty()
+            && state.vocabulary.is_some()
+        {
+            return state.vocabulary;
+        }
+        let mut held = crate::run::lock(&self.vocabulary);
+        // Verifying it walks the clone's history: once for each head.
+        if held.as_ref().is_none_or(|(at, _)| *at != head) {
+            let found = hae_team::build::vocabulary(&self.paths, now_secs());
+            *held = found.ok()?.map(|v| (head, v));
+        }
+        held.as_ref().map(|(_, v)| v.clone())
+    }
+
+    fn published(&self) -> u64 {
+        (self.me()).map_or(0, |me| hae_team::build::published(&self.paths, &me.account))
     }
 
     /// The forge's signing keys first (§3.5 route (a)), the sync, one forced key refresh and
@@ -432,13 +498,14 @@ impl TeamStore for RepoTeam {
                 }
             }
         }
-        if !report.offline && has_waiting_packets(&self.paths.outbox()) {
+        if !report.offline && waiting_packets(&self.paths.outbox()) > 0 {
             match hae_team::sign::load_key(&self.paths.publish_key()) {
-                Ok(Some(key)) => {
-                    if let Err(e) = hae_team::flush_outbox(&self.paths, &key, now) {
+                Ok(Some(key)) => match hae_team::flush_outbox(&self.paths, &key, now) {
+                    Ok(sent) => self.written(&sent, now),
+                    Err(e) => {
                         tracing::info!(error = %e, "team: the outbox waits for the next sync");
                     }
-                }
+                },
                 _ => tracing::info!("team: packets wait in the outbox, no publishing key"),
             }
         }
@@ -479,27 +546,40 @@ impl TeamStore for RepoTeam {
                 }
             }
         }
+        self.connect(now);
         Ok(report)
     }
 
     fn publish(&self, packet: &Packet, now: u64) -> hae_team::Result<VerbOutcome> {
-        hae_team::publish(&self.paths, packet, now)
+        let outcome = hae_team::publish(&self.paths, packet, now)?;
+        self.written(&outcome, now);
+        Ok(outcome)
     }
 
     fn run_verb(&self, verb: &Verb, now: u64) -> hae_team::Result<VerbOutcome> {
         let me = self.me().ok_or(hae_team::TeamError::NoTeam)?;
         let outcome = hae_team::run_verb(&self.paths, &me.account, verb, now)?;
-        // The board and the map read the store: the write is there before the reply (T78-001).
-        if matches!(outcome, VerbOutcome::Pushed { .. })
-            && let Err(e) = hae_team::apply_written(&self.paths, &*self.store, now)
-        {
-            tracing::warn!(error = %e, "team: the write reaches the board at the next sync");
-        }
+        self.written(&outcome, now);
         Ok(outcome)
     }
 
     fn forge(&self) -> Option<Arc<dyn hae_forge::Forge>> {
         self.forge.clone()
+    }
+
+    fn read_forge(&self, repo: &str, now: u64) -> bool {
+        let (Some(forge), Ok(rt)) = (&self.forge, tokio::runtime::Handle::try_current()) else {
+            return false;
+        };
+        if !self.roster().is_some_and(|r| r.scope.contains(repo)) {
+            return false;
+        }
+        let team = self.paths.key();
+        let read = crate::team_forge::mirror(&*self.store, &**forge, &rt, &team, repo, now);
+        if read.is_some_and(|items| items > 0) {
+            self.connect(now);
+        }
+        read.is_some()
     }
 
     fn forge_for(
@@ -514,14 +594,16 @@ impl TeamStore for RepoTeam {
     }
 }
 
-/// The outbox holds a packet (`<uuid>.json`; forge writes are `forge-*.json`).
-fn has_waiting_packets(outbox: &Path) -> bool {
-    std::fs::read_dir(outbox).is_ok_and(|d| {
-        d.flatten().any(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            name.ends_with(".json") && !name.starts_with("forge-")
-        })
+/// The packets in the outbox (`<uuid>.json`; forge writes are `forge-*.json`).
+fn waiting_packets(outbox: &Path) -> u64 {
+    std::fs::read_dir(outbox).map_or(0, |d| {
+        d.flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.ends_with(".json") && !name.starts_with("forge-")
+            })
+            .count() as u64
     })
 }
 
@@ -537,6 +619,8 @@ pub struct TeamOptions {
     /// The project store (the packet's source, the proposer's own sessions, confirmed links).
     pub project: Option<Arc<dyn Store>>,
     pub project_root: PathBuf,
+    /// How the project's git history is read (`knowledge.*`), for a record's commits.
+    pub history: hae_knowledge::ExtractConfig,
     /// A person drives this engine (the TUI, a web slot): only then is a packet built (§5.4).
     pub person: bool,
     /// Values `scrub` hides.
@@ -569,8 +653,6 @@ struct Local {
     #[serde(default)]
     offline: bool,
     #[serde(default)]
-    published: u64,
-    #[serde(default)]
     withheld: Vec<hae_team::Withheld>,
     #[serde(default)]
     evaluation: Option<hae_team::Evaluation>,
@@ -583,7 +665,38 @@ struct Local {
     /// sent twice answers the first id and pushes nothing. Cleared by `/team withdraw <id>`.
     #[serde(default)]
     shared: BTreeMap<String, String>,
+    /// `(session, card key)` the person unlinked (`/card unlink`, T99-008): neither the branch
+    /// nor the proposer links them again.
+    #[serde(default)]
+    unlinked: BTreeSet<(String, String)>,
+    /// The record published last of a chat, by session (T106-001): the chat waits again only with
+    /// other work than it says.
+    #[serde(default)]
+    published: BTreeMap<String, Published>,
+    /// The closes and comments the forge refused for good, oldest first (T106-002).
+    #[serde(default)]
+    refused: Vec<Refused>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Published {
+    /// The record's id.
+    id: String,
+    /// [`hae_team::packet::work`] of it.
+    work: String,
+}
+
+/// A forge write that left the outbox unsent, kept with its text until the person drops it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Refused {
+    id: String,
+    line: String,
+    /// The person was told, by whichever process said it first.
+    told: bool,
+}
+
+/// How many refused writes are kept to be read again; one not told yet is always kept.
+const REFUSED_KEPT: usize = 20;
 
 #[derive(Default)]
 struct Outbox {
@@ -608,14 +721,28 @@ struct Now {
     repository: Option<String>,
 }
 
+/// The team folder whose waiting records one engine of this process changed, and that engine: the
+/// others show the same list (T106-007).
+static CHANGED: std::sync::LazyLock<tokio::sync::broadcast::Sender<(PathBuf, usize)>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
+
 pub struct TeamCore {
     team: Arc<dyn TeamStore>,
+    /// The `knowledge` tool's reading of the team store.
+    reader: Arc<crate::team_read::TeamRead>,
     opts: TeamOptions,
     events: mpsc::Sender<AgentEvent>,
     outbox: Mutex<Outbox>,
-    local: Mutex<Local>,
     syncing: AtomicBool,
+    /// Cancelled when the engine ends: no sync or forge call starts after (T94-002).
+    closing: CancellationToken,
+    /// The tasks running beside the engine that its end waits for.
+    beside: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Syncs a person asked for during a turn: their `TeamUpdated` is not held.
+    asked: AtomicUsize,
     last_sync_at: AtomicU64,
+    /// When `/kanban` last asked the forge, by repository.
+    board_asked: Mutex<BTreeMap<String, u64>>,
     now: Mutex<Now>,
     /// The block of the running turn (frozen at its start).
     block: Mutex<String>,
@@ -632,18 +759,22 @@ impl TeamCore {
         opts: TeamOptions,
         events: mpsc::Sender<AgentEvent>,
     ) -> Arc<Self> {
-        let local = std::fs::read(engine_file(&team.paths()))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
         Arc::new(Self {
+            reader: Arc::new(crate::team_read::TeamRead::new(
+                &*team,
+                opts.config.stalled_days,
+                &opts.project_root,
+            )),
             team,
             opts,
             events,
             outbox: Mutex::default(),
-            local: Mutex::new(local),
             syncing: AtomicBool::new(false),
+            closing: CancellationToken::new(),
+            beside: Mutex::default(),
+            asked: AtomicUsize::new(0),
             last_sync_at: AtomicU64::new(0),
+            board_asked: Mutex::default(),
             now: Mutex::default(),
             block: Mutex::default(),
             keys: Mutex::default(),
@@ -654,6 +785,10 @@ impl TeamCore {
 
     pub fn store(&self) -> Arc<dyn Store> {
         self.team.store()
+    }
+
+    pub fn reader(&self) -> Arc<crate::team_read::TeamRead> {
+        self.reader.clone()
     }
 
     pub fn config(&self) -> &TeamConfig {
@@ -668,31 +803,14 @@ impl TeamCore {
         self.team.me()
     }
 
-    fn save(&self, local: &Local) {
-        let path = engine_file(&self.team.paths());
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(local).unwrap_or_default())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-            }
-            std::fs::rename(&tmp, &path)
-        };
-        if let Err(e) = write() {
-            tracing::warn!(error = %e, "team: engine.json not written");
-        }
+    /// This person's state as it is on disk now: other engines of this process (one per web chat)
+    /// and other processes write it too, so none keeps a copy (T102-001).
+    fn local(&self) -> Local {
+        read_local(&self.team.paths())
     }
 
-    fn change<R>(&self, f: impl FnOnce(&mut Local) -> R) -> R {
-        let mut local = crate::run::lock(&self.local);
-        let r = f(&mut local);
-        self.save(&local);
-        r
+    fn change<R>(&self, f: impl FnOnce(&mut Local) -> R) -> Result<R, String> {
+        change_local(&self.team.paths(), f)
     }
 
     // ---------------------------------------------------------------- outbox rule
@@ -720,7 +838,9 @@ impl TeamCore {
             o.held
                 .retain(|e| !matches!(e, AgentEvent::TeamUpdated { .. }));
         }
-        if o.in_turn {
+        let asked = matches!(event, AgentEvent::TeamUpdated { .. })
+            && self.asked.load(Ordering::SeqCst) > 0;
+        if o.in_turn && !asked {
             o.held.push(event);
         } else if let Err(e) = self.events.try_send(event) {
             o.held.push(e.into_inner());
@@ -731,106 +851,170 @@ impl TeamCore {
 
     /// `/card close` and `/card comment` (§7.3; audit F16: typed by the person, no ask): sent
     /// now when the forge is reachable, else queued in the outbox and replayed at the next sync.
-    /// Where a board write goes, the one place (T48-011): the card's repository
-    /// (`repo:<host>/<owner>/<name>`) as a slug, and the adapter of that slug's own host.
-    fn write_target(
-        &self,
-        repo: &str,
-    ) -> Result<(hae_forge::RepoSlug, Option<Arc<dyn hae_forge::Forge>>), String> {
-        let slug = hae_forge::RepoSlug::parse(repo)
-            .ok_or_else(|| format!("not a forge repository: {}", hae_protocol::visible(repo)))?;
-        let forge = self.team.forge_for(&slug.host).map_err(|e| {
-            format!(
-                "{} is on {}: {e}",
-                hae_protocol::visible(repo),
-                hae_protocol::visible(&slug.host)
-            )
-        })?;
-        Ok((slug, forge))
-    }
-
+    /// One forge write, sent beside the engine: the reply does not wait for it, and a failure is
+    /// an `Error` event. [`Self::forge_write_now`] waits.
     pub fn forge_write(self: &Arc<Self>, write: ForgeWrite) -> String {
         let what = write.describe();
-        let (slug, forge) = match self.write_target(&write.repo) {
+        let (slug, forge) = match write_target(&*self.team, &write.repo) {
             Ok(target) => target,
             Err(e) => return format!("{what}: not sent: {e}"),
         };
+        // T94-002: kept before it is sent, so a process that ends first leaves it for the next sync.
+        let kept = self.keep(&write);
         let (Some(forge), Ok(handle)) = (forge, tokio::runtime::Handle::try_current()) else {
-            self.queue(&write);
             return format!(
-                "{what}: queued (offline or not signed in to the forge); sent at the next sync"
+                "{what}: {}",
+                kept.not_sent("offline or not signed in to the forge")
             );
         };
+        let said = match kept {
+            Kept::File(_) => "sending to the forge (kept for the next sync if it fails)".to_owned(),
+            Kept::Unknown => format!(
+                "sending to the forge (#{} is not on this machine's board, so it is not kept if \
+                 it fails)",
+                write.number
+            ),
+            Kept::Unwritten => "sending to the forge".to_owned(),
+        };
         let me = self.clone();
-        handle.spawn(async move {
-            if let Err(e) = write.send(&*forge, &slug).await {
-                me.queue(&write);
-                me.deliver(AgentEvent::Error {
-                    message: format!(
-                        "{}: not sent ({e}); queued for the next sync",
-                        write.describe()
-                    ),
-                });
+        self.run_beside(&handle, async move {
+            let sent = write.send(&*forge, &slug).await;
+            let gone = sent.as_ref().is_err_and(for_good);
+            let said = settle(&write, sent, &kept);
+            let file = match &kept {
+                Kept::File(sending) if gone => Some(sending.file.clone()),
+                _ => None,
+            };
+            // Free for the sync the person may ask for on reading this.
+            drop(kept);
+            if let Some(message) = said {
+                // The person is waiting for it: said now, also during a turn (T93-003).
+                let event = AgentEvent::Error {
+                    message: message.clone(),
+                };
+                if me.events.send(event).await.is_err()
+                    && let Some(file) = file
+                {
+                    // They left before the answer came: news for the next `hae` (T106-002).
+                    keep_refused(&me.paths(), &file, &message);
+                }
             }
         });
-        format!("{what}: sent to the forge")
+        format!("{what}: {said}")
     }
 
-    fn queue(&self, write: &ForgeWrite) {
-        let dir = self.paths().outbox();
-        let file = dir.join(format!("forge-{}-{}.json", now_secs(), write.number));
-        let ok = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(&file, serde_json::to_vec(write).unwrap_or_default()));
-        if let Err(e) = ok {
-            tracing::warn!(error = %e, "team: forge write not queued");
+    /// T99-001: one forge write and what became of it, for an engine whose front end leaves with
+    /// the reply (`hae run`): kept first, sent, and said. A kept one is no error (it goes with the
+    /// next sync), as in T93-004; one the forge refused for good is (T102-005).
+    pub async fn forge_write_now(&self, write: ForgeWrite) -> Result<String, String> {
+        let what = write.describe();
+        let (slug, forge) =
+            write_target(&*self.team, &write.repo).map_err(|e| format!("{what}: not sent: {e}"))?;
+        let kept = self.keep(&write);
+        let sent = match forge {
+            None => Err(hae_forge::ForgeError::NeedsLogin),
+            Some(forge) => {
+                let limit = std::time::Duration::from_secs(crate::team_forge::CALL_SECS);
+                (tokio::time::timeout(limit, write.send(&*forge, &slug)).await).unwrap_or_else(
+                    |_| {
+                        let why = "the forge did not answer".to_owned();
+                        Err(hae_forge::ForgeError::Failed(why))
+                    },
+                )
+            }
+        };
+        let gone = sent.as_ref().is_err_and(for_good);
+        match settle(&write, sent, &kept) {
+            None => Ok(format!("{what}: sent to the forge")),
+            Some(said) if !gone && matches!(kept, Kept::File(_)) => Ok(said),
+            Some(said) => Err(said),
         }
     }
 
-    /// The queued forge writes, sent in order; each one that goes through leaves the outbox.
-    async fn replay(&self) {
-        let Ok(dir) = std::fs::read_dir(self.paths().outbox()) else {
-            return;
-        };
-        let mut files: Vec<PathBuf> = dir
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("forge-"))
-            })
-            .collect();
-        files.sort();
-        for file in files {
-            let Some(write) = std::fs::read(&file)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<ForgeWrite>(&b).ok())
-            else {
-                continue;
-            };
-            match self.write_target(&write.repo) {
-                Ok((slug, Some(forge))) => {
-                    if write.send(&*forge, &slug).await.is_ok() {
-                        let _ = std::fs::remove_file(&file);
-                    }
-                }
-                Ok((_, None)) => {}
-                // Never sendable (a host with no adapter, queued by an older client): dropped.
-                Err(e) => {
-                    tracing::warn!(error = %e, "team: a queued forge write dropped");
-                    let _ = std::fs::remove_file(&file);
-                }
+    /// Keeps `write` in the outbox for the next sync, locked while this engine sends it. A
+    /// number this machine does not know is not kept: a later item could get that number
+    /// (T102-005).
+    fn keep(&self, write: &ForgeWrite) -> Kept {
+        if !known_number(&*self.store(), write) {
+            return Kept::Unknown;
+        }
+        // A close and a comment of one issue in one second are two files.
+        let name = format!(
+            "forge-{}-{}-{:08x}.json",
+            now_secs(),
+            write.number,
+            crate::retry::random_u64() as u32
+        );
+        let file = self.paths().outbox().join(name);
+        let written = std::fs::create_dir_all(self.paths().outbox())
+            .and_then(|()| std::fs::File::create_new(&file))
+            .and_then(|mut f| {
+                // Locked before it holds anything: no sync sends it too.
+                f.lock()?;
+                serde_json::to_writer(&mut f, write)?;
+                Ok(f)
+            });
+        match written {
+            Ok(lock) => Kept::File(Sending { file, lock }),
+            Err(e) => {
+                tracing::warn!(error = %e, "team: forge write not queued");
+                Kept::Unwritten
             }
         }
+    }
+
+    /// What this machine keeps for the next sync, oldest first (`/team outbox`): the closes and
+    /// comments for the forge, and the work records for the team repository.
+    pub fn outbox(&self) -> Vec<(String, String)> {
+        outbox(&self.paths())
+    }
+
+    /// `/team outbox drop <id>|all`: they are never sent. `Err`: the line to show.
+    pub fn outbox_drop(&self, id: &str) -> Result<String, String> {
+        let done = outbox_drop(&self.paths(), id);
+        self.deliver(self.updated());
+        done
+    }
+
+    /// Spawns `task` as one the engine's end waits for.
+    fn run_beside(
+        &self,
+        handle: &tokio::runtime::Handle,
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut beside = crate::run::lock(&self.beside);
+        beside.retain(|t| !t.is_finished());
+        beside.push(handle.spawn(task));
+    }
+
+    /// The engine ends (T94-002): a sync stops before its next forge call, and a write being
+    /// sent has a moment to arrive; one that does not stays in the outbox.
+    pub async fn close(&self) {
+        self.closing.cancel();
+        let beside = std::mem::take(&mut *crate::run::lock(&self.beside));
+        let all = futures::future::join_all(beside);
+        if tokio::time::timeout(CLOSE_WAIT, all).await.is_err() {
+            tracing::info!("team: still busy as the engine ends; what was not sent is kept");
+        }
+    }
+
+    /// The first sync of the session, beside it.
+    pub fn sync_at_start(self: &Arc<Self>) {
+        let me = self.clone();
+        self.run_beside(&tokio::runtime::Handle::current(), async move {
+            if let Err(e) = me.sync().await {
+                tracing::info!(error = %e, "team: start sync");
+            }
+        });
     }
 
     /// The counts of `TeamUpdated` now.
     pub fn updated(&self) -> AgentEvent {
         let store = self.store();
-        let local = crate::run::lock(&self.local).clone();
+        let local = self.local();
         let repo = self.repository();
         let live: Vec<Node> = self
-            .applying(&store, repo.as_deref())
+            .applying(&store, repo.as_deref(), &local)
             .into_iter()
             .filter(|n| self.live_for_model(n, &local, true))
             .collect();
@@ -840,8 +1024,15 @@ impl TeamCore {
             new_directives: live.iter().filter(|n| !local.seen.contains(&n.key)).count() as u64,
             cards: self.cards.load(Ordering::SeqCst),
             withheld: local.withheld.len() as u64,
-            pending_publish: !local.pending.is_empty(),
+            pending_publish: self.pending(&local).iter().any(|p| p.folder.is_none()),
         }
+    }
+
+    /// The records that wait changed: said here, and to the other engines of this team in this
+    /// process. A web chat ends in its own engine, which no page shows any more (T106-007).
+    fn changed(&self) {
+        self.deliver(self.updated());
+        let _ = CHANGED.send((self.paths().dir, std::ptr::from_ref(self) as usize));
     }
 
     // ---------------------------------------------------------------- sync
@@ -850,12 +1041,16 @@ impl TeamCore {
     /// thread, then the board's statuses and the retention pass; `TeamUpdated` through the
     /// outbox. `Err` is the line to show.
     pub async fn sync(self: &Arc<Self>) -> Result<SyncReport, String> {
+        if self.closing.is_cancelled() {
+            return Err("the session is ending".into());
+        }
         if self.syncing.swap(true, Ordering::SeqCst) {
-            return Err("a team sync is already running".into());
+            return Err(SYNC_RUNNING.into());
         }
         self.deliver(self.updated());
         let me = self.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let closing = self.closing.clone();
+        let sync = move || {
             let now = now_secs();
             let report = me.team.sync(now);
             let store = me.store();
@@ -868,16 +1063,17 @@ impl TeamCore {
             }
             // The counts and the project's concepts, read here once per sync rather than at
             // every turn start (both walk a whole store).
-            let cards = hae_team::kanban::nodes_of(&*store, &[NodeKind::Card])
-                .map_or(0, |c| c.len() as u64);
+            let cards = hae_team::kanban::cards(&*store).map_or(0, |c| c.len() as u64);
             me.cards.store(cards, Ordering::SeqCst);
             let concepts = me.project_concepts();
             *crate::run::lock(&me.concepts) = concepts;
             report
-        })
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()));
+        };
+        let result =
+            tokio::task::spawn_blocking(move || crate::team_forge::until_closed(closing, sync))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
         self.last_sync_at.store(now_secs(), Ordering::SeqCst);
         if let (Ok(report), Some(trust)) = (&result, &self.opts.trust) {
             let hash = self.paths().hash;
@@ -895,7 +1091,7 @@ impl TeamCore {
             }
         }
         if let Ok(report) = &result {
-            self.change(|l| {
+            let _ = self.change(|l| {
                 if !report.offline {
                     l.last_sync = Some(now_secs());
                 }
@@ -904,16 +1100,118 @@ impl TeamCore {
             });
         }
         if result.is_ok() {
-            self.replay().await;
+            send_waiting(&*self.team).await;
+            // T106-002: also what another process dropped. With nobody at this engine it stays
+            // news for the next one that has somebody, and for `hae team sync`.
+            let news = match self.opts.person {
+                true => tell_refused(&self.paths()),
+                false => Vec::new(),
+            };
+            for refused in news {
+                let message = format!("team sync: {refused}");
+                let _ = self.events.send(AgentEvent::Error { message }).await;
+            }
         }
         self.syncing.store(false, Ordering::SeqCst);
         self.deliver(self.updated());
         result
     }
 
+    /// T99-001: a sync and what it did, for an engine whose front end leaves with the reply. It
+    /// waits for the one running (the start's), which may have begun before the person asked.
+    pub async fn sync_now(self: &Arc<Self>) -> Result<String, String> {
+        let report = loop {
+            match self.sync().await {
+                Err(e) if e == SYNC_RUNNING => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                other => break other.map_err(|e| format!("team sync: {e}"))?,
+            }
+        };
+        let refused = tell_refused(&self.paths());
+        if !refused.is_empty() {
+            return Err(format!("team sync: {}", refused.join("\n")));
+        }
+        let waiting = outbox_files(&self.paths()).len();
+        if report.offline {
+            let why = report.offline_reason.as_deref().unwrap_or("offline");
+            return Err(format!(
+                "team sync: the team repository did not answer ({}); {waiting} of your writes wait",
+                hae_protocol::visible(why)
+            ));
+        }
+        Ok(format!(
+            "synced the team: {} files applied, {} withheld, {waiting} of your writes wait",
+            report.applied,
+            report.withheld.len()
+        ))
+    }
+
+    /// `/team sync` beside a running turn (T93-003): on its own task, and the page hears of it
+    /// (and of its failure) at once, not at the turn's end.
+    pub fn sync_asked(self: &Arc<Self>) {
+        let me = self.clone();
+        me.asked.fetch_add(1, Ordering::SeqCst);
+        self.run_beside(&tokio::runtime::Handle::current(), async move {
+            if let Err(e) = me.sync().await {
+                let message = format!("team sync: {e}");
+                let _ = me.events.send(AgentEvent::Error { message }).await;
+            }
+            me.asked.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
+    /// The forge's rows of the board of `repo`, read again when they are old (T102-008): one
+    /// conditional request for one repository, no sync. `true` when they were read.
+    pub async fn refresh_board(self: &Arc<Self>, repo: &str) -> bool {
+        let now = now_secs();
+        let age = hae_team::kanban::forge_age(&*self.store(), Some(repo), now);
+        if self.closing.is_cancelled() || matches!(age, Ok(Some(age)) if age < BOARD_OLD_SECS) {
+            return false;
+        }
+        {
+            let mut asked = crate::run::lock(&self.board_asked);
+            if asked
+                .get(repo)
+                .is_some_and(|at| now.saturating_sub(*at) < BOARD_OLD_SECS)
+            {
+                return false;
+            }
+            asked.insert(repo.to_owned(), now);
+        }
+        let (me, repo, closing) = (self.clone(), repo.to_owned(), self.closing.clone());
+        let read = move || {
+            let read = me.team.read_forge(&repo, now);
+            if read {
+                let _ = hae_team::kanban::record(&*me.store(), me.opts.config.stalled_days, now);
+            }
+            read
+        };
+        tokio::task::spawn_blocking(move || crate::team_forge::until_closed(closing, read))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// [`Self::refresh_board`] beside a board already shown, which hears of new rows by
+    /// `TeamUpdated`, also during a turn. Nothing without a runtime (a test's plain thread).
+    pub fn refresh_board_beside(self: &Arc<Self>, repo: String) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let me = self.clone();
+        self.run_beside(&handle, async move {
+            if me.refresh_board(&repo).await {
+                me.asked.fetch_add(1, Ordering::SeqCst);
+                me.deliver(me.updated());
+                me.asked.fetch_sub(1, Ordering::SeqCst);
+            }
+        });
+    }
+
     /// The background syncs (§5.5): every `team.sync_minutes` while no turn runs, and the end of
     /// an idle session (`team.idle_minutes`, audit F6). Stops when the core is dropped.
     pub fn start_timer(self: &Arc<Self>) {
+        self.hear_the_others();
         let weak: Weak<Self> = Arc::downgrade(self);
         let every = u64::from(self.opts.config.sync_minutes).max(1) * 60;
         let every = every.max(SYNC_MIN_SECS);
@@ -930,6 +1228,29 @@ impl TeamCore {
                 me.idle(now);
                 if now.saturating_sub(me.last_sync_at.load(Ordering::SeqCst)) >= every {
                     let _ = me.sync().await;
+                }
+            }
+        });
+    }
+
+    /// [`Self::changed`] of another engine: this one's page reads the list again.
+    fn hear_the_others(self: &Arc<Self>) {
+        use tokio::sync::broadcast::error::RecvError;
+        let (weak, closing) = (Arc::downgrade(self), self.closing.clone());
+        let (dir, id) = (self.paths().dir, Arc::as_ptr(self) as usize);
+        let mut changes = CHANGED.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let change = tokio::select! {
+                    change = changes.recv() => change,
+                    () = closing.cancelled() => return,
+                };
+                let Some(me) = weak.upgrade() else { return };
+                match change {
+                    Ok((of, by)) if of != dir || by == id => {}
+                    // Missed some: one of them may have been this team's.
+                    Ok(_) | Err(RecvError::Lagged(_)) => me.deliver(me.updated()),
+                    Err(RecvError::Closed) => return,
                 }
             }
         });
@@ -985,7 +1306,7 @@ impl TeamCore {
     /// The directives that apply to this session (§8.3 step 4): the `applies_to` edges into the
     /// team's node, the session's repository and the concepts the project aligns to (as of the
     /// last sync). Read at every turn start, so no walk of the whole store.
-    fn applying(&self, store: &Arc<dyn Store>, repo: Option<&str>) -> Vec<Node> {
+    fn applying(&self, store: &Arc<dyn Store>, repo: Option<&str>, local: &Local) -> Vec<Node> {
         let mut targets = vec![self.paths().key()];
         targets.extend(repo.map(str::to_owned));
         targets.extend(crate::run::lock(&self.concepts).iter().cloned());
@@ -997,12 +1318,24 @@ impl TeamCore {
             let found = hae_team::kanban::neighbours(&**store, &target, Relation::AppliesTo, false)
                 .unwrap_or_default();
             for (_, n) in found {
-                if n.kind == NodeKind::Directive && !out.iter().any(|o| o.key == n.key) {
+                if n.kind == NodeKind::Directive
+                    && !out.iter().any(|o| o.key == n.key)
+                    && !self.replaced(store, &n, local)
+                {
                     out.push(n);
                 }
             }
         }
         out
+    }
+
+    /// T98-002: a live directive replaces `n` (whatever it applies to; muting the new one does
+    /// not bring the old one back, withdrawing it does).
+    fn replaced(&self, store: &Arc<dyn Store>, n: &Node, local: &Local) -> bool {
+        hae_team::kanban::neighbours(&**store, n, Relation::Supersedes, false)
+            .unwrap_or_default()
+            .iter()
+            .any(|(_, by)| by.key != n.key && self.live_for_model(by, local, false))
     }
 
     /// The concepts the project store aligns to (a live `same_as` into `concept:<slug>`).
@@ -1052,11 +1385,18 @@ impl TeamCore {
 
     /// The team block for the turn about to start (§8.3 steps 4, 5, 7), frozen for the turn:
     /// `""` when nothing applies, `team.directives_tokens` is 0, or the run is unattended
-    /// (`yolo`, `auto`) without `team.directives_unattended`.
-    pub fn turn_block(&self, mode: PermissionMode) -> String {
-        let block = self.compute_block(mode);
+    /// (`yolo`, `auto`) without `team.directives_unattended`. A `review` turn gets every one that
+    /// applies, unattended too (T103-005); `run.rs` leaves the block out if that turn could act.
+    pub fn turn_block(&self, mode: PermissionMode, review: bool) -> String {
+        let block = self.compute_block(mode, review);
         crate::run::lock(&self.block).clone_from(&block);
         block
+    }
+
+    /// Nobody watches this run, and the person did not ask for directives in such runs (audit F9).
+    pub fn withheld(&self, mode: PermissionMode) -> bool {
+        matches!(mode, PermissionMode::Yolo | PermissionMode::Auto)
+            && !self.opts.config.directives_unattended
     }
 
     /// The block frozen at this turn's start.
@@ -1064,17 +1404,16 @@ impl TeamCore {
         crate::run::lock(&self.block).clone()
     }
 
-    fn compute_block(&self, mode: PermissionMode) -> String {
+    fn compute_block(&self, mode: PermissionMode, review: bool) -> String {
         let cfg = &self.opts.config;
-        let unattended = matches!(mode, PermissionMode::Yolo | PermissionMode::Auto);
-        if cfg.directives_tokens == 0 || (unattended && !cfg.directives_unattended) {
+        if cfg.directives_tokens == 0 || (!review && self.withheld(mode)) {
             return String::new();
         }
         let store = self.store();
-        let local = crate::run::lock(&self.local).clone();
+        let local = self.local();
         let repo = self.repository();
         let mut live: Vec<Node> = self
-            .applying(&store, repo.as_deref())
+            .applying(&store, repo.as_deref(), &local)
             .into_iter()
             .filter(|n| self.live_for_model(n, &local, true))
             .collect();
@@ -1097,7 +1436,10 @@ impl TeamCore {
                 .then(a.key.cmp(&b.key))
         });
         live.truncate(hae_team::directive::LIVE_MAX);
-        let budget = cfg.directives_tokens as usize * 4;
+        let budget = match review {
+            true => usize::MAX,
+            false => cfg.directives_tokens as usize * 4,
+        };
         let name = self.team.roster().map(|r| r.name).unwrap_or_default();
         // Every field of team text in the block goes through S2 on one line (T48-008): no case,
         // spacing or look-alike of a fence's tag survives, so nothing closes or forges this one.
@@ -1164,6 +1506,8 @@ impl TeamCore {
         }
         n.turns += 1;
         n.last_turn_at = now_secs();
+        // A chat that goes on after its end (idle, a closed tab) ends again.
+        n.ended = false;
     }
 
     /// The top-level turn of `session` finished: the proposer (audit F3: never once the session
@@ -1171,7 +1515,7 @@ impl TeamCore {
     /// card question after the first turn (§6.3), once per session (again only when the top
     /// proposal changes). Runs after `TurnFinished`.
     pub async fn turn_finished(self: &Arc<Self>, session: &str) {
-        if crate::run::lock(&self.local).no_card.contains(session) {
+        if self.local().no_card.contains(session) {
             return;
         }
         let first = {
@@ -1184,11 +1528,10 @@ impl TeamCore {
         };
         let team = self.store();
         let key = format!("ses:{session}");
-        let root = self.opts.project_root.clone();
-        let id = session.to_owned();
+        let (me, id) = (self.clone(), session.to_owned());
         let proposals = tokio::task::spawn_blocking(move || {
             // §6.1 rule 1 first: a branch that names the card links it with no question.
-            branch_link(&*project, &*team, &root, &id, now_secs());
+            me.link_work(&id);
             hae_team::proposer::propose(&*project, Some(&*team), &key).map(|p| (p, project))
         })
         .await;
@@ -1200,6 +1543,8 @@ impl TeamCore {
             }
             Err(_) => return,
         };
+        let mut proposals = proposals;
+        proposals.retain(|p| !self.unlinked(session, &p.card));
         if proposals.is_empty() {
             return;
         }
@@ -1233,6 +1578,33 @@ impl TeamCore {
         }
     }
 
+    /// The card the session's branch names, linked (§6.1 rule 1), and the session's cards moved
+    /// on this person's own board (T96-002): a link from their account to each card, in this
+    /// machine's team store only. Teammates see the work when its record is published.
+    fn link_work(&self, session: &str) {
+        let Some(project) = &self.opts.project else {
+            return;
+        };
+        if self.local().no_card.contains(session) {
+            return;
+        }
+        let (team, now) = (self.store(), now_secs());
+        self.link_branch(&**project, session);
+        let Some(me) = self.team.me() else { return };
+        match own_work(
+            &**project,
+            &*team,
+            &self.paths().hash,
+            &me.account,
+            session,
+            now,
+        ) {
+            Ok(true) => self.deliver(self.updated()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "team: the session's card not moved here"),
+        }
+    }
+
     /// `Op::CardLink` and `/card <n>`: `confirmed` with a card writes a confirmed `links` edge
     /// with this person as author into the project store (the pending packet carries it);
     /// "later" (`confirmed: false`) asks again only at the next session; "no card" (`confirmed`
@@ -1256,7 +1628,21 @@ impl TeamCore {
         }
         let Some(card) = card else {
             answered();
-            self.change(|l| l.no_card.insert(session.to_owned()));
+            self.change(|l| l.no_card.insert(session.to_owned()))?;
+            // T102-011: what was proposed is answered; `/card` no longer says "maybe".
+            if let Some(project) = &self.opts.project
+                && let Ok(Some(ses)) = project.node(&format!("ses:{session}"))
+            {
+                let links = hae_team::kanban::neighbours(&**project, &ses, Relation::Links, true)
+                    .map_err(|e| e.to_string())?;
+                for (edge, card) in links {
+                    if card.kind == NodeKind::Card && edge.trust == Trust::Proposed {
+                        project
+                            .unlink(edge.id, now_secs())
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
             return Ok("no card for this session".into());
         };
         let project = self
@@ -1304,13 +1690,87 @@ impl TeamCore {
         }
         answered();
         // A link after "no card" takes the session back.
-        if crate::run::lock(&self.local).no_card.contains(session) {
-            self.change(|l| l.no_card.remove(session));
+        if self.local().no_card.contains(session) || self.unlinked(session, card) {
+            self.change(|l| {
+                l.no_card.remove(session);
+                l.unlinked.remove(&(session.to_owned(), card.to_owned()));
+            })?;
         }
+        self.link_work(session);
         Ok(format!(
             "linked this session to {card} ({})",
             hae_protocol::visible(&label)
         ))
+    }
+
+    /// `/card unlink [<n>]` (T99-008): the session's link to `card` (all of its links without
+    /// one) ends in the project store, and nothing links or proposes it again but the person.
+    /// A work record already on the team's repository keeps what it said until the chat is
+    /// published again (the new record replaces it, T106-001) or it is withdrawn. `Err`: the line to show.
+    pub fn card_unlink(&self, session: &str, card: Option<&str>) -> Result<String, String> {
+        let project = (self.opts.project.clone())
+            .ok_or("the knowledge core is off: no project store to unlink in")?;
+        let mut links = Vec::new();
+        if let Some(node) = (project.node(&format!("ses:{session}"))).map_err(|e| e.to_string())? {
+            links = hae_team::kanban::neighbours(&*project, &node, Relation::Links, true)
+                .map_err(|e| e.to_string())?;
+            links
+                .retain(|(_, n)| n.kind == NodeKind::Card && card.is_none_or(|card| card == n.key));
+        }
+        if links.is_empty() {
+            return Err(match card {
+                Some(card) => {
+                    format!("this session is not linked to {card} (/card lists its links)")
+                }
+                None => "this session is linked to no card".into(),
+            });
+        }
+        let now = now_secs();
+        for (edge, _) in &links {
+            project.unlink(edge.id, now).map_err(|e| e.to_string())?;
+        }
+        // Its mark on this machine's board (`own_work`) goes with it.
+        let (team, reference) = (
+            self.store(),
+            hae_team::packet::session_ref(&self.paths().hash, session),
+        );
+        for (_, card) in &links {
+            let Some(card) = team.node(&card.key).map_err(|e| e.to_string())? else {
+                continue;
+            };
+            for e in team.edges_of(card.id).map_err(|e| e.to_string())? {
+                if e.extra.get("by").and_then(Value::as_str) == Some(hae_team::kanban::LOCAL)
+                    && e.evidence.session.as_deref() == Some(reference.as_str())
+                {
+                    team.unlink(e.id, now).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let cards: BTreeSet<&str> = links.iter().map(|(_, n)| n.key.as_str()).collect();
+        self.change(|l| {
+            for card in &cards {
+                l.unlinked.insert((session.to_owned(), (*card).to_owned()));
+            }
+        })?;
+        let cards: Vec<&str> = cards.into_iter().collect();
+        Ok(format!(
+            "unlinked this session from {}; a work record already published names it until you \
+             publish this chat again (/team publish) or withdraw it (/team withdraw)",
+            cards.join(", ")
+        ))
+    }
+
+    fn unlinked(&self, session: &str, card: &str) -> bool {
+        let key = (session.to_owned(), card.to_owned());
+        self.local().unlinked.contains(&key)
+    }
+
+    /// [`branch_link`], but for a card the person unlinked.
+    fn link_branch(&self, project: &dyn Store, session: &str) {
+        let root = &self.opts.project_root;
+        if branch_card(root).is_some_and(|card| !self.unlinked(session, &card)) {
+            branch_link(project, &*self.store(), root, session, now_secs());
+        }
     }
 
     /// The session ended (`/new`, a switch, quit, `team.idle_minutes`; audit F6): its packet is
@@ -1349,39 +1809,118 @@ impl TeamCore {
                 return;
             }
         };
-        if cfg.publish == "auto" {
-            let me = self.team.clone();
-            match me.publish(&packet, now_secs()) {
-                Ok(_) => self.change(|l| l.published += 1),
+        let work = hae_team::packet::work(&packet);
+        if (self.local().published.get(session)).is_some_and(|p| p.work == work) {
+            let _ = self.change(|l| l.pending.retain(|p| p.session != session));
+        } else if cfg.publish == "auto" {
+            match self.send_packet(&packet) {
+                Ok(_) => _ = published(&self.paths(), session, &packet),
                 Err(e) => tracing::warn!(error = %e, "team: packet not published"),
             }
         } else {
-            let row = pending_row(session, &packet);
-            self.change(|l| {
+            let row = self.pending_row(session, &packet);
+            let _ = self.change(|l| {
                 l.pending.retain(|p| p.session != session);
                 l.pending.push(row);
             });
         }
-        self.deliver(self.updated());
+        self.changed();
+    }
+
+    /// What waits, on this machine only: named as the person knows the chat (the record itself
+    /// has the card's title or none, T98-005).
+    fn pending_row(&self, session: &str, packet: &Packet) -> PendingPublish {
+        let chat = (self.opts.project.as_ref())
+            .and_then(|p| p.node(&format!("ses:{session}")).ok().flatten())
+            .map(|n| hae_protocol::text::scrub(&n.label, &self.opts.secrets))
+            .filter(|t| !t.trim().is_empty());
+        let card = packet.main_card();
+        PendingPublish {
+            session: session.to_owned(),
+            title: chat.unwrap_or_else(|| packet.session.title.clone()),
+            files: packet.touched.len() as u64,
+            commits: packet.commits.len() as u64,
+            card: card.map(|c| c.key.clone()),
+            proposed: card.is_some_and(|c| c.trust == Trust::Proposed),
+            folder: Some(self.opts.project_root.display().to_string()),
+        }
+    }
+
+    /// The records that wait, oldest first; `folder` stays only on one of another folder.
+    fn pending(&self, local: &Local) -> Vec<PendingPublish> {
+        let mut rows = local.pending.clone();
+        for row in &mut rows {
+            row.folder = match self.chat_here(&row.session) {
+                true => None,
+                // A row of before `folder` was written.
+                false => Some(row.folder.take().unwrap_or_else(|| "another folder".into())),
+            };
+        }
+        rows
+    }
+
+    /// Whether the project store of this engine holds the chat, so its record can be built here.
+    fn chat_here(&self, session: &str) -> bool {
+        (self.opts.project.as_ref())
+            .and_then(|p| p.node(&format!("ses:{session}")).ok().flatten())
+            .is_some_and(|n| n.live())
+    }
+
+    /// The newest record that waits and was made in this folder, but for `session`'s.
+    pub(crate) fn pending_beside(&self, session: &str) -> Option<String> {
+        let mut rows = self.pending(&self.local());
+        rows.retain(|p| p.folder.is_none() && p.session != session);
+        rows.pop().map(|p| p.session)
+    }
+
+    /// The chat `/team publish` with no name means (T102-003): `session`, the chat it is typed
+    /// in, when it has something to publish; else the newest one that waits in this folder.
+    pub fn to_publish(&self, session: &str) -> String {
+        if self.chat_here(session) && !matches!(self.build(session), Err(Refusal::Empty)) {
+            return session.to_owned();
+        }
+        (self.pending_beside(session)).unwrap_or_else(|| session.to_owned())
+    }
+
+    /// A chat named to `/team publish`: `Err` says where its record can be published.
+    pub fn named_to_publish(&self, session: &str) -> Result<String, String> {
+        let session = session.strip_prefix("ses:").unwrap_or(session);
+        if self.chat_here(session) {
+            return Ok(session.to_owned());
+        }
+        let rows = self.pending(&self.local());
+        Err(match rows.into_iter().find(|p| p.session == session) {
+            Some(PendingPublish {
+                folder: Some(folder),
+                ..
+            }) => format!(
+                "that chat was in {}: open hae there to publish its work record",
+                hae_protocol::visible(&folder)
+            ),
+            _ => format!(
+                "no chat {} in this folder (/team lists the records that wait)",
+                hae_protocol::visible(session)
+            ),
+        })
     }
 
     /// This session's packet (`/team publish`, the session end), from the project store only.
     pub fn build(&self, session: &str) -> Result<Packet, Refusal> {
         let project = self.opts.project.clone().ok_or(Refusal::Empty)?;
-        // §6.1 rule 1 here too (idempotent): the packet carries the branch's card even when the
-        // session ends before the turn's proposer task ran.
-        branch_link(
-            &*project,
-            &*self.store(),
-            &self.opts.project_root,
-            session,
-            now_secs(),
-        );
         let me = self
             .team
             .me()
             .ok_or_else(|| Refusal::Store("not joined to the team".into()))?;
         let roster = self.team.roster().ok_or(Refusal::OutOfScope)?;
+        let history = &self.opts.history;
+        let ended = before_record(
+            &*project,
+            &*self.store(),
+            &self.paths(),
+            history,
+            &roster.scope,
+            session,
+        );
         let vocabulary = self.team.vocabulary();
         let cfg = &self.opts.config;
         let level = if cfg.level == "notes" {
@@ -1401,40 +1940,60 @@ impl TeamCore {
             secrets: &self.opts.secrets,
             vocabulary: vocabulary.as_ref(),
             scope: &roster.scope,
+            ended: ended.as_ref(),
             now: now_secs(),
         };
         let mut packet = self.team.build(&*project, &input)?;
-        if crate::run::lock(&self.local).no_card.contains(session) {
+        if self.local().no_card.contains(session) {
             packet.cards.retain(|c| c.trust != Trust::Proposed);
         }
         Ok(packet)
+    }
+
+    /// Publish (or keep) `packet`. A kept one waits in the outbox and is counted as published
+    /// only once it leaves (T93-004); a push takes every waiting packet with it.
+    fn send_packet(&self, packet: &Packet) -> hae_team::Result<VerbOutcome> {
+        match self.team.publish(packet, now_secs()) {
+            // Written to the outbox before the push failed: the next sync sends it.
+            Err(e)
+                if (self.paths().outbox())
+                    .join(format!("{}.json", packet.id))
+                    .exists() =>
+            {
+                Ok(VerbOutcome::Queued {
+                    reason: e.to_string(),
+                })
+            }
+            out => out,
+        }
     }
 
     /// `/team publish`: publish `session`'s packet now (rebuilt from the project store), and
     /// drop it from the pending list. Blocking (git): the command runs it on a thread.
     pub fn publish_now(&self, session: &str) -> Result<String, String> {
         let packet = self.build(session).map_err(|e| e.to_string())?;
-        let out = self
-            .team
-            .publish(&packet, now_secs())
-            .map_err(|e| e.to_string())?;
-        self.change(|l| {
-            l.pending.retain(|p| p.session != session);
-            l.published += 1;
-        });
-        self.deliver(self.updated());
+        let out = self.send_packet(&packet).map_err(|e| e.to_string())?;
+        let again = published(&self.paths(), session, &packet);
+        self.changed();
         Ok(match out {
             VerbOutcome::Pushed { .. } => format!(
-                "published {} ({} files, {} commits)",
+                "published {} ({} files, {} commits){}",
                 packet.id,
                 packet.touched.len(),
-                packet.commits.len()
+                packet.commits.len(),
+                if again { REPLACES } else { "" }
             ),
-            VerbOutcome::Queued { reason } => format!("queued {} ({reason})", packet.id),
+            VerbOutcome::Queued { reason } => format!(
+                "not published yet: packet {} is kept on this machine and the next sync sends it ({})",
+                packet.id,
+                hae_protocol::visible(&reason)
+            ),
         })
     }
 
-    /// One semantic edit as this person (blocking).
+    /// One semantic edit as this person (blocking). An edit that was not pushed is kept
+    /// nowhere (`hae_team::run_verb`), so it is a refusal: the one place that says so, for
+    /// every command (T93-004).
     pub fn run_verb(&self, verb: &Verb) -> Result<String, String> {
         match self
             .team
@@ -1444,7 +2003,10 @@ impl TeamCore {
             VerbOutcome::Pushed { commit } => {
                 Ok(format!("pushed {}", &commit[..commit.len().min(12)]))
             }
-            VerbOutcome::Queued { reason } => Ok(format!("queued ({reason})")),
+            VerbOutcome::Queued { reason } => Err(format!(
+                "not done: the team repository did not take it ({}); nothing was changed, try again",
+                hae_protocol::visible(&reason)
+            )),
         }
     }
 
@@ -1545,7 +2107,7 @@ impl TeamCore {
             .filter(|n| n.live() && n.author.as_deref() == Some(me.account.as_str()));
         let published = reference
             .as_deref()
-            .zip(row.as_ref().map(|n| n.label.as_str()));
+            .zip((row.as_ref()).map(|n| n.extra["title"].as_str().unwrap_or("")));
         hae_team::chat::build_piece(
             &hae_team::chat::PieceDraft {
                 level,
@@ -1583,12 +2145,13 @@ impl TeamCore {
             );
         }
         // One gesture, one piece: the hash names the bytes, so a repeat names the first id.
-        let first = crate::run::lock(&self.local).shared.get(hash).cloned();
+        let first = self.local().shared.get(hash).cloned();
         if let Some(first) = first.filter(|id| !self.withdrawn_in_clone(id)) {
             return Ok((first, "already shared; nothing pushed again".into()));
         }
         let done = self.run_verb(&Verb::ChatPiece(view.piece))?;
-        self.change(|l| l.shared.insert(hash.to_owned(), id.clone()));
+        // The push is done: a failed note only means a repeat is not recognised.
+        let _ = self.change(|l| l.shared.insert(hash.to_owned(), id.clone()));
         Ok((id, done))
     }
 
@@ -1611,7 +2174,7 @@ impl TeamCore {
         let done = self.run_verb(&Verb::Withdraw {
             packet: id.to_owned(),
         })?;
-        self.change(|l| l.shared.retain(|_, v| v != id));
+        let _ = self.change(|l| l.shared.retain(|_, v| v != id));
         Ok(done)
     }
 
@@ -1619,6 +2182,8 @@ impl TeamCore {
     pub fn shutdown(&self) {
         let session = crate::run::lock(&self.now).session.clone();
         if !session.is_empty() {
+            // `hae run` ends before the last turn's own task does (T96-002).
+            self.link_work(&session);
             self.session_ended(&session);
         }
     }
@@ -1634,7 +2199,7 @@ impl TeamCore {
             return;
         }
         let (me, session) = (self.clone(), session.to_owned());
-        tokio::spawn(async move {
+        self.run_beside(&tokio::runtime::Handle::current(), async move {
             if let Some(kc) = kc {
                 kc.settled().await;
             }
@@ -1659,7 +2224,7 @@ impl TeamCore {
     pub fn status(&self) -> TeamStatus {
         let store = self.store();
         let repo = self.repository();
-        let local = crate::run::lock(&self.local).clone();
+        let local = self.local();
         let roster = self.team.roster();
         let paths = self.paths();
         let mut directives: Vec<DirectiveRow> = self
@@ -1676,6 +2241,8 @@ impl TeamCore {
                     || hae_protocol::text::suspicious(&n.label).is_some();
                 let state = if to.as_deref().is_some_and(|t| t < today.as_str()) {
                     DirectiveState::Expired
+                } else if self.replaced(&store, &n, &local) {
+                    DirectiveState::Replaced
                 } else if local.muted.contains(&n.key) {
                     DirectiveState::Muted
                 } else if held && !local.allowed.contains(&n.key) {
@@ -1718,7 +2285,7 @@ impl TeamCore {
                         .collect()
                 })
                 .unwrap_or_default();
-        let outbox = std::fs::read_dir(paths.outbox()).map_or(0, |d| d.count() as u64);
+        let outbox = outbox_files(&paths).len() as u64;
         let repositories = roster.as_ref().map_or_else(Vec::new, |r| {
             crate::team_forge::scope_repositories(&*store, &r.scope)
                 .into_iter()
@@ -1740,33 +2307,57 @@ impl TeamCore {
             last_sync: local.last_sync,
             syncing: self.syncing.load(Ordering::SeqCst),
             offline: local.offline,
-            packets_published: local.published,
-            pending_publish: local.pending.clone(),
+            packets_published: self.team.published(),
+            pending_publish: self.pending(&local),
             outbox,
+            refused: untold(&paths),
             withheld: local.withheld.clone(),
             directives,
             unplanned,
             evaluation: local.evaluation.clone(),
             people: hae_team::views::people(roster.as_ref()),
             repositories,
+            links: crate::team_links::map_links(&*store).unwrap_or_default(),
             merged: hae_team::state::State::load(&paths).is_ok_and(|s| s.merged),
         };
         let keys: Vec<String> = status.directives.iter().map(|d| d.key.clone()).collect();
-        self.change(|l| l.seen.extend(keys));
+        if !keys.iter().all(|k| local.seen.contains(k)) {
+            let _ = self.change(|l| l.seen.extend(keys));
+        }
         status
     }
 
-    /// `/team mute|allow <id>`, `/team distrust|trust <account>`: local only, never shared.
+    /// `/team mute|unmute|allow <id>`, `/team distrust|trust <account>`: local only, never
+    /// shared. T98-010: what the team does not have is refused, not kept.
     pub fn set_local(&self, what: &str, value: &str) -> Result<String, String> {
-        let key = if what == "mute" || what == "allow" {
-            if value.starts_with("directive:") {
-                value.to_owned()
-            } else {
-                format!("directive:{value}")
-            }
-        } else {
-            value.to_owned()
+        let account = what.ends_with("trust");
+        let prefix = if account { "acct:" } else { "directive:" };
+        let key = match value.starts_with(prefix) {
+            true => value.to_owned(),
+            false => format!("{prefix}{value}"),
         };
+        let shown = hae_protocol::visible(&key);
+        let local = self.local();
+        let known = match what {
+            "unmute" => local.muted.contains(&key),
+            "trust" => local.distrusted.contains(&key),
+            // Also someone whose files never verified, so in no list of this team.
+            "distrust" => hae_team::repo::account_parts(&key).is_ok(),
+            _ => {
+                let id = key.trim_start_matches(prefix);
+                let file = format!("{}/{id}.md", hae_team::directive::DIRECTIVES_DIR);
+                matches!(self.store().node(&key), Ok(Some(n)) if n.live())
+                    || local.withheld.iter().any(|w| w.file == file)
+            }
+        };
+        if !known {
+            return Err(match what {
+                "unmute" => format!("{shown} is not muted"),
+                "trust" => format!("{shown} is not distrusted"),
+                "distrust" => format!("{shown} is not an account (acct:<host>/<login>)"),
+                _ => format!("the team has no {shown} (`/team` lists them)"),
+            });
+        }
         self.change(|l| match what {
             "mute" => l.muted.insert(key.clone()),
             "unmute" => l.muted.remove(&key),
@@ -1774,7 +2365,7 @@ impl TeamCore {
             "distrust" => l.distrusted.insert(key.clone()),
             "trust" => l.distrusted.remove(&key),
             _ => false,
-        });
+        })?;
         self.team.set_local(what, &key);
         Ok(match what {
             "mute" => format!("{key} muted for you (never shared)"),
@@ -1791,7 +2382,7 @@ impl TeamCore {
 
     /// The last leave-one-out result, kept locally; a drop of more than 15 points is flagged.
     pub fn record_evaluation(&self, mut e: hae_team::Evaluation) -> hae_team::Evaluation {
-        self.change(|l| {
+        let _ = self.change(|l| {
             if let Some(before) = &l.evaluation {
                 e.dropped = before.top1 - e.top1 > 0.15;
             }
@@ -1822,29 +2413,21 @@ impl TeamCore {
     }
 
     pub fn last_evaluation(&self) -> Option<hae_team::Evaluation> {
-        crate::run::lock(&self.local).evaluation.clone()
+        self.local().evaluation
     }
 
     /// CH7 (§9.4 step 4): this machine's local state of the team forgets `session` (its pending
     /// publish, its "no card" answer). `true` when something went.
     pub fn forget_local(&self, session: &str) -> bool {
         self.change(|l| {
-            let before = (l.pending.len(), l.no_card.len());
+            let before = (l.pending.len(), l.no_card.len(), l.unlinked.len());
+            let known = l.published.remove(session).is_some();
             l.pending.retain(|p| p.session != session);
             l.no_card.remove(session);
-            before != (l.pending.len(), l.no_card.len())
+            l.unlinked.retain(|(s, _)| s != session);
+            known || before != (l.pending.len(), l.no_card.len(), l.unlinked.len())
         })
-    }
-
-    /// The pending publish of `session`, or the newest one.
-    pub fn pending_session(&self, session: &str) -> Option<String> {
-        let local = crate::run::lock(&self.local);
-        local
-            .pending
-            .iter()
-            .find(|p| p.session == session)
-            .or(local.pending.last())
-            .map(|p| p.session.clone())
+        .unwrap_or(false)
     }
 }
 
@@ -1880,6 +2463,15 @@ impl ForgeWrite {
         format!("{} #{}", self.kind, self.number)
     }
 
+    /// Named with its repository and its text, for the person who may lose it.
+    fn in_full(&self) -> String {
+        let repo = self.repo.trim_start_matches("repo:");
+        let repo = repo.split_once('/').map_or(repo, |(_, path)| path);
+        let text = (self.text.as_deref()).map_or(String::new(), |t| format!(": \"{t}\""));
+        let line = format!("{} {repo}#{}{text}", self.kind, self.number);
+        hae_protocol::visible(&line)
+    }
+
     /// Sends it with `forge` to `slug`, both from [`TeamCore::write_target`].
     async fn send(
         &self,
@@ -1901,18 +2493,388 @@ impl ForgeWrite {
     }
 }
 
+/// Where a board write goes, the one place (T48-011): the card's repository
+/// (`repo:<host>/<owner>/<name>`) as a slug, and the adapter of that slug's own host.
+fn write_target(
+    team: &dyn TeamStore,
+    repo: &str,
+) -> Result<(hae_forge::RepoSlug, Option<Arc<dyn hae_forge::Forge>>), String> {
+    let slug = hae_forge::RepoSlug::parse(repo)
+        .ok_or_else(|| format!("not a forge repository: {}", hae_protocol::visible(repo)))?;
+    let forge = team.forge_for(&slug.host).map_err(|e| {
+        format!(
+            "{} is on {}: {e}",
+            hae_protocol::visible(repo),
+            hae_protocol::visible(&slug.host)
+        )
+    })?;
+    Ok((slug, forge))
+}
+
+/// An outbox file being sent now: locked until dropped, so neither another engine nor another
+/// process (a sync in a second terminal) sends it too.
+struct Sending {
+    file: PathBuf,
+    lock: std::fs::File,
+}
+
+impl Drop for Sending {
+    /// Closing is not enough: a process this one is starting holds a copy of the open file until it
+    /// runs its program, and the lock with it. Unlocking frees it for every copy (T111-001).
+    fn drop(&mut self) {
+        if let Err(e) = self.lock.unlock() {
+            tracing::warn!(error = %e, "team: a kept write stays locked until this process ends");
+        }
+    }
+}
+
+impl Sending {
+    /// `None`: another one sends it, or has sent it.
+    fn of(file: &Path) -> Option<Self> {
+        let lock = std::fs::File::open(file).ok()?;
+        lock.try_lock().ok()?;
+        file.exists().then(|| Self {
+            file: file.to_owned(),
+            lock,
+        })
+    }
+
+    fn remove(&self) {
+        if let Err(e) = std::fs::remove_file(&self.file) {
+            tracing::warn!(error = %e, "team: a write stays in the outbox");
+        }
+    }
+}
+
+/// Where a write a person typed is until it is sent.
+enum Kept {
+    File(Sending),
+    /// Not kept: this machine does not know the number.
+    Unknown,
+    /// Not kept: the disk refused it.
+    Unwritten,
+}
+
+impl Kept {
+    /// The words after `close #4: ` for a write that did not leave (`why`) but may later.
+    fn not_sent(&self, why: &str) -> String {
+        match self {
+            Self::File(_) => format!(
+                "not sent yet ({why}); kept on this machine, and the next sync sends it (hae team \
+                 sync; /team outbox lists what is kept)"
+            ),
+            Self::Unknown => format!(
+                "not sent ({why}), and not kept: that number is not on this machine's board, and \
+                 a later issue could get it; try again when the forge answers"
+            ),
+            Self::Unwritten => format!("not sent ({why}), and it could not be kept; try again"),
+        }
+    }
+}
+
+/// Whether trying again cannot help: the item is not there, or not this person's to change.
+fn for_good(e: &hae_forge::ForgeError) -> bool {
+    use hae_forge::ForgeError::{Forbidden, NotFound, Unsupported};
+    matches!(e, NotFound | Forbidden | Unsupported)
+}
+
+/// What became of `write`: one that went through, or that the forge refused for good, leaves the
+/// outbox (T102-005). `Some`: what to say of one that was not sent.
+fn settle(
+    write: &ForgeWrite,
+    sent: Result<(), hae_forge::ForgeError>,
+    kept: &Kept,
+) -> Option<String> {
+    let gone = sent.as_ref().err().is_none_or(for_good);
+    if let (true, Kept::File(sending)) = (gone, kept) {
+        sending.remove();
+    }
+    let e = sent.err()?;
+    Some(match gone {
+        true => refused_line(write, &e),
+        false => format!("{}: {}", write.describe(), kept.not_sent(&e.to_string())),
+    })
+}
+
+fn refused_line(write: &ForgeWrite, e: &hae_forge::ForgeError) -> String {
+    format!("{}: the forge refused it ({e}); not kept", write.in_full())
+}
+
+/// Whether the item of `write` is one this machine knows: on the board, or numbered below the
+/// newest one read there.
+fn known_number(store: &dyn Store, write: &ForgeWrite) -> bool {
+    let prefix = format!("card:{}#", write.repo.trim_start_matches("repo:"));
+    let newest = newest_number(store, &prefix).unwrap_or_default();
+    (1..=newest.unwrap_or(0)).contains(&write.number)
+}
+
+/// The highest number the forge gave an item of `prefix` (`card:<repository>#`) on the board.
+pub(crate) fn newest_number(store: &dyn Store, prefix: &str) -> hae_team::Result<Option<u64>> {
+    let cards = hae_team::kanban::nodes_of(store, &[NodeKind::Card])?;
+    Ok((cards.iter())
+        .filter(|c| c.extra.get("state").is_some())
+        .filter_map(|c| c.key.strip_prefix(prefix)?.parse::<u64>().ok())
+        .max())
+}
+
+/// What a sync did with the closes and comments kept on this machine.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub sent: u64,
+    /// Still kept: the next sync tries again.
+    pub left: u64,
+    /// Refused for good, and dropped: a line each.
+    pub refused: Vec<String>,
+}
+
+/// The files of an outbox, oldest write first.
+fn outbox_files(paths: &TeamPaths) -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(paths.outbox()) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = (dir.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn forge_write_in(file: &Path) -> Option<ForgeWrite> {
+    let name = file.file_name()?.to_str()?;
+    (name.starts_with("forge-"))
+        .then(|| std::fs::read(file).ok())
+        .flatten()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// The id a person names an outbox file by.
+fn outbox_id(file: &Path) -> String {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    match stem.starts_with("forge-") {
+        true => stem.rsplit('-').next().unwrap_or_default().to_owned(),
+        false => stem.into_owned(),
+    }
+}
+
+/// `(id, what it is)` of all that waits in the outbox of a team ([`TeamCore::outbox`]).
+pub fn outbox(paths: &TeamPaths) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for file in outbox_files(paths) {
+        let what = match file
+            .file_name()
+            .is_some_and(|n| n.as_encoded_bytes().starts_with(b"forge-"))
+        {
+            true => forge_write_in(&file).map_or("unreadable".into(), |w| w.in_full()),
+            false => "a work record, for the team repository".into(),
+        };
+        out.push((outbox_id(&file), what));
+    }
+    out
+}
+
+/// `(id, what it was and why)` of the writes the forge refused for good, told by this
+/// (T106-002).
+pub fn refused(paths: &TeamPaths) -> Vec<(String, String)> {
+    tell_refused(paths);
+    let refused = read_local(paths).refused.into_iter();
+    refused.map(|r| (r.id, r.line)).collect()
+}
+
+/// [`TeamCore::outbox_drop`].
+pub fn outbox_drop(paths: &TeamPaths, id: &str) -> Result<String, String> {
+    let (mut dropped, mut busy) = (0, 0);
+    let mut clone = None;
+    for file in outbox_files(paths) {
+        let its = outbox_id(&file);
+        let forge = file.file_stem().is_some_and(|s| *s != *its);
+        if id != "all" && id != its {
+            continue;
+        }
+        // A record is pushed under the clone's lock, a forge write under its own.
+        if !forge && clone.is_none() {
+            clone = Some(hae_team::lock_clone(paths));
+        }
+        match Sending::of(&file) {
+            Some(sending) => {
+                std::fs::remove_file(&sending.file).map_err(|e| format!("not dropped: {e}"))?;
+                dropped += 1;
+                if !forge {
+                    // Never sent, so its chat waits again at its next end.
+                    let _ = change_local(paths, |l| l.published.retain(|_, p| p.id != its));
+                }
+            }
+            None => busy += 1,
+        }
+    }
+    // What the forge refused is listed there too: gone from the list, nothing to send.
+    let listed = |r: &Refused| id == "all" || r.id == id;
+    let forgotten = match read_local(paths).refused.iter().any(listed) {
+        true => change_local(paths, |l| l.refused.retain(|r| !listed(r))).is_ok(),
+        false => false,
+    };
+    match (dropped, busy) {
+        (0, 0) if forgotten => Ok("no longer listed: the forge had refused it".into()),
+        (0, 0) => Err(match id {
+            "all" => "nothing is kept in the outbox".into(),
+            _ => format!(
+                "nothing kept as {} (/team outbox lists what is)",
+                hae_protocol::visible(id)
+            ),
+        }),
+        (0, _) => Err("being sent now; nothing dropped".into()),
+        (n, 0) => Ok(format!("dropped {n}: never sent")),
+        (n, b) => Ok(format!("dropped {n}: never sent; {b} being sent now")),
+    }
+}
+
+/// The forge writes kept in the outbox, sent in order; each one that goes through, or that the
+/// forge refuses for good, leaves it. A refused one is written down first ([`tell_refused`]): the
+/// process that sent it may have nobody to tell (T106-002).
+pub async fn send_waiting(team: &dyn TeamStore) -> Waiting {
+    let mut out = Waiting::default();
+    for file in outbox_files(&team.paths()) {
+        let Some(sending) = Sending::of(&file) else {
+            // Another process sends it now.
+            out.left += u64::from(file.exists());
+            continue;
+        };
+        let Some(write) = forge_write_in(&file) else {
+            continue;
+        };
+        let sent = match write_target(team, &write.repo) {
+            Ok((slug, Some(forge))) => write.send(&*forge, &slug).await,
+            Ok((_, None)) => Err(hae_forge::ForgeError::NeedsLogin),
+            // Never sendable: a host with no adapter, queued by an older client.
+            Err(e) => {
+                let line = format!("{}: {e}; not kept", write.in_full());
+                drop_refused(&team.paths(), sending, line, &mut out);
+                continue;
+            }
+        };
+        match sent {
+            Ok(()) => {
+                sending.remove();
+                out.sent += 1;
+            }
+            Err(e) if for_good(&e) => {
+                drop_refused(&team.paths(), sending, refused_line(&write, &e), &mut out);
+            }
+            Err(_) => out.left += 1,
+        }
+    }
+    out
+}
+
+/// A refused write leaves the outbox once it is written down; one that cannot be stays, and the
+/// next sync asks again.
+fn drop_refused(paths: &TeamPaths, sending: Sending, line: String, out: &mut Waiting) {
+    match keep_refused(paths, &sending.file, &line) {
+        true => {
+            sending.remove();
+            out.refused.push(line);
+        }
+        false => out.left += 1,
+    }
+}
+
 fn engine_file(paths: &TeamPaths) -> PathBuf {
     paths.dir.join("engine.json")
 }
 
-fn pending_row(session: &str, packet: &Packet) -> PendingPublish {
-    PendingPublish {
-        session: session.to_owned(),
-        title: packet.session.title.clone(),
-        files: packet.touched.len() as u64,
-        commits: packet.commits.len() as u64,
-        card: packet.cards.first().map(|c| c.key.clone()),
+/// What the engine keeps of the team on this machine; empty when there is none.
+fn read_local(paths: &TeamPaths) -> Local {
+    std::fs::read(engine_file(paths))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// One change of `engine.json`, read again and written under its lock: an engine that wrote the
+/// copy it read at its start erased what another had saved since (T102-001). Its own lock, not
+/// the clone's, which a sync holds while it waits for the network. `Err`: the line to show.
+fn change_local<R>(paths: &TeamPaths, f: impl FnOnce(&mut Local) -> R) -> Result<R, String> {
+    let path = engine_file(paths);
+    let write = || -> std::io::Result<R> {
+        let mut local = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Local::default(),
+            // Not an empty state: writing it would forget what this person distrusts.
+            Err(e) => return Err(e),
+        };
+        let r = f(&mut local);
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&local).unwrap_or_default())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &path)?;
+        Ok(r)
+    };
+    (crate::staging::locked(&path, write).and_then(|r| r)).map_err(|e| {
+        tracing::warn!(error = %e, "team: engine.json not written");
+        format!("not saved on this machine ({e}); try again")
+    })
+}
+
+/// The reply's words for a chat published before.
+pub const REPLACES: &str = "; it replaces the record this chat had";
+
+/// `packet`, the work record of `session`, was published, by the engine or by `hae team publish`:
+/// it no longer waits (T102-001), and the chat's end lists it again only with other work
+/// (T106-001). `true` when it replaces a record published before.
+pub fn published(paths: &TeamPaths, session: &str, packet: &Packet) -> bool {
+    let now = Published {
+        id: packet.id.clone(),
+        work: hae_team::packet::work(packet),
+    };
+    change_local(paths, |l| {
+        l.pending.retain(|p| p.session != session);
+        l.published.insert(session.to_owned(), now).is_some()
+    })
+    .unwrap_or(false)
+}
+
+/// The writes the forge refused for good that the person has not heard of yet, told now
+/// (T106-002): once, by whichever process says them.
+pub fn tell_refused(paths: &TeamPaths) -> Vec<String> {
+    if untold(paths).is_empty() {
+        return Vec::new();
     }
+    let tell = |l: &mut Local| {
+        let news = (l.refused.iter_mut()).filter(|r| !r.told);
+        news.map(|r| {
+            r.told = true;
+            r.line.clone()
+        })
+        .collect()
+    };
+    change_local(paths, tell).unwrap_or_else(|_| untold(paths))
+}
+
+/// [`tell_refused`] for a list the person only looks at: they stay news.
+pub fn untold(paths: &TeamPaths) -> Vec<String> {
+    let refused = read_local(paths).refused.into_iter();
+    refused.filter(|r| !r.told).map(|r| r.line).collect()
+}
+
+/// Keeps `line` of the write `file` before it leaves the outbox. `false`: not kept.
+fn keep_refused(paths: &TeamPaths, file: &Path, line: &str) -> bool {
+    let refused = Refused {
+        id: outbox_id(file),
+        line: line.to_owned(),
+        told: false,
+    };
+    change_local(paths, |l| {
+        l.refused.push(refused);
+        while l.refused.len() > REFUSED_KEPT
+            && let Some(old) = l.refused.iter().position(|r| r.told)
+        {
+            l.refused.remove(old);
+        }
+    })
+    .is_ok()
 }
 
 fn card_node(card: &str, label: &str, now: u64) -> NewNode {
@@ -1936,6 +2898,74 @@ fn card_node(card: &str, label: &str, now: u64) -> NewNode {
     }
 }
 
+/// What a record is made of, read again before it is built, by the engine and by `hae team
+/// publish` alike (T98-004): the branch's card (§6.1 rule 1, when the session ended before the
+/// turn's proposer ran) and the commits made since the last build of the store. Nothing for a
+/// repository outside the team's scope: no record is built there. Returns where the chat's work
+/// ended (T109-002), for [`PacketInput::ended`].
+pub fn before_record(
+    project: &dyn Store,
+    team: &dyn Store,
+    paths: &TeamPaths,
+    history: &hae_knowledge::ExtractConfig,
+    scope: &hae_team::Scope,
+    session: &str,
+) -> Option<hae_knowledge::extract::git::Ended> {
+    use hae_knowledge::{NodeKind, Relation};
+    let root = &history.root;
+    let id = hae_knowledge::extract::git::identity(root)?;
+    if !scope.contains(&id.repository) {
+        return None;
+    }
+    let now = now_secs();
+    recorded_branch_link(project, team, paths, session, now);
+    let commits = hae_knowledge::extract::extract_history(history);
+    let produced = Batch {
+        derive: vec![hae_knowledge::Derive::Produced {
+            session: Some(session.to_owned()),
+        }],
+        ..Batch::default()
+    };
+    if let Err(e) = (project.apply(commits, now)).and_then(|_| project.apply(produced, now)) {
+        tracing::warn!(error = %e, "team: the record may miss the last commits");
+    }
+    // The commits `packet::build` takes: a `probable` one is a guess.
+    let mut commits: Vec<(u64, String)> = Vec::new();
+    if let Ok(Some(chat)) = project.node(&format!("ses:{session}")) {
+        for e in project.edges_of(chat.id).unwrap_or_default() {
+            if e.src == chat.id
+                && e.relation == Relation::Produced
+                && e.trust != Trust::Proposed
+                && let Ok(Some(n)) = project.node_by_id(e.dst)
+                && n.kind == NodeKind::Commit
+                && n.expired_at.is_none()
+                && let Some(sha) = n.key.strip_prefix("commit:")
+            {
+                commits.push((n.valid_from, sha.to_owned()));
+            }
+        }
+    }
+    commits.sort();
+    let commits: Vec<String> = commits.into_iter().map(|(_, sha)| sha).collect();
+    Some(hae_knowledge::extract::git::ended_on(root, &id, &commits))
+}
+
+/// The work records that wait for the person on this machine (`hae team status`).
+pub fn pending(paths: &TeamPaths) -> Vec<PendingPublish> {
+    read_local(paths).pending
+}
+
+/// The person answered "no card" for `session` in the engine: its record proposes none.
+pub fn no_card(paths: &TeamPaths, session: &str) -> bool {
+    read_local(paths).no_card.contains(session)
+}
+
+/// The card the branch checked out in `root` names.
+fn branch_card(root: &Path) -> Option<String> {
+    let id = hae_knowledge::extract::git::identity(root)?;
+    hae_team::proposer::branch_card(&id.repository, id.branch.as_deref()?)
+}
+
 /// §6.1 rule 1: the session's branch names a card (`feat/42-…`, `issue-42`, …) of its
 /// repository, so the session `links` it, structural, `by: branch`, in the project store (the
 /// packet carries it; the proposer stops for the session, audit F3). No question is asked.
@@ -1943,11 +2973,50 @@ pub fn branch_link(project: &dyn Store, team: &dyn Store, root: &Path, session: 
     let Some(id) = hae_knowledge::extract::git::identity(root) else {
         return;
     };
-    let Some(card) = id
-        .branch
-        .as_deref()
-        .and_then(|b| hae_team::proposer::branch_card(&id.repository, b))
-    else {
+    if let Some(branch) = &id.branch {
+        link_branch(project, team, &id.repository, branch, session, now);
+    }
+}
+
+/// [`branch_link`] for a session of another process (`hae team publish --session`): the branch
+/// the session worked on, as the project store recorded it, not the one checked out now. The
+/// person's "no card" and `/card unlink` hold here too.
+pub fn recorded_branch_link(
+    project: &dyn Store,
+    team: &dyn Store,
+    paths: &TeamPaths,
+    session: &str,
+    now: u64,
+) {
+    let local = read_local(paths);
+    if local.no_card.contains(session) {
+        return;
+    }
+    let Ok(Some(ses)) = project.node(&format!("ses:{session}")) else {
+        return;
+    };
+    let on = hae_team::kanban::neighbours(project, &ses, Relation::WorksOn, true);
+    for (_, n) in on.unwrap_or_default() {
+        if n.kind == NodeKind::Branch
+            && let Some((id, branch)) =
+                (n.key.strip_prefix("branch:")).and_then(|k| k.split_once('@'))
+            && !hae_team::proposer::branch_card(&format!("repo:{id}"), branch)
+                .is_some_and(|card| local.unlinked.contains(&(session.to_owned(), card)))
+        {
+            link_branch(project, team, &format!("repo:{id}"), branch, session, now);
+        }
+    }
+}
+
+fn link_branch(
+    project: &dyn Store,
+    team: &dyn Store,
+    repository: &str,
+    branch: &str,
+    session: &str,
+    now: u64,
+) {
+    let Some(card) = hae_team::proposer::branch_card(repository, branch) else {
         return;
     };
     let label = team
@@ -1978,6 +3047,62 @@ pub fn branch_link(project: &dyn Store, team: &dyn Store, root: &Path, session: 
     if let Err(e) = project.apply(batch, now) {
         tracing::warn!(error = %e, "team: the branch's card not linked");
     }
+}
+
+/// The cards `session` works on (its structural and confirmed links in the project store) as
+/// links from `account` in the team store ([`hae_team::kanban::LOCAL`]); `true` when one is new.
+/// The rows name the session only by the salted reference its record would carry, so forgetting
+/// the chat finds them, and no session row is written: that would read as published.
+fn own_work(
+    project: &dyn Store,
+    team: &dyn Store,
+    team_hash: &str,
+    account: &str,
+    session: &str,
+    now: u64,
+) -> hae_team::Result<bool> {
+    let Some(ses) = project.node(&format!("ses:{session}"))? else {
+        return Ok(false);
+    };
+    let reference = hae_team::packet::session_ref(team_hash, session);
+    let mut new = false;
+    let mut batch = Batch::default();
+    for (e, card) in hae_team::kanban::neighbours(project, &ses, Relation::Links, true)? {
+        if card.kind != NodeKind::Card || e.trust == Trust::Proposed {
+            continue;
+        }
+        let Some(on_board) = team.node(&card.key)?.filter(Node::live) else {
+            continue;
+        };
+        let known = team.edges_of(on_board.id)?.iter().any(|l| {
+            l.valid_to.is_none()
+                && l.trust == e.trust
+                && l.evidence.session.as_deref() == Some(reference.as_str())
+        });
+        new |= !known;
+        batch.edges.push(NewEdge {
+            src_key: account.to_owned(),
+            dst_key: card.key,
+            relation: Relation::Links,
+            origin: e.origin,
+            source: hae_team::kanban::LOCAL.into(),
+            confidence: 1.0,
+            evidence: Evidence {
+                session: Some(reference.clone()),
+                ..Evidence::default()
+            },
+            valid_from: now,
+            trust: e.trust,
+            author: Some(account.to_owned()),
+            packet: None,
+            extra: json!({"by": hae_team::kanban::LOCAL}),
+        });
+    }
+    if batch.edges.is_empty() {
+        return Ok(false);
+    }
+    let applied = team.apply(batch, now)?;
+    Ok(new && applied.rejected_items == 0)
 }
 
 /// The proposer's output as `proposed` `links` edges of the session in the project store (with
@@ -2083,7 +3208,8 @@ pub(crate) fn write_ask(dir: &Path, named: Vec<String>) -> PermissionAsk {
     }
 }
 
-/// `true` when `name` (an `open`/`recent`/`more` name) belongs to the team store (audit F10).
+/// `true` when `name` (an `open`/`recent`/`more` name) is the team store's first (audit F10);
+/// [`to_team`] also looks at which store has it.
 pub fn routes_to_team(name: &str) -> bool {
     TEAM_PREFIXES.iter().any(|p| name.starts_with(p))
 }
@@ -2095,21 +3221,32 @@ pub fn routes_to_team(name: &str) -> bool {
 /// (`project`, `all`, `team`), so a session without a team keeps its pinned request.
 pub struct TeamKnowledgeTool {
     pub kc: Option<Arc<crate::knowledge::KnowledgeCore>>,
-    pub team: Arc<dyn Store>,
+    pub team: Arc<crate::team_read::TeamRead>,
     /// `knowledge.hint`: the R2 line of an empty answer.
     pub hint: bool,
 }
 
-/// `query` is the team store's (audit F10): a team-prefixed name, `find` with `scope: "team"`,
-/// a path between two team keys.
-pub fn to_team(query: &Query) -> bool {
-    match query {
+/// `query` is the team store's (audit F10): `find` with `scope: "team"`, and a key (a path: both
+/// its keys) only the team store has. The prefix decides where both stores or neither have it.
+/// T97-001: by the prefix alone, a published session, its branch, files, symbols and decisions
+/// were asked of the project's store and never found.
+pub fn to_team(query: &Query, team: &dyn Store, project: Option<&dyn Store>) -> bool {
+    let names: Vec<&str> = match query {
+        Query::Find { scope, .. } => return *scope == Scope::Team,
         Query::Open { name, .. }
         | Query::Recent { name, .. }
         | Query::More { name, .. }
-        | Query::Made { name, .. } => routes_to_team(name),
-        Query::Find { scope, .. } => *scope == Scope::Team,
-        Query::Path { from, to } => routes_to_team(from) && routes_to_team(to),
+        | Query::Made { name, .. } => vec![name],
+        Query::Path { from, to } => vec![from, to],
+    };
+    let has = |store: &dyn Store| {
+        let live = |key: &&str| (store.node(key).ok().flatten()).is_some_and(|n| n.live());
+        names.iter().all(live)
+    };
+    match (has(team), project.is_some_and(has)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => names.iter().all(|n| routes_to_team(n)),
     }
 }
 
@@ -2130,16 +3267,20 @@ pub fn team_answer(team: &dyn Store, query: &Query) -> Result<Answer, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A team-store answer for a model. The same S2 as the block's fields (T48-008): a stored text
+/// cannot close a frame.
+pub fn framed(answer: &Answer, max_chars: usize) -> String {
+    let text = hae_knowledge::query::for_model(answer, max_chars);
+    format!("{TEAM_FRAME}\n{}", hae_web::injection::escape(&text))
+}
+
 impl TeamKnowledgeTool {
-    /// The answer, and whether it came from the team store.
-    pub fn answer(&self, query: &Query) -> Result<(Answer, bool), String> {
-        if to_team(query) {
-            return team_answer(&*self.team, query).map(|a| (a, true));
-        }
-        match &self.kc {
-            Some(kc) => kc.answer(query).map(|a| (a, false)),
-            None => Err("this project has no knowledge map; only team keys (directive:, concept:, card:, person:, repo:, team:) and find with scope \"team\" are answered".into()),
-        }
+    pub fn answer(&self, query: &Query) -> Result<crate::team_read::Read, String> {
+        let project = self.kc.as_ref().map(|kc| &**kc.store());
+        self.team.answer(query, project, false, &|q| match &self.kc {
+            Some(kc) => kc.own(q),
+            None => Err("this project has no knowledge map; only the keys of the team store (directive:, concept:, card:, person:, repo:, team:, and what was published: ses:s:, file:, sym:, decision:), a card as owner/name#4 and find with scope \"team\" are answered".into()),
+        })
     }
 }
 
@@ -2173,7 +3314,7 @@ impl Tool for TeamKnowledgeTool {
                 hint: self.hint,
             };
             let q = query.clone();
-            let (answer, team) = tokio::task::spawn_blocking(move || me.answer(&q))
+            let read = tokio::task::spawn_blocking(move || me.answer(&q))
                 .await
                 .map_err(|e| ToolError::Failed(e.to_string()))?
                 .map_err(ToolError::Failed)?;
@@ -2181,15 +3322,11 @@ impl Tool for TeamKnowledgeTool {
                 || hae_config::KnowledgeConfig::default().tool_max_chars,
                 |kc| kc.tool_max_chars(),
             );
-            let mut output = hae_knowledge::query::for_model(&answer, max);
-            if team {
-                // The same S2 as the block's fields (T48-008): a stored text cannot close a frame.
-                output = format!("{TEAM_FRAME}\n{}", hae_web::injection::escape(&output));
-            }
-            if self.hint && crate::knowledge::is_empty_answer(&answer) {
+            let mut output = read.for_model(max);
+            let (mut shown, team) = (read.answer, read.from_team);
+            if self.hint && crate::knowledge::is_empty_answer(&shown) {
                 output.push_str(&format!("\n{}", crate::knowledge::NOTHING_ON_THE_MAP));
             }
-            let mut shown = answer;
             hae_knowledge::query::sanitize(&mut shown);
             Ok(ToolOutput {
                 title: crate::knowledge::title(&query),
@@ -2226,5 +3363,70 @@ mod tests {
         for k in ["file:src/a.rs", "ses:1", "pkg:core", "lib.rs"] {
             assert!(!routes_to_team(k), "{k}");
         }
+    }
+
+    /// T111-001: a write the engine let go of is sent by the next sync, also while a process it was
+    /// starting still holds a copy of the lock.
+    #[tokio::test]
+    async fn t111_001_a_copy_of_the_lock_does_not_hold_a_kept_write_back() {
+        const REPO: &str = "repo:github.com/acme/billing";
+        struct Team(TeamPaths, Arc<hae_forge::test_support::ScriptedForge>);
+        impl TeamStore for Team {
+            fn store(&self) -> Arc<dyn Store> {
+                unreachable!()
+            }
+            fn paths(&self) -> TeamPaths {
+                self.0.clone()
+            }
+            fn me(&self) -> Option<Me> {
+                None
+            }
+            fn roster(&self) -> Option<Roster> {
+                None
+            }
+            fn vocabulary(&self) -> Option<Vocabulary> {
+                None
+            }
+            fn published(&self) -> u64 {
+                0
+            }
+            fn sync(&self, _: u64) -> hae_team::Result<SyncReport> {
+                unreachable!()
+            }
+            fn publish(&self, _: &Packet, _: u64) -> hae_team::Result<VerbOutcome> {
+                unreachable!()
+            }
+            fn run_verb(&self, _: &Verb, _: u64) -> hae_team::Result<VerbOutcome> {
+                unreachable!()
+            }
+            fn forge(&self) -> Option<Arc<dyn hae_forge::Forge>> {
+                Some(self.1.clone())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let forge = hae_forge::test_support::ScriptedForge::new("github.com", "alice");
+        forge.item(REPO, hae_forge::test_support::issue(42, "Export", 1));
+        let team = Team(
+            TeamPaths::new(dir.path(), "file:///team.git"),
+            Arc::new(forge),
+        );
+        std::fs::create_dir_all(team.0.outbox()).unwrap();
+        for (name, kind) in [
+            ("forge-1-42-a.json", "comment"),
+            ("forge-2-42-b.json", "close"),
+        ] {
+            let file = team.0.outbox().join(name);
+            let write = json!({"repo": REPO, "number": 42, "kind": kind, "text": "later"});
+            std::fs::write(&file, write.to_string()).unwrap();
+            let sending = Sending::of(&file).unwrap();
+            // What a child has between its fork and its program: the same open file.
+            let _copy = sending.lock.try_clone().unwrap();
+            // Still the engine's: a sync beside it does not send it too.
+            assert_eq!(send_waiting(&team).await.left, 1, "{kind}");
+            drop(sending);
+            let sent = send_waiting(&team).await;
+            assert_eq!((sent.sent, sent.left), (1, 0), "{kind}");
+        }
+        assert_eq!(team.1.writes().len(), 2);
     }
 }

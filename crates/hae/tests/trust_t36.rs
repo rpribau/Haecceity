@@ -242,6 +242,9 @@ async fn t36_a_subagents_edit_of_a_bound_file_is_an_ordinary_ask_that_unapproves
         std::thread::sleep(Duration::from_millis(1200));
         let edit_screen = tui.screen();
         assert!(!p.read("fmt.sh").contains("ran-new"));
+        // T103-001: Tab moves the keys to the ask
+        tui.send("\t");
+        std::thread::sleep(Duration::from_millis(1200));
         tui.send("o");
         // pending again at the end of the turn: the notice, no dialog
         let again = tui.wait_for("1 project item waits", Duration::from_secs(10));
@@ -298,6 +301,8 @@ async fn t36_double_presses_between_trust_and_ordinary_asks() {
             std::thread::sleep(Duration::from_millis(1200));
             // no dialog types a code since TR3
             let trust = tui.screen().contains("then Enter to allow");
+            tui.send("\t");
+            std::thread::sleep(Duration::from_millis(1200));
             tui.send("o");
             std::thread::sleep(Duration::from_millis(80));
             tui.send("o");

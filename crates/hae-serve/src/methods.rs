@@ -53,6 +53,7 @@ const METHODS: &[&str] = &[
     "signin/start",
     "signin/status",
     "signin/cancel",
+    "signin/out",
     "skills/install",
 ];
 
@@ -196,8 +197,8 @@ pub(crate) async fn call(
         "setup/models" => hae_host::setup::models(slots, &conn, params).await,
         "setup/key_set" => hae_host::setup::key_set(slots, &conn, params).await,
         "setup/key_remove" => hae_host::setup::key_remove(slots, &conn, params).await,
-        // 0.3.2 ST2: the settings verbs; the secret, sign-in and skill verbs are stubs that answer
-        // -32023 `not_yet` until ST7a to ST7d.
+        // 0.3.2 ST2: the settings verbs, ST7a's secrets and ST7b's sign-ins; `skills/install` is a stub
+        // that answers -32023 `not_yet` until ST7d.
         "settings/get" => hae_host::settings::get(slots, &conn, params).await,
         "settings/set" => hae_host::settings::set(slots, &conn, params).await,
         "settings/confirm" => hae_host::settings::confirm(slots, &conn, params).await,
@@ -209,6 +210,7 @@ pub(crate) async fn call(
         "signin/start" => hae_host::settings::signin_start(slots, &conn, params).await,
         "signin/status" => hae_host::settings::signin_status(slots, &conn, params).await,
         "signin/cancel" => hae_host::settings::signin_cancel(slots, &conn, params).await,
+        "signin/out" => hae_host::settings::signin_out(slots, &conn, params).await,
         "skills/install" => hae_host::settings::skill_install(slots, &conn, params).await,
         _ => Err(RpcError {
             code: codes::METHOD_NOT_FOUND,

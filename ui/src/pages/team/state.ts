@@ -1,8 +1,8 @@
 // The Team place's state (KNOWLEDGE-CORE-2 §10.3): the last `/team` status (the sidebar shows the place whenever the build
-// has `/team`; with no team open the reply carries the start page's data, V0.3.1 §12), the open view, and the one queue every command of the place goes through, so replies (all
-// named after their command: `team`, `kanban`, `card`, `ontology`, `directive`, `knowledge`) come back in the order
-// they were asked. Only `session/op` `Command` is used (TK5's Must-not: no other wire method).
-import { app, commandFor, teamUpdates, type CommandReplyEvent } from "../../state/app";
+// has `/team`; with no team open the reply carries the start page's data, V0.3.1 §12), the open view, and the queues every command of the place goes through: one per command name (`team`, `kanban`, `card`,
+// `ontology`, `directive`, `knowledge`), since a reply is matched by its name, so replies of a name come back in the
+// order asked and a slow `/team` holds no `/card` (T93-003). Only `session/op` `Command` is used (TK5's Must-not: no other wire method).
+import { app, commandInTurn, teamUpdates, type CommandReplyEvent } from "../../state/app";
 import { createStore } from "../../state/store";
 import { controller } from "../../start";
 import { parseStart, parseStatus, type TeamStart, type TeamStatus } from "./data";
@@ -23,15 +23,11 @@ export interface TeamState {
 
 export const team = createStore<TeamState>({ status: null, start: null, view: "map", person: null, node: null });
 
-let queue: Promise<unknown> = Promise.resolve();
-
-/** `/name args` for the place: one at a time; an engine refusal rejects with its text. */
+/** `/name args` for the place: one at a time per name; an engine refusal rejects with its text. */
 export function teamCommand(name: string, args = ""): Promise<CommandReplyEvent> {
   const c = controller;
   if (!c) return Promise.reject(new Error("Not connected."));
-  const next = queue.then(() => commandFor(c, name, args));
-  queue = next.catch(() => {});
-  return next.then((reply) => {
+  return commandInTurn(c, name, args).then((reply) => {
     if (reply.is_error) throw new Error(reply.text);
     return reply;
   });

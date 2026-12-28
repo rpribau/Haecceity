@@ -9,14 +9,14 @@
 //! deleted only by the person ([`forget`], `hae knowledge forget <key>`). A moved or renamed
 //! folder of the same repository takes its old store back ([`reattach`]).
 
-use crate::extract::git;
+use crate::extract::{elsewhere, git};
 use crate::query::{Answer, Query, Scope, Seeds};
 use crate::store::{Result, Store};
 use crate::types::MeView;
 use crate::{SqliteStore, knowledge_dir, store_dir};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -485,7 +485,8 @@ pub fn card_sessions(data_dir: &Path, card: &str) -> Vec<CardSession> {
 /// `find` over every registered store that opens (`Query::Find` with `scope: all`; §4 point 2):
 /// `own` answers for its project (with this turn's `seeds`), every other store is opened on its
 /// file (never created) and asked with `scope: project`; the hits are merged by score, each label
-/// prefixed with its project's name ([`crate::query::merge_found`]). A store that does not open
+/// prefixed with its project's name, one row for the folders of one repository
+/// ([`crate::query::merge_found`]). A store that does not open
 /// is skipped.
 pub fn find_all(
     data_dir: &Path,
@@ -530,11 +531,19 @@ pub fn find_all(
             }
         };
         match answer {
-            Ok(a) => parts.push((r.name(), a)),
+            Ok(a) => parts.push((r, a)),
             Err(e) => tracing::warn!(error = %e, project = %r.hash, "find --all: store skipped"),
         }
     }
-    parts.sort_by(|a, b| a.0.cmp(&b.0));
+    // T107-008: a repository's folders hold the same things, so one row for them: this project's,
+    // else the first by name of the best.
+    parts.sort_by_key(|(r, _)| (Some(&r.hash) != own_hash.as_ref(), r.name()));
+    let parts = (parts.into_iter())
+        .map(|(r, a)| {
+            let repository = r.repository.clone().unwrap_or_else(|| r.hash.clone());
+            (r.name(), repository, a)
+        })
+        .collect();
     Ok(crate::query::merge_found(text, *limit, parts))
 }
 
@@ -544,10 +553,59 @@ pub struct ProjectFacts {
     pub nodes: u64,
     /// `(key, label)` of the live `Branch` nodes, newest first.
     pub branches: Vec<(String, String)>,
-    /// `<ecosystem>:<name>` of the live `Dependency` nodes.
+    /// `<ecosystem>:<name>` of the live `Dependency` nodes a manifest declares. The programs a
+    /// session ran (`dep:program:…`) are not among them (T97-002).
     pub dependencies: BTreeSet<String>,
-    /// Live `Symbol` labels (at most [`SYMBOLS_MAX`]).
-    pub symbols: BTreeSet<String>,
+    /// Live `Symbol` labels (at most [`SYMBOLS_MAX`]) with the paths that define each.
+    pub symbols: BTreeMap<String, BTreeSet<String>>,
+    /// `<ecosystem>:<name>` of the packages the project itself is made of.
+    pub packages: BTreeSet<String>,
+    /// The Python imports that are neither the project's nor declared: `(module, name)`, `*` for
+    /// the whole module.
+    pub imports: BTreeSet<(String, String)>,
+    /// `owner/name` or `host/owner/name` in lower case, with the documents that name it.
+    pub repositories: BTreeMap<String, BTreeSet<String>>,
+    /// The content hash of each file that defines a symbol, by path.
+    pub files: BTreeMap<String, String>,
+}
+
+/// The subjects of the commits `shas` of `repository`, from this machine's own stores of its
+/// folders (T101-006): what the project's own map calls them.
+pub fn commit_subjects(
+    data_dir: &Path,
+    repository: &str,
+    shas: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let on_it = |r: &Row| {
+        (r.repository.as_deref()).is_some_and(|k| k.eq_ignore_ascii_case(repository))
+            && is_hash(&r.hash)
+    };
+    for row in load(data_dir).projects.iter().filter(|r| on_it(r)) {
+        let file = knowledge_dir(data_dir).join(&row.hash).join("core.sqlite");
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let Ok(c) = Connection::open_with_flags(&file, flags) else {
+            continue;
+        };
+        _ = c.busy_timeout(std::time::Duration::from_secs(1));
+        let Ok(mut st) =
+            c.prepare("SELECT label FROM nodes WHERE key = ?1 AND valid_to IS NULL LIMIT 1")
+        else {
+            continue;
+        };
+        for sha in shas {
+            // a commit the map knows by its id alone is named like that
+            if !out.contains_key(sha)
+                && let Ok(label) =
+                    st.query_row([format!("commit:{sha}")], |r| r.get::<_, String>(0))
+                && !label.is_empty()
+                && !sha.starts_with(&label)
+            {
+                out.insert(sha.clone(), label);
+            }
+        }
+    }
+    out
 }
 
 /// The facts of the store in `dir`, `None` when it has no file or does not open read-only.
@@ -584,19 +642,56 @@ pub fn facts(dir: &Path) -> Option<ProjectFacts> {
         strings("SELECT key, label FROM nodes WHERE kind = 'dependency' AND valid_to IS NULL")?
             .into_iter()
             .map(|(k, _)| k.strip_prefix("dep:").unwrap_or(&k).to_owned())
+            .filter(|k| !k.starts_with("program:"))
             .collect();
-    let symbols = strings(&format!(
-        "SELECT DISTINCT label, '' FROM nodes WHERE kind = 'symbol' AND valid_to IS NULL \
-         LIMIT {SYMBOLS_MAX}"
-    ))?
+    let by_name = |rows: Vec<(String, String)>| {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (name, path) in rows {
+            out.entry(name).or_default().insert(path);
+        }
+        out
+    };
+    let symbols = by_name(strings(&format!(
+        "SELECT DISTINCT label, coalesce(evidence_path, '') FROM nodes \
+         WHERE kind = 'symbol' AND valid_to IS NULL LIMIT {SYMBOLS_MAX}"
+    ))?);
+    let packages = strings(
+        "SELECT json_extract(extra, '$.ecosystem'), label FROM nodes WHERE kind = 'package' \
+         AND valid_to IS NULL AND json_extract(extra, '$.ecosystem') IS NOT NULL",
+    )?
     .into_iter()
-    .map(|(l, _)| l)
+    .map(|(ecosystem, name)| format!("{ecosystem}:{name}"))
     .collect();
+    // What the files say of other projects (`extract::elsewhere`).
+    let said = |prefix: &str| -> Option<Vec<(String, String)>> {
+        let rows = strings(&format!(
+            "SELECT DISTINCT substr(r.name, {}), coalesce(n.evidence_path, '') \
+             FROM symbol_refs r JOIN nodes n ON n.id = r.src \
+             WHERE r.name GLOB '{prefix}*' AND n.valid_to IS NULL",
+            prefix.len() + 1
+        ))?;
+        Some(rows)
+    };
+    let imports = said(elsewhere::IMPORT)?
+        .into_iter()
+        .filter_map(|(import, _)| {
+            let (module, name) = import.split_once(' ')?;
+            Some((module.to_owned(), name.to_owned()))
+        })
+        .collect();
+    let repositories = by_name(said(elsewhere::REPOSITORY)?);
+    let files = strings("SELECT path, sha256 FROM files WHERE expired_at IS NULL")?
+        .into_iter()
+        .collect();
     Some(ProjectFacts {
         nodes,
         branches,
         dependencies,
         symbols,
+        packages,
+        imports,
+        repositories,
+        files,
     })
 }
 

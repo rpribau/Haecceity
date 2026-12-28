@@ -92,6 +92,15 @@ describe("the composer's model picker", () => {
     document.body.innerHTML = "";
   });
 
+  it("T93-001: opening the picker asks for the list again, so rows that arrived after the connection show", async () => {
+    const models = [...MOCK_MODELS];
+    const { root } = await connect("claude-subscription/sonnet", { models });
+    models.push({ ...sonnet, id: "claude-subscription/claude-opus-9-9", name: "Opus 9.9", aliases: [] });
+    const picker = await openPicker(root);
+    await settle();
+    expect(picker.textContent).toContain("Opus 9.9");
+  });
+
   it("T46-001: a chat on an alias shows its model's name and marks its row; thinking applies at once", async () => {
     const { root } = await connect("claude-subscription/sonnet");
     expect(modelButton(root).querySelector(".v")?.textContent).toBe("Sonnet 5.5");

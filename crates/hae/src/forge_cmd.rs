@@ -532,11 +532,11 @@ async fn gitea_login(
 
     let Some(client_id) = config.client_id.clone().filter(|c| !c.trim().is_empty()) else {
         bail!(
-            "no OAuth application is configured for {host} (forge.\"{host}\".client_id). An admin of \
-             that Gitea registers one once: Site administration › Applications, name \"Haecceity\", \
-             redirect URI http://127.0.0.1/callback, \"Confidential client\" off; then set \
-             forge.\"{host}\".client_id to its client id in your own config. Or sign in with a \
-             personal access token: hae forge login {host} --pat-env VAR",
+            "{host} has no sign-in app yet. An admin of that Gitea registers one once: Site \
+             administration › Applications, name \"Haecceity\", redirect URI \
+             http://127.0.0.1/callback, \"Confidential client\" off; then its client id goes in the \
+             web page (hae serve --open): Settings › Team and forges › {host} › Its sign-in app. Or \
+             sign in with a personal access token: hae forge login {host} --pat-env VAR",
             host = visible(host)
         );
     };
@@ -659,8 +659,8 @@ async fn login(
 
     let Some(client_id) = hae_forge::github::client_id(host, Some(&plain)) else {
         bail!(
-            "no OAuth app is configured for {host} (forge.{host}.client_id), so the device flow \
-             cannot start; sign in with a personal access token instead: \
+            "{host} has no sign-in app, so this sign-in cannot start; sign in with a personal \
+             access token instead: \
              hae forge login {host} --pat-env VAR",
             host = visible(host)
         );
@@ -793,7 +793,9 @@ fn status(loaded: &LoadedConfig, data_dir: &Path, json: bool) -> Result<ExitCode
             );
         } else {
             let state = if r["needs_sign_in"] == true {
-                format!("  needs sign-in (run hae forge login {host} again)")
+                format!(
+                    "  needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host})"
+                )
             } else {
                 String::new()
             };

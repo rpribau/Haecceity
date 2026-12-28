@@ -155,6 +155,18 @@ pre,
   background: var(--press);
 }
 
+/* A button whose command is on its way (T93-003). */
+.btn[aria-busy="true"]::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  margin-left: 6px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
 .btn-ghost {
   color: var(--ink-2);
 }

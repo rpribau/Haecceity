@@ -23,6 +23,7 @@ getrandom = "0.3"
 chrono.workspace = true
 serde.workspace = true
 hae-forge.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
@@ -30,12 +31,15 @@ futures.workspace = true
 hae-fixture-web = { path = "../hae-fixture-web" }
 # ST6d: the fake Gitea reached after "Add your own Gitea"
 hae-fixture-forge = { path = "../hae-fixture-forge" }
-url.workspace = true
 hae-net = { workspace = true, features = ["test-support"] }
 hae-web.workspace = true
 tempfile.workspace = true
 # 0.3.1 B0 (FR2): a provider that answers 401
 wiremock.workspace = true
+# ST7b: the mock authorization server (`hae-mcp`'s) and the scripted browser
+base64 = "0.22"
+reqwest.workspace = true
+tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "test-util"] }
 
 [lints]

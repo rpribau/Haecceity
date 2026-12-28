@@ -303,10 +303,13 @@ async fn the_tool_runs_in_plan_mode_without_a_dialog_and_answers_framed() {
 }
 
 /// §6: `knowledge.tool_max_chars` holds on the real tool answer: whole groups are dropped from
-/// the end (`… N groups omitted`); a head still over the cap is cut (`… (cut)`).
+/// the end and named (`… N groups omitted: …`); a head still over the cap is cut (`… (cut)`).
 #[tokio::test]
 async fn a_tool_answer_is_cut_at_tool_max_chars() {
-    for (max, marker) in [(400, "… 1 groups omitted\n"), (200, "… (cut)")] {
+    for (max, marker) in [
+        (400, "… 1 groups omitted: contains (1)\n"),
+        (200, "… (cut)"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = engine(
             dir,
@@ -530,6 +533,9 @@ impl Store for SlowStore {
     }
     fn reject(&self, id: i64, now: u64) -> store::Result<bool> {
         self.inner.reject(id, now)
+    }
+    fn unlink(&self, id: i64, now: u64) -> store::Result<bool> {
+        self.inner.unlink(id, now)
     }
     fn clear(&self, all: bool) -> store::Result<()> {
         self.note("clear");
@@ -1479,6 +1485,27 @@ async fn a_call_keeps_the_walks_file_node() {
             .any(|e| e.relation == Relation::Touches && e.dst == file.id),
         "{touches:?}"
     );
+}
+
+/// T107-012: an older store that was not taken is said once at the start as a warning of the
+/// config's kind (`[warning]` in a headless run), not as an error.
+#[tokio::test]
+async fn the_note_of_the_start_is_no_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let store = store_dir(dir.path(), &project);
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("not-taken.txt"), "knowledge store: an older one").unwrap();
+    let provider = ScriptedProvider::new(Vec::new());
+    let deps = deps(dir.path(), provider.clone(), fake_tools(), json!({}));
+    let mut handle = spawn_with_mode(deps, PermissionMode::Manual, false);
+    let message = loop {
+        if let AgentEvent::Error { message } = recv(&mut handle).await {
+            break message;
+        }
+    };
+    assert_eq!(message, "config: knowledge store: an older one");
 }
 
 /// §4.3, F15 through the engine: a damaged store is set aside by `SqliteStore::open` (KC1) and

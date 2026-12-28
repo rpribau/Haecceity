@@ -1,5 +1,5 @@
 //! `/team`: the team's status and the person's controls (docs/design/KNOWLEDGE-CORE-2.md §10.1):
-//! `sync`, `publish [--view]`, `withdraw <packet>`, `show <id>`, `mute|unmute|allow <id>`,
+//! `sync`, `publish [<chat id>] [--view]`, `outbox [drop <id>|all]`, `withdraw <packet>`, `show <id>`, `mute|unmute|allow <id>`,
 //! `distrust|trust <account>`, `triage [--evaluate]`; `--json` puts the view in `data` (the
 //! shapes of `hae_team::views`). Every text from the team passes `visible`. CH8
 //! (CHATS-IN-ONTOLOGY.md §8.2): `share note <id>` and `share turn <n>` show a piece of a chat
@@ -10,6 +10,7 @@
 use hae_knowledge::{Batch, Evidence, NewEdge, NewNode, NodeKind, Origin, Relation, Trust};
 use hae_protocol::Op;
 use hae_protocol::commands::{CommandDef, Group};
+use hae_protocol::text::visible_lines;
 use hae_protocol::visible;
 use hae_team::views::{DirectiveState, TeamStatus, Triage};
 use hae_team::{CardLine, CardLineKind, Role, Verb};
@@ -21,7 +22,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "team",
         summary: "your team: status, sync, publish this session's work record, share a piece of a chat, directives, triage",
-        args: "[start|join <remote> --plan|--confirm <hash> | people --forge | sync | publish [--view] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo> <branch|-> <card> | triage none <repo> <branch|->] [--json]",
+        args: "[status | start|join <remote> --plan|--confirm <hash> | people --forge | sync | publish [<chat id>] [--view] | outbox [drop <id>|all] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo> <branch|-> <card> | triage none <repo> <branch|->] [--json]",
         group: Group::Context,
         takes_args: true,
         ..CommandDef::DEFAULT
@@ -29,7 +30,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /team [sync | publish [--view] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo key> <branch|-> <card key> | triage none <repo key> <branch|->] [--json]";
+const USAGE: &str = "usage: /team [status | sync | publish [<chat id>] [--view] | outbox [drop <id>|all] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo key> <branch|-> <card key> | triage none <repo key> <branch|->] [--json]";
 
 /// The team, or the line that says there is none.
 pub(super) fn core(ctx: &CommandCtx) -> Result<&TeamCore, String> {
@@ -54,18 +55,21 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     match words.first() {
         Some(&("start" | "join")) => return start_verb(ctx, &words),
         Some(&"people") => return people(ctx, &words),
-        None if ctx.team.is_none() => return start_data(ctx),
+        None | Some(&"status") if ctx.team.is_none() && words.len() < 2 => return start_data(ctx),
         _ => {}
     }
     let team = core(ctx)?;
     match words.as_slice() {
-        [] => Ok(status(team)),
+        [] | ["status"] => Ok(status(team)),
         ["sync"] => Ok(Reply::plain("syncing the team…").then(Op::TeamSync {})),
-        ["publish"] | ["publish", "--view"] => {
-            let session = team
-                .pending_session(&ctx.live.session_id)
-                .unwrap_or_else(|| ctx.live.session_id.clone());
-            if words.len() == 2 {
+        ["publish", rest @ ..] => {
+            let named: Vec<&&str> = rest.iter().filter(|w| **w != "--view").collect();
+            let session = match named.as_slice() {
+                [] => team.to_publish(&ctx.live.session_id),
+                [chat] if !chat.starts_with('-') => team.named_to_publish(chat)?,
+                _ => return Err(USAGE.into()),
+            };
+            if rest.contains(&"--view") {
                 let packet = team.build(&session).map_err(|e| e.to_string())?;
                 let data = serde_json::to_value(&packet).unwrap_or_default();
                 // shortcut: the JSON is the view until TK2's `packet::view` lands, then that text.
@@ -73,12 +77,15 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
                     t if t.is_empty() => serde_json::to_string_pretty(&packet).unwrap_or_default(),
                     t => t,
                 };
-                return Ok(Reply::plain(visible(&text)).with_data(data));
+                // Its lines stay lines (T98-006).
+                return Ok(Reply::plain(visible_lines(&text)).with_data(data));
             }
             // shortcut: git runs on the command's thread (seconds at most); a background job with
             // a reply event when the protocol has one.
             team.publish_now(&session).map(Reply::plain)
         }
+        ["outbox"] => Ok(outbox(team)),
+        ["outbox", "drop", id] => team.outbox_drop(id).map(Reply::plain),
         ["withdraw", packet] => team
             .withdraw(packet)
             .map(|done| Reply::plain(format!("withdrawn {packet}: {done}"))),
@@ -258,7 +265,10 @@ fn people(ctx: &CommandCtx, words: &[&str]) -> Result<Reply, String> {
     }
     Ok(match crate::team_start::collaborators(&start_env(ctx)?) {
         Ok(c) => {
-            let mut text = vec![format!("collaborators of {}:", c.repository)];
+            let mut text = vec![match c.people.is_empty() {
+                true => format!("the forge lists nobody who can push to {}", c.repository),
+                false => format!("people who can push to {}, from the forge:", c.repository),
+            }];
             text.extend(c.people.iter().map(|p| match &p.role {
                 Some(r) => format!("  {} ({r})", p.login),
                 None => format!("  {}", p.login),
@@ -268,6 +278,8 @@ fn people(ctx: &CommandCtx, words: &[&str]) -> Result<Reply, String> {
             }
             Reply::plain(text.join("\n")).with_data(serde_json::json!({ "collaborators": c }))
         }
+        // With a team open there is no start page for it to refuse on (T99-002).
+        Err(refused) if ctx.team.is_some() => return Err(format!("refused: {}", refused.text)),
         Err(refused) => Reply::plain(format!("refused: {}", refused.text))
             .with_data(serde_json::json!({ "refused": refused })),
     })
@@ -293,6 +305,31 @@ fn status(team: &TeamCore) -> Reply {
         text.push_str(&share_line(level));
     }
     Reply::plain(text).with_data(data)
+}
+
+/// `/team outbox` (T102-005): what this machine keeps for the next sync, and how to drop it;
+/// then what the forge refused for good, with its text, until it is dropped too (T106-002).
+fn outbox(team: &TeamCore) -> Reply {
+    let kept = team.outbox();
+    let mut text: Vec<String> = (kept.iter())
+        .map(|(id, what)| format!("{id}  {what}"))
+        .collect();
+    text.push(match kept.is_empty() {
+        true => "nothing waits to be sent".into(),
+        false => "the next sync sends them · /team outbox drop <id>|all: never send it".into(),
+    });
+    let refused = crate::team::refused(&team.paths());
+    if !refused.is_empty() {
+        text.push("not sent (/team outbox drop <id>|all: no longer listed):".into());
+        text.extend(refused.iter().map(|(id, line)| format!("{id}  {line}")));
+    }
+    let rows = |of: &[(String, String)]| -> Vec<_> {
+        (of.iter())
+            .map(|(id, what)| serde_json::json!({ "id": id, "what": what }))
+            .collect()
+    };
+    let data = serde_json::json!({ "outbox": rows(&kept), "refused": rows(&refused) });
+    Reply::plain(text.join("\n")).with_data(data)
 }
 
 /// The `/team` line of `team.chats.share`.
@@ -598,7 +635,8 @@ fn status_text(s: &TeamStatus) -> String {
     };
     out.push(format!("{publish} · level: {}", s.level));
     out.push(match (s.last_sync, s.syncing, s.offline) {
-        (_, true, _) => "syncing…".to_owned(),
+        (None, true, _) => "syncing…".to_owned(),
+        (Some(at), true, _) => format!("last sync: {} · syncing…", crate::run::date(at)),
         (Some(at), _, offline) => format!(
             "last sync: {}{}",
             crate::run::date(at),
@@ -608,22 +646,33 @@ fn status_text(s: &TeamStatus) -> String {
         (None, _, false) => "never synced".to_owned(),
     });
     out.push(format!(
-        "packets published: {} · outbox: {}",
-        s.packets_published, s.outbox
+        "packets published: {} · outbox: {}{}",
+        s.packets_published,
+        s.outbox,
+        if s.outbox > 0 {
+            " (/team outbox lists it)"
+        } else {
+            ""
+        }
     ));
+    for line in &s.refused {
+        out.push(format!("not sent: {line}"));
+    }
     if s.merged {
         out.push(hae_team::views::MERGED_NOTE.to_owned());
     }
     for p in &s.pending_publish {
         out.push(format!(
-            "pending publish: {} ({} files, {} commits{}) · /team publish [--view]",
+            "pending publish: {} ({} files, {} commits{}) · {}",
             visible(&p.title),
             p.files,
             p.commits,
-            p.card
-                .as_deref()
-                .map(|c| format!(", {}", visible(c)))
-                .unwrap_or_default()
+            p.card_text().map(|c| format!(", {c}")).unwrap_or_default(),
+            match &p.folder {
+                Some(folder) =>
+                    format!("made in {}: open hae there to publish it", visible(folder)),
+                None => format!("/team publish {} [--view]", visible(&p.session)),
+            }
         ));
     }
     for w in &s.withheld {
@@ -640,6 +689,7 @@ fn status_text(s: &TeamStatus) -> String {
             DirectiveState::Live => "live",
             DirectiveState::Muted => "muted",
             DirectiveState::Expired => "expired",
+            DirectiveState::Replaced => "replaced by a newer one",
             DirectiveState::Held => "held: suspicious text, /team allow to accept",
         };
         out.push(format!(
@@ -705,7 +755,7 @@ fn show(team: &TeamCore, id: &str) -> Result<Reply, String> {
             .get("valid_from")
             .and_then(|v| v.as_str())
             .unwrap_or(""),
-        visible(&node.text)
+        visible_lines(&node.text)
     )))
 }
 
@@ -719,7 +769,7 @@ fn triage(team: &TeamCore, evaluate: bool) -> Result<Reply, String> {
         hae_team::proposer::triage(&*store, own.as_deref(), now()).map_err(|e| e.to_string())?;
     // A lead's triage also lists the concept proposals waiting for `/ontology accept|reject`.
     if own.is_none() {
-        t.concept_proposals = super::ontology::proposals(team)
+        t.concept_proposals = super::ontology::proposals(&team.paths())
             .into_iter()
             .map(Into::into)
             .collect();
@@ -860,8 +910,18 @@ fn act(team: &TeamCore, repo: &str, branch: &str, card: Option<&str>) -> Result<
             .collect(),
     };
     let mut done = Vec::new();
+    let total = lines.len();
     for l in lines {
-        done.push(team.run_verb(&Verb::Card(l))?);
+        match team.run_verb(&Verb::Card(l)) {
+            Ok(d) => done.push(d),
+            Err(e) if done.is_empty() => return Err(e),
+            Err(e) => {
+                return Err(format!(
+                    "{} of {total} sessions were written; for the next one: {e}",
+                    done.len()
+                ));
+            }
+        }
     }
     let mut batch = Batch::default();
     for s in &sessions {

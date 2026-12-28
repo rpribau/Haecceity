@@ -740,3 +740,56 @@ async fn a_session_switch_keeps_approvals_and_pending_items() {
         "a pending hook ran after the switch"
     );
 }
+
+/// T109-001: what is announced and listed of a server hides the secrets written in it; the hash,
+/// what is remembered and what the approval is about are the real command's.
+#[tokio::test]
+async fn t109_001_a_servers_secrets_are_not_shown_and_its_hash_is_the_real_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let server = |token: &str| {
+        json!({"mcp": {"l": {"type": "local",
+            "command": ["srv-made-up", "--token", token, "-H", format!("X-Api-Key: {token}")],
+            "environment": {"MY_API_KEY": token, "LANG": "C"}}}})
+    };
+    let secret = "made-up value 1";
+    let config = load(dir.path(), None, server(secret));
+    let item = TrustContext::new(&config).mcp("l", &config.config.mcp["l"]);
+    let how = || Start {
+        state: Some(&state),
+        ..Start::default()
+    };
+    let mut h = start(dir.path(), config.clone(), vec![], how()).await;
+    let events = settle_trust(&mut h, None).await;
+    let shown = serde_json::to_string(&events).unwrap();
+    assert!(!shown.contains(secret), "{shown}");
+    for kept in ["srv-made-up", "--token", "X-Api-Key: ***", "MY_API_KEY"] {
+        assert!(shown.contains(kept), "{kept}: {shown}");
+    }
+    let hash = hash_of(&events, TrustKind::Mcp, "l");
+    assert_eq!(hash, item_hash(&item), "the hash is of the real command");
+    h.send(decide(TrustKind::Mcp, "l", &hash, TrustDecision::Remember))
+        .await;
+    h.shutdown().await;
+
+    let store = TrustStore::open(Some(&state), &config.project_root);
+    let approval = store.approvals().next().expect("remembered");
+    assert!(!approval.summary.contains(secret), "{approval:?}");
+    let listed = serde_json::to_string(&approval.shown()).unwrap();
+    assert!(!listed.contains(secret), "{listed}");
+    assert!(listed.contains("srv-made-up --token ***"), "{listed}");
+
+    // The approval is for that token: another one asks again, and names the command as changed.
+    let config = load(dir.path(), None, server("made-up value 2"));
+    let mut h = start(dir.path(), config, vec![], how()).await;
+    let events = settle_trust(&mut h, None).await;
+    let changed = events.iter().find_map(|e| match e {
+        AgentEvent::TrustPending { changed, .. } => Some(changed.clone()),
+        _ => None,
+    });
+    assert!(
+        changed.is_some_and(|c| c.iter().any(|c| c.contains("command"))),
+        "{events:?}"
+    );
+    h.shutdown().await;
+}

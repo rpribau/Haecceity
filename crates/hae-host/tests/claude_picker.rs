@@ -88,6 +88,11 @@ async fn until(
     panic!("the picker never changed: {:?}", claude_rows(host));
 }
 
+/// The rows of the pinned table.
+fn pinned() -> usize {
+    hae_provider::claude_code::catalog::picker_routes().len()
+}
+
 const NEW: &str =
     r#"[{"value": "opus", "resolvedModel": "claude-opus-9-9", "displayName": "Opus 9.9"}]"#;
 
@@ -97,7 +102,7 @@ async fn a_live_model_the_table_does_not_know_is_offered_after_the_answer() {
     let first = claude_rows(&host);
     assert_eq!(
         first.len(),
-        9,
+        pinned(),
         "the pinned table until the handshake answers"
     );
     let rows = until(&host, |rows| rows.iter().any(|m| m.id.contains("opus-9-9"))).await;
@@ -120,7 +125,7 @@ async fn a_signed_out_account_shows_the_built_in_list_and_says_why() {
     let (_dir, host) = host(&[("FAKE_AUTH", r#"{"loggedIn": false}"#)]);
     let _ = claude_rows(&host);
     let rows = until(&host, |rows| rows.first().is_some_and(|m| m.note.is_some())).await;
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), pinned());
     assert_eq!(
         rows[0].note.as_deref(),
         Some("built-in list: Claude Code is signed out")
@@ -136,6 +141,6 @@ async fn the_first_answer_does_not_wait_for_a_slow_handshake() {
         started.elapsed() < Duration::from_secs(2),
         "the picker waited"
     );
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), pinned());
     assert!(rows.iter().all(|m| m.note.is_none()), "nothing to say yet");
 }

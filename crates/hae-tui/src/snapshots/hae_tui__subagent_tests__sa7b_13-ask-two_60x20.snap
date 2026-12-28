@@ -2,7 +2,6 @@
 source: crates/hae-tui/src/subagent_tests.rs
 expression: "frame(&mut s, w, h, false)"
 ---
-  and what calls it?
 
   ? explore  retry wait and its callers    read-only · 31s
              step 9 · waits for you · 1 of 2
@@ -18,7 +17,8 @@ expression: "frame(&mut s, w, h, false)"
              ┃ 22bba15001f/reqwest-0.12.9/src/retry.rs
     always   would allow, until this subagent ends:
              ┃ ~/.cargo/registry/*
+  o allow once   a always   r don't allow
+  f don't, say why                           tab to answer
 
-▌ o allow once   a always   r don't allow
-  f don't, say why
+▌ enter queues a message                   esc stops all 2
   manual · 2 subagents 31s                   2 waits   hae

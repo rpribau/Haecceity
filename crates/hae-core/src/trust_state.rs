@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use crate::permission::{MAX_TRUST_ASK, PermissionManager};
 use crate::trust_store::{
     ApprovalFields, Role, TrustStore, WrittenForm, content_not_bound, entry_key, env_role,
-    item_hash,
+    item_hash, without_secrets,
 };
 
 /// One item as the engine builds it now: what the hash covers, and today's ask (its permission
@@ -531,7 +531,7 @@ impl TrustState {
         let listed: Vec<String> = items
             .iter()
             .map(|i| {
-                let fields = ApprovalFields::of(&self.written_item(i));
+                let fields = ApprovalFields::of(&without_secrets(&self.written_item(i)));
                 let what = fields.url.or(fields.command).unwrap_or_default();
                 format!("{} {}: {what}", i.kind().as_str(), i.id)
             })
@@ -725,10 +725,11 @@ impl TrustState {
     }
 
     /// The item and its dialog request as a screen or `hae run` may show them: the one
-    /// place they are built. The item's fields come from `written_item` (each in its role); the
+    /// place they are built. The item's fields come from `written_item` (each in its role), the
+    /// secrets written in a server's definition hidden (T109-001); the
     /// rest of the ask is shown as a secret would be, so nothing else leaves resolved.
     fn shown(&self, candidate: &Candidate, changed: Option<&str>) -> Shown {
-        let item = self.written_item(&candidate.item);
+        let item = without_secrets(&self.written_item(&candidate.item));
         let entries = self.entries_of(&candidate.item);
         let ask = &candidate.ask;
         let mut metadata = ask.metadata.clone();

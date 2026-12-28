@@ -18,9 +18,10 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
-use hae_config::mcp_write::{self, literal_secrets, secretish};
+use hae_config::mcp_write::{self, literal_secrets};
 use hae_config::{LoadedConfig, McpServerConfig};
 use hae_core::commands::{mcp as state, mcp_line, safe_url, scrub, secrets_of};
+use hae_protocol::text::{hide_args, hide_env, hide_server_url};
 use hae_protocol::{McpStatus, visible};
 
 #[derive(Subcommand)]
@@ -279,7 +280,11 @@ fn logout(loaded: &LoadedConfig, data_dir: Option<PathBuf>, name: &str) -> Resul
 fn pair(text: &str, what: &str) -> Result<(String, String)> {
     match text.split_once('=') {
         Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_owned(), v.to_owned())),
-        _ => bail!("--{what} {}: expected NAME=VALUE", visible(text)),
+        // `--header 'Authorization: Bearer …'` holds one (T109-001).
+        _ => bail!(
+            "--{what} {}: expected NAME=VALUE",
+            visible(&hide_args(&[text.to_owned()]).concat())
+        ),
     }
 }
 
@@ -316,7 +321,7 @@ fn add(
     if remote && !target[0].starts_with("http://") && !target[0].starts_with("https://") {
         bail!(
             "{}: only http(s) URLs (streamable HTTP)",
-            visible(&safe_url(&target[0]))
+            visible(&hide_server_url(&safe_url(&target[0])))
         );
     }
     let entry = if remote {
@@ -370,10 +375,11 @@ fn add(
         }
         Scope::Project => mcp_write::add_project_server(&loaded.project_root, name, &entry)?,
     };
+    let shown = shown_entry(&entry).to_string();
     let shown = if secrets.is_empty() {
-        entry.to_string()
+        shown
     } else {
-        scrub(&entry.to_string(), &literal_values(&env, &headers))
+        scrub(&shown, &literal_values(&env, &headers))
     };
     println!("{}: \"{name}\": {shown}", file.display());
     if scope == Scope::Project {
@@ -588,6 +594,28 @@ fn strip_keys(
     Ok(())
 }
 
+/// `entry` with the secrets of its command, environment and URL as `***` (T109-001): an argument
+/// the secret rule does not flag (`-H 'Authorization: …'`) is stored, and not printed.
+fn shown_entry(entry: &serde_json::Value) -> serde_json::Value {
+    let mut entry = entry.clone();
+    if let Some(command) = entry.get_mut("command") {
+        let args: Vec<String> = serde_json::from_value(command.clone()).unwrap_or_default();
+        *command = hide_args(&args).into();
+    }
+    if let Some(serde_json::Value::String(url)) = entry.get_mut("url") {
+        *url = hide_server_url(url);
+    }
+    for section in ["environment", "headers"] {
+        let vars = entry.get_mut(section).and_then(|v| v.as_object_mut());
+        for (name, value) in vars.into_iter().flatten() {
+            if let serde_json::Value::String(value) = value {
+                *value = hide_env(name, value);
+            }
+        }
+    }
+    entry
+}
+
 fn literal_values(env: &[(String, String)], headers: &[(String, String)]) -> Vec<String> {
     env.iter()
         .chain(headers)
@@ -672,30 +700,9 @@ fn server<'a>(loaded: &'a LoadedConfig, name: &str) -> Result<&'a McpServerConfi
         .with_context(|| format!("no MCP server {}", visible(name)))
 }
 
-/// The argv with every value of a secret-named flag as `***`, then known secrets scrubbed.
+/// The argv with its secrets as `***` ([`hide_args`]), then known secrets scrubbed.
 fn shown_command(command: &[String], secrets: &[String]) -> String {
-    let mut out = Vec::new();
-    let mut hide_next = false;
-    for word in command {
-        if hide_next && !word.starts_with('-') {
-            out.push("***".to_owned());
-            hide_next = false;
-            continue;
-        }
-        hide_next = false;
-        match word.strip_prefix('-').map(|f| f.trim_start_matches('-')) {
-            Some(flag) => match flag.split_once('=') {
-                Some((n, _)) if secretish(n) => out.push(format!("--{n}=***")),
-                None if secretish(flag) => {
-                    hide_next = true;
-                    out.push(word.clone());
-                }
-                _ => out.push(word.clone()),
-            },
-            None => out.push(word.clone()),
-        }
-    }
-    visible(&scrub(&out.join(" "), secrets))
+    visible(&scrub(&hide_args(command).join(" "), secrets))
 }
 
 async fn get(
@@ -723,7 +730,7 @@ async fn get(
             detail["env"] = serde_json::json!(environment.keys().collect::<Vec<_>>());
         }
         McpServerConfig::Remote { url, headers, .. } => {
-            detail["url"] = visible(&safe_url(url)).into();
+            detail["url"] = visible(&hide_server_url(&safe_url(url))).into();
             detail["headers"] = serde_json::json!(headers.keys().collect::<Vec<_>>());
         }
     }
@@ -867,7 +874,22 @@ fn print_probe(probe: &serde_json::Value) {
 
 fn remove(loaded: &LoadedConfig, config_dir: Option<PathBuf>, name: &str) -> Result<ExitCode> {
     let removed = match config_dir.as_deref() {
-        Some(dir) => mcp_write::remove_user_server(dir, name)?,
+        Some(dir) => {
+            let held = mcp_write::read_user_servers(dir)
+                .ok()
+                .and_then(|mut servers| servers.remove(name));
+            let removed = mcp_write::remove_user_server(dir, name)?;
+            // ST7a: the secrets typed for it in the page go with it.
+            if let (Some(held), Some(data)) = (held.filter(|_| removed), hae_config::data_dir())
+                && !hae_config::secrets::forget(&data, dir, &held)
+            {
+                eprintln!(
+                    "a secret of {name} stays in {}",
+                    data.join("secrets").display()
+                );
+            }
+            removed
+        }
         None => false,
     };
     if !removed {

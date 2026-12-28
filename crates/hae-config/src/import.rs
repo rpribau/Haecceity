@@ -122,11 +122,16 @@ pub struct Report {
 /// Read the servers of `path` (JSON or JSONC; `.toml` as Codex; `.yaml`/`.yml` as Hermes),
 /// refusing a file above `max_bytes`.
 pub fn read(path: &Path, max_bytes: u64, ctx: &Context) -> Result<Report, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > max_bytes {
+    // T90-002: opened once and read through what was opened; a project file (`workspace`) that
+    // is, as opened, outside the project is not read.
+    // fix-T91r: the one door (the root as opened, the no-read places).
+    let (file, _) = crate::opened::open_judged(ctx.workspace.as_deref(), path, true)
+        .map_err(|e| e.to_string())?;
+    let bytes = crate::opened::read_at_most(&file, max_bytes + 1).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max_bytes {
         return Err(format!("larger than {max_bytes} bytes; not read"));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let root = match ext {
         "toml" => parse_toml(&text)?,
@@ -337,8 +342,10 @@ fn server(value: &Value, ctx: &Context) -> Result<(Value, Vec<String>), String> 
     }
     let mut entry = Value::Object(out);
     translate_all(&mut entry, ctx.workspace.as_deref(), &mut notes)?;
-    serde_json::from_value::<crate::McpServerConfig>(entry.clone())
-        .map_err(|e| format!("not a valid server: {e}"))?;
+    serde_json::from_value::<crate::McpServerConfig>(entry.clone()).map_err(|e| {
+        let e = hae_protocol::text::hide_credentials(&e.to_string());
+        format!("not a valid server: {e}")
+    })?;
     Ok((entry, notes))
 }
 
@@ -419,7 +426,10 @@ pub fn translate(
     notes: &mut Vec<String>,
 ) -> Result<String, String> {
     if text.contains("{file:") {
-        return Err("reads a file ({file:…}); add it by hand".to_owned());
+        return Err(
+            "reads its value from a file; add it in the web page, Settings › Connections"
+                .to_owned(),
+        );
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -448,7 +458,7 @@ pub fn translate(
             out.push_str("{env:HOME}");
         } else if inner == "workspaceFolder" || inner == "workspaceRoot" {
             let root = workspace.ok_or(format!(
-                "uses ${{{inner}}} (a project path); add it by hand"
+                "uses ${{{inner}}} (a project path); add it in the web page, Settings › Connections"
             ))?;
             out.push_str(&root.to_string_lossy());
         } else {

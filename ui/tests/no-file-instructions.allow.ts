@@ -26,7 +26,7 @@ export const ALLOWED: Allowed[] = [
     in: {
       "crates/hae-config/src/settings.rs": ["The isolation can be turned off only in your settings file, by hand.", "Something is started outside the isolation only in your settings file, by hand."],
       "crates/hae-host/src/settings.rs": ["runs outside the isolation, so what it starts is changed in your settings file, by hand."],
-      "crates/hae-core/src/isolation.rs": ["isolation.outside: {kind}:{name} starts inside the isolation", "isolation.outside: hook:{id} runs with PATH=", "isolation.outside: {kind}:{name} runs `{word}` with PATH="],
+      "crates/hae-core/src/isolation.rs": ["isolation.outside: {kind}:{name} starts inside the isolation", "isolation.outside: hook:{id} runs with PATH=", "isolation.outside: hook:{id} runs git outside the isolation", "isolation.outside: {kind}:{name} runs `{word}` with PATH="],
       "crates/hae-host/src/doctor.rs": ['remove "isolation": {"children": "off"} from your settings file'],
     },
   },
@@ -151,9 +151,25 @@ export const ALLOWED: Allowed[] = [
     why: "It names the place in the page first; the command is the terminal's way to the same thing.",
     in: {
       "crates/hae-core/src/commands/doctor.rs": ["save a key: web page, Settings › Providers and keys"],
-      "crates/hae-core/src/team_start.rs": ["they join from Team › Join, or with hae team join"],
+      "crates/hae-core/src/permission.rs": ["Save the key in the web page instead (Settings › Providers and keys"],
+      "crates/hae-core/src/commands/mcp.rs": ["sign in from the web page (Settings › Connections › {shown}), or with"],
+      "crates/hae-core/src/team_start.rs": [
+        "they join from Team › Join, or with hae team join",
+        "first: web page, Settings › Team and forges › Sign in, or hae forge login {host}",
+        "(you sign in to a forge in Settings › Team and forges, or with hae forge login)",
+      ],
+      "crates/hae-forge/src/lib.rs": ["needs sign-in (web page: Settings › Team and forges, or hae forge login <host>)"],
       "crates/hae-host/src/doctor.rs": ["save a key: web page, Settings › Providers and keys", "hae key set keeps it where those commands cannot read it"],
+      "crates/hae-mcp/src/lib.rs": ["Web page: Settings › Connections › {shown} › Sign in. Or run"],
       "crates/hae-provider/src/error.rs": ["save one in the web page (Settings › Providers and keys)"],
+      "crates/hae-team/src/repo.rs": ["needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host})", "needs sign-in (web page: Settings › Team and forges, or hae forge login)"],
+    },
+  },
+  {
+    why: "ST7c: what the page never shows: the command a terminal's Team screen offers to copy (the page signs in itself), and hae forge login's own way out for a Gitea too old to sign in to, a token of a variable ([A5]).",
+    in: {
+      "crates/hae-forge/src/auth.rs": ["(hae forge login <host> --pat-env VAR)"],
+      "crates/hae-team/src/start.rs": ["hae forge login {}"],
     },
   },
   {
@@ -167,8 +183,9 @@ export const ALLOWED: Allowed[] = [
       "crates/hae-core/src/commands/team.rs": ["not joined (hae team join)", "not joined to the team (hae team join)"],
       "crates/hae-core/src/knowledge.rs": ["`hae knowledge forget {}` removes it"],
       "crates/hae-core/src/skill.rs": ["more lines: hae skills inspect {name}"],
-      "crates/hae-core/src/team.rs": ["team configured but not joined: run hae team join", "not joined to the team (hae team join)", "has no readable roster yet (hae team sync)"],
+      "crates/hae-core/src/team.rs": ["team configured but not joined: run hae team join", "not joined to the team (hae team join)", "has no readable roster yet (hae team sync)", "the next sync sends it (hae team sync; /team outbox lists what is kept)"],
       "crates/hae-core/src/team_start.rs": ["hae team roster scope add {}/{}"],
+      "crates/hae-knowledge/src/query.rs": [". Read one with `more`: hae knowledge more {} {}"],
       "crates/hae-knowledge/src/sqlite/mod.rs": ["a session or `hae knowledge build` updates it"],
       "crates/hae-skills/src/cli.rs": ["hae skills: {line}"],
       "crates/hae-skills/src/store.rs": ["use `hae skills update {name}` or uninstall it first"],
@@ -188,39 +205,10 @@ export const ALLOWED: Allowed[] = [
     },
   },
 
-  // --- Until step 1b: a server's secret and its sign-in, in the page (ST7a, ST7b).
-  {
-    why: "Step 1b, ST7a (W16, E10): a server's secret is not typed in the page yet, so it is a variable or a header.",
-    in: {
-      "ui/src/pages/settings/catalog/Catalog.tsx": ["where hae serve runs and restart hae serve; until then the server cannot connect"],
-      "ui/src/pages/settings/catalog/Recipe.tsx": ["Name a variable; set its value where hae serve runs."],
-      "crates/hae-config/src/import.rs": ["reads a file ({file:…}); add it by hand", "(a project path); add it by hand"],
-      "crates/hae-core/src/commands/doctor.rs": ["set its Authorization header (headers) in your config"],
-    },
-  },
-  {
-    why: "Step 1b, ST7b (W15, E17): signing in to a server is not in the page yet.",
-    in: {
-      "crates/hae-core/src/commands/mcp.rs": ['use "hae mcp login {shown} --no-browser" in a terminal'],
-      "crates/hae-mcp/src/lib.rs": ['Run "hae mcp login {shown}" or /mcp login {shown}'],
-    },
-  },
-
   // --- Until the second step (SETTINGS-UI-AUDIT.md §4.3, §4.4).
   {
-    why: "Second step, ST7c (W21, E14): signing in to a forge is not in the page yet.",
-    in: {
-      "ui/src/pages/team/words.ts": ["Sign in once, in a terminal:"],
-      "crates/hae-core/src/team_start.rs": ["first, in a terminal: hae forge login", "(sign in with hae forge login instead)"],
-      "crates/hae-forge/src/auth.rs": ["(hae forge login <host> --pat-env VAR)"],
-      "crates/hae-forge/src/lib.rs": ["needs sign-in (run hae forge login <host> again)"],
-      "crates/hae-team/src/repo.rs": ["needs sign-in (run hae forge login {host} again)", "needs sign-in (run hae forge login again)"],
-      "crates/hae-team/src/start.rs": ["hae forge login {}"],
-    },
-  },
-  {
-    why: "Second step: a forge's sign-in app (client_id), and GitHub Enterprise as a kind, have no control in the page yet.",
-    in: { "crates/hae/src/forge_cmd.rs": ["no OAuth application is configured for {host}", "for GitHub Enterprise Server set", "no OAuth app is configured for {host}"] },
+    why: "Second step: GitHub Enterprise as a forge's kind has no control in the page yet.",
+    in: { "crates/hae/src/forge_cmd.rs": ["for GitHub Enterprise Server set"] },
   },
   {
     why: "Second step, ST6a (W11): a provider's address and a provider of your own are not in the page yet.",
@@ -271,5 +259,9 @@ export const ALLOWED: Allowed[] = [
       "crates/hae-web/src/registry.rs": ["web.server.url is not set"],
       "crates/hae/src/main.rs": ["the declared check (verify.command or --check) failed", "off (extensions.project is false)"],
     },
+  },
+  {
+    why: "A headless run's line about a server nobody approved: /trust comes first, and the rule is for a script, where nobody can type it.",
+    in: { "crates/hae/src/main.rs": ["approve it in the TUI: /trust, or with a permission rule in your own config"] },
   },
 ];

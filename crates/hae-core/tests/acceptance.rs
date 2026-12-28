@@ -508,7 +508,7 @@ async fn permissions() {
     let rejected: Vec<_> = session
         .messages
         .iter()
-        .filter(|m| matches!(m, Message::Tool { content, .. } if content == "The user rejected this tool call."))
+        .filter(|m| matches!(m, Message::Tool { content, .. } if content == "This tool call was rejected, which ended the turn."))
         .collect();
     assert_eq!(rejected.len(), 2);
     assert_eq!(h.provider.requests().len(), 1);
@@ -1066,4 +1066,69 @@ async fn project_mcp_trust() {
         hae_protocol::McpStatus::Failed { .. }
     ));
     h.shutdown().await;
+}
+
+/// T99-003: calls beside one a person rejected were not rejected by anybody: they did not run.
+#[tokio::test]
+async fn calls_after_a_rejected_one_say_they_did_not_run() {
+    let two = calls(&[
+        ("b1", "bash", r#"{"command":"python3 -c 1"}"#),
+        ("b2", "bash", r#"{"command":"python3 -c 2"}"#),
+    ]);
+    let mut h = Harness::start(
+        vec![two],
+        hae_tools::ToolRegistry::with_builtins(),
+        json!({"permission": {"bash": "ask"}}),
+    )
+    .await;
+    let events = h
+        .turn_with("go", |e| match e {
+            AgentEvent::PermissionRequested { request } => vec![Op::PermissionReply {
+                request_id: request.id.clone(),
+                reply: PermissionReply::Reject { feedback: None },
+            }],
+            _ => vec![],
+        })
+        .await;
+    assert_eq!(finish_reason(&events), TurnEnd::PermissionRejected);
+    let told: Vec<&str> = (events.iter())
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallFinished { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(told[0].contains("This tool call was rejected"), "{told:?}");
+    assert!(told[1].contains("Not run and not asked"), "{told:?}");
+}
+
+/// T103-011: a `/compact` whose summary is empty ends in its error; nothing says "compacted".
+#[tokio::test]
+async fn an_empty_summary_is_not_a_finished_compaction() {
+    for (summary, finished) in [("  ", false), ("what was done", true)] {
+        let mut h = Harness::start(
+            vec![text("ok"), text(summary), text("more")],
+            fake_tools(),
+            json!({}),
+        )
+        .await;
+        h.turn("go").await;
+        h.send(Op::Compact).await;
+        let mut events = Vec::new();
+        loop {
+            let event = recv(&mut h.handle).await;
+            let end = matches!(
+                event,
+                AgentEvent::Error { .. } | AgentEvent::CompactionFinished
+            );
+            events.push(event);
+            if end {
+                break;
+            }
+        }
+        assert_eq!(
+            events.contains(&AgentEvent::CompactionFinished),
+            finished,
+            "{events:?}"
+        );
+    }
 }

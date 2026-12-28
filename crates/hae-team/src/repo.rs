@@ -28,6 +28,8 @@ pub const GIT_FLAGS: &[&str] = &[
 ];
 /// Set on every team-clone call (the rest of the environment is the user's).
 pub const GIT_ENV: &[(&str, &str)] = &[("GIT_TERMINAL_PROMPT", "0")];
+/// How long a finished git's output may stay open (T88-001): see [`run`].
+const PIPE_DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// The fetch's deadline (§5.5): offline is not an error.
 pub const FETCH_DEADLINE_SECS: u64 = 5;
 /// A sync's time budget (T10); the rest waits for the next sync.
@@ -438,13 +440,15 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
         .spawn()
         .map_err(|e| crate::TeamError::Git(format!("cannot run git: {e}")))?;
     let pipe = |p: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut p) = p {
                 let _ = p.read_to_end(&mut buf);
             }
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
     };
     let stdout = pipe(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = pipe(child.stderr.take().map(|p| Box::new(p) as _));
@@ -476,10 +480,17 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
             Err(e) => return Err(crate::TeamError::Git(format!("cannot run git: {e}"))),
         }
     };
-    let (stdout, stderr) = (
-        stdout.join().unwrap_or_default(),
-        stderr.join().unwrap_or_default(),
-    );
+    // T88-001: git has exited, but a helper it started may still hold its output open; that
+    // wait is bounded too.
+    let drained = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(PIPE_DRAIN).map_err(|_| {
+            crate::TeamError::Git(format!(
+                "{} left its output open {PIPE_DRAIN:?} after it finished",
+                git.name()
+            ))
+        })
+    };
+    let (stdout, stderr) = (drained(stdout)?, drained(stderr)?);
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         // The line that says why (`! [rejected]`, `fatal:`, `error:`), else the first.
@@ -551,9 +562,12 @@ impl std::fmt::Display for Why {
                 f.write_str("the forge answered a redirect; redirects are not followed")
             }
             Self::SignIn(Some(host)) => {
-                write!(f, "needs sign-in (run hae forge login {host} again)")
+                write!(
+                    f,
+                    "needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host})"
+                )
             }
-            Self::SignIn(None) => f.write_str("needs sign-in (run hae forge login again)"),
+            Self::SignIn(None) => f.write_str("needs sign-in (web page: Settings › Team and forges, or hae forge login)"),
             Self::NotFound => f.write_str("not found"),
             Self::Scope(scope) => write!(
                 f,
@@ -753,10 +767,11 @@ pub(crate) fn cat_many_ids(
         let _ = stdin.write_all(input.as_bytes());
     });
     let mut stdout = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let start = std::time::Instant::now();
     loop {
@@ -772,8 +787,12 @@ pub(crate) fn cat_many_ids(
             }
         }
     }
+    // The writer ends at once: cat-file has exited, so its stdin has no reader left. T88-001: the
+    // output is bounded the same way as in [`run`].
     let _ = writer.join();
-    let buf = reader.join().unwrap_or_default();
+    let buf = rx.recv_timeout(PIPE_DRAIN).map_err(|_| {
+        crate::TeamError::Git("git cat-file left its output open after it finished".into())
+    })?;
     let mut at = 0;
     for p in paths.iter().filter(|p| !p.contains('\n')) {
         let Some(end) = buf[at..].iter().position(|b| *b == b'\n') else {
@@ -884,8 +903,8 @@ fn ensure_clone(team: &crate::TeamPaths) -> crate::Result<()> {
     if clone.join(".git").is_dir() {
         return Ok(());
     }
-    // The clone folder itself, empty, before git (SANDBOX-CHILDREN.md §4.1 `writable`): on
-    // Linux (SB2) only a folder that exists can be bound writable inside the read-only data folder.
+    // The clone folder itself, empty, before git (SANDBOX-CHILDREN.md §4.1 `writable`): git may
+    // write inside it, not make it in the read-only data folder.
     std::fs::create_dir_all(&clone).map_err(|source| crate::TeamError::Io {
         path: clone.clone(),
         source,
@@ -1102,6 +1121,7 @@ pub fn init_scoped(
             "the push landed, but this machine's copy could not be made ({e}): run /team join <address> to finish"
         ))
     };
+    let one = clone_lock(team);
     let mut state = crate::state::State::load(team).map_err(after)?;
     state.branch = Some(branch.clone());
     state.account = Some(lead.to_owned());
@@ -1110,6 +1130,7 @@ pub fn init_scoped(
         state.anchors.push(fingerprint.clone());
     }
     state.save(team).map_err(after)?;
+    drop(one);
     // A clone of an empty repository tracks no branch (no fetch refspec, no `origin/HEAD`):
     // clone again now that the remote has one, so this clone fetches like every member's.
     std::fs::remove_dir_all(&clone)
@@ -1331,10 +1352,12 @@ pub fn join(
         .to_openssh()
         .map_err(|e| crate::TeamError::Invalid(format!("key: {e}")))?;
     let display: String = display.chars().take(crate::identity::DISPLAY_MAX).collect();
+    let one = clone_lock(team);
     let mut state = crate::state::State::load(team)?;
     state.branch = Some(branch);
     state.account = Some(account.to_owned());
     state.save(team)?;
+    drop(one);
     let path = format!("people/{login}/{}", crate::identity::IDENTITY_FILE);
     let outcome = write_with_retry(team, "hae team join", |clone, head| {
         let mut identity = match show(clone, head, &path) {
@@ -1449,14 +1472,30 @@ pub(crate) fn write_signed(
     Ok(())
 }
 
-/// One git writer on a team clone at a time in this process: a sync's fetch and merge and a verb's add, commit, push
-/// or reset on the same working tree at once collide on `.git/index.lock` (WE14: a publish failed with "Unable to
-/// create … index.lock: File exists" while the session's sync merged). Held by [`write_with_retry`] and
-/// [`crate::sync_within`]; neither calls the other.
-/// shortcut: one lock for every clone of the process, not one per clone; per clone if a process ever syncs teams in parallel.
-pub(crate) fn clone_lock() -> std::sync::MutexGuard<'static, ()> {
+/// The one writer of a team clone and its `state.json`, on this machine: a sync's fetch and merge and a verb's add,
+/// commit, push or reset on the same working tree at once collide on `.git/index.lock` (WE14: a publish failed with
+/// "Unable to create … index.lock: File exists" while the session's sync merged), and another process's
+/// `reset --hard` takes back the commit this one is about to apply (T96-007). Held by [`write_with_retry`],
+/// [`crate::sync_within`], [`crate::apply_written`] and [`crate::rebuild`]; none calls another.
+/// shortcut: the threads of one process share one lock for every clone; per clone if a process ever syncs teams in parallel.
+pub struct CloneLock {
+    _thread: std::sync::MutexGuard<'static, ()>,
+    /// Closing it releases the lock, also when the process dies.
+    _file: Option<std::fs::File>,
+}
+
+/// Waits for the clone of `team` to be free: every holder's git calls have deadlines.
+pub(crate) fn clone_lock(team: &crate::TeamPaths) -> CloneLock {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let thread = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = std::fs::File::create(team.dir.join("clone.lock"))
+        .and_then(|f| f.lock().map(|()| f))
+        .inspect_err(|e| tracing::warn!(error = %e, "team: the clone is not locked"))
+        .ok();
+    CloneLock {
+        _thread: thread,
+        _file: file,
+    }
 }
 
 /// One write to the team repository (§5.2 "Conflicts", audit F11): fetch → `merge --ff-only`
@@ -1478,7 +1517,7 @@ where
     if !clone.join(".git").is_dir() {
         return Err(crate::TeamError::NoTeam);
     }
-    let _one = clone_lock();
+    let _one = clone_lock(team);
     let branch = default_branch(&clone)?;
     let mut reason = String::from("the push was refused");
     for _ in 0..PUSH_RETRIES {
@@ -1621,7 +1660,7 @@ mod tests {
                 Some("h")
             )
             .as_deref(),
-            Some("needs sign-in (run hae forge login h again)")
+            Some("needs sign-in (web page: Settings › Team and forges › h, or hae forge login h)")
         );
     }
 

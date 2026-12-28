@@ -43,6 +43,10 @@ h: string, origin: SettingOrigin,
  */
 origin_shown?: string | null, project: ProjectMay, this_chat?: JsonValue | null, 
 /**
+ * ST7a: the names of a secret map (`value`) that have no value now.
+ */
+unset?: Array<string> | null, 
+/**
  * The audit's §4.1: `false` answers `never` with "Not in this page yet." and the row keeps
  * today's text.
  */

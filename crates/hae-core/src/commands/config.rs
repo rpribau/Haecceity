@@ -11,6 +11,7 @@ use hae_config::{
     ProviderConfig, display_path,
 };
 use hae_protocol::commands::{Busy, CommandDef, Group};
+use hae_protocol::text::hide_credentials;
 use serde_json::{Value, json};
 
 use super::{Builtin, CommandCtx, Reply};
@@ -286,7 +287,11 @@ pub fn mcp_line(server: &McpServerConfig) -> String {
             enabled,
             ..
         } => (
-            format!("local {}", command.first().map_or("?", String::as_str)),
+            // a whole command line written as one string holds its secrets (T109-001)
+            format!(
+                "local {}",
+                (command.first()).map_or("?".to_owned(), |p| hide_credentials(p))
+            ),
             environment.keys(),
             "env",
             *enabled,
@@ -366,10 +371,14 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     let mut out: Vec<String> = names.iter().filter_map(|n| std::env::var(n).ok()).collect();
     out.extend(c.provider.api_key.clone());
     out.extend(c.provider.headers.values().cloned());
-    // FR5: every stored key, used or not (the loader records them as `{keys.json:<id>}`).
+    // FR5: every stored key, used or not (the loader records them as `{keys.json:<id>}`), and
+    // (ST7a) every secret typed in the page, wherever a file refers to it.
     out.extend(
         (loaded.substitutions.iter())
-            .filter(|(_, placeholder)| placeholder.starts_with(hae_config::keys::MARK))
+            .filter(|(_, placeholder)| {
+                placeholder.starts_with(hae_config::keys::MARK)
+                    || hae_config::secrets::holds_reference(placeholder)
+            })
             .map(|(value, _)| value.clone()),
     );
     if let Ok(key) = hae_provider::ApiKey::resolve(&c.provider, &Default::default(), ctx_root) {
@@ -386,6 +395,11 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
             McpServerConfig::Local { environment, .. } => out.extend(environment.values().cloned()),
             McpServerConfig::Remote { headers, .. } => out.extend(headers.values().cloned()),
         }
+        // T91-005: a program's secret argument, a URL's user info or secret parameter.
+        let entry = hae_config::mcp_write::server_entry(server);
+        out.extend(
+            (hae_config::mcp_write::literal_secret_values(&entry).into_iter()).map(|(_, v)| v),
+        );
     }
     for server in c.lsp.servers.values() {
         out.extend(server.env.values().cloned());
@@ -956,7 +970,7 @@ fn mcp_value(server: &McpServerConfig) -> Value {
             ..
         } => {
             value["type"] = json!("local");
-            value["command"] = json!(command.first());
+            value["command"] = json!(command.first().map(|p| hide_credentials(p)));
             value["cwd"] = json!(cwd);
             value["environment"] = json!(environment.keys().collect::<Vec<_>>());
         }

@@ -31,33 +31,44 @@ interface Loaded {
   errors: Partial<Record<"board" | "triage" | "ontology", string>>;
 }
 
+async function read<T>(name: string, args: string, parse: (v: unknown) => T | null): Promise<{ value: T | null; error?: string }> {
+  try {
+    const value = parse((await teamCommand(name, args)).data);
+    return value ? { value } : { value, error: `/${name}${args ? ` ${args}` : ""} did not answer in a form this page reads.` };
+  } catch (e) {
+    return { value: null, error: refusalText(e) };
+  }
+}
+
 export function Team() {
   const { status, start, view, person, node } = useStore(team, (s) => s);
   const changed = useStore(teamUpdates, (s) => s.last);
   const [data, setData] = useState<Loaded | null>(null);
   const [loaded, setLoaded] = useState(false);
 
+  // Every repository in the team's scope (T96-001): `/kanban` alone is the chat's own repository.
+  // The board alone, drawn as soon as it answers (T93-002: what a moved or a new card needs).
+  const readBoard = useCallback(async () => {
+    const board = await read("kanban", "--all", parseBoard);
+    setData((d) => d && { ...d, board: board.value, errors: { ...d.errors, board: board.error } });
+    return board;
+  }, []);
+
   const load = useCallback(async () => {
     const st = await refreshTeam();
     if (!st?.team) return setLoaded(true);
-    const errors: Loaded["errors"] = {};
-    const read = async <T,>(name: string, args: string, parse: (v: unknown) => T | null, key: keyof Loaded["errors"]): Promise<T | null> => {
-      try {
-        const reply = await teamCommand(name, args);
-        const v = parse(reply.data);
-        if (!v) errors[key] = `/${name}${args ? ` ${args}` : ""} did not answer in a form this page reads.`;
-        return v;
-      } catch (e) {
-        errors[key] = refusalText(e);
-        return null;
-      }
-    };
-    const board = await read("kanban", "", parseBoard, "board");
-    const triage = await read("team", "triage", parseTriage, "triage");
-    const ontology = await read("ontology", "", parseOntology, "ontology");
-    setData({ board, triage, ontology, errors });
+    const board = await readBoard();
+    const triage = await read("team", "triage", parseTriage);
+    const ontology = await read("ontology", "", parseOntology);
+    // The board is not set again: a move may have read a newer one meanwhile.
+    setData((d) => ({
+      board: d ? d.board : board.value,
+      triage: triage.value,
+      ontology: ontology.value,
+      errors: { board: d ? d.errors.board : board.error, triage: triage.error, ontology: ontology.error },
+    }));
     setLoaded(true);
-  }, []);
+  }, [readBoard]);
 
   useEffect(() => void load(), [load]);
   // The team store changed (a sync, a publish, a pin, a directive): read it again. The map keeps what it shows until
@@ -100,7 +111,10 @@ export function Team() {
     );
 
   const t = status.team;
-  const pending = status.pending_publish.length;
+  const waiting = status.pending_publish.filter((p) => p.folder === null);
+  const elsewhere = status.pending_publish.filter((p) => p.folder !== null);
+  const pending = waiting.length;
+  const newest = waiting.at(-1);
   return (
     <div className="team">
       <header className="team-head">
@@ -111,7 +125,7 @@ export function Team() {
             {status.account ? ` · ${visible(status.account.replace(/^acct:/, ""))}` : ""}
           </span>
           <span className="team-meta" aria-live="polite">
-            {status.syncing ? "Syncing…" : status.last_sync !== null ? `Synced ${at(status.last_sync)}` : "Never synced"}
+            {status.syncing || sync.busy ? "Syncing…" : status.last_sync !== null ? `Synced ${at(status.last_sync)}` : "Never synced"}
           </span>
           {status.offline && <span className="chip chip-warn">Offline: showing the last sync</span>}
           {status.merged && (
@@ -131,26 +145,41 @@ export function Team() {
             Sync now
           </button>
         </div>
-        {(pending > 0 || status.withheld.length > 0 || status.outbox > 0) && (
+        {(status.pending_publish.length > 0 || status.withheld.length > 0 || status.outbox > 0 || status.refused.length > 0) && (
           <ul className="team-notes">
-            {pending > 0 && (
+            {newest && (
               <li className="tone-attn">
                 {pending === 1 ? "1 session waits" : `${pending} sessions wait`} for your answer before its work record is published:{" "}
-                {status.pending_publish.map((p) => visible(p.title)).join(", ")}. <code>/team publish --view</code> shows it exactly as it would
+                {waiting.map((p) => visible(p.title)).join(", ")}. <code>/team publish {visible(newest.session)} --view</code> shows it exactly as it would
                 leave.{" "}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   disabled={publish.busy}
-                  onClick={(e) => publish.act(e.nativeEvent, "team", "publish")}
+                  onClick={(e) => publish.act(e.nativeEvent, "team", `publish ${newest.session}`)}
                 >
                   Publish {pending === 1 ? "it" : "the newest"}
                 </button>
-                {publish.said && <span role="status"> {visible(publish.said)}</span>}
-                {publish.error && <span role="alert"> {visible(publish.error)}</span>}
+                {publish.busy && <span role="status"> Publishing…</span>}
               </li>
             )}
-            {status.outbox > 0 && <li>{status.outbox === 1 ? "1 change waits" : `${status.outbox} changes wait`} for the repository to be reachable.</li>}
+            {elsewhere.length > 0 && (
+              <li>
+                {elsewhere.length === 1 ? "1 session of another folder waits" : `${elsewhere.length} sessions of other folders wait`}; open Haecceity there to publish:{" "}
+                {elsewhere.map((p) => `${visible(p.title)} (${visible(p.folder!)})`).join(", ")}.
+              </li>
+            )}
+            {status.outbox > 0 && (
+              <li>
+                {status.outbox === 1 ? "1 change waits" : `${status.outbox} changes wait`} to be sent at the next sync. <code>/team outbox</code> lists{" "}
+                {status.outbox === 1 ? "it and drops it" : "them and drops one"}.
+              </li>
+            )}
+            {status.refused.map((line) => (
+              <li key={line} className="tone-attn">
+                Not sent: {visible(line)}. <code>/team outbox</code> keeps the text until you drop it.
+              </li>
+            ))}
             {status.withheld.length > 0 && (
               <li>
                 <details>
@@ -166,6 +195,16 @@ export function Team() {
               </li>
             )}
           </ul>
+        )}
+        {publish.said && (
+          <p className="row-meta" role="status">
+            {visible(publish.said)}
+          </p>
+        )}
+        {publish.error && (
+          <p className="page-error" role="alert">
+            {visible(publish.error)}
+          </p>
         )}
         {sync.error && (
           <p className="page-error" role="alert">
@@ -216,7 +255,7 @@ export function Team() {
         ) : view === "map" ? (
           source && <Explorer node={node} from={source} />
         ) : view === "board" ? (
-          <Board board={data.board} error={data.errors.board ?? null} role={status.role} reload={load} />
+          <Board board={data.board} error={data.errors.board ?? null} role={status.role} me={status.account} reload={async () => void (await readBoard())} />
         ) : view === "triage" ? (
           <Triage triage={data.triage} board={data.board} error={data.errors.triage ?? null} reload={load} />
         ) : view === "directives" ? (

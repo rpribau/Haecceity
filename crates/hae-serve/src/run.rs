@@ -97,6 +97,9 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         hae_protocol::visible(&project.name)
     );
     eprintln!("Serving on {} (this machine only)", server.origin());
+    if let Some(line) = hae_host::home_warning(&root) {
+        eprintln!("{line}");
+    }
     let link = server.new_link();
     eprintln!("Open this link once to pair your browser (valid 5 minutes):");
     eprintln!("  {link}");

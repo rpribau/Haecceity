@@ -3,7 +3,7 @@
 // confirm with its id and hash from the same connection 300 ms later (once), refuses a stale `h`, a never row and a row
 // not in the page yet, records every write in a log with Undo, and tells the other connections `settings/changed`.
 // With no fixture the mock wire answers every `settings/*` as ST0's stubs do (`not_yet`).
-import type { JsonValue, SettingClass, SettingMap, SettingRow, SettingsConfirmation, SettingsFileState, SettingsLogEntry } from "../src/gen";
+import type { JsonValue, SettingClass, SettingMap, SettingRow, SettingsConfirmation, SettingsFileState, SettingsLogEntry, SignInStartResult, SignInState, SignInTarget } from "../src/gen";
 
 export interface HostRowFixture extends Partial<SettingRow> {
   key: string;
@@ -36,6 +36,9 @@ export interface SettingsHostFixture {
   /** Maps a person adds entries to (`settings/get`'s `maps`); a `settings/set` with `h: "absent"` under one adds an
    * entry, as ST2's host does (ST6r: a web source). */
   maps?: SettingMap[];
+  /** ST7b, ST7c: what a person signs in to, and what a `signin/start` answers (`https://<id>/authorize` by default). */
+  signIns?: SignInTarget[];
+  signInAnswer?: (id: string) => Partial<SignInStartResult>;
 }
 
 type Refusal = [number, string, unknown];
@@ -70,6 +73,37 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
   let n = Math.max(0, ...log.map((e) => e.id));
   /** What the host was asked to write, for the tests. */
   const writes: { key: string; value: JsonValue | undefined; confirmed: boolean }[] = [];
+  /** ST7a: the secrets it was given: where, and how long; never the value. */
+  const secrets: { key: string; name: string; length: number }[] = [];
+
+  /** ST7b, ST7c: the one sign-in that runs, and what the page asked for. */
+  const signIns: SignInTarget[] = structuredClone(f.signIns ?? []);
+  let flow: { conn: string; flow: string; what: string; id: string; state: SignInState; message?: string } | null = null;
+  const asked: string[] = [];
+  function signIn(method: string, p: Record<string, unknown>, conn: string): { result: unknown } | { error: Refusal } {
+    const t = signIns.find((x) => x.what === p.what && x.id === p.id);
+    const mine = flow && flow.conn === conn && flow.flow === p.flow ? flow : null;
+    asked.push([method, p.what, p.id].filter(Boolean).join(" "));
+    switch (method) {
+      case "signin/start": {
+        if (!t || t.why) return refused("never", t?.why ?? "There is no server with this name any more.");
+        if (flow?.state === "waiting") return refused("too_many", "another sign-in is running; finish it or cancel it first");
+        flow = { conn, flow: `f${asked.length}`, what: t.what, id: t.id, state: "waiting" };
+        const address = `https://${t.id}/authorize`;
+        const answer = { open: `${address}?state=abc`, address, expires_ms: Date.now() + 300_000, ...f.signInAnswer?.(t.id) };
+        if (!answer.open) Object.assign(flow, { state: "failed", message: "It did not say where to sign in, or its answer cannot be used. Nothing was saved." });
+        return { result: { flow: flow.flow, ...answer } };
+      }
+      case "signin/status":
+        return { result: mine ? { state: mine.state, ...(mine.message ? { message: mine.message } : {}) } : { state: "failed", message: "This sign-in is no longer running. Start it again." } };
+      case "signin/cancel":
+        if (mine?.state === "waiting") mine.state = "cancelled";
+        return { result: {} };
+      default:
+        if (t) t.held = "none";
+        return { result: {} };
+    }
+  }
 
   const rev = () => hashOf(rows.map((r) => r.mine));
   const shown = (r: SettingRow): SettingRow => {
@@ -178,6 +212,30 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
     return { result: { confirm: view } };
   }
 
+  /** ST7a: one header or variable of a server: set at once when the server has the name, confirmed when it does not. */
+  function secret(conn: string, p: Record<string, unknown>, remove: boolean): { result: unknown } | { error: Refusal } {
+    const r = find(p.path);
+    const name = String(p.name);
+    if (!r || r.kind.kind !== "secret_map" || (r.origin !== "mcp_list" && r.origin !== "user" && r.origin !== "default")) return refused("never", "This server is not one of your own list, so nothing you type here is given to it.");
+    if (!remove && /[^\w-]/.test(name)) return refused("bad_value", "bad name", r.key, "the name of a header that can carry a secret");
+    const names = (Array.isArray(r.value) ? r.value : []) as string[];
+    const apply = () => {
+      r.value = remove ? names.filter((x) => x !== name) : [...new Set([...names, name])];
+      r.unset = (r.unset ?? []).filter((x) => x !== name);
+      if (!remove) secrets.push({ key: r.key, name, length: String(p.secret).length });
+      const e: SettingsLogEntry = { id: ++n, at_ms: Date.now(), surface: "web", class: names.includes(name) ? "direct" : "confirmed", weakening: false, changes: [{ key: `${r.key}.${name}`, path: [...r.path, name], old: null, new: { set: true }, hidden: true }], can_undo: false };
+      log.unshift(e);
+      tell(conn, rev(), e.id, [r.key]);
+      return { entry: e.id, rows: [shown(r)] };
+    };
+    if (remove || names.includes(name)) return { result: { saved: true, entry: apply().entry } };
+    const word = r.path[2] === "headers" ? "header" : "variable";
+    const id = Math.random().toString(16).slice(2).padEnd(32, "0").slice(0, 32);
+    const view: SettingsConfirmation = { id, hash: hashOf([id, name]), title: `Give ${r.path[1]} a new ${word}?`, lines: [{ label: `The ${word}`, before: null, after: name, mono: true }], means: ["Its value is what you typed. It is kept as a secret and never shown again."], weakening: false, expires_ms: Date.now() + 120_000 };
+    pendings.set(conn, { id, hash: view.hash, at: Date.now(), apply, used: false });
+    return { result: { saved: false, confirm: view } };
+  }
+
   function handle(method: string, p: Record<string, unknown>, conn: string): { result: unknown } | { error: Refusal } {
     switch (method) {
       case "settings/get": {
@@ -190,6 +248,7 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
             recent: log.slice(0, 20),
             since: log.filter((e) => since.has(e.id)),
             notes: f.notes ?? [],
+            sign_ins: signIns,
           },
         };
       }
@@ -221,6 +280,9 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
         }
         return propose(conn, list);
       }
+      case "secrets/set":
+      case "secrets/remove":
+        return secret(conn, p, method === "secrets/remove");
       case "settings/confirm": {
         const pend = pendings.get(conn);
         if (!pend || pend.id !== p.id || pend.hash !== p.hash || pend.used) return refused("expired", "this confirmation was used already, or is not this window's");
@@ -249,8 +311,25 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
   }
 
   return {
-    handle,
+    handle: (method: string, p: Record<string, unknown>, conn: string) => (method.startsWith("signin/") ? signIn(method, p, conn) : handle(method, p, conn)),
+    /** The verbs of a sign-in the page sent, and how the running one ends at the other side. */
+    signInsAsked: asked,
+    endSignIn(state: "done" | "failed", message?: string) {
+      if (!flow) return;
+      Object.assign(flow, { state, message });
+      const t = signIns.find((x) => x.what === flow!.what && x.id === flow!.id);
+      if (state === "done" && t) t.held = "signed_in";
+    },
     writes,
+    secrets,
+    /** A server the registry's add wrote: its rows, its headers with no value yet. */
+    addServer(list: HostRowFixture[]) {
+      rows.push(...(list.map(normal) as (HostRowFixture & SettingRow)[]));
+    },
+    dropServer(name: string) {
+      const left = rows.filter((r) => r.key !== `mcp.${name}` && !r.key.startsWith(`mcp.${name}.`));
+      rows.splice(0, rows.length, ...left);
+    },
     rows,
     log,
     /** The person edits the file by hand: the row's value changes under the page. */

@@ -22,7 +22,7 @@ expression: "plain(&mut s, 60, 24)"
   `[upload]`.                                               
                                                             
     run      cargo test -p tamarind-http retry              
-                             exit 0 - 12.0s - once, by you  
+                              exit 0 - 3.0s - once, by you  
                                                             
 > Ask - / commands - @ files or subagents - ? keys          
   manual - nemotron-3-ultra-550b-a55b - high           hae

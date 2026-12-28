@@ -47,9 +47,9 @@ pub(crate) struct Choice {
     pub act: Act,
 }
 
-/// Who holds the keys while an ask waits (§4.5) and which choice is selected. Decided once per
-/// ask, when it comes to the front: the ask takes the keys only when the composer is empty, and
-/// the selection starts on the safe answer. Only Tab moves the keys afterwards.
+/// Who holds the keys while an ask waits (§4.5) and which choice is selected. Every ask comes to
+/// the front with the keys left in the composer, empty or not, and the selection on the safe
+/// answer: only Tab gives the ask its keys, so no text a person types answers one (T103-001).
 #[derive(Clone, Debug)]
 pub(crate) struct AskFocus {
     pub id: String,
@@ -312,20 +312,16 @@ impl AppState {
         self.choices(request).get(focus.sel).cloned()
     }
 
-    /// The ask holds the keys: one is open and, as decided when it came to the front (or moved
-    /// there by Tab), the composer does not have them.
+    /// The ask holds the keys: one is open and Tab gave them to it.
     pub(crate) fn ask_has_keys(&self) -> bool {
         let Some(request) = self.front_request() else {
             return false;
         };
-        match self.ask_focus.as_ref().filter(|f| f.id == request.id) {
-            Some(f) => f.keys,
-            None => self.input.is_empty(),
-        }
+        (self.ask_focus.as_ref()).is_some_and(|f| f.id == request.id && f.keys)
     }
 
-    /// Decide focus and selection for an ask that just came to the front; nothing for one that
-    /// already had them, so typing, a paste or an emptied composer never moves the keys.
+    /// Focus (the composer's) and selection for an ask that just came to the front; nothing for
+    /// one that already had them, so typing, a paste or an emptied composer never moves the keys.
     pub(crate) fn settle_focus(&mut self) {
         let Some(request) = self.front_request() else {
             self.ask_focus = None;
@@ -336,7 +332,7 @@ impl AppState {
         }
         self.ask_focus = Some(AskFocus {
             id: request.id.clone(),
-            keys: self.input.is_empty(),
+            keys: false,
             sel: self.safe_choice(request),
         });
     }
@@ -472,7 +468,7 @@ impl AppState {
         if let Some((agent, label)) = &child {
             let dot = theme::glyph(theme::SEP);
             // a quote of theirs would end the harness's quotes early (T82-007, T87-010)
-            let unquoted = |s: &str| visible(s).replace(quote_like, "'");
+            let unquoted = |s: &str| one_quote(&visible(s).replace(quote_like, "'"));
             let label = chrome::cut(&unquoted(label), 60);
             let value = vec![
                 styled("subagent ", Role::Ink),
@@ -762,7 +758,7 @@ impl AppState {
         }
         // Without the keys, how to reach the ask is what the row says; with them, why it waits.
         let right: Vec<Span<'static>> = match (note, focus) {
-            (_, false) => vec![styled("tab", Role::Quiet)],
+            (_, false) => vec![styled("tab", Role::Strong), styled(" to answer", Role::Ink)],
             (Some(n), true) => vec![styled(n, Role::Attn)],
             (None, true) => Vec::new(),
         };
@@ -937,6 +933,37 @@ impl AppState {
             .map(|l| Line::from(vec![pad(indent), styled(l, role)]))
             .collect()
     }
+}
+
+/// T90-007: a look-alike of `'` (`confusables.txt`: the apostrophe, the modifier letters prime,
+/// apostrophe and acute accent, the acute and grave accents, the saltillo).
+fn single_quote_like(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '`' | '\u{b4}' | '\u{2b9}' | '\u{2bc}' | '\u{2ca}' | '\u{a78c}'
+    )
+}
+
+/// T90-007: two or more look-alikes of `'` in a row read as `"`: each run becomes one `'` (also a
+/// run [`quote_like`]'s replacement made).
+pub(crate) fn one_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0;
+    for c in text.chars() {
+        if single_quote_like(c) {
+            run += 1;
+            if run == 1 {
+                out.push(c);
+            } else if run == 2 {
+                out.pop();
+                out.push('\'');
+            }
+        } else {
+            run = 0;
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// T87-010: a character drawn as a double quote, or close enough to read as one: Unicode's opening

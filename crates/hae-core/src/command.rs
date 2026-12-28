@@ -15,6 +15,25 @@ pub async fn expand_command(
     arguments: &str,
     project_root: &Path,
 ) -> Result<String, CoreError> {
+    // Opened once, a project link out of the project not followed (fix-T90); the engine itself
+    // reads through the person's gate ([`expand_with`]).
+    let read = |path: &str| {
+        hae_config::opened::read_text_in(project_root, &project_root.join(path))
+            .ok()
+            .map(|(_, text)| text)
+    };
+    expand_with(command, arguments, project_root, &read).await
+}
+
+/// [`expand_command`] with each `@path` replaced by what `read` gives for it (T90-001: the engine
+/// reads them before, through the same decision as the `read` tool); one it gives nothing for
+/// stays as written.
+pub(crate) async fn expand_with(
+    command: &CommandConfig,
+    arguments: &str,
+    project_root: &Path,
+    read: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<String, CoreError> {
     let text = with_arguments(command, arguments);
     let mut out = String::new();
     let mut rest = text.as_str();
@@ -22,20 +41,20 @@ pub async fn expand_command(
         let Some(len) = rest[start + 2..].find('`') else {
             break;
         };
-        out.push_str(&with_files(&rest[..start], project_root));
+        out.push_str(&with_files(&rest[..start], read));
         out.push_str(&run_shell(&rest[start + 2..start + 2 + len], project_root).await?);
         rest = &rest[start + 2 + len + 1..];
     }
-    out.push_str(&with_files(rest, project_root));
+    out.push_str(&with_files(rest, read));
     Ok(out)
 }
 
-/// `text` with each `@path` that names a readable file (from `root`) replaced by its content.
-fn with_files(text: &str, root: &Path) -> String {
+/// `text` with each `@path` that `read` gives content for replaced by it.
+fn with_files(text: &str, read: &(dyn Fn(&str) -> Option<String> + Sync)) -> String {
     let mut expanded = String::new();
     let mut last = 0;
     for (start, end, path) in file_refs(text) {
-        if let Ok(content) = std::fs::read_to_string(root.join(&path)) {
+        if let Some(content) = read(&path) {
             expanded.push_str(&text[last..start]);
             expanded.push_str(&content);
             last = end;
@@ -43,6 +62,17 @@ fn with_files(text: &str, root: &Path) -> String {
     }
     expanded.push_str(&text[last..]);
     expanded
+}
+
+/// The `@path` references of the expanded template (and the arguments), each once.
+pub(crate) fn refs(command: &CommandConfig, arguments: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, _, path) in file_refs(&with_arguments(command, arguments)) {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// The template with `$ARGUMENTS` and `$1`..`$9` replaced.
@@ -115,20 +145,12 @@ pub(crate) fn file_refs(text: &str) -> Vec<(usize, usize, String)> {
     refs
 }
 
-/// User prompt `@file` references: the text is kept and each existing file is appended, but
-/// none in `refused` (an outside path whose `external_directory` ask was rejected, T42-006).
-pub(crate) fn expand_user_input(text: &str, cwd: &Path, refused: &[String]) -> String {
+/// User prompt `@file` references: the text is kept and each file in `files` (read by the engine
+/// through the `read` decision, T90-001) is appended.
+pub(crate) fn expand_user_input(text: &str, files: &[(String, String)]) -> String {
     let mut out = text.to_owned();
-    for (_, _, path) in file_refs(text) {
-        if refused.contains(&path) {
-            continue;
-        }
-        let full = cwd.join(&path);
-        if full.is_file()
-            && let Ok(content) = std::fs::read_to_string(&full)
-        {
-            out.push_str(&format!("\n\n<file path=\"{path}\">\n{content}\n</file>"));
-        }
+    for (path, content) in files {
+        out.push_str(&format!("\n\n<file path=\"{path}\">\n{content}\n</file>"));
     }
     out
 }

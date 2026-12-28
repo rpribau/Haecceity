@@ -129,22 +129,26 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
 
     // Any model id runs (PV0); a known one has its measured limits.
     let (provider, bare) = c.parse_model_ref(&model);
-    checks.push(
-        match hae_provider::model_info(&bare).or(hae_provider::model_info(&model)) {
-            Some(info) => check(
-                Ok,
-                "model",
-                format!("{model} (window {} tokens)", info.context_window),
-                None,
-            ),
-            None => check(
-                Warn,
-                "model",
-                format!("{model} on {provider} is not in the catalog; default limits apply"),
-                Some("set models.<id>.context_window and max_output_tokens if they differ"),
-            ),
-        },
-    );
+    let window = (hae_provider::model_info(&bare).or(hae_provider::model_info(&model)))
+        .map(|info| info.context_window)
+        .or_else(|| {
+            (provider == hae_config::CLAUDE_SUBSCRIPTION)
+                .then(|| hae_provider::claude_code::catalog::context_window(&bare))?
+        });
+    checks.push(match window {
+        Some(window) => check(
+            Ok,
+            "model",
+            format!("{model} (window {window} tokens)"),
+            None,
+        ),
+        None => check(
+            Warn,
+            "model",
+            format!("{model} on {provider} is not in the catalog; default limits apply"),
+            Some("set models.<id>.context_window and max_output_tokens if they differ"),
+        ),
+    });
 
     for (name, server) in &c.mcp {
         let enabled = match server {
@@ -162,7 +166,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
                 Fail,
                 &what,
                 format!("needs authorization: {error}"),
-                Some("set its Authorization header (headers) in your config"),
+                Some("add its sign-in: web page, Settings › Connections, the server's name"),
             ),
             Some(McpStatus::Failed { error, .. }) => check(
                 Fail,
@@ -269,5 +273,9 @@ mod tests {
         );
         assert!(text.contains("ok    model          nvidia/"), "{text}");
         assert!(text.ends_with("1 fail"), "{text}");
+        // T99-010: Claude's models have their own table
+        ctx.loaded.config.model = Some("claude-subscription/claude-sonnet-5-6".into());
+        let (text, _) = reply(&ctx, "/doctor");
+        assert!(!text.contains("not in the catalog"), "{text}");
     }
 }

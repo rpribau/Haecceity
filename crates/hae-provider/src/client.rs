@@ -143,8 +143,12 @@ impl ApiKey {
         let mut tried = names.clone();
         if let Some(file) = &config.env_file {
             let path = project_root.join(file);
-            let vars = std::fs::read_to_string(&path)
-                .map(|text| parse_dotenv(&text))
+            // fix-T91r: the one door (inside the project as opened, never a no-read place). Not
+            // `read_in`, whose `.env` rule keeps such a file from the model: this is the
+            // provider's own key file, sent to no model.
+            let vars = hae_config::opened::open_judged(Some(project_root), &path, true)
+                .and_then(|(f, _)| hae_config::opened::read_at_most(&f, u64::MAX))
+                .map(|bytes| parse_dotenv(&String::from_utf8_lossy(&bytes)))
                 .unwrap_or_default();
             if let Some(key) = names
                 .iter()

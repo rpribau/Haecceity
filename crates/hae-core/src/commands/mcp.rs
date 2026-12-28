@@ -90,7 +90,8 @@ fn login(ctx: &CommandCtx, server: &str) -> Result<Reply, String> {
         .map_err(|e| visible(&e.to_string()))?;
     Ok(Reply::plain(format!(
         "{shown}: signing in; your browser opens (its address is also shown by /mcp). \
-         Without a browser here, use \"hae mcp login {shown} --no-browser\" in a terminal."
+         Without a browser here, sign in from the web page (Settings › Connections › {shown}), or \
+         with \"hae mcp login {shown} --no-browser\"."
     )))
 }
 

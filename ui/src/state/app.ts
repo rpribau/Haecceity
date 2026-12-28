@@ -137,6 +137,9 @@ export interface ControllerDeps {
 let setupShown = false;
 
 /** The live connection; reconnects by itself. */
+const LATE_MS = 10_000;
+const LATE = "hae serve has not answered for 10 seconds. Look at the terminal where it runs.";
+
 export class Controller {
   client: WireClient | null = null;
   private attempt = 0;
@@ -152,6 +155,10 @@ export class Controller {
   /** Connect, load the catalogs, open (or re-attach) the slot. False when the token is refused. */
   async connect(): Promise<boolean> {
     let opened: { client: WireClient; info: InitializeResult };
+    // T94-001: a server that does not answer is said on the page, which otherwise shows "Connecting…" for good.
+    const late = setTimeout(() => {
+      if (connection.getState().status === "connecting") connection.setState({ message: LATE });
+    }, LATE_MS);
     try {
       opened = await connect(this.deps.url, this.deps.token, this.deps.socket);
     } catch (error) {
@@ -165,6 +172,7 @@ export class Controller {
         });
         return false;
       }
+      clearTimeout(late);
       this.scheduleReconnect();
       return false;
     }
@@ -176,6 +184,7 @@ export class Controller {
     client.onClose((e) => this.closed(e));
     try {
       await this.resume(client);
+      clearTimeout(late);
       connection.setState({ status: "ready", project: info.project, server: info.server, message: undefined, retry: undefined });
       // 0.3.1 FR4: no usable model yet, so the page opens on the set-up (once per page load; a reconnect never moves it)
       if (info.setup_needed && !setupShown) {
@@ -184,7 +193,11 @@ export class Controller {
       }
       await this.loadCatalogs(client);
     } catch (error) {
-      if (!(error instanceof ClosedError)) toast(errorText(error), "error");
+      clearTimeout(late);
+      if (!(error instanceof ClosedError)) {
+        toast(errorText(error), "error");
+        if (connection.getState().status !== "ready") connection.setState({ status: "closed", message: errorText(error) });
+      }
     }
     return true;
   }
@@ -234,6 +247,16 @@ export class Controller {
     ]);
     app.setState({ commands: commands.commands, models: models.models, favorites: models.favorites ?? [], agents: agents.agents, subagents: agents.subagents ?? [] });
     await this.refreshSessions();
+  }
+
+  /** A chooser opened: a provider's live list can arrive after the connection (T93-001). */
+  async refreshModels(): Promise<void> {
+    try {
+      const m = await this.client?.request<ModelsListResult>("models/list", {});
+      if (m) app.setState({ models: m.models, favorites: m.favorites ?? [] });
+    } catch (error) {
+      if (!(error instanceof ClosedError)) toast(errorText(error), "error");
+    }
   }
 
   async refreshSessions(query = app.getState().query): Promise<void> {
@@ -469,10 +492,18 @@ let cappedSaid = false; // the `knowledge.max_nodes` toast is shown once per pag
 
 export type TeamUpdatedEvent = Extract<AgentEvent, { type: "team_updated" }>;
 
+/** A card in a sentence and the `/card` command that links this chat to it: `#42` and its number for a forge card; for
+ * a team-only card its title, and its key in the command (T96-011). */
+export function cardWords(card: string, title: string): { name: string; number: string | null; command: string } {
+  const number = card.includes("#") ? card.slice(card.lastIndexOf("#") + 1) : null;
+  return { name: number ? `#${number}` : `"${title.replace(/\s+/g, " ")}"`, number, command: `/card ${number ?? card}` };
+}
+
 /** The card question's words: `/card <n>` links the session; otherwise it stays a "maybe". */
 export function cardQuestion(card: string, title: string): string {
-  const n = card.includes("#") ? card.slice(card.lastIndexOf("#") + 1) : card;
-  return `On card #${n} "${title.replace(/\s+/g, " ")}"? Type /card ${n} to link this chat to it; otherwise it stays a "maybe".`;
+  const { name, number, command } = cardWords(card, title);
+  const quoted = number ? ` "${title.replace(/\s+/g, " ")}"` : "";
+  return `On card ${name}${quoted}? Type ${command} to link this chat to it; otherwise it stays a "maybe".`;
 }
 /** The last `team_updated` (KNOWLEDGE-CORE-2 §10.4): the Team place and the sidebar read `/team` again. Never inside a
  * turn (the engine's outbox rule), so it is not part of the transcript. */
@@ -499,6 +530,16 @@ export async function commandFor(controller: Controller, name: string, args = ""
       reject(error);
     });
   });
+}
+
+const lines = new Map<string, Promise<unknown>>();
+
+/** [`commandFor`], one at a time per command name: a reply is matched by its name and the engine may answer beside
+ *  a turn in any order, while a slow `/team` must hold no `/card` (T93-003). The pages share these lines. */
+export function commandInTurn(controller: Controller, name: string, args = ""): Promise<CommandReplyEvent> {
+  const next = (lines.get(name) ?? Promise.resolve()).then(() => commandFor(controller, name, args));
+  lines.set(name, next.catch(() => {}));
+  return next;
 }
 
 /** What the web front end does for its own commands (the views supply panels and focus). */

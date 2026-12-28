@@ -31,6 +31,14 @@ async fn knowledge(p: &Project, args: &[&str]) -> Run {
     run
 }
 
+/// `hae knowledge` for a name that is on no map: exit 1 (T108-006).
+async fn unknown(p: &Project, args: &[&str]) -> Run {
+    let args: Vec<&str> = [&["knowledge"], args].concat();
+    let run = hae(p, &json!({}), &args).await;
+    assert_eq!(run.code, Some(1), "{args:?}: {run:?}");
+    run
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn status_and_build_on_an_empty_project() {
     let p = Project::new();
@@ -77,9 +85,9 @@ async fn open_and_find_answer_on_an_empty_store() {
     let p = Project::new();
     // An empty store: `build` makes it (a read verb no longer does).
     knowledge(&p, &["build"]).await;
-    let run = knowledge(&p, &["open", "hae-core"]).await;
+    let run = unknown(&p, &["open", "hae-core"]).await;
     assert_eq!(run.stdout, "not found: hae-core\n");
-    let run = knowledge(&p, &["open", "--json", "src"]).await;
+    let run = unknown(&p, &["open", "--json", "src"]).await;
     let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
     assert_eq!(out, json!({"kind": "not_found", "name": "src"}));
     // FTS5 syntax in the words is only words.
@@ -406,7 +414,10 @@ async fn read_verbs_create_no_store() {
         &["me"],
         &["me", "--json"],
     ] {
-        let run = knowledge(&p, args).await;
+        let run = match args[0] {
+            "open" | "more" | "show" => unknown(&p, args).await,
+            _ => knowledge(&p, args).await,
+        };
         assert_eq!(
             tree(&data),
             before,
@@ -420,6 +431,30 @@ async fn read_verbs_create_no_store() {
                 run.stderr.contains("has no knowledge store yet"),
                 "{args:?}: {run:?}"
             );
+        }
+    }
+}
+
+/// T108-006: a name that is on no map is said and exits 1, with a store and without one, also as
+/// JSON; a name that is there, or fits several nodes, exits 0.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_on_no_map_is_no_success() {
+    let p = Project::new();
+    for built in [false, true] {
+        if built {
+            p.write("src/lib.rs", "pub fn there() {}\n");
+            assert!(knowledge(&p, &["build"]).await.success);
+            let run = knowledge(&p, &["open", "src"]).await;
+            assert!(run.success, "{run:?}");
+        }
+        for args in [
+            &["open", "nosuch"][..],
+            &["open", "--json", "nosuch"],
+            &["more", "nosuch", "contains"],
+            &["show", "nosuch"],
+        ] {
+            let run = unknown(&p, args).await;
+            assert!(!run.stdout.is_empty() || !run.stderr.is_empty());
         }
     }
 }
@@ -745,5 +780,168 @@ async fn show_turn_is_the_persons_and_refused_under_a_session() {
         // T61-002: now a `PERSON_COMMANDS` row, so the engine's own refusal speaks first.
         all.contains("a Haecceity session started this engine") && !all.contains("doubling"),
         "{run:?}"
+    );
+}
+
+/// T97-002: what `knowledge me` says of four folders: `orders` imports `contracts` and names
+/// `inventory` in a document; a second copy of `orders`; and nothing for the programs their
+/// sessions ran nor for the names that only happen to be the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn t97_002_me_links_projects_by_what_they_use_and_name() {
+    let mut p = Project::new();
+    let root = p.dir.clone();
+    let data = p.home.path().join("data/hae");
+    let app = "class App:\n    pass\n\n\ndef main():\n    pass\n";
+    let orders = [
+        (
+            "app.py",
+            format!(
+                "import json\nimport shared\nfrom contracts import Line, Order\nfrom utils import helper\n\n\n{app}"
+            ),
+        ),
+        (
+            "README.md",
+            "# Orders\n\nCalls `POST /reserve` of hae-lab/inventory#2.\n".to_owned(),
+        ),
+    ];
+    let folders = [
+        (
+            "work/contracts",
+            "contracts",
+            vec![(
+                "contracts.py",
+                "class Order:\n    pass\n\n\nclass Line:\n    pass\n".to_owned(),
+            )],
+        ),
+        (
+            "work/inventory",
+            "inventory",
+            vec![
+                ("server.py", app.to_owned()),
+                ("json.py", "def loads():\n    pass\n".to_owned()),
+                ("shared.py", "def other():\n    pass\n".to_owned()),
+                ("utils.py", "def another():\n    pass\n".to_owned()),
+            ],
+        ),
+        ("work/orders", "orders", orders.to_vec()),
+        ("lab-b/orders", "orders", orders.to_vec()),
+    ];
+    let mut stores = Vec::new();
+    for (folder, repo, files) in folders {
+        p.dir = root.join(folder);
+        for (name, text) in files {
+            p.write(name, text);
+        }
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                &format!("https://git.lab:3000/hae-lab/{repo}.git"),
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&p.dir)
+                .env("HOME", p.home.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        knowledge(&p, &["build"]).await;
+        // A session here ran `cat`.
+        let dir = hae_knowledge::store_dir(&data, &p.dir);
+        let store = hae_knowledge::SqliteStore::open(&dir, &p.dir, 1).unwrap();
+        let cat = json!({"key": "dep:program:cat", "kind": "dependency", "label": "cat",
+            "text": "", "origin": "det", "source": "observe", "confidence": 1.0,
+            "evidence": {}, "valid_from": 1, "extra": {}});
+        let batch = hae_knowledge::Batch {
+            nodes: vec![serde_json::from_value(cat).unwrap()],
+            ..Default::default()
+        };
+        hae_knowledge::Store::apply(&store, batch, 1).unwrap();
+        stores.push(dir);
+    }
+    let links = |run: &Run| {
+        let mut lines: Vec<String> = (run.stdout.lines())
+            .filter(|l| ["→", "↔"].iter().any(|w| l.contains(w)))
+            .map(|l| l.trim().to_owned())
+            .collect();
+        lines.sort();
+        lines
+    };
+    // T101-003: the two copies of `orders` are one entry, and its links are said once.
+    let want = [
+        "hae-lab/orders → hae-lab/contracts: uses contracts.Line, contracts.Order",
+        "hae-lab/orders → hae-lab/inventory: named in README.md",
+    ];
+    let run = knowledge(&p, &["me"]).await;
+    let got = links(&run);
+    assert_eq!(got, want, "{run:?}");
+    let run = knowledge(&p, &["me", "--json"]).await;
+    let view: Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    assert!(!run.stdout.contains("program:"), "{view}");
+
+    // A store an earlier build made: its files are as they were, and are read again once.
+    for dir in &stores {
+        let db = rusqlite::Connection::open(dir.join("core.sqlite")).unwrap();
+        db.execute_batch(
+            "DELETE FROM symbol_refs WHERE name LIKE 'import %' OR name LIKE 'repository %'; \
+             DELETE FROM meta WHERE key = 'reads_elsewhere';",
+        )
+        .unwrap();
+    }
+    assert!(links(&knowledge(&p, &["me"]).await).is_empty());
+    knowledge(&p, &["build"]).await;
+    let run = knowledge(&p, &["me"]).await;
+    assert_eq!(links(&run), want, "this folder's links are back: {run:?}");
+}
+
+/// T97-005: a commit is found by its id alone, whole or its first digits; one the map does not
+/// hold is not said to be old when it is newer than the last build.
+#[tokio::test(flavor = "multi_thread")]
+async fn t97_005_made_takes_a_bare_commit_id() {
+    let p = Project::new();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env("HOME", p.home.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    p.write("a.rs", "pub fn a() {}\n");
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    knowledge(&p, &["build"]).await;
+    for id in [
+        &sha,
+        &sha[..7],
+        &sha.to_uppercase(),
+        &format!("commit:{}", &sha[..10]),
+    ] {
+        let run = knowledge(&p, &["made", "--json", id]).await;
+        let made: Value = serde_json::from_str(run.stdout.trim())
+            .unwrap_or_else(|e| panic!("{id}: {e}: {run:?}"));
+        assert_eq!(made["subject"]["key"], format!("commit:{sha}"), "{id}");
+    }
+    p.write("a.rs", "pub fn b() {}\n");
+    git(&["commit", "-qam", "second"]);
+    let new = git(&["rev-parse", "HEAD"]);
+    let run = knowledge(&p, &["made", &new]).await;
+    assert_eq!(
+        run.stdout,
+        format!(
+            "commit {new}: unknown: not among the commits read (the last 500, at the last build)\n"
+        )
     );
 }

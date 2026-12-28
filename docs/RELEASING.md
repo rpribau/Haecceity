@@ -9,7 +9,7 @@ object of this repository's history is ever pushed there.
 A release is a tag `vX.Y.Z` on the public `main`. Pushing the tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds four binaries on GitHub's runners
 and leaves them on a **draft** release; the owner tries one and only then publishes it. Pushes to the public `main`
-run [`ci.yml`](../.github/workflows/ci.yml) (format, clippy, tests, and the tests of `install.sh` and of the export, on
+and to a `dev/` branch run [`ci.yml`](../.github/workflows/ci.yml) (format, clippy, tests, and the tests of `install.sh` and of the export, on
 Linux and macOS).
 
 **Manual tests do not block a tag.** For 0.3.0 the owner decided that the manual test sessions are not a condition
@@ -48,12 +48,12 @@ sh scripts/test-install.sh
 sh scripts/test-public-tree.sh
 
 # 2. The version is stated once, in the workspace Cargo.toml; the binary agrees.
-grep -m1 '^version = ' Cargo.toml                    # version = "0.3.1-prerelease-4"
+grep -m1 '^version = ' Cargo.toml                    # version = "0.3.1"
 cargo build --release --locked -p hae && target/release/hae --version
 
 # 3. The changelog: rename "## [Unreleased]" to "## [<version>] - <today, UTC>". The text above the
 #    release-notes-end marker becomes the release notes, so it must read well for a user.
-grep -n '^## \[0.3.1-prerelease-4\]' CHANGELOG.md
+grep -n '^## \[0.3.1\]' CHANGELOG.md
 ```
 
 The tag must equal the workspace version or `release.yml` stops at its first step: the version bump and the

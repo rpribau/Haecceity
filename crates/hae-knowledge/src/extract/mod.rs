@@ -19,6 +19,7 @@
 mod buildfiles;
 mod code;
 mod config;
+pub(crate) mod elsewhere;
 pub mod git;
 mod lang;
 mod manifest;
@@ -26,6 +27,7 @@ mod markdown;
 mod memory;
 mod swiftpm;
 mod walk;
+pub use walk::home_or_above;
 
 use crate::types::{
     Batch, Derive, Evidence, FileSeen, KnowledgeError, NewEdge, NewNode, NodeKind, Origin,
@@ -178,6 +180,18 @@ pub fn extract_project_with(
         git::commits(cfg, &walked, &mut batch);
     }
     Ok(finish(batch))
+}
+
+/// The git history only, as [`extract_project`] reads it: a work record names the commits made
+/// up to now, not up to the last build (T98-004). Empty with `cfg.git` off.
+pub fn extract_history(cfg: &ExtractConfig) -> Batch {
+    let mut batch = Batch::default();
+    if cfg.git {
+        let files = walk::walk(cfg);
+        let walked: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        git::commits(cfg, &walked, &mut batch);
+    }
+    finish(batch)
 }
 
 /// The named project-relative paths only (after a tool call changed them). Sorted. A path the
@@ -721,7 +735,8 @@ fn file_extract(
         batch.seen_files.push(old.clone());
         return;
     }
-    let Ok(bytes) = std::fs::read(cfg.root.join(&f.path)) else {
+    // T90-002: opened once; a file that is, as opened, outside the project is not read.
+    let Ok((_, bytes)) = hae_config::opened::read_in(&cfg.root, &cfg.root.join(&f.path)) else {
         return;
     };
     // The file may have grown since the walk measured it.
@@ -1250,7 +1265,11 @@ pub(crate) fn read_text(cfg: &ExtractConfig, rel: &str) -> Option<String> {
     if !meta.is_file() || meta.len() > cfg.max_file_bytes {
         return None;
     }
-    String::from_utf8(std::fs::read(full).ok()?).ok()
+    // T90-002: read through what was opened, never out of the project.
+    let (_, bytes) = hae_config::opened::read_in(&cfg.root, &full).ok()?;
+    (bytes.len() as u64 <= cfg.max_file_bytes)
+        .then(|| String::from_utf8(bytes).ok())
+        .flatten()
 }
 
 /// Lexically resolve `target` (with `/`, `.`, `..`) against the project-relative `dir`;

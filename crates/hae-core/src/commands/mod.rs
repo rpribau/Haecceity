@@ -22,10 +22,12 @@ mod card;
 mod config;
 mod context;
 mod diff;
+pub(crate) use diff::{env_files_git_keeps, is_blob};
 mod directive;
 mod doctor;
 mod effort;
 mod export;
+pub(crate) mod finish;
 mod help;
 mod hooks;
 mod init;
@@ -59,6 +61,8 @@ mod version;
 pub mod web;
 
 pub use config::{mcp_line, safe_url, scrub, secrets_of, sign_in_secrets};
+pub use knowledge::me_lines;
+pub use ontology::{accepts, known_topic, proposal};
 pub use version::version_lines;
 
 /// The registration list: one line per command file, sorted by name.
@@ -149,6 +153,7 @@ impl Reply {
 
 /// Everything a handler may read. Shared by the engine (commands that wait for a turn) and the
 /// op router (`Busy::Now`, answered while a turn runs), so it holds no engine borrow.
+#[derive(Clone)]
 pub(crate) struct CommandCtx {
     /// Every built-in: core's and the front end's (`EngineDeps::commands`).
     pub(crate) builtins: Vec<CommandDef>,
@@ -301,12 +306,70 @@ pub(crate) fn reads_only(name: &str, args: &str) -> bool {
         // T78-001: the Team place's reads.
         "team" => matches!(
             (words.next(), words.next()),
-            (None, _) | (Some("triage"), None)
+            (None | Some("status"), _) | (Some("triage"), None)
         ),
         "kanban" => true,
         "ontology" => words.next().is_none(),
         _ => false,
     }
+}
+
+/// T93-003: the writes of the Team place, which the router answers on their own thread, on a copy
+/// of the context, beside a running turn. What each touches is locked: the team clone (git) and
+/// store, the knowledge store (`/card <n>`, `--from`, publish) and the notes file (`--from`).
+/// Its reads are [`reads_only`]; `team share` reads the chat and is no action of the place.
+pub(crate) fn beside(name: &str, args: &str) -> bool {
+    let Some(name) = builtin(name).map(|b| b.def.name) else {
+        return false;
+    };
+    let mut words = args.split_whitespace();
+    match name {
+        "card" | "directive" => true,
+        "ontology" => words.next().is_some(),
+        "team" => match words.next() {
+            Some("triage") => words.next().is_some(),
+            // Every other verb, so that a mistyped one gets its usage line now (T108-008).
+            Some(verb) => !matches!(verb, "share" | "status"),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// [`answer`] beside the engine thread. `running`: a turn is running, so this chat's work record
+/// is not finished and `/team publish` of it is refused (`--view` only shows it).
+pub(crate) fn answer_beside(
+    ctx: &CommandCtx,
+    name: &str,
+    args: &str,
+    running: bool,
+) -> (AgentEvent, Vec<Op>) {
+    let current = ctx.live.session_id.as_str();
+    let words: Vec<&str> = args.split_whitespace().filter(|w| *w != "--json").collect();
+    let ends = builtin(name).is_some_and(|b| b.def.name == "team")
+        && (words == ["publish"] || words == ["publish", current]);
+    if running
+        && ends
+        && refused(name, args, ctx.config_write).is_none()
+        && let Some(team) = ctx.team.as_ref()
+    {
+        // Another chat of this folder that ended and waits is finished (T102-003).
+        return match (words.len() == 1)
+            .then(|| team.pending_beside(current))
+            .flatten()
+        {
+            Some(other) => answer(ctx, name, &format!("publish {other}")),
+            None => event(
+                "team".to_owned(),
+                Err(
+                    "this chat's agent is still working, so its work record is not finished; \
+                     publish when the agent has finished"
+                        .into(),
+                ),
+            ),
+        };
+    }
+    answer(ctx, name, args)
 }
 
 /// The canonical name of a core built-in that becomes a turn (`/learn`), for `Op::Command`.
@@ -343,10 +406,17 @@ pub(crate) fn prompt_turn(
     Some((agent, prompt(root, mode, args)))
 }
 
+/// What a command that reads the saved chat says in one with nothing in it yet.
+pub(crate) const NO_TURN_YET: &str = "this chat has no message yet";
+
 /// The saved session (`None` before the engine saved it, or in unit tests without a store).
 pub(crate) fn saved_session(ctx: &CommandCtx) -> Result<Session, String> {
     let store = ctx.store.as_ref().ok_or("no saved session")?;
-    store.load(&ctx.live.session_id).map_err(|e| e.to_string())
+    match store.load(&ctx.live.session_id) {
+        // A chat is saved with its first message (T99-005).
+        Err(crate::CoreError::SessionNotFound(_)) => Err(NO_TURN_YET.to_owned()),
+        other => other.map_err(|e| e.to_string()),
+    }
 }
 
 /// T54-014: the engine commands that write team, config, key or forge state, or act for the
@@ -363,6 +433,7 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
         "team",
         &[
             "publish",
+            "outbox drop",
             "withdraw",
             "mute",
             "unmute",
@@ -382,8 +453,8 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
     (
         "ontology",
         &[
-            "approve", "new", "rename", "merge", "retire", "lock", "unlock", "propose", "accept",
-            "reject",
+            "approve", "new", "rename", "merge", "unalias", "retire", "restore", "lock", "unlock",
+            "propose", "accept", "reject",
         ],
     ),
     ("mcp", &["enable", "disable", "login"]),
@@ -455,40 +526,60 @@ pub(crate) fn refused_under_session(name: &str, args: &str) -> bool {
         && std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
 }
 
-/// The one reply to `Op::Command { name, args }`, and the ops it asks the engine to run next.
-pub(crate) fn answer(ctx: &CommandCtx, name: &str, args: &str) -> (AgentEvent, Vec<Op>) {
+/// The person gates of [`answer`]: the refusal, when `name args` may not run here.
+pub(crate) fn refused(name: &str, args: &str, config_write: bool) -> Option<(AgentEvent, Vec<Op>)> {
     let canonical = builtin(name).map(|b| b.def.name);
     if let Some(command) = canonical
         && refused_under_session(command, args)
     {
-        return event(
+        return Some(event(
             command.to_owned(),
             Err(format!(
                 "/{command} {} acts for you, and a Haecceity session started this engine; run \
                  it in your own terminal or on your paired page",
                 args.split_whitespace().next().unwrap_or_default()
             )),
-        );
+        ));
     }
     // `[A12]`: a writing command needs a person at this engine's front end.
     if let Some(command) = canonical
         && acts_for_person(command, args)
-        && !ctx.config_write
+        && !config_write
     {
-        return event(
+        return Some(event(
             command.to_owned(),
             Err(format!(
                 "/{command} {} acts for you, so only a person can use it: in the terminal or on \
                  the paired web page (not hae run, an editor, an automatic slot or a model)",
                 args.split_whitespace().next().unwrap_or_default()
             )),
-        );
+        ));
+    }
+    None
+}
+
+/// The one reply to `Op::Command { name, args }`, and the ops it asks the engine to run next.
+pub(crate) fn answer(ctx: &CommandCtx, name: &str, args: &str) -> (AgentEvent, Vec<Op>) {
+    if let Some(refused) = refused(name, args, ctx.config_write) {
+        return refused;
     }
     let (shown, result) = match builtin(name) {
         Some(Builtin {
             def,
             run: Some(run),
-        }) => (def.name.to_owned(), run(ctx, args)),
+        }) => {
+            // T99-004: `--json` where the command offers it prints its data, as `hae run` shows
+            // only the text. A front end with a view reads the data anyway.
+            let json =
+                def.args.contains("--json") && args.split_whitespace().any(|w| w == "--json");
+            let result = run(ctx, args).map(|mut reply| {
+                if json && !reply.data.is_null() {
+                    reply.text = serde_json::to_string_pretty(&reply.data).unwrap_or(reply.text);
+                }
+                reply
+            });
+            (def.name.to_owned(), result)
+        }
         _ => match cmd::find(&ctx.builtins, name) {
             Some(def) => (
                 def.name.to_owned(),
@@ -641,6 +732,21 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted, "keep BUILTINS sorted by name");
+    }
+
+    /// T107-004: every verb `/ontology` lists is a person's: one added to the command and not to
+    /// the table would be the agent's to run.
+    #[test]
+    fn every_ontology_verb_is_a_persons() {
+        let args = builtin("ontology").unwrap().def.args;
+        let verbs: Vec<&str> = (args.trim_matches(['[', ']']).split(" | "))
+            .flat_map(|form| form.split(' ').next().unwrap_or("").split('|'))
+            .filter(|v| !v.starts_with("--"))
+            .collect();
+        assert!(verbs.len() > 10 && verbs.contains(&"unalias"), "{verbs:?}");
+        for verb in verbs {
+            assert!(person_command("ontology", &format!("{verb} x")), "{verb}");
+        }
     }
 
     /// `[A12]` (CH4): the writing commands of chats are person-only and need a person at the

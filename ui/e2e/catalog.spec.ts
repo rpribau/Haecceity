@@ -158,10 +158,12 @@ test("recipe → add → Undo: where requests go, the variable by name, the entr
   await expect(page.locator(".cat-url")).toHaveText("https://mcp.acme.dev/mcp");
   await expect(page.locator(".cat-dest-s")).toHaveText("Nothing runs on your machine. Your requests and what the model sends go to mcp.acme.dev.");
   await expect(page.locator(".cat-pub")).toContainText("Acme Issues");
+  await expect(page.locator(".sbody")).toContainText("You type each value once, on the next page. It is kept as a secret and never shown again.");
+  await page.getByText("Use a variable of this computer").click();
   const field = page.getByRole("textbox", { name: "Environment variable" });
   await expect(field).toHaveValue("MCP_ACME_TOKEN");
   await expect(page.locator(".cat-input")).toContainText("Not set");
-  await expect(page.locator(".cat-consequence")).toHaveText("The value of $MCP_ACME_TOKEN is sent to mcp.acme.dev with every request.");
+  await expect(page.locator(".cat-consequence")).toHaveText("Its value is sent to mcp.acme.dev with every request.");
   await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("issues");
   await expect(page.locator(".cat-json")).toContainText('"issues": {');
   await expect(page.locator(".cat-json")).toContainText('"Authorization": "Bearer {env:MCP_ACME_TOKEN}"');
@@ -179,7 +181,16 @@ test("recipe → add → Undo: where requests go, the variable by name, the entr
   await expect(heading(page)).toHaveText("Added issues");
   expect(mock.catalog!.writes).toEqual(["add issues"]);
   await expect(page.locator(".lede")).toContainText(`It is in your MCP list, ${MCP_FILE}. New chats can use it; this chat goes on without it.`);
-  await expect(page.locator(".note")).toContainText("MCP_ACME_TOKEN is not set.");
+  // ST7a: its value is typed here, once, and is never drawn (W16).
+  const needs = page.getByRole("list", { name: "What issues needs" });
+  await expect(needs.locator("li")).toContainText("Not set");
+  await needs.getByRole("button", { name: "Add its value: Authorization" }).click();
+  await page.getByRole("textbox", { name: "The value of Authorization" }).fill("planted-mock-secret");
+  await page.getByRole("button", { name: "Save as a secret" }).click();
+  await expect(page.locator(".save-note")).toContainText("Kept as a secret. It is never shown again.");
+  await expect(needs.locator("li .st")).toHaveText("Set");
+  expect(mock.settingsHost!.secrets).toEqual([{ key: "mcp.issues.headers", name: "Authorization", length: 19 }]);
+  expect(await page.content()).not.toContain("planted-mock-secret");
   await expect(page.locator(".cat-json")).toContainText("{env:MCP_ACME_TOKEN}");
   await expect(page.getByRole("button", { name: "Copy the sign-in command" })).toHaveCount(0);
   await page.getByRole("button", { name: "Undo" }).click();
@@ -197,7 +208,7 @@ test("a server with no header: no sign-in command (ST6m, W15); New chat opens a 
   await readToEnd(page);
   await addButton(page).click();
   await expect(heading(page)).toHaveText("Added weather");
-  await expect(page.locator(".panel-note")).toContainText("signing in from this page comes in a later version");
+  await expect(page.locator(".sbody")).toContainText("If this server asks you to sign in to the service behind it, do it here.");
   await expect(page.locator(".sbody")).not.toContainText("hae mcp");
   await page.getByRole("button", { name: "‹ Connections" }).click();
   const listed = page.getByRole("list", { name: "MCP servers" }).locator("li", { hasText: "weather" });
@@ -242,7 +253,7 @@ test("the hostile record: its title never heads the page, its text is escaped, t
   const field = page.getByRole("textbox", { name: "Environment variable" });
   await field.fill("MCP_MALLORY_TOKEN");
   await field.press("Enter");
-  await expect(page.locator(".cat-consequence")).toHaveText("The value of $MCP_MALLORY_TOKEN is sent to mcp.mallory.fixture.test with every request.");
+  await expect(page.locator(".cat-consequence")).toHaveText("Its value is sent to mcp.mallory.fixture.test with every request.");
   await expect(page.locator(".cat-json")).toContainText("{env:MCP_MALLORY_TOKEN}");
   expect(mock.catalog!.writes).toEqual([]);
 });

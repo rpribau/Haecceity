@@ -45,7 +45,7 @@ export const W = {
   tokenIn: (name: string) => `a token in $${name}`,
 
   startTitle: (slug: string) => `Start a team for ${slug}`,
-  signIn: { title: (host: string) => `Sign in to ${host} first`, body: "The team's files go to the forge as you. Sign in once, in a terminal:", copy: "Copy the sign-in command", again: "Check again", fine: "Check again reads this machine's sign-ins; it sends nothing." },
+  signIn: { title: (host: string) => `Sign in to ${host} first`, body: "The team's files go to the forge as you.", again: "Check again", settings: "This Gitea in Settings", fine: "Check again reads this machine's sign-ins; it sends nothing." },
   ready: {
     where: "Where the team's files go",
     help: (host: string, slug: string) => `An empty repository on ${host}, beside ${slug}. Make it first on `,

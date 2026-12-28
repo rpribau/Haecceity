@@ -35,6 +35,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::session::{Session, SessionStore};
+use crate::team_read::{Read, TeamRead};
 use crate::trace::{ExitStatus, TraceRecord};
 
 pub use crate::prompt::{OWN_TOOLS_HEADING, OwnTools, own_tools, search_pointer, symbol_languages};
@@ -47,7 +48,7 @@ pub const NAME: &str = hae_protocol::keys::KNOWLEDGE;
 /// `team`: the team tool, which also answers `scope: "team"`.
 pub fn description(languages: Option<&[String]>, team: bool) -> String {
     let Some(languages) = languages else {
-        return "Answers questions about your team's shared knowledge, without reading files: open a directive, card, person, repository, team or concept by its key (`directive:<id>`, `card:`, `person:`, `repo:`, `team:`, `concept:`), see what past sessions did about one with `recent`, or search them with `find` and `scope: \"team\"`. This project has no knowledge map yet, so other names are not answered.".to_owned();
+        return "Answers questions about your team's shared knowledge, without reading files: open a directive, card, person, repository, team or concept by its key (`directive:<id>`, `card:`, `person:`, `repo:`, `team:`, `concept:`), see what past sessions did about one with `recent`, or search them with `find` and `scope: \"team\"`. A card also opens by the name the forge shows, `owner/name#4`; it says its lane, its pull request's state and how old that is. This project has no knowledge map yet, so other names are not answered.".to_owned();
     };
     let reads = crate::prompt::symbol_languages(languages).map_or_else(
         || {
@@ -61,7 +62,7 @@ pub fn description(languages: Option<&[String]>, team: bool) -> String {
         },
     );
     let team = if team {
-        " `scope: \"team\"` searches the team's shared map."
+        " `scope: \"team\"` searches the team's shared map. Open a card as `owner/name#4`: it says its lane, its pull request's state and how old that is, and who worked on it (branch, commits, files); a link marked `proposed` is a guess nobody confirmed."
     } else {
         ""
     };
@@ -73,7 +74,7 @@ pub fn description(languages: Option<&[String]>, team: bool) -> String {
 /// The one definition of both copies of the tool (the project's and the team's, G3).
 pub fn definition(languages: Option<&[String]>, team: bool) -> ToolDefinition {
     let name = if team {
-        "open/recent: a label, a key such as `mod:src/net`, a project path such as `src/net`, or a team key such as `directive:<id>` (directive:, concept:, card:, person:, repo:, team: keys are the team's)"
+        "open/recent: a label, a key such as `mod:src/net`, a project path such as `src/net`, a card such as `owner/name#4`, or a team key such as `directive:<id>` (directive:, concept:, card:, person:, repo:, team: keys are the team's)"
     } else {
         "open/recent: a label, a key such as `mod:src/net`, or a project path such as `src/net`"
     };
@@ -106,12 +107,12 @@ pub fn definition(languages: Option<&[String]>, team: bool) -> ToolDefinition {
 /// `knowledge.hint` on.
 pub const NOTHING_ON_THE_MAP: &str = "Nothing on the map matches. The map holds names and documents, not file contents: use `grep` for literal text.";
 
-/// `answer` with nothing in it: `not found`, a `find` without hits, a `recent` without items.
+/// `answer` with nothing in it: `not found`, a `find` without hits, a `recent` without items or chats.
 pub fn is_empty_answer(answer: &Answer) -> bool {
     match answer {
         Answer::NotFound { .. } => true,
         Answer::Found(f) => f.hits.is_empty(),
-        Answer::Recent(r) => r.items.is_empty(),
+        Answer::Recent(r) => r.items.is_empty() && r.chats.is_empty(),
         _ => false,
     }
 }
@@ -206,7 +207,9 @@ pub fn show_lines(
             "{rel}: not shown (the map does not read it: hidden, ignored, excluded, a link or too large)"
         ));
     }
-    let bytes = std::fs::read(&real).map_err(|e| format!("{rel}: {e}"))?;
+    // T90-002: read through what was opened, never out of the project.
+    let (_, bytes) =
+        hae_config::opened::read_in(&root, &real).map_err(|e| format!("{rel}: {e}"))?;
     let text = String::from_utf8(bytes)
         .ok()
         .filter(|t| !t.contains('\0'))
@@ -342,10 +345,12 @@ pub struct KnowledgeCore {
     started: Mutex<HashSet<String>>,
     /// The one startup warning (§4.3): the store was corrupt and set aside.
     warning: Mutex<Option<String>>,
+    /// What [`NOT_TAKEN`] held: worth knowing, and nothing failed (T107-012).
+    note: Mutex<Option<String>>,
     /// The team store (docs/design/KNOWLEDGE-CORE-2.md §8.3 step 4, audit F10; TK0): the seam the
     /// `knowledge` tool's routing reads (TK4: keys `directive:`, `concept:`, `card:`, `person:`,
     /// `repo:`, `team:` go here) and TK6 sets with [`KnowledgeCore::with_team`]. `None` today.
-    team: Option<Arc<dyn Store>>,
+    team: Option<Arc<TeamRead>>,
     /// What the build is reading (FR1): [`progress_for`] the project root.
     progress: Arc<Progress>,
     /// CH2: per chat, what this engine has stored of it (§9.6 caps).
@@ -770,7 +775,7 @@ impl KnowledgeCore {
             note
         });
         // T49-013: a refused repository is said once, where the person looks.
-        let warning = [warning, note, git_skipped(&extract)]
+        let warning = [warning, git_skipped(&extract)]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{a}\n{b}"));
@@ -797,6 +802,7 @@ impl KnowledgeCore {
             seeds: Mutex::default(),
             started: Mutex::default(),
             warning: Mutex::new(warning),
+            note: Mutex::new(note),
             team: None,
             progress,
             chats: Mutex::default(),
@@ -833,14 +839,14 @@ impl KnowledgeCore {
     }
 
     /// Set the team store (TK6's wiring; tests hand in a `MemStore`), before the core is shared.
-    pub fn with_team(self: Arc<Self>, team: Option<Arc<dyn Store>>) -> Arc<Self> {
+    pub fn with_team(self: Arc<Self>, team: Option<Arc<TeamRead>>) -> Arc<Self> {
         let mut me = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_team before sharing"));
         me.team = team;
         Arc::new(me)
     }
 
     /// The team store, when one is open (TK0 seam; see the field).
-    pub fn team(&self) -> Option<&Arc<dyn Store>> {
+    pub fn team(&self) -> Option<&Arc<TeamRead>> {
         self.team.as_ref()
     }
 
@@ -1023,7 +1029,7 @@ impl KnowledgeCore {
         }
         let label = |card: &str| {
             (self.team.as_ref())
-                .and_then(|t| t.node(card).ok().flatten())
+                .and_then(|t| t.store().node(card).ok().flatten())
                 .map_or_else(|| card.to_owned(), |n| n.label)
         };
         apply(
@@ -1626,6 +1632,11 @@ impl KnowledgeCore {
             )
         };
         let at = now_secs();
+        if end == "failed"
+            && let Some(journal) = self.journal(&session)
+        {
+            journal.append(&[Line::Failed { turn }]);
+        }
         let o = Observation::TurnFinished {
             session: session.clone(),
             turn,
@@ -1788,6 +1799,11 @@ impl KnowledgeCore {
         crate::run::lock(&self.warning).take()
     }
 
+    /// The startup note, once: an older store of this repository, or why this one is read again.
+    pub fn take_note(&self) -> Option<String> {
+        crate::run::lock(&self.note).take()
+    }
+
     /// Why the build reads no git history here, if `knowledge.git` is on and the shared git
     /// decision refuses the project's repository (`/knowledge status`, T49-013).
     pub fn git_skipped(&self) -> Option<String> {
@@ -1931,10 +1947,26 @@ impl KnowledgeCore {
     /// all` runs on every registered project store (TK1); the tool calls this on
     /// `spawn_blocking`.
     pub fn answer(&self, query: &Query) -> Result<Answer, String> {
-        // KNOWLEDGE-CORE-2.md §10.1 (audit F10; TK4): team keys and `find` with `scope: team`.
-        if let Some(team) = self.team.as_deref().filter(|_| crate::team::to_team(query)) {
-            return crate::team::team_answer(team, query);
+        self.read(query, false).map(|r| r.answer)
+    }
+
+    /// [`KnowledgeCore::answer`] with where it is from. With a team, team keys and `find` with
+    /// `scope: team` go to its store (KNOWLEDGE-CORE-2.md §10.1; audit F10) and what teammates
+    /// published is joined to this project's rows (T100-001). `of_team`: ask the team's store.
+    pub fn read(&self, query: &Query, of_team: bool) -> Result<Read, String> {
+        match &self.team {
+            Some(t) => t.answer(query, Some(&*self.store), of_team, &|q| self.own(q)),
+            None if of_team => Err(crate::team::TEAM_OFF.into()),
+            None => self.own(query).map(|answer| Read {
+                answer,
+                from_team: false,
+                joined: false,
+            }),
         }
+    }
+
+    /// This project's answer alone.
+    pub fn own(&self, query: &Query) -> Result<Answer, String> {
         let seeds = crate::run::lock(&self.seeds).clone();
         if let (Query::Find { scope, .. }, Some(data)) = (query, &self.opts.data_dir)
             && *scope == Scope::All
@@ -2047,7 +2079,7 @@ pub fn cap_new_nodes(batch: &mut Batch, room: u64, exists: &dyn Fn(&str) -> bool
     before - batch.nodes.len()
 }
 
-/// The note [`KnowledgeCore::open`] leaves in a new store folder for the start's one warning:
+/// The note [`KnowledgeCore::open`] leaves in a new store folder for the start's one note:
 /// an old store of the same repository was not taken (T49-018), or the store was brought up to
 /// this format (FIND.md).
 const NOT_TAKEN: &str = "not-taken.txt";

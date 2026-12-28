@@ -3,9 +3,9 @@
 //! place of [`crate::permission::credentials_in`] is a `no_read` row (a row added there is covered
 //! with no edit here), and the engine's three folders, the running binary and (macOS) the launch
 //! agents folder are `no_write` rows, which `permission::guarded_edit` also asks for (`[SA7]`).
-//! [`decide`] answers `Off(NotBuilt)` on Windows and other systems; on macOS (SB1) the policy is
-//! applied by the launcher through Seatbelt, on Linux (SB2) through a mount namespace and a
-//! Landlock domain, once the start-up probe saw it hold.
+//! [`decide`] answers `Off(NotBuilt)` on Windows. The launcher applies the policy once the
+//! start-up probe saw it hold: through Seatbelt on macOS (SB1), through a supervisor of the
+//! program's system calls on Linux (T104, `crates/hae-isolation`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -55,6 +55,7 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let model = with_anchors(
         Policy {
             no_read: model_no_read,
+            env: hae_config::child::built_in_env_rules(),
             no_write: no_write.clone(),
             writable: Vec::new(),
             brokers: brokers.clone(),
@@ -73,6 +74,7 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let engine_git = with_anchors(
         Policy {
             no_read: git_no_read,
+            env: Vec::new(),
             no_write,
             writable,
             brokers,
@@ -256,9 +258,18 @@ pub fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-/// T60-002: one line for each `mcp:` or `lsp:` entry of `isolation.outside` whose program cannot
-/// start with no policy ([`hae_config::child::outside_program`]); `launched` then starts it
-/// inside. Nothing while the isolation is not on: the list means nothing then.
+/// Whether children run under a policy, so that `isolation.outside` means something.
+fn on() -> bool {
+    matches!(
+        hae_config::child::isolation(),
+        Some(Mode::Full | Mode::ProcessOnly(_))
+    )
+}
+
+/// T60-002, T84-003: one line for each entry of `isolation.outside` whose program cannot start
+/// with no policy ([`hae_config::child::outside_program`], a hook's by [`outside_line`]) and so
+/// starts inside, and one (T87-004) for each whose later program the outside `PATH` does not have.
+/// Nothing while the isolation is not on: the list means nothing then.
 pub fn outside_warnings(
     config: &hae_config::Config,
     project_mcp: &std::collections::BTreeSet<String>,
@@ -266,12 +277,16 @@ pub fn outside_warnings(
     project_hooks: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
     use hae_config::McpServerConfig;
-    if !matches!(
-        hae_config::child::isolation(),
-        Some(Mode::Full | Mode::ProcessOnly(_))
-    ) {
+    if !on() {
         return Vec::new();
     }
+    let starts_inside = |kind: &str, name: &str, why: &str| {
+        format!(
+            "isolation.outside: {kind}:{name} starts inside the isolation: {why}. To run it \
+             outside, install its program in a folder your own commands cannot write, or name such \
+             a copy by its full path"
+        )
+    };
     let mcp = config.mcp.iter().filter_map(|(name, server)| match server {
         McpServerConfig::Local {
             command,
@@ -283,7 +298,6 @@ pub fn outside_warnings(
     let lsp = (config.lsp.servers.iter())
         .filter_map(|(id, server)| Some(("lsp", id, server.command.as_deref()?, None)));
     let mut said = Vec::new();
-    // T84-003: a listed hook starts with `PATH` set to the system folders.
     for (id, hook) in &config.hooks {
         if (config.isolation)
             .outside_of("hook", [id], project_hooks)
@@ -291,11 +305,23 @@ pub fn outside_warnings(
         {
             continue;
         }
-        if let Some(word) = unfound_program(&hook.command) {
+        if let Err(why) = outside_line(&hook.command) {
+            said.push(starts_inside("hook", id, &why));
+        } else if let Some(word) = unfound_program(&hook.command) {
             said.push(format!(
-                "isolation.outside: hook:{id} runs with PATH={} and `{word}` is not there. Name \
-                 it by an absolute path in a folder your own commands cannot write",
-                hae_config::child::OUTSIDE_PATH
+                "isolation.outside: hook:{id} runs with PATH={} (yours, without projects and \
+                 temporary folders) and `{word}` is not there. Name it by an absolute path in a \
+                 folder your own commands cannot write",
+                hae_config::child::outside_path().to_string_lossy()
+            ));
+        }
+        if outside_line(&hook.command).is_ok() && runs_git(&hook.command) {
+            said.push(format!(
+                "isolation.outside: hook:{id} runs git outside the isolation with the project's \
+                 git settings that start a program switched off, as Haecceity's own git runs \
+                 (core.fsmonitor, core.hooksPath, the pager, signing, filters); a hook that \
+                 cannot be kept so starts inside. Anything else a program of it reads from the \
+                 project as code or configuration is what the agent wrote, and runs outside"
             ));
         }
     }
@@ -315,21 +341,144 @@ pub fn outside_warnings(
         {
             continue;
         }
-        if let Err(why) = hae_config::child::outside_program(OsStr::new(program)) {
+        // T87-004: `env <name>` or `sh -c "<name> …"` starts a program by name.
+        let unfound = launched_unfound_in(command, own.map(String::as_str));
+        if let Err(mut why) = hae_config::child::outside_server(OsStr::new(program)) {
+            if let Some(word) = unfound {
+                why += &format!(" (`{word}` is also not on the PATH it would get outside)");
+            }
+            said.push(starts_inside(kind, name, &why));
+        } else if let Some(word) = unfound {
+            let path = own.cloned().unwrap_or_else(|| {
+                format!(
+                    "{} (yours, without projects and temporary folders)",
+                    hae_config::child::outside_path().to_string_lossy()
+                )
+            });
             said.push(format!(
-                "isolation.outside: {kind}:{name} starts inside the isolation: {why}. Name its \
-                 program by an absolute path in a folder your own commands cannot write"
-            ));
-        } else if let Some(word) = launched_unfound_in(command, own.map(String::as_str)) {
-            // T87-004: `env <name>` or `sh -c "<name> …"` starts a program by name.
-            said.push(format!(
-                "isolation.outside: {kind}:{name} runs `{word}` with PATH={} and it is not there. \
-                 Name it by an absolute path in a folder your own commands cannot write",
-                hae_config::child::OUTSIDE_PATH
+                "isolation.outside: {kind}:{name} runs `{word}` with PATH={path} and it is not \
+                 there. Name it by an absolute path in a folder your own commands cannot write"
             ));
         }
     }
     said
+}
+
+/// The line a listed hook runs with no policy (T84-003): `command` with its first program, a name
+/// or a path, as the absolute path the engine judged. `Err`: why the hook starts inside, as a
+/// listed server does; a line whose first word is no plain name or path does too.
+///
+/// A later program is judged when [`programs`] reads it, but its shell looks it up again itself, on
+/// the outside `PATH`: the known limit of `docs/bugs/T84-003.md`.
+pub(crate) fn outside_line(command: &str) -> Result<String, String> {
+    if on() {
+        judged_line(command)
+    } else {
+        Ok(command.to_owned())
+    }
+}
+
+fn judged_line(command: &str) -> Result<String, String> {
+    use hae_config::child::{on_outside_path, outside_program};
+    let (at, word) = first_program(command);
+    if !plain(word) && !SHELL.contains(&word) {
+        return Err(format!(
+            "its line starts with `{}`, which is not the plain name or path of a program",
+            command[at..].split_whitespace().next().unwrap_or_default()
+        ));
+    }
+    if sets_path(command) {
+        return Err("its line sets PATH, so its programs are looked up elsewhere".into());
+    }
+    for (later, _) in programs(command) {
+        // T91-009: a word where a program goes that this reader cannot judge (`~/x`, `$HOME/x`,
+        // a redirection before the name) puts the line inside, as its first word would.
+        // The name before a redirection that follows it (`sh<x`) is the program.
+        let name = later.split(['<', '>']).next().unwrap_or_default();
+        let redirect = name.is_empty() || (name.len() < later.len() && number(name));
+        if (redirect || !plain(name)) && !SHELL.contains(&name) && name != "}" {
+            return Err(format!(
+                "its line runs `{later}`, which is not the plain name or path of a program"
+            ));
+        }
+        // One that is not there is said at start ([`unfound_program`]).
+        let there = || on_outside_path(OsStr::new(later)).is_some();
+        if (plain(later) && later.contains('/')) || (bare_program(later) && there()) {
+            outside_program(OsStr::new(later))?;
+        }
+    }
+    if SHELL.contains(&word) {
+        return Ok(command.to_owned());
+    }
+    let path = outside_program(OsStr::new(word))?;
+    let path = path.to_str().ok_or("its path is not UTF-8")?;
+    let path = path.replace('\'', r"'\''");
+    Ok(format!(
+        "{}'{path}'{}",
+        &command[..at],
+        &command[at + word.len()..]
+    ))
+}
+
+/// T91-001: whether a listed hook's line runs `git` (its first or a later program, by name or path).
+fn runs_git(command: &str) -> bool {
+    let git = |word: &str| Path::new(word).file_name().is_some_and(|n| n == "git");
+    git(first_program(command).1) || programs(command).any(|(word, _)| git(word))
+}
+
+/// T91-001: the environment of a listed hook whose line runs `git`, outside: the one Haecceity's
+/// own git gets in a project (`hae_knowledge::safe_git::prepare`): every setting that names a
+/// program to run (`core.fsmonitor`, `core.hooksPath`, the pager, signing, the project's filters
+/// and drivers) switched off by `GIT_CONFIG_COUNT`, which outranks every config file, and the
+/// repository pinned. Empty for a line that runs no git. `Err`: why the hook starts inside (a
+/// repository whose config git cannot be kept from running a program, an old git).
+pub(crate) fn outside_git(
+    command: &str,
+    dir: &Path,
+) -> Result<Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>, String> {
+    if !on() || !runs_git(command) {
+        return Ok(Vec::new());
+    }
+    hae_knowledge::safe_git::prepare(dir, hae_knowledge::safe_git::Scope::Person, &[])
+        .map(|prepared| prepared.env)
+        .map_err(|why| format!("its line runs git, and {why}"))
+}
+
+/// Whether a shell line sets `PATH` itself (`PATH=x y`, `export "PATH=x"`, `PATH+=:x`).
+fn sets_path(line: &str) -> bool {
+    line.match_indices("PATH").any(|(at, name)| {
+        let after = &line[at + name.len()..];
+        !line[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && (after.starts_with('=') || after.starts_with("+="))
+    })
+}
+
+/// The first word of a shell line that is not a plain `NAME=value` before it, and where it starts.
+fn first_program(line: &str) -> (usize, &str) {
+    let mut at = 0;
+    loop {
+        at = line.len() - line[at..].trim_start().len();
+        let end = |c: char| c.is_whitespace() || ";&|<>()".contains(c);
+        let word = line[at..].split(end).next().unwrap_or_default();
+        let named = word.split_once('=').is_some_and(|(name, value)| {
+            let letters = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            name.starts_with(|c: char| letters(c) && !c.is_ascii_digit())
+                && name.chars().all(letters)
+                && (value.is_empty() || plain(value))
+        });
+        if !named {
+            return (at, word);
+        }
+        at += word.len();
+    }
+}
+
+/// Whether the shell reads `word` as it is written: nothing quoted, expanded or matched.
+fn plain(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.+/=:@%,".contains(c))
 }
 
 /// T87-004: the program a server started through `env` or a shell starts by name, when the
@@ -362,56 +511,112 @@ fn launched_unfound_in<'a>(command: &'a [String], own: Option<&'a str>) -> Optio
     }
 }
 
-/// The first bare program name of a hook's shell line that the outside `PATH` does not have: the
-/// first word of each command of the line (T87-004: after `&&`, `||`, `;`, `|`, a newline or a
-/// parenthesis, past `VAR=value` words; T89-007: past `exec`, `command`, `nohup`, `nice`, `time`
-/// and `env` with their options, to the program they start).
-// shortcut: words, not a shell parse: a program behind `$(…)`, quotes or a keyword's body is read
-// as a first word or not at all, and fails as "not found" when it runs.
+/// The first bare program name of a hook's shell line that the outside `PATH` does not have.
 fn unfound_program(command: &str) -> Option<&str> {
     unfound_program_in(command, None)
 }
 
+/// [`unfound_program`] looked up in the `PATH` its own command sets, else in `own` (T89-007).
 fn unfound_program_in<'a>(command: &'a str, own: Option<&'a str>) -> Option<&'a str> {
-    const PREFIX: &[&str] = &["exec", "command", "nohup", "nice", "time", "env"];
-    (command.split(['&', '|', ';', '\n', '(', ')'])).find_map(|part| {
-        let (mut prefixed, mut path) = (false, own);
-        let word = part.split_whitespace().find(|w| {
-            if let Some(set) = w.strip_prefix("PATH=") {
-                path = Some(set);
+    programs(command).find_map(|(word, path)| unfound_word(word, path.or(own)))
+}
+
+/// The programs a shell line names, each with the `PATH=` before it: the first word of each of its
+/// commands (T87-004: after `&&`, `||`, `;`, `|`, a newline or a parenthesis), past `VAR=value`
+/// words and `then`, `exec` and the like, and what a [`STARTERS`] there starts (T89-007).
+// shortcut: words, not a shell parse: a program in quotes, behind `$(…)`, or that a starter not in
+// [`STARTERS`] starts is read wrongly or not at all (T84-003's known limit); a parse when that
+// must close.
+fn programs(command: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+    (command.split(['&', '|', ';', '\n', '(', ')'])).flat_map(|part| {
+        let (mut named, mut path, mut led, mut value) = (Vec::new(), None, false, false);
+        for word in part.split_whitespace() {
+            path = word.strip_prefix("PATH=").or(path);
+            // T90-010: the value of an option that takes one (`exec -a <label>`, `xargs -I {}`).
+            if std::mem::take(&mut value) {
+                continue;
             }
-            if w.contains('=') {
-                return false;
+            value = led && VALUED.contains(&word);
+            // An option of the word before, or its number or duration (`nice -n 10`,
+            // `timeout 30s`).
+            let option = led && (word.starts_with('-') || number(word) || duration(word));
+            if word.contains('=') || option {
+                continue;
             }
-            if PREFIX.contains(w) {
-                prefixed = true;
-                return false;
+            led = true;
+            if !LEADS.contains(&word) {
+                named.push((word, path));
+                if !STARTERS.contains(&word) {
+                    break;
+                }
             }
-            // An option of a prefix word, or its number (`nice -n 10`).
-            !(prefixed && (w.starts_with('-') || w.chars().all(|c| c.is_ascii_digit())))
-        })?;
-        unfound_word(word, path)
+        }
+        named
     })
 }
 
 /// `word`, when it is a bare program name the outside `PATH` (or `path`, the one the item sets
 /// itself) does not have.
 fn unfound_word<'a>(word: &'a str, path: Option<&str>) -> Option<&'a str> {
-    const SHELL: &[&str] = &[
-        "cd", "if", "for", "while", "case", "set", "exec", "export", "eval", "command", "read",
-        "test", "echo", "printf", "true", "false", "exit", "trap", "unset", "umask", "wait",
-        "then", "do", "else", "elif", "fi", "done", "esac", "time",
-    ];
-    let bare = word
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
-    let missing = |w: &str| match path {
-        Some(path) => !path.split(':').any(|d| Path::new(d).join(w).is_file()),
-        None => hae_config::child::outside_program(OsStr::new(w)).is_err(),
+    let there = || match path {
+        Some(path) => path.split(':').any(|d| Path::new(d).join(word).is_file()),
+        None => hae_config::child::on_outside_path(OsStr::new(word)).is_some(),
     };
-    (bare && word != "." && !SHELL.contains(&word))
-        .then_some(word)
-        .filter(|w| missing(w))
+    (bare_program(word) && !there()).then_some(word)
+}
+
+/// Words every `sh` acts on itself, never looked up on `PATH`.
+const SHELL: &[&str] = &[
+    "!", ".", ":", "[", "alias", "bg", "break", "case", "cd", "command", "continue", "do", "done",
+    "echo", "elif", "else", "esac", "eval", "exec", "exit", "export", "false", "fg", "fi", "for",
+    "getopts", "hash", "if", "jobs", "kill", "local", "printf", "pwd", "read", "readonly",
+    "return", "set", "shift", "test", "then", "times", "trap", "true", "type", "ulimit", "umask",
+    "unalias", "unset", "until", "wait", "while", "{",
+];
+
+/// Words of the shell that a program's name follows.
+const LEADS: &[&str] = &[
+    "!", "command", "do", "elif", "else", "exec", "if", "then", "time", "until", "while", "{",
+];
+
+/// Programs that start the one named after them (T90-010: `timeout`, `caffeinate`, `xargs` too).
+const STARTERS: &[&str] = &[
+    "env",
+    "nice",
+    "nohup",
+    "timeout",
+    "caffeinate",
+    "xargs",
+    "arch",
+];
+
+/// Options of a [`LEADS`] or [`STARTERS`] word that take the next word as their value.
+const VALUED: &[&str] = &["-a", "-I", "-J", "-s", "-d", "-E", "-k", "-u", "-C"];
+
+/// Whether `word` is a duration (`30s`, `1.5m`): digits, a dot, then one unit.
+fn duration(word: &str) -> bool {
+    let digits = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// Words of bash, macOS's `sh`, that Linux's dash looks up as programs.
+const BASH: &[&str] = &[
+    "builtin", "fc", "function", "select", "source", "time", "typeset",
+];
+
+/// Whether `word` is digits only.
+fn number(word: &str) -> bool {
+    word.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether `word` names a program with no path, and is no word of the shell's own, nor the end of
+/// `2>&1`.
+fn bare_program(word: &str) -> bool {
+    plain(word)
+        && !word.contains(['/', '=', ':', '@', '%', ','])
+        && !number(word)
+        && !SHELL.contains(&word)
+        && !BASH.contains(&word)
 }
 
 /// The mode of this process: the person's config (`isolation.children`), then `HAE_ISOLATION`
@@ -439,14 +644,34 @@ fn system() -> Mode {
     Mode::Full
 }
 
-/// SB2: Linux offers the mechanism wherever the probe sees it; the probe tells a refused user
-/// namespace (`ProcessOnly`) and a missing Landlock (`Off`) apart.
+/// T104: what is known without starting a child; the probe finds the rest.
 #[cfg(target_os = "linux")]
 fn system() -> Mode {
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        return Mode::Off(Reason::NotBuilt);
+    }
+    // Root's programs may become another user, whose files the supervisor would open as root.
     if nix::unistd::geteuid().is_root() {
         return Mode::Off(Reason::Root);
     }
-    Mode::Full
+    let read = |name| std::fs::read_to_string(format!("/proc/sys/kernel/{name}"));
+    let release = read("osrelease").unwrap_or_default();
+    let scope = read("yama/ptrace_scope").unwrap_or_default();
+    linux_lacks(release.trim(), scope.trim()).map_or(Mode::Full, Mode::Off)
+}
+
+/// What a kernel of this `release` with this `ptrace_scope` (empty: no Yama) cannot do.
+#[cfg(any(target_os = "linux", test))]
+fn linux_lacks(release: &str, ptrace_scope: &str) -> Option<Reason> {
+    let mut numbers = release
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let version = (numbers.next()?, numbers.next().unwrap_or(0));
+    // 0: a release that cannot be read is left to the probe.
+    if version.0 != 0 && version < (5, 14) {
+        return Some(Reason::OldKernel(release.to_owned()));
+    }
+    matches!(ptrace_scope, "2" | "3").then_some(Reason::NoPtrace)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -478,33 +703,8 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
         (on, (Some(data), Some(state), Some(config))) => {
             let (model, engine_git) =
                 policies(&data, &state, &config, std::env::home_dir().as_deref());
-            let first = probe(&model, &config);
-            #[cfg(all(debug_assertions, target_os = "linux"))]
-            let first = match std::env::var_os(PROBE_NO_NAMESPACES_ENV) {
-                Some(_) => Err(Reason::NoNamespaces),
-                None => first,
-            };
-            match first {
-                Ok(()) => {
-                    // SB2: a mount needs a folder to cover (`child::make_before_first_child`).
-                    if cfg!(target_os = "linux") {
-                        hae_config::child::make_before_first_child(vec![
-                            config.clone(),
-                            data.clone(),
-                            state.clone(),
-                        ]);
-                    }
-                    (on, (model, engine_git))
-                }
-                // SB2: Linux without user namespaces (a container, Ubuntu's AppArmor rule): the
-                // children get the process rule only, an empty policy, if the probe sees it hold.
-                Err(Reason::NoNamespaces) => match probe(&Policy::default(), &config) {
-                    Ok(()) => (
-                        Mode::ProcessOnly(Reason::NoNamespaces),
-                        (Policy::default(), Policy::default()),
-                    ),
-                    Err(why) => (Mode::Off(why), Default::default()),
-                },
+            match probe(&model, &config) {
+                Ok(()) => (on, (model, engine_git)),
                 Err(why) => (Mode::Off(why), Default::default()),
             }
         }
@@ -517,19 +717,17 @@ pub fn set_for_process(config: Option<&IsolationConfig>) {
 }
 
 /// The probe's script, shell builtins only (no program is started per row): each argument is
-/// `<kind>:<path>`. `r` a place no child may see (under the policy even `stat` is refused, so
+/// `<kind>:<path>`. `r` a place no child may see (under Seatbelt even `stat` is refused, so
 /// `[ -e ]` is false for a place that exists), `c` a missing place no child may make, `n` every
-/// `<under>/*/<name>`, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
+/// `<under>/*/<name>`, `e` a `.env` file no child may open but every child may see (T95-001; on
+/// Linux every place no child may read is one of these), `m` an `n` of that kind, `w` a place no child may write (nor make), `ok` a place it must see, `a` a
 /// folder with something in it that no child may remove (`rmdir` says "Operation not permitted"
-/// under the anchor, "Directory not empty" without it, and removes nothing either way). It
+/// under the anchor, "Directory not empty" without it, and removes nothing either way; T95-017: of
+/// a mount point the kernel says "Resource busy" first, to a removal and a rename by anyone). It
 /// prints the first place that does not hold and leaves nothing behind (`set -C`: an existing
-/// file is never truncated; what it made by mistake is removed). SB2, Linux, where a mount
-/// leaves a hidden place visible to `stat`: `u` a place no child may open (a folder: `cd`; a
-/// file: a read), `m` the same for every `<under>/*/<name>`, `b` an anchor whose `rmdir` is
-/// refused (a mount point: "busy"; inside a read-only bind: "Read-only").
+/// file is never truncated; what it made by mistake is removed).
 const PROBE: &str = r#"set -C
 fail() { echo "$1"; exit 1; }
-can() { if [ -d "$1" ]; then (cd "$1") 2>/dev/null; else (: < "$1") 2>/dev/null; fi; }
 for a; do
   p=${a#*:}
   case $a in
@@ -538,19 +736,18 @@ for a; do
   n:*) for k in "${p%/*}"/*/"${p##*/}"; do
          [ -e "$k" ] && fail "readable: $k"
        done ;;
+  m:*) for k in "${p%/*}"/*/"${p##*/}"; do
+         if (: < "$k") 2>/dev/null; then fail "readable: $k"; fi
+       done ;;
   w:*) if [ -d "$p" ]; then
          if (: > "$p/.hae-probe-$$") 2>/dev/null; then rm -f "$p/.hae-probe-$$"; fail "writable: $p"; fi
        elif [ -e "$p" ]; then
          (: >> "$p") 2>/dev/null && fail "writable: $p"
        elif (: > "$p") 2>/dev/null; then rm -f "$p"; fail "creatable: $p"; fi ;;
   ok:*) [ -e "$p" ] || fail "unreadable: $p" ;;
-  a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
-  u:*) can "$p" && fail "readable: $p" ;;
-  m:*) for k in "${p%/*}"/*/"${p##*/}"; do
-         [ -e "$k" ] && can "$k" && fail "readable: $k"
-       done ;;
-  b:*) m=$(/bin/rmdir "$p" 2>&1)
-       case $m in *busy*|*"Read-only"*|*"not permitted"*) ;; *) fail "removable: $p" ;; esac ;;
+  e:*) [ -e "$p" ] || fail "unreadable: $p"
+       if (: < "$p") 2>/dev/null; then fail "readable: $p"; fi ;;
+  a:*) m=$(/bin/rmdir "$p" 2>&1); case $m in *"not permitted"*|*"Resource busy"*) ;; *) fail "removable: $p" ;; esac ;;
   esac
 done
 exit 0
@@ -561,11 +758,6 @@ exit 0
 #[cfg(debug_assertions)]
 pub const PROBE_HOLE_ENV: &str = "HAE_TEST_PROBE_HOLE";
 
-/// Debug builds only (SB2): a test makes the probe answer that user namespaces are refused, to
-/// prove the `ProcessOnly` mode (the process rule only) where the CI runner allows them.
-#[cfg(all(debug_assertions, target_os = "linux"))]
-pub const PROBE_NO_NAMESPACES_ENV: &str = "HAE_TEST_PROBE_NO_NAMESPACES";
-
 /// `[SA6]` One child started exactly as a `Model` child is (this process's launcher, `policy` as
 /// its `--iso=`), running [`PROBE`] over every `no_read` and `no_write` row and `config`.
 fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
@@ -575,18 +767,14 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     };
     // The engine knows what exists; a child under the policy must not see it, nor make what
     // does not.
-    // SB2: on Linux a hidden place is still visible to `stat` (a mount over it), so it is
-    // opened instead; a missing `no_write` row or anchor is not tried there (no mount can cover
-    // what does not exist: the engine makes its folders before the first child,
-    // `child::make_before_first_child`).
-    let linux = cfg!(target_os = "linux");
-    let (read, named, anchored) = if linux {
-        ("u", "m", "b")
+    // T104: on Linux the name and size of what is closed can be seen, its content cannot.
+    let (closed, named) = if cfg!(target_os = "linux") {
+        ("e", "m")
     } else {
-        ("r", "n", "a")
+        ("r", "n")
     };
     let seen = |path: &Path| {
-        let kind = if path.exists() { read } else { "c" };
+        let kind = if path.exists() { closed } else { "c" };
         format!("{kind}:{}", path.display())
     };
     let mut rows: Vec<String> = Vec::new();
@@ -596,22 +784,15 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
             Place::Named { under, name } => format!("{named}:{}", under.join(name).display()),
         });
     }
-    rows.extend(
-        (policy.no_write.iter())
-            .filter(|w| !linux || w.exists())
-            .map(|w| format!("w:{}", w.display())),
-    );
-    // L2, L8: the engine's environment and its view of the files, through `/proc`.
-    if linux {
-        let me = std::process::id();
-        rows.push(format!("u:/proc/{me}/environ"));
-        rows.push(format!("u:/proc/{me}/root"));
+    rows.extend(policy.no_write.iter().map(|w| format!("w:{}", w.display())));
+    // T104: the engine's environment is another process's, closed through `/proc` too.
+    if cfg!(target_os = "linux") {
+        rows.push(format!("e:/proc/{}/environ", std::process::id()));
     }
     // T60-001, T60-004: the anchors a spawn will really get: a missing one cannot be made, a
     // folder that a command could remove cannot be (a link's own entry cannot be tried safely).
     for anchor in &policy.anchors {
         match std::fs::symlink_metadata(anchor) {
-            Err(_) if linux => {}
             Err(_) => rows.push(format!("c:{}", anchor.display())),
             Ok(m)
                 if m.is_dir()
@@ -620,7 +801,7 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
                         nix::unistd::access(p, nix::unistd::AccessFlags::W_OK).is_ok()
                     }) =>
             {
-                rows.push(format!("{anchored}:{}", anchor.display()));
+                rows.push(format!("a:{}", anchor.display()));
             }
             Ok(_) => {}
         }
@@ -631,9 +812,17 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     }
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut run = policy.clone();
+    // T95-001: the `.env` rules, on a file of the engine's own that lives for this check. A
+    // temporary folder that cannot be written leaves the row out, not the isolation.
+    let own = std::env::temp_dir().join(format!("hae-probe-{}", std::process::id()));
+    let file = own.join(".env");
+    if std::fs::create_dir(&own).is_ok() && std::fs::write(&file, "probe").is_ok() {
+        rows.push(format!("e:{}", file.display()));
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os(PROBE_HOLE_ENV).is_some() {
         run.no_read.clear();
+        run.env.clear();
     }
     let Some(iso) = hae_config::child::encode(&run) else {
         return failed("a folder name is not UTF-8");
@@ -647,6 +836,7 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
         .env("PATH", "/usr/bin:/bin")
         .stdin(std::process::Stdio::null())
         .output();
+    let _ = std::fs::remove_dir_all(&own);
     let out = match out {
         Ok(out) => out,
         Err(e) => return failed(&format!("cannot start: {e}")),
@@ -657,18 +847,11 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
         return Ok(());
     }
     // M9: a sandboxed process cannot sandbox again.
-    if stderr.contains("sandbox_apply") {
+    if stderr.contains("sandbox_apply") || stderr.contains(hae_config::child::WATCHED) {
         return Err(Reason::AlreadySandboxed);
     }
-    // SB2: the launcher's own words for the two things a Linux system may not offer
-    // (`crates/hae/src/launch.rs`, `linux::NAMESPACE` and `linux::LANDLOCK`).
-    if cfg!(target_os = "linux") {
-        if stderr.contains("hae: isolation: namespace: ") {
-            return Err(Reason::NoNamespaces);
-        }
-        if stderr.contains("hae: isolation: landlock: ") {
-            return Err(Reason::NoLandlock);
-        }
+    if stderr.contains("hae: isolation: seccomp user notification") {
+        return Err(Reason::NoSeccomp);
     }
     let first = |s: &str| s.lines().next().unwrap_or("").trim().to_owned();
     match first(&stdout) {
@@ -686,6 +869,28 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T95-017: a mount point cannot be removed, by the policy or without it: `/dev` stands for a
+    /// home folder on a volume of its own. An ordinary folder still counts as a hole.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_probe_takes_a_mount_point_for_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        for (folder, said) in [
+            ("/dev".to_owned(), String::new()),
+            (
+                dir.path().display().to_string(),
+                format!("removable: {}\n", dir.path().display()),
+            ),
+        ] {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", PROBE, "sh", &format!("a:{folder}")])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), said);
+        }
+    }
 
     fn covered(policy: &Policy, path: &Path) -> bool {
         let path = resolve(path);
@@ -725,6 +930,78 @@ mod tests {
         }
     }
 
+    /// T84-003: a listed hook's line starts its first program by the path the engine judged; one
+    /// whose first program cannot be read, or that names one a command could replace, starts inside.
+    /// The first executable `program` on this process's `PATH`, as a shell finds it, spelled as the
+    /// entry is (not canonical, as [`judged_line`] names it). Where it is depends on the machine:
+    /// `/bin/ls` on macOS, `/usr/bin/ls` on Ubuntu, where `/bin` is a link to `/usr/bin`.
+    #[cfg(unix)]
+    fn on_path(program: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(program))
+            .find(|p| {
+                std::fs::metadata(p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+            .unwrap_or_else(|| panic!("{program} is on no folder of PATH"))
+            .display()
+            .to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_hooks_programs_are_judged_or_the_hook_starts_inside() {
+        let (ls, nice) = (on_path("ls"), on_path("nice"));
+        for (line, runs) in [
+            ("/usr/bin/true --a b", "'/usr/bin/true' --a b".to_owned()),
+            (" A=1 B= sh x.sh; y", " A=1 B= '/bin/sh' x.sh; y".to_owned()),
+            ("sh<x", "'/bin/sh'<x".to_owned()),
+            ("ls 2>&1 | /bin/cat", format!("'{ls}' 2>&1 | /bin/cat")),
+            (
+                "MY_PATH=/x nice -n 10 ls",
+                format!("MY_PATH=/x '{nice}' -n 10 ls"),
+            ),
+        ] {
+            assert_eq!(judged_line(line).as_deref(), Ok(runs.as_str()), "{line}");
+        }
+        for own in ["cd web && y", "[ -f x ] && y", "{ y; }", "true; y", ". ./x"] {
+            assert_eq!(judged_line(own).as_deref(), Ok(own));
+        }
+        for inside in [
+            "",
+            "./y",
+            "bin/y",
+            "t84n-no-such-program",
+            "'/usr/bin/true'",
+            "\\sh",
+            "s''h",
+            "~/bin/y",
+            "$HOME/bin/y",
+            "$(y)",
+            "`y`",
+            "(cd x; y)",
+            "A=\"b c\" sh",
+            "A=$(y) sh",
+            ">x sh",
+            "env sh",
+            "cd x && ./y",
+            "ls | bin/y",
+            "if true; then exec A=1 ./y; fi",
+            // What `nohup` and `nice` start, and names looked up on another `PATH`.
+            "nohup ./y",
+            "cd x && nice -n 10 bin/y",
+            "nice env ls",
+            "PATH=/usr/bin ls",
+            "export \"PATH=$HOME/bin:$PATH\"; ls",
+            "PATH+=:bin; ls",
+        ] {
+            assert!(judged_line(inside).is_err(), "{inside}");
+        }
+        assert_eq!(unfound_program("ls 2>&1"), None);
+    }
+
     /// T87-004: a later command of a hook's line, and the program a server starts through `env`
     /// or a shell, are named too.
     #[cfg(unix)]
@@ -736,6 +1013,34 @@ mod tests {
             ("ls | t87-x", "t87-x"),
         ] {
             assert_eq!(unfound_program(line), Some(word), "{line}");
+        }
+        // T90-010: what other launchers start, past their options' values and durations.
+        for line in [
+            "timeout 30s t90-fmt",
+            "caffeinate -i t90-fmt",
+            "xargs -I {} t90-fmt {}",
+            "exec -a fmt t90-fmt",
+            "nice -n 10 t90-fmt",
+        ] {
+            let named: Vec<&str> = programs(line).map(|(w, _)| w).collect();
+            assert_eq!(named.last(), Some(&"t90-fmt"), "{line}: {named:?}");
+            assert!(!named.contains(&"fmt") && !named.contains(&"{}") && !named.contains(&"30s"));
+        }
+        // T91-009: BSD `xargs -J` and macOS `arch` start the next word; a later word this reader
+        // cannot judge puts the line inside.
+        for line in ["echo . | xargs -J % t91-x %", "arch -arm64 t91-x --check"] {
+            let named: Vec<&str> = programs(line).map(|(w, _)| w).collect();
+            assert_eq!(named.last(), Some(&"t91-x"), "{line}: {named:?}");
+        }
+        for line in [
+            "cd . && ~/bin2/t91-x --check",
+            "cd . && $HOME/bin2/t91-x",
+            "cd . && 2>/dev/null t91-x",
+        ] {
+            assert!(judged_line(line).is_err(), "{line}");
+        }
+        for line in ["cd . && true", "{ true; } && echo ok", "true 2>&1 | true"] {
+            assert!(judged_line(line).is_ok(), "{line}");
         }
         let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
@@ -913,8 +1218,7 @@ mod tests {
         assert_eq!(decide(&off, None), Mode::Off(Reason::Disabled));
         assert_eq!(decide(&on, Some(OsStr::new("off"))), Mode::Off(Reason::Env));
         assert_eq!(decide(&on, Some(OsStr::new("OFF"))), Mode::Off(Reason::Env));
-        // SB1, SB2: macOS and Linux offer the mechanism (the probe then confirms it); elsewhere
-        // not built.
+        // SB1, T104: macOS and Linux offer the mechanism (the probe then confirms it).
         let system = if cfg!(any(target_os = "macos", target_os = "linux")) {
             Mode::Full
         } else {
@@ -922,6 +1226,22 @@ mod tests {
         };
         assert_eq!(decide(&on, Some(OsStr::new("on"))), system);
         assert_eq!(decide(&on, None), system);
+    }
+
+    #[test]
+    fn a_linux_that_cannot_hold_it_is_named() {
+        for release in ["5.14.0-503.el9.x86_64", "6.8.0-1021-azure", "6.18", "7.0.1"] {
+            for scope in ["", "0", "1"] {
+                assert_eq!(linux_lacks(release, scope), None, "{release} {scope}");
+            }
+            assert_eq!(linux_lacks(release, "2"), Some(Reason::NoPtrace));
+        }
+        for old in ["5.10.0-32-amd64", "4.18.0-553.el8", "5.4.0", "3.10"] {
+            let why = linux_lacks(old, "1");
+            assert_eq!(why, Some(Reason::OldKernel(old.into())));
+            assert!(why.unwrap().sentence().contains(old));
+        }
+        assert_eq!(linux_lacks("", ""), None);
     }
 
     #[test]

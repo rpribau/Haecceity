@@ -26,6 +26,13 @@ export interface Ref {
   origin: Origin;
   evidence: Evidence;
   score: number;
+  /** What the team store adds to a row (T100, `hae_knowledge::Team`): where a card or a pull request stands and how
+   * old that is; a `links` member that is not a link (`proposed`, `unlinked`, `rejected`); whose a published chat is. */
+  state?: string;
+  link?: string;
+  by?: string;
+  /** In a group of an opened node: what the link rests on, when the store says it (T101-001). */
+  why?: string;
 }
 
 /** `Node` (the fields the page reads). */
@@ -160,6 +167,10 @@ export function ref(v: unknown): Ref | null {
     origin: v.origin as Origin,
     evidence: evidence(v.evidence),
     score: orZero(v.score),
+    ...(str(v.state) && { state: v.state }),
+    ...(str(v.link) && { link: v.link }),
+    ...(str(v.by) && { by: v.by }),
+    ...(str(v.why) ? { why: v.why } : {}),
   };
 }
 
@@ -195,7 +206,7 @@ export function parseAnswer(v: unknown): Answer | null {
   if (!obj(v)) return null;
   switch (v.kind) {
     case "opened": {
-      const n = node(v.node);
+      const n = node(obj(v.node) && obj(v.team) ? { ...v.node, ...v.team } : v.node);
       if (!n) return null;
       const groups = (Array.isArray(v.groups) ? v.groups : []).filter(obj).map(group).filter((g): g is Group => g !== null);
       const ev = Array.isArray(v.evidence) ? v.evidence.filter(obj).map(evidence) : [];

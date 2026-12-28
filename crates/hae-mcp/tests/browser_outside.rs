@@ -74,7 +74,7 @@ fn the_browser_opener_starts_outside_only_when_nothing_can_replace_it() {
         executable(&writable, "#!/bin/sh\n");
         // A browser in a folder the person's commands can write: inside, under the Model policy.
         in_child("writable", writable.to_str().unwrap());
-        // A bare name is never looked up on the engine's `PATH` for outside: inside as well.
+        // A bare name no folder of `PATH` has: inside as well.
         in_child("bare", "firefox-not-a-system-program");
         // A system program nobody can write: outside, by its resolved path.
         in_child("system", "true");

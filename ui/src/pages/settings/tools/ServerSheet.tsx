@@ -3,7 +3,8 @@
 // offers (All · Only these · All but these), whether a chat stops when it cannot start, how long to wait for it and its
 // longest result, and Remove. Each row is the host's row of `mcp.<name>.<field>`, drawn by the generic Row with its
 // control (a direct change). A server that is not the person's own (a project's, a plugin's) is shown, not changed.
-// What it needs to sign in, and signing in, are a later step (ST7a, ST7b): the row says so, and names no command.
+// What it needs to sign in is typed there once (ST7a, Secrets.tsx); signing in to the service behind it is
+// the row Sign in (ST7b, signin/SignIn.tsx).
 import { useEffect, useRef, useState } from "react";
 import "./tools.css";
 import type { JsonValue, McpStatus, SettingRow } from "../../../gen";
@@ -15,6 +16,8 @@ import { loadSettings, settingsData, type McpRow, type SettingsData } from "../d
 import { ORIGIN_WORDS, Row, wordsFor, type ControlEnv } from "../Row";
 import { change, notes } from "../save";
 import type { RowDef } from "../sections";
+import { SignIn, signIn as flows, targetOf } from "../signin/SignIn";
+import { Secrets } from "./Secrets";
 import { entryRow, fieldRow, openServers, ownServer, serverOrigin, serverView } from "./servers";
 
 const listOf = (v: JsonValue | undefined): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -118,7 +121,11 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
   const program = type === "local";
   const status: McpStatus | null = listed ? liveStatus(live, listed) : null;
   const [, word] = listed ? mcpWords(status, listed.auth) : ["", "Starts in your next chat"];
-  const signIn = status?.type === "needs_auth" || listed?.auth === "needs_sign_in";
+  const flow = useStore(flows, (s) => s.flow);
+  const target = targetOf(data, "mcp", name);
+  // Asked for, kept, running, or not known yet (no chat has started it).
+  const asks = status?.type === "needs_auth" || listed?.auth === "needs_sign_in";
+  const signIn = !program && (asks || (!!target && (target.held !== "none" || !listed)) || (flow?.what === "mcp" && flow.id === name));
   const own = ownServer(data, name);
   const what = program ? listOf(fieldRow(data, name, "command")?.value).join(" ") : String(fieldRow(data, name, "url")?.value ?? "");
   const facts: RowDef[] = [{ id: "srv-what", label: program ? "The program" : "Its address", meaning: program ? "Started on this computer when a chat starts." : "" }];
@@ -151,13 +158,23 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
         <Row
           id="set-connections-srv-signin"
           section="connections"
-          row={{ id: "srv-signin", label: "Sign in", meaning: "This server asks you to sign in to the service behind it." }}
+          row={{ id: "srv-signin", label: "Sign in", meaning: asks || listed ? "This server asks you to sign in to the service behind it." : "If this server asks you to sign in to the service behind it, do it here." }}
           env={env}
           blocked={blocked}
-          value={<span className="st-q">Signing in from this page comes in a later version of Haecceity.</span>}
+          value={<SignIn what="mcp" id={name} />}
         />
       )}
-      {needs && <Row id="set-connections-srv-needs" section="connections" row={{ id: "srv-needs", label: "What it needs to sign in", meaning: "Values this server needs, such as a token.", key: needs.pattern, none: "Nothing" }} host={needs} env={env} blocked={blocked} />}
+      {needs && (
+        <Row
+          id="set-connections-srv-needs"
+          section="connections"
+          row={{ id: "srv-needs", label: "What it needs to sign in", meaning: own ? "Values this server needs, such as a token. Each is typed once and kept as a secret, never shown again." : "Values this server needs, such as a token." }}
+          env={env}
+          blocked={blocked}
+          value={own ? undefined : <span className="sval">{listOf(needs.value).map(visible).join(", ") || "Nothing"}</span>}
+          extra={own && <Secrets row={needs} server={name} blocked={blocked} />}
+        />
+      )}
       {fieldRow(data, name, "include") && (
         <Row
           id="set-connections-srv-tools"

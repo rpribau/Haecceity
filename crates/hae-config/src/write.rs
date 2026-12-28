@@ -78,7 +78,8 @@ pub fn set_key(path: &Path, key: &[&str], value: &Value) -> Result<Option<Value>
 /// ST-A, T67-001 (`[A2]` and R12): [`apply`] refuses a `value` holding `{env:` or `{file:`
 /// ([`names_a_reference`]) before any file is touched, so `settings/set`, `settings/undo` (the
 /// values of [`crate::settings_log::Entry::undo`]) and `/config set` cannot write one. The one
-/// reference the product writes, the host's own for a secret (ST7a), needs its own path.
+/// reference the product writes, the host's own for a secret (ST7a), has its own path
+/// ([`apply_secret`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub path: Vec<String>,
@@ -187,6 +188,26 @@ pub fn apply(dir: &Path, changes: &[Change]) -> Result<Applied, WriteError> {
     {
         return Err(WriteError::Reference(change.path.join(".")));
     }
+    apply_checked(dir, changes)
+}
+
+/// ST7a: [`apply`] of the one reference the product writes: the text the host composed around a
+/// secret file's path (`crate::secrets::reference`), at one name of a server's headers or
+/// variables. Anything else is refused as [`apply`] does.
+pub fn apply_secret(dir: &Path, change: &Change) -> Result<Applied, WriteError> {
+    let place = matches!(change.path.as_slice(),
+        [mcp, _, map, _] if mcp == "mcp" && (map == "headers" || map == "environment"));
+    let ours = match &change.value {
+        Some(Value::String(text)) => crate::secrets::holds_reference(text),
+        other => other.is_none(),
+    };
+    if !(place && ours) {
+        return Err(WriteError::Reference(change.path.join(".")));
+    }
+    apply_checked(dir, std::slice::from_ref(change))
+}
+
+fn apply_checked(dir: &Path, changes: &[Change]) -> Result<Applied, WriteError> {
     let _lock = locked(dir)?;
     let (mut files, before) = read_all(dir)?;
     for change in changes {

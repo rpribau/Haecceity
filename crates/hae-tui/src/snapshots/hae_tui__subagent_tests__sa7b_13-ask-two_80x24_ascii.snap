@@ -22,7 +22,7 @@ expression: "frame(&mut s, 80, 24, true)"
              | 0.12.9/src/retry.rs
     always   would allow, until this subagent ends:
              | ~/.cargo/registry/*
+  o allow once   a always   r don't allow   f don't, say why     tab to answer
 
-
-> o allow once   a always   r don't allow   f don't, say why
+> enter queues a message                                       esc stops all 2
   manual - 2 subagents 31s - nemotron-3-ultra - high             2 waits   hae

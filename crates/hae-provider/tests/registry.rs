@@ -128,6 +128,7 @@ async fn discovery_reads_what_the_server_reports() {
                 {"id": "acme/coder-1", "context_length": 131072,
                  "top_provider": {"max_completion_tokens": 8192},
                  "supported_parameters": ["tools", "temperature"]},
+                {"id": "acme/must-reason", "reasoning": {"mandatory": true}},
             ]})),
         )
         .mount(&openrouter)
@@ -152,6 +153,10 @@ async fn discovery_reads_what_the_server_reports() {
         (p.context_window, p.output_cap, p.tools),
         (Some(131_072), Some(8_192), Some(true))
     );
+    assert_eq!(p.effort_none, None);
+    // T105-001: a model that must reason refuses effort `none`.
+    let p = providers.discover("openrouter", "acme/must-reason").await;
+    assert_eq!(p.unwrap().effort_none, Some(false));
     assert!(providers.discover("openrouter", "missing").await.is_none());
     assert!(providers.discover("nvidia", "x").await.is_none());
     assert!(

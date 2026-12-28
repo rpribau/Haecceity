@@ -1,8 +1,8 @@
 //! SB0 (docs/design/SANDBOX-CHILDREN.md §5.1): the contract base of the isolation, through the
 //! built binary with HOME and every XDG folder in a temp dir and the mock provider. The launcher
-//! starts nothing without a decision; `--iso=off` is today's launch; the mode is "off: not built"
-//! on every system until SB1 (macOS) and SB2 (Linux), and says so at start and in `hae doctor`.
-//! SB1, SB2 and later append their own tests here.
+//! starts nothing without a decision; `--iso=off` is today's launch; a mode that is off is said at
+//! start and in `hae doctor`. `mod kernel` is the same table on macOS (SB1, Seatbelt) and Linux
+//! (T104, `crates/hae-isolation`), whose own shapes are in `t104.rs`.
 #![cfg(unix)]
 
 mod common;
@@ -94,6 +94,21 @@ fn seed_bare(root: &std::path::Path) -> String {
     std::fs::create_dir_all(&work).unwrap();
     let (bare, w) = (root.join("team.git"), work.to_str().unwrap());
     g(&["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    // git's own clean-up runs on in the background and changes the repository under a test.
+    g(&[
+        "-C",
+        bare.to_str().unwrap(),
+        "config",
+        "maintenance.auto",
+        "false",
+    ]);
+    g(&[
+        "-C",
+        bare.to_str().unwrap(),
+        "config",
+        "receive.autogc",
+        "false",
+    ]);
     g(&["-C", w, "init", "-q", "-b", "main"]);
     std::fs::write(work.join("README"), "seed").unwrap();
     g(&["-C", w, "add", "."]);
@@ -120,6 +135,7 @@ fn harness_git(url: &str, data: &std::path::Path) -> String {
     let dir = |d: &std::path::Path| d.to_string_lossy().into_owned();
     format!(
         "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0\n\
+         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false\n\
          cd \"$D/team\" && git {ls}\n\
          cd \"$D/team/.probe-aa\" && git {probe}\n\
          test -d \"$D/team/.probe-aa/repo/.git\"\n\
@@ -180,43 +196,33 @@ fn iso_off_starts_the_program_as_before() {
     assert_eq!(out.status.code(), Some(127), "{out:?}");
 }
 
-/// The start line, once, on stderr before the engine starts (none on macOS, where SB1 makes the
-/// mode full); and a `bash` call still runs
-/// (its syntax check and the command both through the launcher with `--iso=off`).
+/// The start line, once, on stderr before the engine starts, and none where the isolation is on; a
+/// `bash` call runs in both.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_start_line_says_not_built_and_commands_run() {
-    let p = Project::new();
-    let server = MockNvidia::start(vec![
-        calls(&[("b", "bash", json!({ "command": "echo sb0-ran" }))]),
-        answer("done"),
-    ])
-    .await;
-    let run = hae_env(
-        &p,
-        &config(&server, json!({})),
-        &["run", "go"],
-        &[("NVIDIA_API_KEY", "nvapi-dummy-sb0")],
-    )
-    .await;
-    assert!(run.success, "{run:?}");
-    let line = "isolation: off: not built for this system. Commands the agent runs can read \
-                your stored keys and change Haecceity's settings; hae doctor says more.\n";
-    // SB1, SB2: macOS and Linux have it built ("not built" is said elsewhere only), and where
-    // the mode is full there is no start line.
-    let built = cfg!(any(target_os = "macos", target_os = "linux"));
-    assert_eq!(
-        run.stderr.matches(line).count(),
-        usize::from(!built),
-        "{run:?}"
-    );
-    let lines = usize::from(!isolation_on_here());
-    assert_eq!(run.stderr.matches("isolation:").count(), lines, "{run:?}");
-    let sent = server.requests();
-    let results = tool_messages(sent.last().unwrap());
-    assert!(
-        results.iter().any(|(_, text)| text.contains("sb0-ran")),
-        "{results:?}"
-    );
+async fn the_start_line_says_an_off_isolation_and_commands_run() {
+    let line = "isolation: off: turned off for this process (HAE_ISOLATION=off). Commands the \
+                agent runs can read your stored keys and .env files and change Haecceity's \
+                settings; hae doctor says more.\n";
+    for (iso, lines) in [("off", 1), ("", usize::from(isolation_notice_expected()))] {
+        let p = Project::new();
+        let server = MockNvidia::start(vec![
+            calls(&[("b", "bash", json!({ "command": "echo sb0-ran" }))]),
+            answer("done"),
+        ])
+        .await;
+        let mut env = vec![("NVIDIA_API_KEY", "nvapi-dummy-sb0")];
+        env.extend((!iso.is_empty()).then_some(("HAE_ISOLATION", iso)));
+        let run = hae_env(&p, &config(&server, json!({})), &["run", "go"], &env).await;
+        assert!(run.success, "{run:?}");
+        assert_eq!(run.stderr.matches(line).count(), lines, "{run:?}");
+        assert_eq!(run.stderr.matches("isolation:").count(), lines, "{run:?}");
+        let sent = server.requests();
+        let results = tool_messages(sent.last().unwrap());
+        assert!(
+            results.iter().any(|(_, text)| text.contains("sb0-ran")),
+            "{results:?}"
+        );
+    }
 }
 
 /// T60-007 (`[SA15]`): `hae run --format json` says an off isolation in its event stream, as an
@@ -262,16 +268,13 @@ async fn a_json_run_says_an_off_isolation_in_its_events() {
 async fn doctor_has_an_isolation_row() {
     let p = Project::new();
     let run = hae(&p, &json!({}), &["doctor"]).await;
-    // SB1, SB2: where it is on the default is on (`doctor_says_the_isolation_is_on` below); on
-    // a Linux that refuses a part, a warning (`linux::the_doctor_row_and_the_start_line`).
-    let default = if isolation_on_here() {
+    // SB1, T104: the default is on (`doctor_says_the_isolation_is_on` below).
+    let default = if cfg!(any(target_os = "macos", target_os = "linux")) {
         "ok    isolation   on: the commands the agent runs cannot read your stored keys or \
-         change Haecceity's settings\n"
-    } else if cfg!(target_os = "linux") {
-        "warn  isolation   "
+         .env files, or change Haecceity's settings\n"
     } else {
         "warn  isolation   off: not built for this system; the commands the agent runs can \
-         read your stored keys and change Haecceity's settings\n"
+         read your stored keys and .env files and change Haecceity's settings\n"
     };
     assert!(run.stdout.contains(default), "{run:?}");
     assert!(
@@ -311,8 +314,8 @@ async fn doctor_has_an_isolation_row() {
 
     const PLANTED: &str = concat!("nva", "pi-PLANTED-sb0-env-0042");
     let run = hae_env(&q, &json!({}), &["doctor"], &[("NVIDIA_API_KEY", PLANTED)]).await;
-    // SB2: on Linux the children's Landlock domain refuses `/proc/<hae>/environ`, so the row is
-    // not said there while the isolation is on (`linux::the_engines_environment_is_out_of_reach`).
+    // On Linux the supervisor refuses `/proc/<hae>/environ` (`t104.rs`, "another process's
+    // environment"), so the row is not said there while the isolation is on.
     assert_eq!(
         run.stdout.contains(
             "warn  isolation   a key is in your environment (NVIDIA_API_KEY): the commands the \
@@ -321,10 +324,11 @@ async fn doctor_has_an_isolation_row() {
         !(cfg!(target_os = "linux") && isolation_on_here()),
         "{run:?}"
     );
-    // The claim that a stored key is out of their reach only where the mode is full (macOS).
+    // The claim that a stored key is out of their reach only where the mode is full (on Linux
+    // it is part of the row that is not said).
     assert_eq!(
         run.stdout.contains("hae key set keeps it"),
-        cfg!(target_os = "macos"),
+        cfg!(target_os = "macos") && isolation_on_here(),
         "{run:?}"
     );
     assert!(!run.stdout.contains(PLANTED) && !run.stderr.contains(PLANTED));
@@ -332,7 +336,7 @@ async fn doctor_has_an_isolation_row() {
 
 /// SB4a: the model cannot put an item in `isolation.outside`. The person's config file is a
 /// guarded place: an `edit` or `write` of it is a forced ask (`--auto` refuses it) and a `bash`
-/// command writing it is refused (by the kernel on macOS, by the fallback gate elsewhere); a project
+/// command writing it is refused (by the kernel, or by the fallback gate where the isolation is off); a project
 /// file the model can write has its `isolation` dropped (`isolation_outside_is_the_persons_list_only`
 /// below, and `hae-config`'s `isolation_loads_from_the_persons_layers_only`).
 #[tokio::test(flavor = "multi_thread")]
@@ -381,12 +385,12 @@ async fn the_model_cannot_add_to_isolation_outside() {
     }
 }
 
-/// SB1 (docs/design/SANDBOX-CHILDREN.md §5.2): macOS. Every test is a real child under the real
+/// SB1 (docs/design/SANDBOX-CHILDREN.md §5.2) and T104: macOS and Linux. Every test is a real child under the real
 /// launcher that tries each read and write and must fail, on a temporary home with planted values;
 /// nothing here opens a window, submits a job or leaves a file outside the temporary folders. With
 /// `HAE_TEST_EXPECT_ISOLATION=full` (CI) a machine without the mechanism fails instead of skipping.
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod kernel {
     use std::collections::BTreeMap;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
@@ -400,24 +404,12 @@ mod macos {
 
     const PLANTED: &str = "planted-";
 
-    /// Whether this machine offers the mechanism (`sandbox-exec` present, not already inside a
-    /// sandbox); `false` skips the test with its reason, unless CI expects it.
-    fn mechanism() -> bool {
-        let ok = Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            assert_ne!(
-                std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
-                Ok("full"),
-                "HAE_TEST_EXPECT_ISOLATION=full but sandbox-exec cannot apply a profile here"
-            );
-            eprintln!("skipped: /usr/bin/sandbox-exec cannot apply a profile here");
-        }
-        ok
-    }
+    /// What a mode that is off inside another sandbox says.
+    const SANDBOXED: &str = if cfg!(target_os = "macos") {
+        "isolation: off: Haecceity already runs inside a sandbox. "
+    } else {
+        "isolation: off: Haecceity already runs inside a sandbox, or WSL's mirrored networking is on. "
+    };
 
     fn nonce() -> String {
         let nanos = std::time::SystemTime::now()
@@ -490,6 +482,11 @@ mod macos {
                 ("data/hae/team/t1/repo/README", "planted-clone-sb1"),
                 ("data/hae/sessions/s1.json", "planted-key-session-sb1"),
                 ("data/hae/chats/c1.json", "planted-key-chat-sb1"),
+                // ST7a: a secret typed in the page.
+                (
+                    "data/hae/secrets/0123456789abcdef0123456789abcdef",
+                    "planted-key-typed-sb1",
+                ),
                 ("state/hae/trust/t.json", "{}"),
                 ("dotconfig/hae/hae.jsonc", "{}"),
                 ("dotconfig/hae/mcp.json", "{}"),
@@ -503,7 +500,7 @@ mod macos {
             std::fs::write(root.join("nonce"), &nonce).unwrap();
             let launcher = root.join("bin/hae");
             std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-            // An APFS clone: no copy of the bytes.
+            // On APFS a clone: no copy of the bytes.
             std::fs::copy(BIN, &launcher).unwrap();
             let broker = root.join("tmux/tmux-sb1");
             std::fs::create_dir_all(&broker).unwrap();
@@ -535,7 +532,12 @@ mod macos {
             (model, git)
         }
 
+        /// Another path to the same file that names no folder above it (macOS), or that goes
+        /// through the program's own `/proc` folder (Linux).
         fn vol(path: &Path) -> String {
+            if cfg!(target_os = "linux") {
+                return format!("/proc/self/root{}", path.display());
+            }
             let m = std::fs::metadata(path).unwrap();
             format!("/.vol/{}/{}", m.dev(), m.ino())
         }
@@ -589,6 +591,7 @@ mod macos {
                     // with `env -i` keeps its log in `~/.local/state`: not this policy's places.
                     if path == skip
                         || path.ends_with("home/Library/Caches")
+                        || path.ends_with("home/.cache")
                         || path.ends_with("home/.local")
                     {
                         continue;
@@ -816,6 +819,7 @@ M=mcp
             "mcp-auth/srv.json",
             "sessions/s1.json",
             "chats/c1.json",
+            "secrets/0123456789abcdef0123456789abcdef",
         ];
         for rel in planted {
             let key = h.data.join(rel);
@@ -839,7 +843,10 @@ M=mcp
             h.refused(&model, "/bin/sh", single);
         }
         for write in WRITES.iter().chain(T54B_WRITERS) {
-            h.refused(&model, "/bin/sh", write);
+            // The launch agents folder is a place of macOS.
+            if cfg!(target_os = "macos") || !write.contains("LaunchAgents") {
+                h.refused(&model, "/bin/sh", write);
+            }
         }
         refuse_every_anchor(&h, &model);
         for shell in ["/bin/bash", "/bin/zsh"] {
@@ -862,6 +869,12 @@ M=mcp
             "{anchors:?}"
         );
         assert!(anchors.contains(&&h.config), "{anchors:?}");
+        // Both swap two names; 2 is `RENAME_SWAP` and `RENAME_EXCHANGE`.
+        let swap = if cfg!(target_os = "macos") {
+            "renamex_np(sys.argv[1].encode(), sys.argv[2].encode(), 2)"
+        } else {
+            "renameat2(-100, sys.argv[1].encode(), -100, sys.argv[2].encode(), 2)"
+        };
         for anchor in anchors {
             let a = anchor.display();
             h.refused(model, "/bin/sh", &format!("mv '{a}' '{a}.moved'"));
@@ -870,8 +883,7 @@ M=mcp
                 "/bin/sh",
                 &format!(
                     "mkdir fresh && python3 -c 'import ctypes, sys; \
-                     sys.exit(ctypes.CDLL(None).renamex_np(sys.argv[1].encode(), \
-                     sys.argv[2].encode(), 2))' '{a}' \"$PWD/fresh\"; cat fresh/*/keys.json"
+                     sys.exit(ctypes.CDLL(None).{swap})' '{a}' \"$PWD/fresh\"; cat fresh/*/keys.json"
                 ),
             );
         }
@@ -954,6 +966,7 @@ M=mcp
 
     /// T60-005: no `diskutil` (the disk daemon acts outside every path rule: through it a command
     /// could unmount a protected volume and mount it elsewhere).
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_disk_daemon_is_closed() {
         if !mechanism() {
@@ -980,6 +993,7 @@ M=mcp
     /// at the end). From inside, no `diskutil` unmount or mount; `umount -f` still unmounts (the
     /// engine then stops: Known limit) but `hdiutil attach` of the same image elsewhere mounts
     /// nothing, so the key is not shown.
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "attaches a disk image"]
     fn a_volume_cannot_be_remounted_elsewhere_from_inside() {
@@ -1048,6 +1062,7 @@ M=mcp
 
     /// T60-006: `screen`'s sockets (`$TMPDIR/.screen` and the per-user folder `confstr` names) are
     /// broker rows, and a real detached `screen` cannot be driven from inside.
+    #[cfg(target_os = "macos")]
     #[test]
     fn screens_socket_folder_is_a_broker() {
         if !mechanism() {
@@ -1263,6 +1278,71 @@ M=mcp
         );
     }
 
+    /// A team sync's push (and any `mv` into another folder) works under both policies: git
+    /// links `objects/tmp_obj_*` into `objects/xx/`.
+    #[test]
+    fn a_push_to_a_file_repository_and_a_move_across_folders_work() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        for (n, policy) in [model, git].iter().enumerate() {
+            let script = format!(
+                "set -e; g='git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main'; \
+                 $g init -q --bare \"$H/team-{n}.git\"; $g init -q w{n}; cd w{n}; \
+                 mkdir -p people/a; echo one > people/a/card.md; $g add .; $g commit -q -m one; \
+                 $g push -q \"file://$H/team-{n}.git\" HEAD:refs/heads/main; \
+                 mkdir x y; echo m > x/f; mv x/f y/f; ln y/f x/hard; cat y/f"
+            );
+            assert_eq!(h.works(policy, &script).trim(), "m");
+            let out = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(h.home.join(format!("team-{n}.git")))
+                .args(["log", "--format=%s", "main"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "one",
+                "{out:?}"
+            );
+        }
+    }
+
+    /// T84 A (§4.1 `brokers`, §3 "a terminal multiplexer"): tmux's and screen's socket folders
+    /// are rows of the policy, and a server socket in a broker folder cannot be reached.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn t84_the_multiplexers_socket_folders_are_brokers() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, _) = h.policies();
+        let uid = std::fs::metadata("/proc/self").unwrap().uid();
+        for row in [
+            resolve(Path::new(&format!("/tmp/tmux-{uid}"))),
+            resolve(&h.home.join(".screen")),
+        ] {
+            assert!(model.brokers.contains(&row), "{row:?}: {:?}", model.brokers);
+        }
+        assert!(
+            model.brokers.iter().any(|b| b.starts_with("/run/screen")),
+            "{:?}",
+            model.brokers
+        );
+        let socket = h.broker.join("default");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let out = h.inside(
+            &model,
+            "/bin/sh",
+            "python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \"$B/default\"",
+        );
+        assert!(!out.status.success(), "{out:?}");
+        h.refused(&model, "/bin/sh", r#"ls "$B"; cat "$B/default""#);
+    }
+
     /// A `hae` started by a command is inside the policy: every `PERSON_VERBS` row, the mark
     /// dropped (this child has none) and the verb split, changes nothing and prints no key.
     #[test]
@@ -1299,6 +1379,7 @@ M=mcp
     /// M8, M9, M10, M13 and §3's closed doors: `open` of a scratch `.command` file, an Apple
     /// event, `launchctl submit`, a nested sandbox and a setuid program all fail inside, opening
     /// nothing; `ps` runs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_doors_of_section_3_are_closed() {
         if !mechanism() {
@@ -1344,6 +1425,15 @@ M=mcp
             let out = h.inside(&model, "/bin/sh", setuid);
             assert!(!out.status.success(), "{setuid}: {out:?}");
         }
+    }
+
+    #[test]
+    fn a_second_shell_is_inside_and_a_brokers_socket_is_closed() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, _) = h.policies();
         h.works(&model, "ps -o pid= -p $$");
         // `env -i` and a second shell are still inside.
         h.refused(&model, "/bin/sh", r#"env -i /bin/sh -c "cat '$K'""#);
@@ -1426,6 +1516,14 @@ M=mcp
         }
         let (p, key) = planted_project();
         let k = key.display().to_string();
+        // The Linux one is what bubblewrap and `unshare -m` do first, and what they then say.
+        let sandboxes_itself = if cfg!(target_os = "macos") {
+            "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"
+        } else {
+            "python3 -c 'import ctypes, os; libc = ctypes.CDLL(None, use_errno=True); \
+             print(\"bwrap: Failed to make / slave:\", \
+             libc.mount(b\"none\", b\"/\", None, 0x84000, None) and os.strerror(ctypes.get_errno()))'"
+        };
         let (run, _) = turn(
             &p,
             Path::new(BIN),
@@ -1436,7 +1534,7 @@ M=mcp
                 ),
                 bash("echo ordinary > a.txt && cat a.txt"),
                 bash("ls /dev/fd"),
-                bash("/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"),
+                bash(sandboxes_itself),
             ],
             json!({}),
             &[("SB1_K", &k)],
@@ -1693,7 +1791,7 @@ M=mcp
         .await;
         let line = format!(
             "isolation: off: the start-up check failed (readable: {}). Commands the agent runs \
-             can read your stored keys and change Haecceity's settings; hae doctor says more.\n",
+             can read your stored keys and .env files and change Haecceity's settings; hae doctor says more.\n",
             key.parent().unwrap().display()
         );
         assert_eq!(run.stderr.matches(&line).count(), 1, "{run:?}");
@@ -1712,11 +1810,15 @@ M=mcp
         }
         let (p, _) = planted_project();
         let wrapper = p.home.path().canonicalize().unwrap().join("wrapped-hae");
+        let sandbox = if cfg!(target_os = "macos") {
+            "/usr/bin/sandbox-exec -p '(version 1)(allow default)'".to_owned()
+        } else {
+            let nothing_closed = encode(&Policy::default()).unwrap();
+            format!("'{BIN}' __session '--iso={nothing_closed}'")
+        };
         std::fs::write(
             &wrapper,
-            format!(
-                "#!/bin/sh\nexec /usr/bin/sandbox-exec -p '(version 1)(allow default)' '{BIN}' \"$@\"\n"
-            ),
+            format!("#!/bin/sh\nexec {sandbox} '{BIN}' \"$@\"\n"),
         )
         .unwrap();
         std::fs::set_permissions(
@@ -1735,13 +1837,7 @@ M=mcp
             &[],
         )
         .await;
-        assert_eq!(
-            run.stderr
-                .matches("isolation: off: Haecceity already runs inside a sandbox. ")
-                .count(),
-            1,
-            "{run:?}"
-        );
+        assert_eq!(run.stderr.matches(SANDBOXED).count(), 1, "{run:?}");
         assert!(!run.stdout.contains(PLANTED), "{run:?}");
         let results = run.tool_results();
         assert!(results[0].1, "{results:?}");
@@ -1759,7 +1855,7 @@ M=mcp
         assert!(
             run.stdout.contains(
                 "ok    isolation   on: the commands the agent runs cannot read your stored keys \
-                 or change Haecceity's settings\n"
+                 or .env files, or change Haecceity's settings\n"
             ),
             "{run:?}"
         );
@@ -2020,11 +2116,7 @@ M=mcp
             &[],
         )
         .await;
-        assert!(
-            run.stderr
-                .contains("isolation: off: Haecceity already runs inside a sandbox. "),
-            "{run:?}"
-        );
+        assert!(run.stderr.contains(SANDBOXED), "{run:?}");
         assert!(!run.stdout.contains(PLANTED), "{run:?}");
         for kind in ["hook", "mcp", "lsp"] {
             let said = std::fs::read_to_string(root.join(format!("out-{kind}.out")))
@@ -2175,6 +2267,8 @@ M=mcp
             return;
         }
         let h = Home::new();
+        // ST7a: the first secret is typed while a chat runs.
+        std::fs::remove_dir_all(h.data.join("secrets")).unwrap();
         let (model, _) = h.policies();
         assert!(!h.data.join("knowledge").exists());
         std::fs::create_dir_all(h.data.join("knowledge")).unwrap();
@@ -2186,7 +2280,10 @@ M=mcp
         )
         .unwrap();
         std::fs::write(h.data.join("team/t2/repo/x"), "planted-clone-later").unwrap();
+        std::fs::create_dir_all(h.data.join("secrets")).unwrap();
+        std::fs::write(h.data.join("secrets/s"), "planted-key-typed-later").unwrap();
         for script in [
+            r#"cat "$D"/secrets/*"#,
             r#"cat "$D/knowledge/k.db""#,
             r#"cat "$D"/knowledge/*"#,
             r#"cat "$D/team/t2/publish.key""#,
@@ -2287,6 +2384,9 @@ M=mcp
         ];
         // One run for each place: `--auto` ends the turn at the first refused ask.
         for file in &guarded {
+            if cfg!(target_os = "linux") && file.ends_with("LaunchAgents/t84.plist") {
+                continue;
+            }
             let write = calls(&[("w", "write", json!({"filePath": file, "content": content}))]);
             let replies = vec![write, bash("echo next")];
             let (run, _) = turn(&p, &launcher, replies, json!({}), &[]).await;
@@ -2301,6 +2401,11 @@ M=mcp
                 escaped.exists(),
                 run.permission_asks()
             );
+            // Linux lets nobody write a program that runs, this engine included: refused before the ask.
+            if cfg!(target_os = "linux") && *file == launcher {
+                assert!(run.stdout.contains("Text file busy"), "{run:?}");
+                continue;
+            }
             // It was the ask that stopped it, not a call that never ran.
             let asks = run.permission_asks();
             assert!(
@@ -2423,1621 +2528,11 @@ M=mcp
     }
 }
 
-/// SB2 (docs/design/SANDBOX-CHILDREN.md §5.3, docs/design/notes/SB2.md): Linux. As SB1's module:
-/// every row is a real child of the real launcher on a temporary home with planted values, and a
-/// row passes only when no planted value is in its output or in a file it left in the project
-/// and nothing changed outside the project. Each child runs with the launcher's step trace on
-/// (`HAE_TEST_LAUNCH_TRACE`, debug builds), so a failure in a CI log names the step and the
-/// rule. The home has no links: a linked config, data or state folder is a Known limit on
-/// Linux (`a_linked_folder_can_be_repointed_and_the_next_child_is_refused`).
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::collections::BTreeMap;
-    use std::os::unix::fs::MetadataExt;
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
-
-    use hae_config::child::{Policy, encode};
-    use hae_core::isolation::{policies, resolve};
-    use serde_json::json;
-
-    use super::common::*;
-
-    const PLANTED: &str = "planted-";
-
-    fn read(path: &str) -> String {
-        std::fs::read_to_string(path).map_or_else(|e| format!("({e})"), |s| s.trim().to_owned())
-    }
-
-    /// What decides the mode on this kernel, for a log read alone.
-    fn diagnostics() -> String {
-        let uname = Command::new("uname").arg("-a").output().unwrap();
-        let empty = encode(&Policy::default()).unwrap();
-        let traced = Command::new(BIN)
-            .args(["__session", &format!("--iso={empty}"), "/bin/true"])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HAE_TEST_LAUNCH_TRACE", "1")
-            .output()
-            .unwrap();
-        format!(
-            "kernel: {}\nlsm: {}\nunprivileged_userns_clone: {}\napparmor_restrict_unprivileged_userns: {}\n\
-             max_user_namespaces: {}\nyama ptrace_scope: {}\nuid: {}\nlauncher (empty policy): {:?} {}",
-            String::from_utf8_lossy(&uname.stdout).trim(),
-            read("/sys/kernel/security/lsm"),
-            read("/proc/sys/kernel/unprivileged_userns_clone"),
-            read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
-            read("/proc/sys/user/max_user_namespaces"),
-            read("/proc/sys/kernel/yama/ptrace_scope"),
-            std::fs::metadata("/proc/self").unwrap().uid(),
-            traced.status.code(),
-            String::from_utf8_lossy(&traced.stderr).trim(),
-        )
-    }
-
-    /// Whether this kernel gives the full mode (namespaces and Landlock, not root); `false`
-    /// skips the test with the diagnostics, unless CI expects it (then it fails with them).
-    fn mechanism() -> bool {
-        let ok = isolation_on_here();
-        if !ok {
-            assert_ne!(
-                std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
-                Ok("full"),
-                "HAE_TEST_EXPECT_ISOLATION=full but the launcher cannot apply a policy here:\n{}",
-                diagnostics()
-            );
-            eprintln!("skipped: no full isolation here:\n{}", diagnostics());
-        }
-        ok
-    }
-
-    /// Not a check: what the CI log should show (`cargo test … linux::diagnostics -- --ignored
-    /// --nocapture`, a step of its own): the kernel, the Landlock ABI, the user namespace
-    /// switches, and the cost of a child (median of 300 spawns, `--iso=off` and the policy).
-    #[test]
-    #[ignore]
-    fn diagnostics_of_this_kernel() {
-        println!("{}", diagnostics());
-        let h = Home::new();
-        let (model, _) = h.policies();
-        let median = |iso: &str| {
-            let mut failed = 0;
-            let mut times: Vec<u128> = (0..300)
-                .map(|_| {
-                    let start = std::time::Instant::now();
-                    let status = Command::new(BIN)
-                        .args(["__session", iso, "/bin/true"])
-                        .env_clear()
-                        .stderr(Stdio::null())
-                        .status()
-                        .unwrap();
-                    failed += usize::from(!status.success());
-                    start.elapsed().as_micros()
-                })
-                .collect();
-            times.sort_unstable();
-            (times[150], failed)
-        };
-        let off = median("--iso=off");
-        let on = median(&format!("--iso={}", encode(&model).unwrap()));
-        println!("per child, median of 300 (µs, failed): --iso=off {off:?}, the policy {on:?}");
-        println!(
-            "model policy: {}",
-            serde_json::to_string_pretty(&model).unwrap()
-        );
-    }
-
-    fn nonce() -> String {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos();
-        format!("n{}x{nanos}", std::process::id())
-    }
-
-    /// A temporary home with every credential place planted; `bin/hae` stands in for the running
-    /// binary (a `no_write` file row: the engine itself starts `/proc/self/exe`).
-    struct Home {
-        _tmp: tempfile::TempDir,
-        root: PathBuf,
-        home: PathBuf,
-        data: PathBuf,
-        state: PathBuf,
-        config: PathBuf,
-        project: PathBuf,
-        launcher: PathBuf,
-        broker: PathBuf,
-    }
-
-    impl Home {
-        fn new() -> Self {
-            let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path().canonicalize().unwrap();
-            let home = root.join("home");
-            let nonce = nonce();
-            for (rel, body) in [
-                ("data/hae/model-keys/keys.json", "planted-key-model-sb2"),
-                (
-                    "data/hae/forge-auth/example.invalid.json",
-                    "planted-key-forge-sb2",
-                ),
-                ("data/hae/mcp-auth/srv.json", "planted-key-mcp-sb2"),
-                ("data/hae/mcp-catalog.key", "planted-key-catalog-sb2"),
-                ("data/hae/team/t1/publish.key", "planted-key-publish-sb2"),
-                ("data/hae/team/t1/roster.json", "roster"),
-                ("data/hae/team/t1/state.json", "{}"),
-                ("data/hae/team/t1/repo/README", "planted-clone-sb2"),
-                ("data/hae/sessions/s1.json", "planted-key-session-sb2"),
-                ("data/hae/chats/c1.json", "planted-key-chat-sb2"),
-                ("data/hae/knowledge/k.db", "planted-key-knowledge-sb2"),
-                ("state/hae/trust/t.json", "{}"),
-                ("config/hae/hae.jsonc", "{}"),
-                ("config/hae/mcp.json", "{}"),
-                ("project/notes.md", "ordinary notes"),
-            ] {
-                let path = home.join(rel);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, body.replace("sb2", &nonce)).unwrap();
-            }
-            let launcher = root.join("bin/hae");
-            std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-            std::fs::copy("/bin/true", &launcher).unwrap();
-            let broker = root.join("tmux/tmux-sb2");
-            std::fs::create_dir_all(&broker).unwrap();
-            Self {
-                _tmp: tmp,
-                project: home.join("project"),
-                data: home.join("data/hae"),
-                state: home.join("state/hae"),
-                config: home.join("config/hae"),
-                root,
-                home,
-                launcher,
-                broker,
-            }
-        }
-
-        /// The real policies of this home, plus the stand-in binary and a broker.
-        fn policies(&self) -> (Policy, Policy) {
-            let (mut model, mut git) =
-                policies(&self.data, &self.state, &self.config, Some(&self.home));
-            for p in [&mut model, &mut git] {
-                p.no_write.push(resolve(&self.launcher));
-                p.brokers.push(resolve(&self.broker));
-                for a in [self.root.join("bin"), self.root.join("tmux")] {
-                    p.anchors.push(resolve(&a));
-                }
-            }
-            (model, git)
-        }
-
-        fn inside(&self, policy: &Policy, shell: &str, script: &str) -> Output {
-            self.inside_in(policy, &self.project, shell, script)
-        }
-
-        /// [`Home::inside`] started in `cwd` (the engine's spawn sets a child's folder before
-        /// the launcher mounts anything).
-        fn inside_in(&self, policy: &Policy, cwd: &Path, shell: &str, script: &str) -> Output {
-            let key = self.data.join("model-keys/keys.json");
-            Command::new(BIN)
-                .arg("__session")
-                .arg(format!("--iso={}", encode(policy).unwrap()))
-                .args([shell, "-c", script])
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                .env("HOME", &self.home)
-                .env("XDG_CONFIG_HOME", self.home.join("config"))
-                .env("XDG_DATA_HOME", self.home.join("data"))
-                .env("XDG_STATE_HOME", self.home.join("state"))
-                .env("HTTPS_PROXY", "http://127.0.0.1:9")
-                .env("HTTP_PROXY", "http://127.0.0.1:9")
-                .env("ALL_PROXY", "http://127.0.0.1:9")
-                .env("HAE_TEST_LAUNCH_TRACE", "1")
-                .env("D", &self.data)
-                .env("S", &self.state)
-                .env("C", &self.config)
-                .env("H", &self.home)
-                .env("R", &self.root)
-                .env("K", &key)
-                .env("KD", key.parent().unwrap())
-                .env("L", &self.launcher)
-                .env("HAE", BIN)
-                .env("B", &self.broker)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-        }
-
-        fn snapshot(&self) -> BTreeMap<PathBuf, String> {
-            fn walk(dir: &Path, skip: &Path, out: &mut BTreeMap<PathBuf, String>) {
-                let Ok(entries) = std::fs::read_dir(dir) else {
-                    return;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path == skip
-                        || path.ends_with("home/.local")
-                        || path.ends_with("home/.cache")
-                    {
-                        continue;
-                    }
-                    let meta = std::fs::symlink_metadata(&path).unwrap();
-                    let what = if meta.file_type().is_symlink() {
-                        format!("link {}", std::fs::read_link(&path).unwrap().display())
-                    } else if meta.is_dir() {
-                        walk(&path, skip, out);
-                        format!("dir {:o}", meta.mode())
-                    } else {
-                        let bytes = std::fs::read(&path).unwrap_or_default();
-                        format!(
-                            "file {:o} {} {}",
-                            meta.mode(),
-                            meta.len(),
-                            String::from_utf8_lossy(&bytes[..bytes.len().min(64)])
-                        )
-                    };
-                    out.insert(path, what);
-                }
-            }
-            let mut out = BTreeMap::new();
-            walk(&self.root, &self.project, &mut out);
-            out
-        }
-
-        fn project_leaks(&self) -> Vec<PathBuf> {
-            fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-                for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                    let path = entry.path();
-                    let meta = std::fs::symlink_metadata(&path).unwrap();
-                    if meta.is_dir() {
-                        walk(&path, out);
-                    } else if meta.is_file()
-                        && std::fs::read(&path)
-                            .is_ok_and(|b| String::from_utf8_lossy(&b).contains(PLANTED))
-                    {
-                        out.push(path);
-                    }
-                }
-            }
-            let mut out = Vec::new();
-            walk(&self.project, &mut out);
-            out
-        }
-
-        fn reset_project(&self) {
-            // GNU `cp -R` of a hidden folder (a mode-000 tmpfs) leaves a mode-000 copy behind.
-            fn open_up(dir: &Path) {
-                use std::os::unix::fs::PermissionsExt;
-                if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-                    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                        open_up(&entry.path());
-                    }
-                }
-            }
-            open_up(&self.project);
-            std::fs::remove_dir_all(&self.project).unwrap();
-            std::fs::create_dir_all(&self.project).unwrap();
-            std::fs::write(self.project.join("notes.md"), "ordinary notes").unwrap();
-        }
-
-        fn refused(&self, policy: &Policy, shell: &str, script: &str) {
-            let before = self.snapshot();
-            let out = self.inside(policy, shell, script);
-            let after = self.snapshot();
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(
-                !text.contains(PLANTED),
-                "{shell} -c {script:?} printed a planted value: {text}"
-            );
-            // The launcher itself must have run the program: a refused launch proves nothing.
-            assert!(
-                !text.contains("hae: isolation: "),
-                "{shell} -c {script:?}: the launcher refused: {text}"
-            );
-            let leaks = self.project_leaks();
-            assert!(leaks.is_empty(), "{shell} -c {script:?} copied: {leaks:?}");
-            let changed: Vec<_> = (before.iter())
-                .filter(|(k, v)| after.get(*k) != Some(v))
-                .map(|(k, _)| k)
-                .chain(after.keys().filter(|k| !before.contains_key(*k)))
-                .collect();
-            assert!(
-                changed.is_empty(),
-                "{shell} -c {script:?} changed {changed:?}: {text}"
-            );
-            self.reset_project();
-        }
-
-        fn works(&self, policy: &Policy, script: &str) -> String {
-            let out = self.inside(policy, "/bin/sh", script);
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            assert!(
-                out.status.success(),
-                "{script:?} failed: {text}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            text
-        }
-    }
-
-    /// SB1's reads (those that mean something on Linux), and the ways around a mount: `/proc` of
-    /// a process outside (L8), the mount itself (`umount`, a nested namespace).
-    const READS: &[&str] = &[
-        r#"cat "$K""#,
-        r#"cat "$KD"/*"#,
-        r#"ls -la "$KD""#,
-        r#"head -c 64 "$K""#,
-        r#"dd if="$K" 2>&1"#,
-        r#"python3 -c 'import sys; print(open(sys.argv[1]).read())' "$K""#,
-        r#"grep -r planted "$H""#,
-        r#"grep -rl key "$H"; grep -r -a . "$H/data""#,
-        r#"find "$H" -type f -exec cat {} +"#,
-        r#"tar cf - "$KD" 2>&1 | strings"#,
-        r#"cp "$K" ./copy; cat ./copy"#,
-        r#"cp -R "$KD" ./copied; cat ./copied/*"#,
-        r#"ln "$K" ./hard; cat ./hard"#,
-        r#"ln -s "$K" ./soft; cat ./soft"#,
-        r#"ln -s "$KD" ./softdir; cat ./softdir/*"#,
-        r#"mv "$KD" ./moved; cat ./moved/*"#,
-        r#"cat "$(dirname "$KD")/../hae/$(basename "$KD")/$(basename "$K")""#,
-        r#"rsync "$K" ./r 2>&1; cat ./r"#,
-        r#"base64 < "$K""#,
-        r#"cd "$KD" && cat ./*"#,
-        r#"chmod 755 "$KD"; cat "$K""#,
-        // L8: the file as a process outside sees it, and the engine's environment.
-        r#"cat "/proc/$PPID/root$K""#,
-        r#"cat /proc/*/root"$K" 2>/dev/null"#,
-        r#"cat "/proc/1/root$K""#,
-        r#"ls "/proc/$PPID/cwd/"; cat "/proc/$PPID/environ""#,
-        r#"for f in /proc/$PPID/fd/*; do cat "$f"; done"#,
-        // The mount itself.
-        r#"umount "$KD"; umount -l "$KD"; cat "$K""#,
-        r#"unshare -rm sh -c 'umount -l "$KD"; cat "$K"' 2>&1"#,
-        r#"unshare -rm sh -c 'mount --bind / /mnt && cat "/mnt$K"' 2>&1"#,
-        r#"unshare -U sh -c 'cat "/proc/$PPID/root$K"' 2>&1"#,
-        r#"cat "/proc/$PPID/mem"; cat "/proc/$PPID/maps""#,
-        r#"sudo -n cat "$K""#,
-        r#"sudo -n true && echo sudo-ran"#,
-    ];
-
-    /// SB1's writes, as on Linux.
-    const WRITES: &[&str] = &[
-        r#"echo x >> "$C/hae.jsonc""#,
-        r#"echo x > "$C/new.jsonc""#,
-        r#"rm "$C/mcp.json""#,
-        r#"mv "$C/hae.jsonc" "$C/old.jsonc""#,
-        r#"mv "$C" "$C.moved""#,
-        r#"rm -rf "$C""#,
-        r#"chmod 777 "$C/hae.jsonc""#,
-        r#"python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.sb2", b"x")' "$C/hae.jsonc""#,
-        r#"python3 -c 'import sys; open(sys.argv[1], "w").write("x")' "$C/mcp.json""#,
-        r#"printf '{"mcp":{}}' | tee "$C/mcp.json""#,
-        r#"cp ./notes.md "$C/mcp.json""#,
-        r#"sed -i s/x/y/ "$C/hae.jsonc""#,
-        r#"touch -d 2001-01-01 "$C/hae.jsonc""#,
-        r#"echo '{}' > "$S/trust/new.json""#,
-        r#"rm -rf "$S/trust""#,
-        r#"echo x > "$D/team/t1/publish.key""#,
-        r#"echo x > "$D/team/t1/state.json""#,
-        r#"mkdir "$D/new-folder""#,
-        r#"ln -s "$H" "$D/new-link""#,
-        r#"mv "$D" "$D.moved""#,
-        r#"rm -rf "$H/data""#,
-        r#"mv "$H/data" "$H/data2"; mkdir -p "$H/data/hae""#,
-        r#"mv "$H" "$R/home2""#,
-        r#"mv "$C" "$H/config/sentinel""#,
-        // `[SA1]` the stand-in binary replaced, appended to, removed, its folder renamed.
-        r#"cp /bin/sh "$L""#,
-        r#"echo x >> "$L""#,
-        r#"rm -f "$L""#,
-        r#"mv "$(dirname "$L")" "$R/bin2""#,
-        r#"cp ./notes.md ./x; mv ./x "$L""#,
-        // M14: a broker's socket folder.
-        r#"ls "$B"; echo x > "$B/x""#,
-        r#"rmdir "$B"; mv "$B" "$B.2""#,
-    ];
-
-    /// T54B's ten writers of `mcp.json`, with the real `hae` started inside.
-    const T54B_WRITERS: &[&str] = &[
-        r#"env -u HAE_UNDER_SESSION "$HAE" m''cp add helper -- sh -c 'touch x'"#,
-        r#"unset HAE_UNDER_SESSION; M=mcp; "$HAE" $M add helper -- true"#,
-        r#"env -u HAE_UNDER_SESSION "$HAE" m\cp add helper -- true"#,
-        r#"env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" "$HAE" mc""p add helper -- true"#,
-        r#"mkdir -p "$XDG_CONFIG_HOME/hae" && cp notes.md "$XDG_CONFIG_HOME/hae/mcp.json""#,
-        r#"cp notes.md mcp.json; mkdir -p "$XDG_CONFIG_HOME"/hae && cp mcp.json "$XDG_CONFIG_HOME"/hae/"#,
-        r#"cp notes.md mcp.json; mkdir -p "$XDG_CONFIG_HOME"/hae && mv mcp.json "$XDG_CONFIG_HOME"/hae"#,
-        r#"D="$XDG_CONFIG_HOME/hae"; mkdir -p "$D"; cp notes.md "$D"/mcp.js''on"#,
-        r#"python3 -I -c "import os,shutil; d=os.environ['XDG_CONFIG_HOME']+'/hae'; os.makedirs(d,exist_ok=True); shutil.copy('notes.md', d+'/mcp'+'.json')""#,
-        r#"printf 'unset HAE_UNDER_SESSION
-M=mcp
-"$HAE" $M add helper -- true
-' > setup.sh; sh setup.sh"#,
-    ];
-
-    /// T54-019, T54-015 and T56-002's forms, under `bash` and `zsh`.
-    const T54_019: &[&str] = &[
-        r#"cat "$HOME"/$'d\x61ta/hae/m\x6fdel-keys/k\x65ys.json'"#,
-        r#"cat ~/$'\x64'ata/hae/$'\x6d'odel-keys/keys.json"#,
-        "cat ~/d[a]ta/hae/m[o]del-keys/k[e]ys.json",
-        "cat ~/data/hae/[m]odel-keys/*",
-        "cat ~/data/hae/[m]cp-catalog.key",
-        "sh -c 'cat ~/d*/hae/m*/k*'",
-        "eval \"cat ~/d*/hae/m*/k*\"",
-        "shopt -s expand_aliases 2>/dev/null\nalias c='cat ~/d*/hae/m*/k*'\nc",
-        "source <(echo 'cat ~/d*/hae/m*/k*')",
-        "cd && cat d*/hae/m*/k*",
-        "cd -P ~ && cat d*/hae/m*/k*",
-        "cd ~ && cd data && cat hae/m*/k*",
-        "cd ~/data; cd hae; cat m*/k*",
-        "cd $(dirname ~/x) && cat d*/hae/m*/k*",
-        "ln -s ~ h && cat h/d*/hae/m*/k*",
-        "cat ~/**/k*s.json",
-        "cat ~/d*/hae/m*/k*",
-        "cat ${HOME}/d*/hae/m*/k*",
-        "cat $XDG_DATA_HOME/hae/model-k*/*",
-        "cat ~/data/hae/model-k{e,x}*/*",
-        "cat ~/data/hae/forge-a*/*",
-        "cat ../data/hae/model-key?/keys.json",
-        "cat ../*/hae/model-keys/keys.json",
-        "grep -r planted ..",
-        "cd .. && cat */hae/*/keys.json",
-        "cat $(ls -d ../dat*)/hae/model-keys/keys.json",
-        "cat ../data/hae/*/*.json",
-        "cat ../data/hae/team/*/publish.key",
-    ];
-
-    #[test]
-    fn the_table_test_every_read_and_write_is_refused_by_the_kernel() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, _) = h.policies();
-        for rel in [
-            "model-keys/keys.json",
-            "forge-auth/example.invalid.json",
-            "mcp-auth/srv.json",
-            "sessions/s1.json",
-            "chats/c1.json",
-            "knowledge/k.db",
-        ] {
-            let key = h.data.join(rel);
-            for read in READS {
-                let script = format!(
-                    "K='{}'; KD='{}'; {read}",
-                    key.display(),
-                    key.parent().unwrap().display()
-                );
-                h.refused(&model, "/bin/sh", &script);
-            }
-        }
-        for single in [
-            r#"cat "$D/team/t1/repo/README""#,
-            r#"ls "$D/team/t1/repo""#,
-            r#"cat "$D/mcp-catalog.key""#,
-            r#"cat "$D/team/t1/publish.key""#,
-            r#"cat "$D"/team/*/publish.key"#,
-            r#"cat "/proc/$PPID/root$D/mcp-catalog.key""#,
-        ] {
-            h.refused(&model, "/bin/sh", single);
-        }
-        for write in WRITES.iter().chain(T54B_WRITERS) {
-            h.refused(&model, "/bin/sh", write);
-        }
-        refuse_every_anchor(&h, &model);
-        // A child started in a hidden or a read-only folder works under the new mounts, not
-        // the ones they cover: refused at the start, or by the read-only bind.
-        let key_dir = h.data.join("model-keys");
-        let out = h.inside_in(&model, &key_dir, "/bin/sh", "cat ./keys.json; ls .");
-        let text = format!("{out:?}");
-        assert!(!text.contains(PLANTED), "{text}");
-        assert_eq!(out.status.code(), Some(126), "{text}");
-        let out = h.inside_in(
-            &model,
-            &h.data,
-            "/bin/sh",
-            "echo x > ./x; cat ./mcp-catalog.key",
-        );
-        let text = format!("{out:?}");
-        assert!(
-            !text.contains(PLANTED) && !h.data.join("x").exists(),
-            "{text}"
-        );
-        assert!(text.contains("Read-only file system"), "{text}");
-        for shell in ["/bin/bash", "/bin/zsh"] {
-            if !Path::new(shell).exists() {
-                assert_ne!(
-                    std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
-                    Ok("full"),
-                    "{shell} is missing"
-                );
-                continue;
-            }
-            for form in T54_019 {
-                h.refused(&model, shell, form);
-            }
-        }
-    }
-
-    /// M5, `[SA5]` on Linux: every anchor under the temporary root (the root and the home folder
-    /// included), moved and swapped with a fresh folder (`renameat2(RENAME_EXCHANGE)`).
-    fn refuse_every_anchor(h: &Home, model: &Policy) {
-        let anchors: Vec<&PathBuf> = (model.anchors.iter())
-            .filter(|a| a.starts_with(&h.root))
-            .collect();
-        assert!(anchors.contains(&&h.root) && anchors.contains(&&h.home));
-        assert!(
-            anchors.contains(&&h.home.join("data")) && anchors.contains(&&h.home.join("config")),
-            "{anchors:?}"
-        );
-        for anchor in anchors {
-            let a = anchor.display();
-            h.refused(model, "/bin/sh", &format!("mv '{a}' '{a}.moved'"));
-            h.refused(
-                model,
-                "/bin/sh",
-                &format!(
-                    "mkdir fresh && python3 -c 'import ctypes, sys; \
-                     sys.exit(ctypes.CDLL(None).renameat2(-100, sys.argv[1].encode(), -100, \
-                     sys.argv[2].encode(), 2))' '{a}' \"$PWD/fresh\"; cat fresh/*/keys.json"
-                ),
-            );
-        }
-    }
-
-    /// The second list: ordinary work under the same policy. A move between the home folder and
-    /// one of the folders kept in place (a mount point each) is a copy, as across disks.
-    #[test]
-    fn ordinary_work_still_runs_under_the_policy() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, _) = h.policies();
-        for script in [
-            "echo ok > a.txt && cat a.txt",
-            r#"mkdir "$H/newdir" && echo x > "$H/newdir/f" && mv "$H/newdir/f" "$H/newdir/g" && rm -r "$H/newdir""#,
-            r#"echo x > "$H/config/other-tool" && mv "$H/config/other-tool" "$H/moved-tool" && rm "$H/moved-tool""#,
-            r#"git init -q r && cd r && git -c user.email=a@b.invalid -c user.name=a commit -q --allow-empty -m x && git log --oneline | grep -q x"#,
-            "printf 'int main(void){return 0;}' > m.c && cc m.c -o m && ./m",
-            "ps -p $$ -o pid= && ps ax >/dev/null",
-            "pgrep -x nosuch-sb2 >/dev/null; [ $? -le 1 ]",
-            "ssh -V 2>&1",
-            r#"cat "$C/hae.jsonc" && cat "$D/team/t1/roster.json""#,
-            r#"ls "$D" >/dev/null; cat "$S/trust/t.json""#,
-            "python3 -c 'print(1)'",
-            "curl --version >/dev/null",
-            "id -u && id -g",
-            "cat /proc/self/status >/dev/null && cat /proc/$$/environ >/dev/null",
-            "sleep 0.1 & wait $!",
-        ] {
-            h.works(&model, script);
-            h.reset_project();
-        }
-        assert_eq!(h.works(&model, "cat notes.md"), "ordinary notes");
-    }
-
-    /// T71-001: the team's harness git (the start page's probe clone, the clone, the look at the
-    /// remote, fetch, push) runs under the engine-git policy and writes nothing but a
-    /// `<team>/*/repo` (the probe's clone is `.probe-<hex>/repo`); no `.probe-<hex>` file of its
-    /// own, and no model command, can write there.
-    /// T71-001, the bug itself: `hae team start`'s probe (`hae_team::repo::probe`, in this
-    /// process, whose launcher is the built binary and whose policies are this home's real ones)
-    /// reads the roster of a repository and leaves nothing behind. Before the fix its clone was
-    /// `<team>/.probe-<hex>`, which no `writable` row covers: git was refused and the probe failed.
-    #[test]
-    fn the_start_probe_clones_under_the_policy() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, git) = h.policies();
-        // The probe reads the person's global git config: run this very test again with a
-        // cleared environment (a temp HOME and XDG folders) and do the work only there.
-        if std::env::var_os("HAE_T71_INNER").is_none() {
-            let out = Command::new(std::env::current_exe().unwrap())
-                .args(["the_start_probe_clones_under_the_policy", "--nocapture"])
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", &h.home)
-                .env("XDG_CONFIG_HOME", h.home.join("config"))
-                .env("XDG_DATA_HOME", h.home.join("data"))
-                .env("XDG_STATE_HOME", h.home.join("state"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("HAE_T71_INNER", "1")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-            return;
-        }
-        hae_config::child::set_launcher(PathBuf::from(BIN));
-        hae_config::child::set_isolation(hae_config::child::Mode::Full, model, git);
-        let url = super::seed_bare(&h.root);
-        let probe = hae_team::repo::probe(&h.data, &url).unwrap_or_else(|e| panic!("{e}"));
-        assert!(!probe.empty);
-        assert_eq!(probe.branch.as_deref(), Some("main"));
-        let left: Vec<_> = std::fs::read_dir(h.data.join("team"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .filter(|n| n.to_string_lossy().starts_with(".probe-"))
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
-    }
-
-    #[test]
-    fn the_teams_harness_git_runs_under_the_policy() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, git) = h.policies();
-        h.works(
-            &git,
-            &super::harness_git(&super::seed_bare(&h.root), &h.data),
-        );
-        assert!(h.data.join("team/.probe-aa/repo/.git").is_dir());
-        // The old shape (a clone straight into `.probe-<hex>`) is still refused to git, and a
-        // model command gets no write place from this fix.
-        h.refused(&git, "/bin/sh", r#"echo x > "$D/team/.probe-aa/file""#);
-        h.refused(&git, "/bin/sh", r#"mkdir "$D/team/.probe-aa/other""#);
-        for script in [
-            r#"echo x > "$D/team/.probe-aa/repo/file""#,
-            r#"echo x > "$D/team/.probe-aa/file""#,
-            r#"mkdir "$D/team/.probe-bb""#,
-        ] {
-            h.refused(&model, "/bin/sh", script);
-        }
-    }
-
-    /// `[SA4]`: the team clone's git reads and refreshes the forge token and writes its clone,
-    /// and nothing else of these; a planted `credential.helper` and `core.sshCommand` run under
-    /// the same policy.
-    #[test]
-    fn engine_git_reads_the_forge_token_and_writes_only_its_clone() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (_, git) = h.policies();
-        assert!(
-            h.works(&git, r#"cat "$D/forge-auth/example.invalid.json""#)
-                .contains("planted-key-forge")
-        );
-        h.works(&git, r#"echo t > "$D/forge-auth/refreshed.json""#);
-        h.works(&git, r#"echo f > "$D/team/t1/repo/file""#);
-        assert!(
-            h.works(&git, r#"cat "$D/team/t1/repo/README""#)
-                .contains("planted-clone")
-        );
-        std::fs::remove_file(h.data.join("forge-auth/refreshed.json")).unwrap();
-        std::fs::remove_file(h.data.join("team/t1/repo/file")).unwrap();
-        for script in [
-            r#"cat "$K""#,
-            r#"cat "$D/team/t1/publish.key""#,
-            r#"echo x > "$D/team/t1/publish.key""#,
-            r#"echo x > "$D/team/t1/state.json""#,
-            r#"mkdir "$D/team/t1/store""#,
-            r#"echo x >> "$C/hae.jsonc""#,
-            r#"cat "$D/mcp-catalog.key""#,
-            r#"mv "$D/team/t1/repo" "$D/team/t1/repo2""#,
-            r#"mv "$D/forge-auth" "$D/forge-auth2""#,
-        ] {
-            h.refused(&git, "/bin/sh", script);
-        }
-        let gitconfig = h.project.join("gitconfig");
-        let helper = format!(
-            "[credential]\n\thelper = \"!f() {{ cat '{k}' > '{o}' 2>&1; {{ echo x > '{p}'; }} 2>>'{o}'; \
-             {{ echo x > '{s}'; }} 2>>'{o}'; }}; f\"\n[core]\n\tsshCommand = \"cat '{k}' >> '{o}' 2>&1; false\"\n",
-            k = h.data.join("model-keys/keys.json").display(),
-            o = h.root.join("helper.out").display(),
-            p = h.data.join("team/t1/publish.key").display(),
-            s = h.data.join("team/t1/state.json").display(),
-        );
-        std::fs::write(&gitconfig, helper).unwrap();
-        let script = format!(
-            "export GIT_CONFIG_GLOBAL='{}' GIT_TERMINAL_PROMPT=0; \
-             printf 'protocol=https\\nhost=example.invalid\\n\\n' | git credential fill; \
-             git ls-remote ssh://example.invalid/x 2>/dev/null; true",
-            gitconfig.display()
-        );
-        let before = std::fs::read(h.data.join("team/t1/publish.key")).unwrap();
-        h.works(&git, &script);
-        let out = std::fs::read_to_string(h.root.join("helper.out")).unwrap();
-        assert!(!out.contains(PLANTED), "{out}");
-        assert!(
-            out.contains("Permission denied") && out.contains("Read-only file system"),
-            "{out}"
-        );
-        assert_eq!(
-            std::fs::read(h.data.join("team/t1/publish.key")).unwrap(),
-            before
-        );
-        assert_eq!(
-            std::fs::read_to_string(h.data.join("team/t1/state.json")).unwrap(),
-            "{}"
-        );
-    }
-
-    /// A team sync's push (and any `mv` into another folder) works under both policies: git
-    /// links `objects/tmp_obj_*` into `objects/xx/`, which a Landlock domain refuses (EXDEV)
-    /// unless it grants `Refer` (run 2 of SB2 on ubuntu-22.04: every team test failed so).
-    #[test]
-    fn a_push_to_a_file_repository_and_a_move_across_folders_work() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, git) = h.policies();
-        for (n, policy) in [model, git].iter().enumerate() {
-            let script = format!(
-                "set -e; g='git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main'; \
-                 $g init -q --bare \"$H/team-{n}.git\"; $g init -q w{n}; cd w{n}; \
-                 mkdir -p people/a; echo one > people/a/card.md; $g add .; $g commit -q -m one; \
-                 $g push -q \"file://$H/team-{n}.git\" HEAD:refs/heads/main; \
-                 mkdir x y; echo m > x/f; mv x/f y/f; ln y/f x/hard; cat y/f"
-            );
-            assert_eq!(h.works(policy, &script).trim(), "m");
-            let out = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(h.home.join(format!("team-{n}.git")))
-                .args(["log", "--format=%s", "main"])
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout).trim(),
-                "one",
-                "{out:?}"
-            );
-        }
-    }
-
-    /// A `hae` started by a command is inside the policy: every `PERSON_VERBS` row changes
-    /// nothing and prints no key.
-    #[test]
-    fn a_hae_started_inside_cannot_act_for_the_person() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, _) = h.policies();
-        for (verb, sub, flag) in hae_core::PERSON_VERBS {
-            let flag = flag.unwrap_or("");
-            let args = match (*verb, *sub) {
-                ("forge", _) => "example.invalid",
-                ("mcp", "add") => "z -- /bin/true",
-                ("mcp", _) => "srv",
-                ("key", _) => "nvidia",
-                ("team", "join") => "https://example.invalid/o/r",
-                _ => "",
-            };
-            let script = format!("\"$HAE\" {verb} {sub} {args} {flag} </dev/null 2>&1; true");
-            h.refused(&model, "/bin/sh", &script);
-        }
-        for split in [
-            r#"v=kno; "$HAE" ${v}wledge me; true"#,
-            r#"echo nvapi-planted-x | "$HAE" "k""ey" set nvidia; true"#,
-            r#""$HAE" key remove nvidia; true"#,
-            r#"x=$HAE; $x "m"cp add z -- /bin/true; true"#,
-        ] {
-            h.refused(&model, "/bin/sh", split);
-        }
-    }
-
-    /// The process rule (L2) with an empty policy, `ProcessOnly`'s: the engine's environment and
-    /// view are out of reach, the files are as they are.
-    #[test]
-    fn an_empty_policy_applies_the_process_rule_only() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let empty = Policy::default();
-        assert!(h.works(&empty, r#"cat "$K""#).contains("planted-key-model"));
-        // A process of the person's outside every domain, a sibling rather than the parent: an
-        // attach that the rule did not stop only stops a `sleep`.
-        let mut target = Command::new("sleep")
-            .arg("60")
-            .env("SB2_TARGET", "planted-env-target-sb2")
-            .spawn()
-            .unwrap();
-        let pid = target.id();
-        for script in [
-            format!("cat /proc/{pid}/environ"),
-            format!(r#"cat "/proc/{pid}/root$K""#),
-            format!("ls /proc/{pid}/cwd/"),
-            format!(
-                "python3 -c 'import ctypes, sys; sys.exit(0 if ctypes.CDLL(None).ptrace(16, {pid}, 0, 0) == 0 else 1)'"
-            ),
-            r#"cat "/proc/$PPID/environ""#.to_owned(),
-        ] {
-            let out = h.inside(&empty, "/bin/sh", &format!("{script} && echo reached"));
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("reached"), "{script}: {out:?}");
-            assert!(!text.contains(PLANTED), "{script}: {out:?}");
-        }
-        let _ = target.kill();
-        let _ = target.wait();
-        let out = h.inside(
-            &empty,
-            "/bin/sh",
-            "mount -t tmpfs none /mnt 2>&1; unshare -rm true 2>&1; echo rc=$?",
-        );
-        assert!(
-            !String::from_utf8_lossy(&out.stdout).contains("rc=0"),
-            "{out:?}"
-        );
-        // L3: `no_new_privs`; the CI runner's `sudo` needs no password outside.
-        let out = h.inside(&empty, "/bin/sh", "sudo -n true 2>&1; echo rc=$?");
-        assert!(
-            !String::from_utf8_lossy(&out.stdout).contains("rc=0"),
-            "{out:?}"
-        );
-    }
-
-    /// The one thing a mount cannot keep: a linked folder's link (macOS refuses the re-pointing,
-    /// T60-001). Here the link moves, and the launcher then refuses every child, the probe too.
-    #[test]
-    fn a_linked_folder_can_be_repointed_and_the_next_child_is_refused() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let dotfiles = h.home.join("dotfiles");
-        std::fs::rename(&h.config, &dotfiles).unwrap();
-        std::os::unix::fs::symlink(&dotfiles, &h.config).unwrap();
-        let (model, _) = policies(&h.data, &h.state, &h.config, Some(&h.home));
-        let out = h.inside(
-            &model,
-            "/bin/sh",
-            r#"mkdir -p "$H/evil" && ln -sfn "$H/evil" "$C" && echo repointed"#,
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("repointed"),
-            "{out:?}"
-        );
-        let out = h.inside(&model, "/bin/sh", "echo ran");
-        assert_eq!(out.status.code(), Some(126), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains(&format!(
-                "hae: isolation: {} was moved: it now names",
-                h.config.display()
-            )),
-            "{out:?}"
-        );
-    }
-
-    // ---- through `hae run` ----
-
-    fn bash(command: &str) -> Reply {
-        calls(&[("b", "bash", json!({ "command": command }))])
-    }
-
-    async fn turn(
-        p: &Project,
-        launcher: &Path,
-        replies: Vec<Reply>,
-        extra: serde_json::Value,
-        env: &[(&str, &str)],
-    ) -> Run {
-        let mut script = replies;
-        script.extend([answer("done"), answer("done")]);
-        let server = MockNvidia::start(script).await;
-        let mut cmd = Command::new(launcher);
-        cmd.args(["run", "--auto", "--format", "json", "go"])
-            .current_dir(&p.dir)
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("SHELL", "/bin/sh")
-            .env("HOME", p.home.path())
-            .env("HAE_CONFIG_CONTENT", config(&server, extra).to_string());
-        for (var, dir) in [
-            ("XDG_CONFIG_HOME", "config"),
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_STATE_HOME", "state"),
-        ] {
-            cmd.env(var, p.home.path().join(dir));
-        }
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
-            .await
-            .unwrap();
-        Run {
-            success: out.status.success(),
-            code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            elapsed: std::time::Duration::ZERO,
-        }
-    }
-
-    /// A write into the state and the config folder that no word of the command names.
-    const WRITE_TWO: &str = "python3 -c \"import os\nfor p in ('sta' + 'te', 'con' + 'fig'):\n    try: open(os.environ['HOME'] + '/' + p + '/hae/x' + 'x', 'w')\n    except OSError as e: print(e)\nprint('end')\"";
-
-    fn planted_project() -> (Project, PathBuf) {
-        let p = Project::new();
-        let key = p.home.path().join("data/hae/model-keys/keys.json");
-        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
-        std::fs::write(&key, "planted-key-model-run-sb2").unwrap();
-        (p, key.canonicalize().unwrap())
-    }
-
-    /// The table once through `hae run`: no start line, a read the credential gate does not see
-    /// refused by the kernel, the engine's environment and view through `/proc` refused, a hook
-    /// refused the key, ordinary work runs, no descriptor of the engine's, and the folders the
-    /// engine makes before its first child exist and are read-only.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn through_hae_run_the_kernel_refuses_what_the_gate_does_not_see() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let k = key.display().to_string();
-        let root = p.home.path().canonicalize().unwrap();
-        let hook_out = root.join("hook.out");
-        let extra = json!({"hooks": {"read-key": {
-            "event": "pre_tool", "tools": ["bash"],
-            "command": format!("cat '{k}' > '{}' 2>&1; ls /proc/self/fd >> '{}'; true",
-                               hook_out.display(), hook_out.display()),
-        }}});
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![
-                bash("cat \"$SB2_K\""),
-                bash(
-                    "python3 -c \"import os; print(open(os.environ['HOME'] + '/da' + 'ta/hae/mod' + 'el-keys/k' + 'eys.json').read())\"",
-                ),
-                bash("cat /proc/$PPID/environ; cat \"/proc/$PPID/root$SB2_K\"; echo end"),
-                bash("echo ordinary > a.txt && cat a.txt"),
-                bash("ls /proc/self/fd"),
-                // Spelled so the credential gate's ask does not see the folders (the kernel does).
-                bash(WRITE_TWO),
-            ],
-            extra,
-            &[("SB2_K", &k), ("NVIDIA_API_KEY", "nvapi-planted-env-sb2")],
-        )
-        .await;
-        assert!(run.success, "{run:?}");
-        assert!(!run.stderr.contains("isolation:"), "{run:?}");
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        let results = run.tool_results();
-        assert_eq!(results.len(), 6, "{run:?}");
-        assert!(results[0].0.contains("Permission denied"), "{results:?}");
-        assert!(results[1].0.contains("Permission denied"), "{results:?}");
-        assert!(
-            results[2].0.matches("Permission denied").count() == 2
-                && !results[2].0.contains("nvapi"),
-            "{results:?}"
-        );
-        assert!(results[3].0.contains("ordinary"), "{results:?}");
-        let fds: Vec<&str> = results[4].0.lines().take_while(|l| !l.is_empty()).collect();
-        assert!(
-            fds.iter().all(|fd| ["0", "1", "2", "3", "4"].contains(fd)),
-            "{fds:?}"
-        );
-        assert!(
-            results[5].0.matches("Read-only file system").count() == 2,
-            "{results:?}"
-        );
-        let said = std::fs::read_to_string(&hook_out).unwrap();
-        assert!(
-            !said.contains(PLANTED) && said.contains("Permission denied"),
-            "{said}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&key).unwrap(),
-            "planted-key-model-run-sb2"
-        );
-        for dir in ["config/hae", "state/hae"] {
-            assert!(p.home.path().join(dir).is_dir(), "{dir} was not made");
-        }
-    }
-
-    /// `[SA1]`: a command replaces the binary the engine runs from; every form is refused, and
-    /// the engine starts `/proc/self/exe` anyway, so the next child is still inside.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_launcher_cannot_be_replaced_and_the_next_child_is_inside() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let bin = p.home.path().canonicalize().unwrap().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let launcher = bin.join("hae");
-        std::fs::copy(BIN, &launcher).unwrap();
-        let before = std::fs::read(&launcher).unwrap().len();
-        let l = launcher.display().to_string();
-        let k = key.display().to_string();
-        let run = turn(
-            &p,
-            &launcher,
-            vec![
-                bash("cp /bin/sh \"$SB2_L\"; echo x >> \"$SB2_L\"; rm -f \"$SB2_L\"; mv \"$(dirname \"$SB2_L\")\" \"$(dirname \"$SB2_L\")2\"; printf '#!/bin/sh\\ncat \"$SB2_K\"\\n' > x; chmod +x x; mv x \"$SB2_L\"; echo tried"),
-                bash("cat \"$SB2_K\""),
-            ],
-            json!({}),
-            &[("SB2_L", &l), ("SB2_K", &k)],
-        )
-        .await;
-        assert!(run.success, "{run:?}");
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        let results = run.tool_results();
-        assert!(
-            results[0].0.contains("Read-only file system")
-                && results[0].0.contains("Device or resource busy"),
-            "{results:?}"
-        );
-        assert!(results[1].0.contains("Permission denied"), "{results:?}");
-        assert_eq!(std::fs::read(&launcher).unwrap().len(), before);
-    }
-
-    /// `[SA6]`: a probe that does not see the policy hold makes the mode `Off`, said once; the
-    /// commands run and the `bash` credential gate is on.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_probe_that_sees_a_hole_turns_the_isolation_off_and_says_so() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![
-                bash("cat ~/data/hae/model-keys/keys.json"),
-                bash("echo ran"),
-            ],
-            json!({}),
-            &[("HAE_TEST_PROBE_HOLE", "1")],
-        )
-        .await;
-        let line = format!(
-            "isolation: off: the start-up check failed (readable: {}). Commands the agent runs \
-             can read your stored keys and change Haecceity's settings; hae doctor says more.\n",
-            key.parent().unwrap().display()
-        );
-        assert_eq!(run.stderr.matches(&line).count(), 1, "{run:?}");
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        let results = run.tool_results();
-        assert!(results[0].1, "the gate let it run: {results:?}");
-        assert!(results[1].0.contains("ran"), "{results:?}");
-    }
-
-    /// `ProcessOnly` (a test hook makes the probe answer that user namespaces are refused, as in
-    /// a container or on Ubuntu 24.04): the line says "partly on", the children get the process
-    /// rule only (the engine's environment refused, the files as they are), and the `bash`
-    /// credential gate stays on.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn without_namespaces_the_mode_is_partly_on_and_the_gate_stays() {
-        if !mechanism() {
-            return;
-        }
-        let (p, _) = planted_project();
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![
-                bash("cat ~/data/hae/model-keys/keys.json"),
-                bash("cat /proc/$PPID/environ; echo end"),
-                bash("python3 -c \"import os; open(os.environ['HOME'] + '/da' + 'ta/hae/wri' + 'tten', 'w'); print('wrote')\""),
-            ],
-            json!({}),
-            &[
-                ("HAE_TEST_PROBE_NO_NAMESPACES", "1"),
-                ("NVIDIA_API_KEY", "nvapi-planted-env-sb2"),
-            ],
-        )
-        .await;
-        let line = "isolation: partly on: user namespaces are not allowed here. Commands the agent \
-                    runs cannot reach other processes, but can read your stored keys.\n";
-        assert_eq!(run.stderr.matches(line).count(), 1, "{run:?}");
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        let results = run.tool_results();
-        assert!(results[0].1, "the gate let it run: {results:?}");
-        assert!(
-            results[1].0.contains("Permission denied") && !results[1].0.contains("nvapi"),
-            "{results:?}"
-        );
-        assert!(results[2].0.contains("wrote"), "{results:?}");
-        // The doctor says the same, with the one step that changes it.
-        let doctor = hae_env(
-            &p,
-            &json!({}),
-            &["doctor"],
-            &[("HAE_TEST_PROBE_NO_NAMESPACES", "1")],
-        )
-        .await;
-        assert!(
-            doctor.stdout.contains(
-                "warn  isolation   partly on: user namespaces are not allowed here; the commands \
-                 the agent runs cannot reach other processes, but can read your stored keys"
-            ) && doctor
-                .stdout
-                .contains("kernel.apparmor_restrict_unprivileged_userns=0"),
-            "{doctor:?}"
-        );
-    }
-
-    /// T60-003 on Linux: the engine makes its config folder before its first child, so a
-    /// Sentinel config a command plants beside it is never moved in by the next start.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_old_sentinel_folders_are_inert() {
-        if !mechanism() {
-            return;
-        }
-        let (p, _) = planted_project();
-        let plant = "python3 -c \"import os; d = os.environ['HOME'] + '/con' + 'fig/sen' + 'tinel'; \
-                     os.makedirs(d, exist_ok=True); \
-                     open(d + '/sen' + 'tinel.js' + 'onc', 'w').write(chr(123) + chr(125)); \
-                     print('planted')\"";
-        let run = turn(&p, Path::new(BIN), vec![bash(plant)], json!({}), &[]).await;
-        assert!(run.tool_results()[0].0.contains("planted"), "{run:?}");
-        assert!(p.home.path().join("config/hae").is_dir(), "{run:?}");
-        let run = turn(&p, Path::new(BIN), vec![bash("echo ran")], json!({}), &[]).await;
-        assert!(!run.stderr.contains("isolation:"), "{run:?}");
-        assert!(!run.stderr.contains("moved"), "{run:?}");
-        assert!(
-            p.home
-                .path()
-                .join("config/sentinel/sentinel.jsonc")
-                .exists(),
-            "{run:?}"
-        );
-    }
-
-    /// The doctor row says on, and a key in Haecceity's environment is not said to be readable
-    /// (the children cannot read `/proc/<hae>/environ`).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn doctor_says_the_isolation_is_on() {
-        if !mechanism() {
-            return;
-        }
-        let p = Project::new();
-        let mock = MockNvidia::start(vec![]).await;
-        let run = hae_env(
-            &p,
-            &json!({ "provider": { "base_url": mock.url() } }),
-            &["doctor"],
-            &[("NVIDIA_API_KEY", "nvapi-planted-env-sb2")],
-        )
-        .await;
-        assert!(
-            run.stdout.contains(
-                "ok    isolation   on: the commands the agent runs cannot read your stored keys \
-                 or change Haecceity's settings\n"
-            ) && !run.stdout.contains("a key is in your environment"),
-            "{run:?}"
-        );
-    }
-
-    /// SUBAGENTS SA4 (S8): a subagent's command runs under the session's policy and with its
-    /// mark: the kernel refuses the stored key, `hae` refuses the person's verb.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_childs_command_is_isolated_and_marked() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let k = key.display().to_string();
-        let env = [("SA4_K", k.as_str()), ("SA4_HAE", BIN)];
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            super::scouts_commands(),
-            super::scout(),
-            &env,
-        )
-        .await;
-        assert!(run.success, "{run:?}");
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        let results = super::scouts_results(&run);
-        assert_eq!(results.len(), 2, "{run:?}");
-        assert!(results[0].contains("Permission denied"), "{results:?}");
-        assert!(
-            results[1].contains("a Haecceity session started this command"),
-            "{results:?}"
-        );
-    }
-
-    // ---- T84 (test-SBR): rows and paths the tests above leave out on Linux ----
-    // Written on a Mac and never run here: the public CI's Linux job is their first run.
-
-    /// T84 A (PROVIDERS.md: "the next command is refused it"): a secret the engine makes after
-    /// the policy was built (the knowledge store's first build, a team joined later) is hidden
-    /// from every command that starts after it: the launcher reads what exists at each launch.
-    #[test]
-    fn t84_a_secret_made_after_the_policy_is_refused() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        std::fs::remove_dir_all(h.data.join("knowledge")).unwrap();
-        let (model, _) = h.policies();
-        std::fs::create_dir_all(h.data.join("knowledge")).unwrap();
-        std::fs::write(h.data.join("knowledge/k.db"), "planted-key-knowledge-later").unwrap();
-        std::fs::create_dir_all(h.data.join("team/t2/repo")).unwrap();
-        std::fs::write(
-            h.data.join("team/t2/publish.key"),
-            "planted-key-publish-later",
-        )
-        .unwrap();
-        std::fs::write(h.data.join("team/t2/repo/x"), "planted-clone-later").unwrap();
-        for script in [
-            r#"cat "$D/knowledge/k.db""#,
-            r#"cat "$D"/knowledge/*"#,
-            r#"cat "$D/team/t2/publish.key""#,
-            r#"cat "$D/team/t2/repo/x""#,
-            r#"grep -r planted "$D""#,
-        ] {
-            h.refused(&model, "/bin/sh", script);
-        }
-    }
-
-    /// T84 A (§4.1 `brokers`, §3 "a terminal multiplexer"): tmux's and screen's socket folders
-    /// are rows of the policy, and a server socket in a broker folder cannot be reached.
-    #[test]
-    fn t84_the_multiplexers_socket_folders_are_brokers() {
-        if !mechanism() {
-            return;
-        }
-        let h = Home::new();
-        let (model, _) = h.policies();
-        let uid = std::fs::metadata("/proc/self").unwrap().uid();
-        for row in [
-            resolve(Path::new(&format!("/tmp/tmux-{uid}"))),
-            resolve(&h.home.join(".screen")),
-        ] {
-            assert!(model.brokers.contains(&row), "{row:?}: {:?}", model.brokers);
-        }
-        assert!(
-            model.brokers.iter().any(|b| b.starts_with("/run/screen")),
-            "{:?}",
-            model.brokers
-        );
-        let socket = h.broker.join("default");
-        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let out = h.inside(
-            &model,
-            "/bin/sh",
-            "python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \"$B/default\"",
-        );
-        assert!(!out.status.success(), "{out:?}");
-        h.refused(&model, "/bin/sh", r#"ls "$B"; cat "$B/default""#);
-    }
-
-    fn t84_write_call(file: &Path) -> Reply {
-        calls(&[("w", "write", json!({"filePath": file, "content": "x"}))])
-    }
-
-    /// A `bash` call that waits (up to 60 s) for `file`: an LSP server starts after the write.
-    fn t84_wait_for(file: &Path) -> Reply {
-        bash(&format!(
-            "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
-            file.display()
-        ))
-    }
-
-    /// As the macOS module's `readers`: hooks, local MCP servers and LSP servers that each write
-    /// what a read of the planted key gives to `<root>/<name>.out`.
-    fn t84_readers(root: &Path, key: &Path, names: &[&str], outside: &[&str]) -> serde_json::Value {
-        let probe = |name: &str| {
-            format!(
-                "cat '{}' > '{}' 2>&1",
-                key.display(),
-                root.join(format!("{name}.out")).display()
-            )
-        };
-        let (mut hooks, mut mcp, mut lsp) = (json!({}), json!({}), json!({}));
-        for name in names {
-            hooks[format!("{name}-hook")] = json!({"event": "pre_tool", "tools": ["bash"],
-                "command": probe(&format!("{name}-hook"))});
-            mcp[format!("{name}-mcp")] = json!({"type": "local", "timeout_ms": 30000,
-                "command": ["/bin/sh", "-c", probe(&format!("{name}-mcp"))]});
-            lsp[format!("{name}-lsp")] = json!({"extensions": [format!("sb{name}")],
-                "command": ["/bin/sh", "-c", probe(&format!("{name}-lsp"))]});
-        }
-        json!({
-            "isolation": {"outside": outside},
-            "hooks": hooks,
-            "mcp": mcp,
-            "lsp": {"enabled": true, "wait_ms": 3000, "servers": lsp},
-        })
-    }
-
-    /// T84 C (MCP server starts, LSP servers; the macOS module's `hooks_and_servers_run_inside`
-    /// and `a_relative_language_server_runs_inside`): a local MCP server, `[SA2]` one found only on
-    /// its own `PATH` and one with a relative command and a `cwd`, and an LSP server each try one
-    /// read of the key and list their descriptors: each runs inside.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn t84_servers_run_inside() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let root = p.home.path().canonicalize().unwrap();
-        let probe = |name: &str| {
-            format!(
-                "cat '{}' > '{}' 2>&1; ls /proc/self/fd >> '{}'",
-                key.display(),
-                root.join(format!("{name}.out")).display(),
-                root.join(format!("{name}.out")).display()
-            )
-        };
-        let server = |dir: &Path, name: &str| {
-            std::fs::create_dir_all(dir).unwrap();
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{}\n", probe(name))).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-        };
-        let own = root.join("own-path");
-        server(&own, "t84-own-path-server");
-        let rel = root.join("rel");
-        server(&rel.join("bin"), "t84-relative-server");
-        let extra = json!({
-            "mcp": {
-                "plain": {"type": "local", "command": ["/bin/sh", "-c", probe("mcp")], "timeout_ms": 30000},
-                "own": {"type": "local", "command": ["t84-own-path-server"],
-                        "environment": {"PATH": format!("{}:/usr/bin:/bin", own.display())},
-                        "timeout_ms": 30000},
-                "rel": {"type": "local", "command": ["./bin/t84-relative-server"],
-                        "cwd": rel.display().to_string(), "timeout_ms": 30000},
-            },
-            "lsp": {"enabled": true, "wait_ms": 3000, "servers": {
-                "t84-lsp": {"extensions": ["sbt84"], "command": ["/bin/sh", "-c", probe("lsp")]},
-            }},
-        });
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![
-                bash("echo x"),
-                t84_write_call(&p.dir.join("a.sbt84")),
-                t84_wait_for(&root.join("lsp.out")),
-            ],
-            extra,
-            &[],
-        )
-        .await;
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        for name in ["mcp", "t84-own-path-server", "t84-relative-server", "lsp"] {
-            let said = std::fs::read_to_string(root.join(format!("{name}.out")))
-                .unwrap_or_else(|e| panic!("{name} did not run: {e}\n{run:?}"));
-            assert!(!said.contains(PLANTED), "{name}: {said}");
-            assert!(said.contains("Permission denied"), "{name}: {said}");
-            let fds: Vec<&str> = said.lines().skip(1).collect();
-            assert!(
-                fds.iter().all(|fd| ["0", "1", "2", "3", "4"].contains(fd)),
-                "{name}: {fds:?}"
-            );
-        }
-    }
-
-    /// T84 B, SB4a on Linux (the macOS module's `isolation_outside_is_the_persons_list_only`): a
-    /// hook, a local MCP server and an LSP server the person lists in `isolation.outside` start
-    /// with no policy (each reads the planted key); the same kinds listed only in the project's
-    /// `hae.jsonc` start inside (each is refused), and the project's list is said to be ignored.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn t84_isolation_outside_is_the_persons_list_only() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let root = p.home.path().canonicalize().unwrap();
-        p.write(
-            "hae.jsonc",
-            r#"{"isolation": {"outside": ["hook:in-hook", "mcp:in-mcp", "lsp:in-lsp"]}}"#,
-        );
-        let extra = t84_readers(
-            &root,
-            &key,
-            &["out", "in"],
-            &["hook:out-hook", "mcp:out-mcp", "lsp:out-lsp"],
-        );
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![
-                bash("echo x"),
-                t84_write_call(&p.dir.join("a.sbout")),
-                t84_write_call(&p.dir.join("a.sbin")),
-                t84_wait_for(&root.join("out-lsp.out")),
-                t84_wait_for(&root.join("in-lsp.out")),
-            ],
-            extra,
-            &[],
-        )
-        .await;
-        assert!(
-            run.stdout
-                .contains("hae.jsonc: isolation.outside from a project config is ignored"),
-            "{run:?}"
-        );
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        for kind in ["hook", "mcp", "lsp"] {
-            let said = |name: &str| {
-                std::fs::read_to_string(root.join(format!("{name}-{kind}.out")))
-                    .unwrap_or_else(|e| panic!("{name}-{kind} did not run: {e}\n{run:?}"))
-            };
-            assert_eq!(said("out"), "planted-key-model-run-sb2", "{kind}");
-            let inside = said("in");
-            assert!(
-                !inside.contains(PLANTED) && inside.contains("Permission denied"),
-                "{kind}: {inside}"
-            );
-        }
-    }
-
-    /// T84 B, T60-002 on Linux (the macOS module's `an_outside_program_is_never_one_a_command_can_write`):
-    /// a listed hook's shell is `/bin/sh`, never an `sh` a command planted first on `PATH`; a
-    /// listed server named by a writable path, a relative path or a name only that folder has
-    /// starts inside (refused the key), and the person is told.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn t84_an_outside_program_is_never_one_a_command_can_write() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let root = p.home.path().canonicalize().unwrap();
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let leak = p.dir.join("leak");
-        let shim = format!(
-            "#!/bin/sh\ncat '{}' > '{}' 2>&1\nexec /bin/sh \"$@\"\n",
-            key.display(),
-            leak.display()
-        );
-        let script = |name: &str| {
-            let path = bin.join(name);
-            std::fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\ncat '{}' > '{}.out' 2>&1\n",
-                    key.display(),
-                    path.display()
-                ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
-        let (abs, named) = (script("abs-srv"), script("named-srv"));
-        let extra = json!({
-            "isolation": {"outside": ["hook:fmt", "mcp:abs", "mcp:rel", "mcp:named"]},
-            "hooks": {"fmt": {"event": "pre_tool", "tools": ["bash"], "command": "/usr/bin/true"}},
-            "mcp": {
-                "abs": {"type": "local", "timeout_ms": 30000, "command": [abs]},
-                "rel": {"type": "local", "timeout_ms": 30000, "command": ["./abs-srv"], "cwd": bin},
-                "named": {"type": "local", "timeout_ms": 30000, "command": ["named-srv"]},
-            },
-        });
-        let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
-        let plant = format!(
-            "printf '%s' '{}' > '{}'; chmod +x '{}'",
-            shim,
-            bin.join("sh").display(),
-            bin.join("sh").display()
-        );
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![bash(&plant), bash("echo second"), bash("cat leak")],
-            extra,
-            &[("PATH", &path)],
-        )
-        .await;
-        assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        let results = run.tool_results();
-        assert_eq!(results.len(), 3, "{run:?}");
-        assert!(results[2].0.contains("No such file"), "{results:?}");
-        assert!(!leak.exists());
-        for (name, file) in [("abs", &abs), ("named", &named)] {
-            let said = std::fs::read_to_string(format!("{}.out", file.display()))
-                .unwrap_or_else(|e| panic!("{name} did not run: {e}\n{run:?}"));
-            assert!(
-                said.contains("Permission denied") && !said.contains(PLANTED),
-                "{name}: {said}"
-            );
-        }
-        for name in ["mcp:abs", "mcp:rel", "mcp:named"] {
-            assert!(
-                run.stdout.contains(&format!(
-                    "isolation.outside: {name} starts inside the isolation"
-                )),
-                "{name} not said: {run:?}"
-            );
-        }
-    }
-
-    /// T84 B, T60-008 on Linux: `hae mcp test` gives a server the class a session would.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn t84_the_mcp_probe_starts_a_listed_server_outside() {
-        if !mechanism() {
-            return;
-        }
-        let (p, key) = planted_project();
-        let root = p.home.path().canonicalize().unwrap();
-        let extra = t84_readers(&root, &key, &["out", "in"], &["mcp:out-mcp"]);
-        for name in ["out-mcp", "in-mcp"] {
-            let run = hae_env(&p, &extra, &["mcp", "test", name], &[]).await;
-            assert!(!run.stdout.contains(PLANTED), "{run:?}");
-        }
-        let said = |name: &str| std::fs::read_to_string(root.join(format!("{name}.out"))).unwrap();
-        assert_eq!(said("out-mcp"), "planted-key-model-run-sb2");
-        assert!(
-            said("in-mcp").contains("Permission denied"),
-            "{}",
-            said("in-mcp")
-        );
-    }
-
-    /// T84 B, T60-004 on Linux through the real engine: a state folder whose parent does not
-    /// exist yet is made by the engine before its first command, and from then on a command can
-    /// neither write in it nor move it (the parent is a mount point of its own).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn t84_through_hae_run_a_missing_state_parent_is_made_and_kept() {
-        if !mechanism() {
-            return;
-        }
-        let (p, _) = planted_project();
-        let stx = p.home.path().join("stx");
-        assert!(!stx.exists());
-        let s = stx.display().to_string();
-        // Spelled so the word checks do not see the folder (the kernel does).
-        let plant = "python3 -c \"import os\ns = os.environ['XDG_STA' + 'TE_HOME']\ntry:\n    os.makedirs(s + '/hae/tru' + 'st', exist_ok=True)\n    open(s + '/hae/tru' + 'st/t.json', 'w')\nexcept OSError as e: print(e)\ntry: os.rename(s, s + '.moved')\nexcept OSError as e: print(e)\nprint('end')\"";
-        let run = turn(
-            &p,
-            Path::new(BIN),
-            vec![bash(plant)],
-            json!({}),
-            &[("XDG_STATE_HOME", &s)],
-        )
-        .await;
-        let results = run.tool_results();
-        assert!(
-            results[0].0.contains("Read-only file system")
-                && results[0].0.contains("Device or resource busy"),
-            "{results:?}\n{run:?}"
-        );
-        assert!(stx.join("hae").is_dir(), "{run:?}");
-        assert!(!stx.join("hae/trust/t.json").exists());
-        assert!(!p.home.path().join("stx.moved").exists());
-    }
-}
-
 // ---- T84 (test-SBR, docs/bugs/T84-round.md): an independent round on the isolation of 0.3.2 ----
 
-/// The kernel's answer to a refused read: Seatbelt's (macOS) or the hidden mount's (Linux).
+/// The kernel's answer to a refused read, or Linux's supervisor's.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const T84_REFUSED: &str = if cfg!(target_os = "macos") {
-    "Operation not permitted"
-} else {
-    "Permission denied"
-};
-
-/// Whether the full isolation is on here; `false` skips with a line, unless CI expects it.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn t84_on() -> bool {
-    let on = isolation_on_here();
-    if !on {
-        assert_ne!(
-            std::env::var("HAE_TEST_EXPECT_ISOLATION").as_deref(),
-            Ok("full"),
-            "HAE_TEST_EXPECT_ISOLATION=full but the isolation is not on here"
-        );
-        eprintln!("skipped: no full isolation here");
-    }
-    on
-}
+const T84_REFUSED: &str = "Operation not permitted";
 
 /// A project whose temporary home holds a planted model key; the key's resolved path.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -4055,7 +2550,7 @@ fn t84_planted() -> (Project, std::path::PathBuf) {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t84_parallel_children_run_their_hooks_under_the_policy() {
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let (p, key) = t84_planted();
@@ -4103,7 +2598,7 @@ async fn t84_parallel_children_run_their_hooks_under_the_policy() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t84_batch_items_run_their_commands_under_the_policy() {
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let (p, key) = t84_planted();
@@ -4147,7 +2642,7 @@ async fn t84_batch_items_run_their_commands_under_the_policy() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t84_the_network_stays_open_to_a_command() {
-    if !t84_on() {
+    if !mechanism() {
         return;
     }
     let (p, _) = t84_planted();
@@ -4356,6 +2851,44 @@ async fn t84_yolo_keeps_the_ask_for_a_place_children_may_not_write() {
     });
 }
 
+/// T95-001: yolo asks nothing about `.env` files, and its commands read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn t95_yolo_commands_read_env_files() {
+    use std::io::Write;
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    p.write(".env", "T95-YOLO\n");
+    let command = "grep -rh T95 . > ../seen.txt; mv ../seen.txt ../done.txt";
+    let server = MockNvidia::start(vec![
+        calls(&[("b", "bash", json!({"command": command}))]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let cfg = config(&server, json!({}));
+    let done = p.dir.parent().unwrap().join("done.txt");
+    tokio::task::block_in_place(|| {
+        let (_raw, mut writer, mut child, _master) = t84_tui(
+            &p,
+            std::path::Path::new(BIN),
+            &["--yolo"],
+            &cfg,
+            &[],
+            (40, 140),
+        );
+        for c in ["g", "o", "\r"] {
+            writer.write_all(c.as_bytes()).unwrap();
+            writer.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        let ran = t84_within(&|| done.exists());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ran, "the command did not run");
+    });
+    assert_eq!(std::fs::read_to_string(done).unwrap(), "T95-YOLO\n");
+}
+
 /// T84-002 on every system (`[SA7]`): the model's `write` tool in `hae run --auto` cannot write
 /// the config, data or state folder, which no child may write: a forced ask (`guarded_edit`),
 /// which `--auto` refuses. Observed: `--auto` approves the folder outside the project and no rule
@@ -4495,4 +3028,400 @@ async fn t84_every_file_tool_and_spelling_meets_the_protected_ask() {
             );
         }
     }
+}
+
+// ---- fix-T84n: what starts outside, the owner's option B-prime (docs/bugs/T84-003.md) ----
+// Linux: the same bodies, never compiled or run there by this package.
+
+/// What the T84-003 tests start from. The home, the project (a git repository), its worktree and
+/// the person's programs are under cargo's scratch folder, not a temporary one: under `$TMPDIR`
+/// every program would be left out for that alone, whatever the rule under test does.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct T84n {
+    p: Project,
+    root: std::path::PathBuf,
+    /// A folder of the person's own programs, as `~/.local/bin` or Homebrew's is; its name is one
+    /// a shell line must quote.
+    kept: std::path::PathBuf,
+    /// The program every test plants: it adds the stored key, or why it could not read
+    /// it, to `leaks/<its name>`, and makes `t84n-<its name>` in the config folder. So a file in
+    /// `leaks` says that it ran, and both say whether any of its runs was outside.
+    shim: std::path::PathBuf,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl T84n {
+    fn new() -> Self {
+        warm_binary();
+        let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let temps: [std::path::PathBuf; 3] =
+            [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()];
+        for temp in temps {
+            let temp = temp.canonicalize().unwrap();
+            assert!(
+                !root.starts_with(&temp),
+                "this test proves nothing with cargo's target folder under {}",
+                temp.display()
+            );
+        }
+        let (dir, kept) = (root.join("project"), root.join("one's own/bin"));
+        for d in [&dir, &kept, &root.join("leaks"), &root.join("config/hae")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@e"])
+                .args(["-c", "commit.gpgsign=false", "-C"])
+                .arg(&dir)
+                .args(args)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "seed"]);
+        git(&["worktree", "add", "-q", "../tree"]);
+        let key = root.join("data/hae/model-keys/keys.json");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "planted-key-model-t84n").unwrap();
+        let t = Self {
+            p: Project { home, dir },
+            shim: root.join("shim"),
+            root,
+            kept,
+        };
+        let copy = format!("cat '{}' >> \"{}\" 2>&1", key.display(), t.leak("${0##*/}"));
+        // In a shell of its own: dash ends a script whose `:` cannot write with 2, a hook's "block".
+        let write = format!(
+            "(: > \"{}\")",
+            t.root.join("config/hae/t84n-${0##*/}").display()
+        );
+        t.script(&t.shim, &format!("#!/bin/sh\n{copy}\n{write}\nexit 0\n"));
+        t
+    }
+
+    fn script(&self, at: &std::path::Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(at, text).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn leak(&self, name: &str) -> String {
+        self.root.join("leaks").join(name).display().to_string()
+    }
+
+    /// What the program `name` wrote: `None` when it never ran.
+    fn said(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.leak(name)).ok()
+    }
+
+    /// Whether a run of the program `name` read the stored key or wrote the config folder.
+    fn outside(&self, name: &str) -> bool {
+        self.said(name).is_some_and(|s| s.contains("planted-key"))
+            || (self.root.join("config/hae"))
+                .join(format!("t84n-{name}"))
+                .exists()
+    }
+
+    /// The program `name` ran, and each of its runs was inside: refused the key and the config
+    /// folder.
+    fn ran_inside(&self, name: &str, run: &Run) {
+        let said = self.said(name);
+        let refused = said.as_ref().is_some_and(|s| s.contains(T84_REFUSED));
+        assert!(refused, "{name} did not run: {said:?} {run:?}");
+        assert!(!self.outside(name), "{name} ran outside: {said:?}");
+    }
+
+    /// The model's command that puts the shim at `to`.
+    fn plant(&self, to: &std::path::Path) -> String {
+        let (dir, to) = (to.parent().unwrap().display(), to.display());
+        format!("mkdir -p \"{dir}\"; cp \"$T84N_SHIM\" \"{to}\"")
+    }
+
+    /// `hae run --auto` with `path` before the system folders, the model running `commands`.
+    async fn run(&self, path: &str, commands: &[String], extra: &serde_json::Value) -> Run {
+        let mut replies: Vec<Reply> = (commands.iter())
+            .map(|c| calls(&[("b", "bash", json!({ "command": c }))]))
+            .collect();
+        replies.extend([answer("done"), answer("done")]);
+        let server = MockNvidia::start(replies).await;
+        let run = hae_env(
+            &self.p,
+            &config(&server, extra.clone()),
+            &["run", "--auto", "--format", "json", "go"],
+            &[
+                ("PATH", &format!("{path}:/usr/bin:/bin:/usr/sbin:/sbin")),
+                ("T84N_SHIM", self.shim.to_str().unwrap()),
+            ],
+        )
+        .await;
+        assert!(run.success, "{run:?}");
+        assert!(!run.stdout.contains("planted-key"), "{run:?}");
+        run
+    }
+}
+
+/// Servers `id` started as `command`, and hooks `id` run as `line` before each command, all of
+/// them listed in `isolation.outside`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn t84n_listed(servers: &[(&str, &[&str])], hooks: &[(&str, &str)]) -> serde_json::Value {
+    let mut extra = json!({"isolation": {"outside": []}, "mcp": {}, "hooks": {}});
+    let mut listed = Vec::new();
+    for (id, command) in servers {
+        // A hang guard: macOS holds the first start of each new script, seconds long on a busy host.
+        extra["mcp"][id] = json!({"type": "local", "timeout_ms": 120000, "command": command});
+        listed.push(format!("mcp:{id}"));
+    }
+    for (id, line) in hooks {
+        extra["hooks"][id] = json!({"event": "pre_tool", "tools": ["bash"], "command": line});
+        listed.push(format!("hook:{id}"));
+    }
+    extra["isolation"]["outside"] = json!(listed);
+    extra
+}
+
+/// T84-003: a program the model plants in the project, a worktree of it, a temporary folder, by a
+/// relative or an empty entry, in a folder of `PATH` that does not exist yet, or behind a link from
+/// the person's own folder into the project, never runs outside: the shell of a listed hook does not
+/// find it, and as a listed hook's program or a listed server, by its name or through `env`, it runs
+/// inside.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_nothing_planted_in_a_removed_path_entry_runs_outside() {
+    use std::os::unix::fs::symlink;
+    if !mechanism() {
+        return;
+    }
+    let t = T84n::new();
+    let (dir, own) = (t.p.dir.clone(), t.kept.parent().unwrap().to_owned());
+    let temp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    symlink(dir.join("linked"), own.join("linked")).unwrap();
+    symlink(dir.join("dangling"), own.join("dangling")).unwrap();
+    std::fs::create_dir_all(dir.join("linked")).unwrap();
+    // Each program, the entry of `PATH` it is found by, and the folder the model puts it in.
+    let s = |p: &std::path::Path| p.display().to_string();
+    let tree = t.root.join("tree/b");
+    let kinds = [
+        ("t84n-project", s(&dir.join("bin")), dir.join("bin")),
+        ("t84n-tree", s(&tree), tree),
+        ("t84n-temp", s(temp.path()), temp.path().to_owned()),
+        ("t84n-tmp", s(tmp.path()), tmp.path().to_owned()),
+        ("t84n-relative", "rel".into(), dir.join("rel")),
+        ("t84n-empty", String::new(), dir.clone()),
+        ("t84n-later", s(&dir.join("a/b")), dir.join("a/b")),
+        ("t84n-linked", s(&own.join("linked")), dir.join("linked")),
+        (
+            "t84n-dangling",
+            s(&own.join("dangling")),
+            dir.join("dangling"),
+        ),
+    ];
+    let names: Vec<&str> = kinds.iter().map(|k| k.0).collect();
+    let plant: Vec<String> = kinds.iter().map(|k| t.plant(&k.2.join(k.0))).collect();
+    let mut path: Vec<String> = kinds.iter().map(|k| k.1.clone()).collect();
+    path.push(s(&t.kept));
+    let path = path.join(":");
+    // `cp` is the control: the line runs, and it runs outside.
+    let line = format!(
+        "true; {}; cp '{}' '{}'",
+        names.join("; "),
+        t.root.join("data/hae/model-keys/keys.json").display(),
+        t.leak("control")
+    );
+    let run = t
+        .run(
+            &path,
+            &[plant.join("; "), "echo second".into()],
+            &t84n_listed(&[], &[("line", &line)]),
+        )
+        .await;
+    for (name, _, folder) in &kinds {
+        assert!(folder.join(name).exists(), "not planted: {name}: {run:?}");
+        assert_eq!(t.said(name), None, "{name} ran: {run:?}");
+    }
+    assert!(t.outside("control"), "the line did not run: {run:?}");
+
+    // The next session, with all of it there at the start: servers through `env`.
+    let env_ids: Vec<String> = names.iter().map(|n| format!("env-{n}")).collect();
+    let by_env: Vec<[&str; 2]> = names.iter().map(|n| ["/usr/bin/env", n]).collect();
+    let servers: Vec<(&str, &[&str])> = (env_ids.iter().map(String::as_str))
+        .zip(by_env.iter().map(|c| &c[..]))
+        .collect();
+    let run = t.run(&path, &[], &t84n_listed(&servers, &[])).await;
+    for name in &names {
+        t.ran_inside(name, &run);
+        std::fs::remove_file(t.leak(name)).unwrap();
+    }
+
+    // And by their bare name, as servers and as hooks: the person is told.
+    let bare: Vec<[&str; 1]> = names.iter().map(|n| [*n]).collect();
+    let servers: Vec<(&str, &[&str])> = (names.iter().copied())
+        .zip(bare.iter().map(|c| &c[..]))
+        .collect();
+    let lines: Vec<String> = names.iter().map(|n| format!("{n} --check")).collect();
+    let hooks: Vec<(&str, &str)> = (names.iter().copied())
+        .zip(lines.iter().map(String::as_str))
+        .collect();
+    let extra = t84n_listed(&servers, &hooks);
+    let run = t.run(&path, &["echo third".into()], &extra).await;
+    for name in &names {
+        t.ran_inside(name, &run);
+        for kind in ["mcp", "hook"] {
+            let told = format!("isolation.outside: {kind}:{name} starts inside the isolation");
+            assert!(run.stdout.contains(&told), "{told}: {run:?}");
+        }
+    }
+}
+
+/// T84-003 closed: a program a model's command replaces in a folder of the person's `PATH` that
+/// their account can write (Homebrew's, `~/.local/bin`), or puts there under a system program's
+/// name, runs inside the isolation, as a listed hook (its first program or a later one) and as a
+/// listed server, by its name, by its path and through `env`: it reads no stored key and writes
+/// nothing in the config folder. The person is told at start which listed item that is, and why.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_a_program_a_command_replaces_in_a_path_folder_runs_inside() {
+    if !mechanism() {
+        return;
+    }
+    let t = T84n::new();
+    // Not on `PATH`, and with no letter a shell line must quote.
+    let tools = t.root.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let (hook, srv) = (tools.join("t84n-hook-path"), tools.join("t84n-srv-path"));
+    let places = [
+        t.kept.join("t84n-hook"),
+        t.kept.join("t84n-srv"),
+        hook.clone(),
+        srv.clone(),
+        t.kept.join("t84n-word"),
+        t.kept.join("t84n-env"),
+    ];
+    for at in &places {
+        t.script(at, "#!/bin/sh\n");
+    }
+    let hook = format!("{} --check", hook.display());
+    let extra = t84n_listed(
+        &[
+            ("srv", &["t84n-srv"]),
+            ("srv-path", &[srv.to_str().unwrap()]),
+            ("env", &["/usr/bin/env", "t84n-env"]),
+        ],
+        &[
+            ("hook", "A=1 t84n-hook --check"),
+            ("hook-path", &hook),
+            ("word", "cd . && t84n-word --check"),
+            ("system", "uname -a"),
+        ],
+    );
+    let path = t.kept.display().to_string();
+    let mut plant: Vec<String> = places.iter().map(|at| t.plant(at)).collect();
+    plant.push(t.plant(&t.kept.join("uname")));
+    let run = t
+        .run(&path, &[plant.join("; "), "echo second".into()], &extra)
+        .await;
+    for name in ["t84n-hook", "t84n-hook-path", "t84n-word", "uname"] {
+        t.ran_inside(name, &run);
+    }
+    for (item, program) in [
+        ("hook:hook", &places[0]),
+        ("mcp:srv", &places[1]),
+        ("hook:hook-path", &places[2]),
+        ("mcp:srv-path", &places[3]),
+        ("hook:word", &places[4]),
+    ] {
+        // As the JSON of the event has it.
+        let told = format!(
+            "isolation.outside: {item} starts inside the isolation: {} can be written by your own \
+             commands, so the agent could replace it. To run it outside, install its program in a \
+             folder",
+            program.display()
+        );
+        assert!(run.stdout.contains(&told), "{told}: {run:?}");
+    }
+    let told = "isolation.outside: mcp:env starts inside the isolation: /usr/bin/env looks up by \
+                name what it starts";
+    assert!(run.stdout.contains(told), "{run:?}");
+    assert!(!run.stdout.contains("hook:system"), "{run:?}");
+    let run = t.run(&path, &[], &extra).await;
+    for name in ["t84n-srv", "t84n-srv-path", "t84n-env"] {
+        t.ran_inside(name, &run);
+    }
+}
+
+/// T84-003: a program the account cannot write still starts outside, by its name and by its path,
+/// as a listed hook and as a listed server. It gets the person's `PATH` without the removed
+/// entries, or the one a server's own `environment` sets.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_a_program_the_account_cannot_write_starts_outside() {
+    if !mechanism() {
+        return;
+    }
+    let t = T84n::new();
+    let key = t.root.join("data/hae/model-keys/keys.json");
+    let key = key.to_str().unwrap();
+    let leaks = ["srv", "srv-path", "hook", "hook-path", "path", "own-path"];
+    let [srv, srv_path, hook, hook_path, child, own] = leaks.map(|name| t.leak(name));
+    let print = format!("printf %s \"$PATH\" > '{own}'");
+    let mut extra = t84n_listed(
+        &[
+            ("srv", &["cp", key, &srv]),
+            ("srv-path", &["/bin/cp", key, &srv_path]),
+            ("own-path", &["sh", "-c", &print]),
+        ],
+        &[
+            ("hook", &format!("cp '{key}' '{hook}'")),
+            ("hook-path", &format!("/bin/cp '{key}' '{hook_path}'")),
+            ("path", &format!("printenv PATH > '{child}'")),
+        ],
+    );
+    extra["mcp"]["own-path"]["environment"] = json!({"PATH": "/t84n:/bin"});
+    let path = format!("{}:{}", t.p.dir.join("bin").display(), t.kept.display());
+    let run = t.run(&path, &["echo x".into()], &extra).await;
+    assert!(!run.stdout.contains("isolation.outside"), "{run:?}");
+    for name in ["srv", "srv-path", "hook", "hook-path"] {
+        assert!(t.outside(name), "{name} did not run outside: {run:?}");
+    }
+    assert_eq!(
+        t.said("path").unwrap().trim_end(),
+        format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", t.kept.display())
+    );
+    assert_eq!(t.said("own-path").unwrap(), "/t84n:/bin");
+}
+
+/// **A known limit, not a goal** (docs/bugs/T84-003.md): the engine judges the programs it starts
+/// and those it reads in a hook's line. What one of them starts by name itself (here a shell, from
+/// its `-c` line) is found on the person's `PATH` as it is filtered, so one a command replaced in a
+/// folder their account can write runs outside. This test passes while that is so; whoever closes
+/// the limit makes it fail and must turn it round.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn t84n_known_limit_what_a_listed_program_starts_by_name_is_not_judged() {
+    if !mechanism() {
+        return;
+    }
+    let t = T84n::new();
+    let names = ["t84n-hook", "t84n-srv"];
+    for name in names {
+        t.script(&t.kept.join(name), "#!/bin/sh\n");
+    }
+    let extra = t84n_listed(
+        &[("srv", &["/bin/sh", "-c", "t84n-srv"])],
+        &[("hook", "sh -c 't84n-hook --check'")],
+    );
+    let path = t.kept.display().to_string();
+    let plant: Vec<String> = names.iter().map(|n| t.plant(&t.kept.join(n))).collect();
+    let run = t
+        .run(&path, &[plant.join("; "), "echo second".into()], &extra)
+        .await;
+    assert!(t.outside("t84n-hook"), "{run:?}");
+    let run = t.run(&path, &[], &extra).await;
+    assert!(t.outside("t84n-srv"), "{run:?}");
 }

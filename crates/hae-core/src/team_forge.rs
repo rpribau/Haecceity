@@ -7,7 +7,7 @@
 //! **The rows the mirror writes** (read by `hae_team::kanban`): `Repository member_of
 //! Team` (so the board reaches a repository before any packet names it); `Card`
 //! `card:<repo id>#<n>` with the forge's fields in `extra` (`state`, `merged`, `is_pull`,
-//! `number`, `labels`, `assignees`, `milestone`, `url`, `updated_at`; the kanban's own
+//! `number`, `labels`, `assignees`, `milestone`, `url`, `updated_at`, `references`; the kanban's own
 //! `status`, `status_by`, `since`, `stalled`, `history` kept) and `in_repository`; for a pull
 //! request a `PullRequest` `pr:<repo id>#<n>` (`state`, `merged`, `number`, `updated_at`) that
 //! `links` (structural) its own card and each issue it closes. The repository node keeps
@@ -22,9 +22,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use hae_forge::{Forge, ItemState, RepoSlug, WorkItem};
+use hae_forge::{BODY_MAX, Forge, ItemState, RepoSlug, WorkItem};
 use hae_knowledge::{Batch, Evidence, NewEdge, NewNode, NodeKind, Origin, Relation, Store, Trust};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 /// Each forge call's deadline inside a sync.
 pub const CALL_SECS: u64 = 10;
@@ -35,16 +36,43 @@ pub const PAGES_MAX: usize = 20;
 pub const FIRST_POLL_DAYS: u64 = 90;
 /// Each poll reaches this far before the last one.
 pub const OVERLAP_SECS: u64 = 600;
+/// On a repository node: how much of each issue's text its cards were filled with.
+const BODY_KEPT: &str = "body_kept";
 /// Logins whose signing keys are read per sync.
 pub const LOGINS_MAX: usize = 200;
+
+thread_local! {
+    static CLOSING: std::cell::RefCell<CancellationToken> = Default::default();
+}
+
+/// T94-002: runs `f`, a sync on this thread, with its forge calls ending when `closing` is
+/// cancelled, and none made after: a call polled on a runtime that is shutting down panics.
+pub(crate) fn until_closed<T>(closing: CancellationToken, f: impl FnOnce() -> T) -> T {
+    let before = CLOSING.replace(closing);
+    let out = f();
+    CLOSING.set(before);
+    out
+}
+
+/// `f` within [`CALL_SECS`]; `None` past it, or when the engine is closing.
+fn wait<F: std::future::Future>(rt: &tokio::runtime::Handle, f: F) -> Option<F::Output> {
+    let closing = CLOSING.with_borrow(Clone::clone);
+    if closing.is_cancelled() {
+        return None;
+    }
+    rt.block_on(closing.run_until_cancelled(async {
+        tokio::time::timeout(Duration::from_secs(CALL_SECS), f)
+            .await
+            .ok()
+    }))
+    .flatten()
+}
 
 fn block<T>(
     rt: &tokio::runtime::Handle,
     f: impl std::future::Future<Output = Result<T, hae_forge::ForgeError>>,
 ) -> Option<T> {
-    rt.block_on(tokio::time::timeout(Duration::from_secs(CALL_SECS), f))
-        .ok()?
-        .ok()
+    wait(rt, f)?.ok()
 }
 
 /// The forge's signing-key fingerprints of each login, for `state.forge_keys`.
@@ -84,12 +112,7 @@ pub fn leads(
 ) -> Option<Vec<String>> {
     let mut out = Vec::new();
     for login in logins.iter().take(LOGINS_MAX) {
-        let role = rt
-            .block_on(tokio::time::timeout(
-                Duration::from_secs(CALL_SECS),
-                forge.role(slug, login),
-            ))
-            .ok()?;
+        let role = wait(rt, forge.role(slug, login))?;
         match role {
             Ok(hae_forge::ForgeRole::Lead) => out.push(login.clone()),
             Ok(_) | Err(hae_forge::ForgeError::Forbidden) => {}
@@ -167,6 +190,8 @@ pub fn mirror(
         .ok()
         .flatten()
         .filter(|n| n.expired_at.is_none())
+        // T100-005: an older build kept 300 characters of each issue; read them once more.
+        .filter(|n| n.extra.get(BODY_KEPT).and_then(Value::as_u64) == Some(BODY_MAX as u64))
         .and_then(|n| n.extra.get("forge_polled_at").and_then(Value::as_u64));
     // Ten minutes of overlap: the forge's clock and this one differ, and a repeated item costs
     // nothing (conditional requests, idempotent rows).
@@ -241,6 +266,7 @@ pub fn apply_items(
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     repo_extra["forge_polled_at"] = json!(now);
+    repo_extra[BODY_KEPT] = json!(BODY_MAX);
     let label = existing.as_ref().map_or_else(
         || id.split_once('/').map_or(id, |x| x.1).to_owned(),
         |n| n.label.clone(),
@@ -262,6 +288,9 @@ pub fn apply_items(
             .map(|n| n.extra)
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        let references: Vec<Value> = (item.references.iter())
+            .map(|r| json!({"card": crate::team_links::card_key(r), "closes": r.closes}))
+            .collect();
         for (k, v) in [
             ("state", json!(state)),
             ("merged", json!(item.merged)),
@@ -272,6 +301,7 @@ pub fn apply_items(
             ("milestone", json!(item.milestone)),
             ("url", json!(item.url)),
             ("updated_at", json!(item.updated_at)),
+            (crate::team_links::REFERENCES, json!(references)),
         ] {
             extra[k] = v;
         }
@@ -280,10 +310,8 @@ pub fn apply_items(
             .take(hae_team::cards::CARD_TITLE_MAX)
             .collect();
         let mut n = node(&card, NodeKind::Card, &title, extra, now);
-        n.text = hae_protocol::visible(&item.body_head)
-            .chars()
-            .take(hae_forge::BODY_HEAD_MAX)
-            .collect();
+        // Cut, and said to be, by the adapter.
+        n.text = hae_protocol::visible(&item.body_head);
         b.nodes.push(n);
         b.edges.push(edge(&card, repo, Relation::InRepository, now));
         if item.is_pull {
@@ -350,5 +378,40 @@ mod tests {
             by_last_poll(&store, repos.iter().cloned().collect()),
             vec![repos[2].clone(), repos[1].clone(), repos[0].clone()]
         );
+    }
+
+    /// T100-005: a repository an older build mirrored with 300 characters of each issue is read
+    /// once more from the start; after that only what changed since.
+    #[test]
+    fn an_older_mirror_is_read_again_once() {
+        use hae_forge::test_support::{ScriptedForge, issue};
+        let store = hae_knowledge::MemStore::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let repo = "repo:github.com/acme/a";
+        let now = 1_000 * 86_400;
+        let forge = ScriptedForge::new("github.com", "alice");
+        let mut quiet = issue(1, "Quiet", now - 30 * 86_400);
+        quiet.body_head = "the whole text".into();
+        forge.item(repo, quiet);
+        store
+            .apply(
+                Batch {
+                    nodes: vec![node(
+                        repo,
+                        NodeKind::Repository,
+                        "a",
+                        json!({"forge_polled_at": now - 60}),
+                        now - 60,
+                    )],
+                    ..Batch::default()
+                },
+                now - 60,
+            )
+            .unwrap();
+        let poll = |now| mirror(&store, &forge, rt.handle(), "team:x", repo, now);
+        assert_eq!(poll(now), Some(1));
+        let card = store.node("card:github.com/acme/a#1").unwrap().unwrap();
+        assert_eq!(card.text, "the whole text");
+        assert_eq!(poll(now + 60), Some(0), "once");
     }
 }

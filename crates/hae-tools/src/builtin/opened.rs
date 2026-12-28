@@ -8,10 +8,11 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use hae_config::opened::fd_path;
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open, openat};
 use nix::sys::stat::{Mode, mkdirat};
@@ -182,6 +183,19 @@ impl Opened {
         }
     }
 
+    /// T90-006: the metadata of a `read` ask for this object: a regular file with more than one
+    /// name carries its device and inode (`links`), so the credential gate judges the file and
+    /// not only the name it was opened by (a hard link made in the project).
+    pub(super) fn ask_metadata(&self) -> serde_json::Value {
+        use std::os::unix::fs::MetadataExt;
+        match self.file.as_ref().and_then(|f| f.metadata().ok()) {
+            Some(m) if m.is_file() && m.nlink() > 1 => {
+                serde_json::json!({ "links": { "dev": m.dev(), "ino": m.ino() } })
+            }
+            _ => serde_json::json!({}),
+        }
+    }
+
     /// The opened regular file.
     pub(super) fn handle(&self) -> Option<&File> {
         self.file.as_ref()
@@ -250,6 +264,20 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
             Ok(next) => next,
             // T89-005: a link to a folder not made yet (`build -> ../out/build`) is not followed.
             Err(e) => match nix::fcntl::readlinkat(&dir, folder.as_os_str()) {
+                // T90-009: the link leads to a folder that exists: it was put there meanwhile.
+                Ok(_)
+                    if nix::sys::stat::fstatat(
+                        &dir,
+                        folder.as_os_str(),
+                        nix::fcntl::AtFlags::empty(),
+                    )
+                    .is_ok() =>
+                {
+                    return Err(io::Error::other(format!(
+                        "`{}` became a link while the ask was open; nothing was written",
+                        folder.to_string_lossy()
+                    )));
+                }
                 Ok(to) => {
                     return Err(io::Error::other(format!(
                         "`{}` is a link to `{}`, which does not exist; nothing was written \
@@ -285,16 +313,12 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
 
 /// fix-T89: a regular file read once, through what was opened, with where the kernel says it is:
 /// a reader outside this crate (a project skill) judges that path, never the name again.
+/// fix-T91r: through the one door (never a no-read place).
 pub fn read_opened(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
-    let opened = Opened::object(path)?;
-    if opened.handle().is_none() {
-        return Err(io::Error::other(NOT_REGULAR));
-    }
-    let bytes = opened.read(u64::MAX)?;
-    Ok((opened.real, bytes))
+    hae_config::opened::read_judged(path)
 }
 
-pub(super) const NOT_REGULAR: &str = "not a regular file";
+pub(super) const NOT_REGULAR: &str = hae_config::opened::NOT_REGULAR;
 
 /// `file` when it is a regular file: a device, pipe or socket is not written or read by name.
 fn regular(file: File) -> io::Result<File> {
@@ -303,34 +327,6 @@ fn regular(file: File) -> io::Result<File> {
     } else {
         Err(io::Error::other(NOT_REGULAR))
     }
-}
-
-/// Where the kernel says an open descriptor is.
-#[cfg(target_vendor = "apple")]
-fn fd_path(fd: impl AsFd) -> Option<PathBuf> {
-    let mut path = PathBuf::new();
-    nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETPATH(&mut path)).ok()?;
-    absolute(path)
-}
-
-#[cfg(target_os = "linux")]
-fn fd_path(fd: impl AsFd) -> Option<PathBuf> {
-    use std::os::fd::AsRawFd;
-    let path = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd())).ok()?;
-    // A file removed since it was opened is named `<path> (deleted)`.
-    if path.to_string_lossy().ends_with(" (deleted)") {
-        return None;
-    }
-    absolute(path)
-}
-
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-fn fd_path(_: impl AsFd) -> Option<PathBuf> {
-    None
-}
-
-fn absolute(path: PathBuf) -> Option<PathBuf> {
-    matches!(path.components().next(), Some(Component::RootDir)).then_some(path)
 }
 
 #[cfg(test)]

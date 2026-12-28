@@ -200,7 +200,7 @@ export class WireClient {
   }
 }
 
-export const CLIENT_INFO = { name: "hae-web", version: "0.3.1-prerelease-4" };
+export const CLIENT_INFO = { name: "hae-web", version: "0.3.2-dev" };
 
 /** Open the socket and send `initialize` with the token (WIRE §3). A refused token is `RpcError(-32003)`. */
 export async function connect(
@@ -278,5 +278,6 @@ export const signInStatus = (c: Requester, params: SignInStatusParams) =>
   c.request<SignInStatusResult>("signin/status", params);
 export const signInCancel = (c: Requester, params: SignInStatusParams) =>
   c.request<Empty>("signin/cancel", params);
+export const signInOut = (c: Requester, params: SignInStartParams) => c.request<Empty>("signin/out", params);
 export const skillInstall = (c: Requester, params: SkillInstallParams) =>
   c.request<SkillInstallResult>("skills/install", params);

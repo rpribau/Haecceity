@@ -128,27 +128,32 @@ async fn stdio_is_refused_every_settings_verb() {
         (
             "secrets/set",
             json!({"path": ["mcp", "docs", "headers"], "name": "Authorization", "secret": PLANTED}),
-            codes::SETTINGS_REFUSED,
+            codes::OP_NOT_ALLOWED,
         ),
         (
             "secrets/remove",
             json!({"path": ["mcp", "docs", "headers"], "name": "Authorization"}),
-            codes::SETTINGS_REFUSED,
+            codes::OP_NOT_ALLOWED,
         ),
         (
             "signin/start",
             json!({"what": "mcp", "id": "docs"}),
-            codes::SETTINGS_REFUSED,
+            codes::OP_NOT_ALLOWED,
         ),
         (
             "signin/status",
             json!({"flow": "f1"}),
-            codes::SETTINGS_REFUSED,
+            codes::OP_NOT_ALLOWED,
         ),
         (
             "signin/cancel",
             json!({"flow": "f1"}),
-            codes::SETTINGS_REFUSED,
+            codes::OP_NOT_ALLOWED,
+        ),
+        (
+            "signin/out",
+            json!({"what": "mcp", "id": "docs"}),
+            codes::OP_NOT_ALLOWED,
         ),
         (
             "skills/install",

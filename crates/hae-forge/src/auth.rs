@@ -16,6 +16,8 @@ pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 pub const GITHUB_SCOPES: &str = "repo read:org";
 /// The longest a device code is polled (seconds).
 pub const DEVICE_MAX_SECS: u64 = 900;
+/// The `Failed` text of a device code nobody entered in time.
+pub const CODE_EXPIRED: &str = "the code expired before it was entered; sign in again";
 /// Added to the interval on `slow_down` (seconds).
 pub const SLOW_DOWN_SECS: u64 = 5;
 
@@ -343,11 +345,9 @@ pub(crate) fn step(interval: u64, body: serde_json::Value) -> Step {
         Some("slow_down") => Step::Wait(
             body.get("interval")
                 .and_then(serde_json::Value::as_u64)
-                .unwrap_or(interval + SLOW_DOWN_SECS),
+                .unwrap_or(interval.saturating_add(SLOW_DOWN_SECS)),
         ),
-        Some("expired_token") => {
-            Step::Stop("the code expired before it was entered; sign in again".to_owned())
-        }
+        Some("expired_token") => Step::Stop(CODE_EXPIRED.to_owned()),
         Some("access_denied") => Step::Stop("the sign-in was cancelled".to_owned()),
         Some(other) => Step::Stop(format!("the forge refused the sign-in: {}", shown(other))),
     }
@@ -366,9 +366,7 @@ pub async fn poll(
         // At least a second between polls, whatever the server says.
         tokio::time::sleep(std::time::Duration::from_secs(interval.max(1))).await;
         if tokio::time::Instant::now() >= deadline {
-            return Err(failed(
-                "the code expired before it was entered; sign in again",
-            ));
+            return Err(failed(CODE_EXPIRED));
         }
         let body = post_form(
             forge_base,

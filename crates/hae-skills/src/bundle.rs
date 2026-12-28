@@ -179,12 +179,13 @@ pub fn language(file: &File) -> Option<&'static str> {
 /// be a link the user named; inside it, links, hard links, devices, sockets and FIFOs refuse.
 pub fn read_dir(root: &Path) -> Result<Bundle> {
     let mut bundle = Bundle::default();
-    walk(root, "", &mut bundle)?;
+    let root = &root.canonicalize()?;
+    walk(root, root, "", &mut bundle)?;
     bundle.require_skill_md()?;
     Ok(bundle)
 }
 
-fn walk(dir: &Path, prefix: &str, bundle: &mut Bundle) -> Result<()> {
+fn walk(root: &Path, dir: &Path, prefix: &str, bundle: &mut Bundle) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -203,7 +204,7 @@ fn walk(dir: &Path, prefix: &str, bundle: &mut Bundle) -> Result<()> {
             // A skipped folder is not read at all (a hidden `.git` can be large).
             match check_path(&format!("{rel}/x"))? {
                 Entry::Skip(why) => bundle.skip(&format!("{rel}/"), why),
-                Entry::Keep => walk(&entry.path(), &format!("{rel}/"), bundle)?,
+                Entry::Keep => walk(root, &entry.path(), &format!("{rel}/"), bundle)?,
             }
             continue;
         }
@@ -214,6 +215,11 @@ fn walk(dir: &Path, prefix: &str, bundle: &mut Bundle) -> Result<()> {
             bundle.skip(&rel, why);
             continue;
         }
+        // T91-011: opened once with no link at its name followed, inside the skill as opened and
+        // never a no-read place (the one door); what was opened is judged and read, not the name.
+        let (opened, _) = hae_config::opened::open_judged(Some(root), &entry.path(), false)
+            .map_err(|e| anyhow::anyhow!("{rel:?}: {e}; refused"))?;
+        let meta = opened.metadata()?;
         if links(&meta) > 1 {
             bail!("{rel:?} is a hard link; refused");
         }
@@ -221,7 +227,7 @@ fn walk(dir: &Path, prefix: &str, bundle: &mut Bundle) -> Result<()> {
             bail!("{rel:?} is over {} KiB; refused", MAX_FILE >> 10);
         }
         bundle.push(File {
-            bytes: std::fs::read(entry.path())?,
+            bytes: hae_config::opened::read_at_most(&opened, MAX_FILE)?,
             executable: executable(&meta),
             path: rel,
         })?;

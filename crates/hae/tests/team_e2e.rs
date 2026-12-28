@@ -8,6 +8,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use common::*;
 use futures::{SinkExt, StreamExt};
 use hae_fixture_forge::{ALICE_TOKEN, BOB_TOKEN, FakeForge};
 use hae_knowledge::Store;
+use hae_protocol::text::NOT_INSTRUCTIONS;
 use hae_team::views::Lane;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -162,6 +164,17 @@ fn reasons(sync: &Value) -> Vec<(String, String)> {
 
 // ------------------------------------------------------------------------ a paired WebSocket
 
+/// The longest one wait for `hae serve` may last (T88-001). Ping and pong frames do not extend
+/// it: a server that is stuck but still pings every 20 s must fail here, not hang the run.
+const WAIT: Duration = Duration::from_secs(120);
+
+/// `fut`, or a panic naming what it waited for once [`WAIT`] has passed.
+async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, fut)
+        .await
+        .unwrap_or_else(|_| panic!("no {what} within {WAIT:?}"))
+}
+
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -171,6 +184,8 @@ struct Served {
     slot: String,
     id: u64,
     events: Vec<Value>,
+    /// What came before the answer to a call, still to be read.
+    unread: VecDeque<Value>,
 }
 
 fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
@@ -183,7 +198,8 @@ fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
         .env("HOME", p.home.path())
         .env("HAE_CONFIG_CONTENT", config.to_string())
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        // Nothing in web mode writes stdout; a pipe nobody reads could only fill and stall it.
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     for (var, dir) in [
@@ -202,18 +218,21 @@ fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
 async fn pairing_link(child: &mut Child) -> (u16, String) {
     let err = child.stderr.take().unwrap();
     let mut lines = BufReader::new(err).lines();
-    loop {
-        let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
-            .await
-            .expect("the link within 30 s")
-            .unwrap()
-            .expect("stderr ended");
-        if let Some(link) = line.trim().strip_prefix("http://127.0.0.1:") {
-            let (port, secret) = link.split_once("/#pair=").unwrap();
-            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-            return (port.parse().unwrap(), secret.to_owned());
+    within("pairing link on hae serve's stderr", async move {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("hae serve's stderr ended before the link");
+            if let Some(link) = line.trim().strip_prefix("http://127.0.0.1:") {
+                let (port, secret) = link.split_once("/#pair=").unwrap();
+                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                return (port.parse().unwrap(), secret.to_owned());
+            }
         }
-    }
+    })
+    .await
 }
 
 async fn pair(port: u16, secret: &str) -> String {
@@ -224,14 +243,18 @@ async fn pair(port: u16, secret: &str) -> String {
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut reply = String::new();
-    tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut reply)
-        .await
-        .unwrap();
+    let reply = within("answer to POST /pair", async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut reply)
+            .await
+            .unwrap();
+        reply
+    })
+    .await;
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     let body = reply.split("\r\n\r\n").nth(1).unwrap();
     let v: Value = serde_json::from_str(body.trim()).unwrap();
@@ -254,13 +277,19 @@ impl Served {
             "origin",
             format!("http://127.0.0.1:{port}").parse().unwrap(),
         );
-        let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let (ws, _) = within(
+            "WebSocket handshake with hae serve",
+            tokio_tungstenite::connect_async(request),
+        )
+        .await
+        .unwrap();
         let mut s = Self {
             child,
             ws,
             slot: String::new(),
             id: 0,
             events: Vec::new(),
+            unread: VecDeque::new(),
         };
         let init = s
             .call(
@@ -271,18 +300,24 @@ impl Served {
             .await;
         assert_eq!(init["result"]["paired"], true, "{init}");
         let opened = s.call("session/open", json!({})).await;
-        s.slot = opened["result"]["slot"].as_str().unwrap().to_owned();
+        // Empty when the session did not open: the caller looks.
+        s.slot = opened["result"]["slot"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         s
     }
 
     async fn next(&mut self) -> Value {
+        match self.unread.pop_front() {
+            Some(v) => v,
+            None => within("a frame", self.arrival()).await,
+        }
+    }
+
+    async fn arrival(&mut self) -> Value {
         loop {
-            let m = tokio::time::timeout(Duration::from_secs(30), self.ws.next())
-                .await
-                .expect("a frame within 30 s")
-                .unwrap()
-                .unwrap();
-            if let Message::Text(t) = m {
+            if let Message::Text(t) = self.ws.next().await.unwrap().unwrap() {
                 let v: Value = serde_json::from_str(t.as_str()).unwrap();
                 self.events.push(v.clone());
                 return v;
@@ -293,21 +328,31 @@ impl Served {
     async fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let id = self.id;
-        self.ws
-            .send(Message::text(
-                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
-            ))
+        let sent = self.ws.send(Message::text(
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        ));
+        within(&format!("request {method} written to hae serve"), sent)
             .await
             .unwrap();
-        loop {
-            let v = self.next().await;
-            if v["id"] == id {
-                return v;
+        within(method, async {
+            loop {
+                let v = self.arrival().await;
+                if v["id"] == id {
+                    return v;
+                }
+                self.unread.push_back(v);
             }
-        }
+        })
+        .await
     }
 
+    /// An op of a new step: what came before it is not read any more.
     async fn op(&mut self, op: Value) {
+        self.unread.clear();
+        self.send_op(op).await;
+    }
+
+    async fn send_op(&mut self, op: Value) {
         let slot = self.slot.clone();
         let r = self
             .call("session/op", json!({"slot": slot, "op": op}))
@@ -315,37 +360,47 @@ impl Served {
         assert_eq!(r["result"]["accepted"], true, "{r}");
     }
 
-    async fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
-        loop {
-            let v = self.next().await;
-            if pred(&v) {
-                return v;
+    /// The first event that `pred` accepts; `what` names it in the panic if it never comes.
+    async fn until(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        within(what, async {
+            loop {
+                let v = self.next().await;
+                if pred(&v) {
+                    return v;
+                }
             }
-        }
+        })
+        .await
     }
 
     /// A prompt; every permission ask answered "once"; the events until `turn_finished`.
     async fn turn(&mut self, text: &str) {
         self.op(json!({"type": "user_input", "text": text})).await;
-        loop {
-            let v = self.next().await;
-            if event_type(&v) == "permission_requested" {
-                let id = v["params"]["event"]["request"]["id"].clone();
-                self.op(json!({"type": "permission_reply", "request_id": id,
-                               "reply": {"type": "once"}}))
-                    .await;
+        within("the turn's end", async {
+            loop {
+                let v = self.next().await;
+                if event_type(&v) == "permission_requested" {
+                    let id = v["params"]["event"]["request"]["id"].clone();
+                    self.send_op(json!({"type": "permission_reply", "request_id": id,
+                                        "reply": {"type": "once"}}))
+                        .await;
+                }
+                if event_type(&v) == "turn_finished" {
+                    return;
+                }
             }
-            if event_type(&v) == "turn_finished" {
-                return;
-            }
-        }
+        })
+        .await;
     }
 
     /// `/name args`: `(text, is_error, data)` of its reply.
     async fn command(&mut self, name: &str, args: &str) -> (String, bool, Value) {
         self.op(json!({"type": "command", "name": name, "args": args}))
             .await;
-        let v = self.until(|v| event_type(v) == "command_reply").await;
+        let what = format!("command_reply to /{name}");
+        let v = self
+            .until(&what, |v| event_type(v) == "command_reply")
+            .await;
         let e = &v["params"]["event"];
         (
             e["text"].as_str().unwrap_or("").to_owned(),
@@ -368,6 +423,37 @@ fn write_call(p: &Project, file: &str, content: &str) -> Reply {
         "write",
         json!({"filePath": p.path(file).display().to_string(), "content": content}),
     )])
+}
+
+/// The server answers a command beside the op that asked for it, so its reply may come first.
+#[tokio::test]
+async fn a_reply_before_the_answer_to_its_op_is_read() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        for v in [
+            json!({"params": {"event": {"type": "command_reply", "text": "first", "data": 1}}}),
+            json!({"id": 1, "result": {"accepted": true}}),
+        ] {
+            ws.send(Message::text(v.to_string())).await.unwrap();
+        }
+        ws.next().await
+    });
+    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let mut s = Served {
+        child: Command::new("true").spawn().unwrap(),
+        ws,
+        slot: String::new(),
+        id: 0,
+        events: Vec::new(),
+        unread: VecDeque::new(),
+    };
+    let said = tokio::time::timeout(Duration::from_secs(20), s.command("team", "")).await;
+    assert_eq!(said.expect("read"), ("first".into(), false, json!(1)));
+    server.abort();
 }
 
 // ------------------------------------------------------------------------ the story
@@ -535,7 +621,8 @@ async fn a_team_end_to_end() {
         "{view}"
     );
     assert!(view.contains("\"delay\""), "the touched symbol: {view}");
-    // the title is the session's (as the guide says); the agent's answer never leaves
+    // neither the person's words nor the agent's answer leave
+    assert!(!view.contains("make the webhook retries"), "{view}");
     assert!(
         !view.contains("Retries now use the backoff helper"),
         "{view}"
@@ -597,7 +684,9 @@ async fn a_team_end_to_end() {
     let cfg2 = alice.config(&url, config(&server2, json!({})));
     let mut web = Served::start(&alice.p, &cfg2, &env).await;
     web.turn("tune the retry delay").await;
-    let proposed = web.until(|v| event_type(v) == "card_proposed").await;
+    let proposed = web
+        .until("card_proposed event", |v| event_type(v) == "card_proposed")
+        .await;
     assert_eq!(proposed["params"]["event"]["card"], CARD4, "{proposed}");
     web.op(json!({"type": "new_session"})).await;
     let mut published = None;
@@ -821,6 +910,7 @@ struct StdioClient {
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     id: u64,
     slot: String,
+    unread: VecDeque<Value>,
 }
 
 impl StdioClient {
@@ -854,6 +944,7 @@ impl StdioClient {
             lines,
             id: 0,
             slot: String::new(),
+            unread: VecDeque::new(),
         };
         c.call(
             "initialize",
@@ -867,12 +958,8 @@ impl StdioClient {
     }
 
     async fn read(&mut self) -> Value {
-        let line = tokio::time::timeout(Duration::from_secs(30), self.lines.next_line())
-            .await
-            .expect("a line within 30 s")
-            .unwrap()
-            .expect("the server ended");
-        serde_json::from_str(&line).unwrap()
+        let line = self.lines.next_line().await.unwrap();
+        serde_json::from_str(&line.expect("the server ended")).unwrap()
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
@@ -885,32 +972,43 @@ impl StdioClient {
             .await
             .unwrap();
         stdin.flush().await.unwrap();
-        loop {
-            let v = self.read().await;
-            if v["id"] == id {
-                return v;
+        within(method, async {
+            loop {
+                let v = self.read().await;
+                if v["id"] == id {
+                    return v;
+                }
+                self.unread.push_back(v);
             }
-        }
+        })
+        .await
     }
 
     async fn command(&mut self, name: &str, args: &str) -> (String, bool, Value) {
         let slot = self.slot.clone();
+        self.unread.clear();
         self.call(
             "session/op",
             json!({"slot": slot, "op": {"type": "command", "name": name, "args": args}}),
         )
         .await;
-        loop {
-            let v = self.read().await;
-            if event_type(&v) == "command_reply" {
-                let e = &v["params"]["event"];
-                return (
-                    e["text"].as_str().unwrap_or("").to_owned(),
-                    e["is_error"].as_bool().unwrap_or(false),
-                    e["data"].clone(),
-                );
+        within("the command's reply", async {
+            loop {
+                let v = match self.unread.pop_front() {
+                    Some(v) => v,
+                    None => self.read().await,
+                };
+                if event_type(&v) == "command_reply" {
+                    let e = &v["params"]["event"];
+                    return (
+                        e["text"].as_str().unwrap_or("").to_owned(),
+                        e["is_error"].as_bool().unwrap_or(false),
+                        e["data"].clone(),
+                    );
+                }
             }
-        }
+        })
+        .await
     }
 
     async fn stop(mut self) {
@@ -1737,4 +1835,1242 @@ fn lane_of(board: &Value, card: &str) -> Option<String> {
                 .is_some_and(|c| c.iter().any(|c| c["key"] == card))
         })
         .map(|l| l["lane"].as_str().unwrap_or_default().to_owned())
+}
+
+/// T93-002: the board's writes (`/card pin`, New card) and its read answer while a turn runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_takes_a_move_while_a_turn_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "main-work");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let run = bob
+        .cli(
+            &forge,
+            &none,
+            &["team", "init", &url, "--as", "github.com/bob"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![Reply::Stall(vec![text("working on it")])]).await;
+    let cfg = bob.config(
+        &url,
+        config(
+            &server,
+            json!({"provider": {"stream_idle_timeout_ms": 300_000}}),
+        ),
+    );
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    let new_card = async |web: &mut Served, title: &str| {
+        let (text, error, shown) = web.command("card", &format!("new {title}")).await;
+        assert!(!error, "{text}");
+        let hash = shown["hash"].as_str().unwrap().to_owned();
+        let (text, error, made) = web
+            .command("card", &format!("new {title} --yes {hash}"))
+            .await;
+        assert!(!error, "{text}");
+        made["card"].as_str().unwrap().to_owned()
+    };
+    let card = new_card(&mut web, "Ship the landing page").await;
+    for (name, args) in [
+        ("card", format!("pin {card} next")),
+        ("kanban", String::new()),
+    ] {
+        let at = std::time::Instant::now();
+        let (text, error, _) = web.command(name, &args).await;
+        assert!(!error, "{text}");
+        eprintln!("idle /{name}: {:?}", at.elapsed());
+    }
+
+    web.op(json!({"type": "user_input", "text": "work for a long time"}))
+        .await;
+    web.until("text_delta", |v| event_type(v) == "text_delta")
+        .await;
+    let lane_of = |board: &Value, key: &str| {
+        board["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| {
+                l["cards"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["key"] == key)
+            })
+            .map(|l| l["lane"].as_str().unwrap().to_owned())
+    };
+    let at = std::time::Instant::now();
+    // Before the fix this answered when the turn ended (the mock holds it for two minutes).
+    let (text, error, _) = tokio::time::timeout(
+        Duration::from_secs(20),
+        web.command("card", &format!("pin {card} doing")),
+    )
+    .await
+    .expect("/card pin answers while the turn runs");
+    assert!(!error, "{text}");
+    eprintln!("turn running /card pin: {:?}", at.elapsed());
+    let (_, _, board) = web.command("kanban", "").await;
+    assert_eq!(lane_of(&board, &card).as_deref(), Some("doing"), "{board}");
+    let second = new_card(&mut web, "Write the release notes").await;
+    let (_, _, board) = web.command("kanban", "").await;
+    assert!(lane_of(&board, &second).is_some(), "{board}");
+
+    // A push the repository refuses is a refusal, not a pin.
+    std::fs::rename(&bare, tmp.path().join("gone.git")).unwrap();
+    let (text, error, _) = web.command("card", &format!("pin {card} review")).await;
+    assert!(error && text.contains("not done"), "{text}");
+}
+
+/// T93-003: every other write of the Team place answers while a turn runs, and a sync ends and
+/// says so during it. This chat's own work record is not published half done.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_team_place_answers_while_a_turn_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let run = bob
+        .cli(
+            &forge,
+            &none,
+            &["team", "init", &url, "--as", "github.com/bob"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/backoff.rs", "pub fn delay() {}\n"),
+        answer("Retries now use the backoff helper."),
+        Reply::Stall(vec![text("working on it")]),
+    ])
+    .await;
+    let cfg = bob.config(
+        &url,
+        config(
+            &server,
+            json!({"provider": {"stream_idle_timeout_ms": 300_000}}),
+        ),
+    );
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("make the webhook retries use the backoff helper")
+        .await;
+    let (text, error, _) = web
+        .command("note", "Retry three times before failing the export")
+        .await;
+    assert!(!error, "{text}");
+    let (_, _, notes) = web.command("note", "").await;
+    let note = notes["notes"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{notes}"))
+        .to_owned();
+    // the first chat ends: its work record waits for the person
+    web.op(json!({"type": "new_session"})).await;
+    let mut pending = false;
+    for _ in 0..40 {
+        let (_, _, data) = web.command("team", "").await;
+        pending = data["pending_publish"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty());
+        if pending {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(pending, "a pending publish after the session end");
+    web.op(json!({"type": "user_input", "text": "work for a long time"}))
+        .await;
+    web.until("text_delta", |v| event_type(v) == "text_delta")
+        .await;
+
+    // Before the fix each of these answered when the turn ended (the mock holds it).
+    let run = async |web: &mut Served, name: &str, args: &str| {
+        let at = std::time::Instant::now();
+        let reply = tokio::time::timeout(Duration::from_secs(20), web.command(name, args))
+            .await
+            .unwrap_or_else(|_| panic!("/{name} {args} answers while the turn runs"));
+        eprintln!("turn running /{name} {args}: {:?}", at.elapsed());
+        reply
+    };
+    let ok = async |web: &mut Served, name: &str, args: &str| {
+        let (text, error, data) = run(web, name, args).await;
+        assert!(!error, "/{name} {args}: {text}");
+        (text, data)
+    };
+
+    // Sync: the reply, and then its end, both while the turn runs.
+    web.op(json!({"type": "command", "name": "team", "args": "sync"}))
+        .await;
+    let (mut replied, mut synced) = (false, false);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !(replied && synced) {
+            let v = web.next().await;
+            replied |= event_type(&v) == "command_reply";
+            synced |= event_type(&v) == "team_updated" && v["params"]["event"]["syncing"] == false;
+            assert_ne!(event_type(&v), "turn_finished");
+        }
+    })
+    .await
+    .expect("/team sync runs while the turn runs");
+
+    // The ended chat's record publishes; this chat's is not finished.
+    ok(&mut web, "team", "publish --view").await;
+    let (published, _) = ok(&mut web, "team", "publish").await;
+    assert!(published.starts_with("published "), "{published}");
+    let packet = published.split_whitespace().nth(1).unwrap().to_owned();
+    let (text, error, _) = run(&mut web, "team", "publish").await;
+    assert!(
+        error && text.contains("when the agent has finished"),
+        "{text}"
+    );
+
+    ok(&mut web, "team", &format!("withdraw {packet}")).await;
+    ok(&mut web, "team", "distrust acct:github.com/mallory").await;
+    ok(&mut web, "team", "trust acct:github.com/mallory").await;
+    ok(&mut web, "team", "triage").await;
+    ok(&mut web, "team", "triage --evaluate").await;
+    // nothing is left to triage: the engine's own refusal, at once
+    for args in [
+        format!("triage confirm {BILLING} chore-webhooks {CARD4}"),
+        format!("triage none {BILLING} chore-webhooks"),
+    ] {
+        let (text, error, _) = run(&mut web, "team", &args).await;
+        assert!(error && !text.is_empty(), "{args}: {text}");
+    }
+
+    ok(&mut web, "directive", "new Ship it | Small changes.").await;
+    let (_, status) = ok(&mut web, "team", "").await;
+    let id = status["directives"][0]["key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{status}"))
+        .trim_start_matches("directive:")
+        .to_owned();
+    for verb in ["show", "mute", "unmute", "allow"] {
+        ok(&mut web, "team", &format!("{verb} {id}")).await;
+    }
+
+    ok(&mut web, "ontology", "new Webhooks -- delivery").await;
+    ok(&mut web, "ontology", "new Billing").await;
+    ok(&mut web, "ontology", "rename webhooks Outgoing hooks").await;
+    // T107-004: its old name is said, and a lead takes it away
+    let (text, _) = ok(&mut web, "ontology", "").await;
+    assert!(text.contains("also Webhooks"), "{text}");
+    ok(&mut web, "ontology", "unalias webhooks webhooks").await;
+    let (text, view) = ok(&mut web, "ontology", "").await;
+    assert!(!text.contains("also Webhooks"), "{text}");
+    assert_eq!(view["concepts"][0]["aliases"], json!([]), "{view}");
+    ok(&mut web, "ontology", "lock billing").await;
+    ok(&mut web, "ontology", "unlock billing").await;
+    ok(&mut web, "ontology", "propose Retries").await;
+    let (_, view) = ok(&mut web, "ontology", "").await;
+    let proposal = view["proposals"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{view}"))
+        .to_owned();
+    ok(&mut web, "ontology", &format!("accept {proposal}")).await;
+    ok(&mut web, "ontology", "retire billing").await;
+
+    // this chat is not in the store before its first turn ends: an answer either way, at once
+    run(&mut web, "card", "4").await;
+    ok(&mut web, "card", "").await;
+    ok(&mut web, "card", "comment 4 looks good").await;
+    ok(&mut web, "card", "close 4").await;
+    let from = format!("new --from {note}");
+    let (_, shown) = ok(&mut web, "card", &from).await;
+    let hash = shown["hash"].as_str().unwrap().to_owned();
+    let (text, _) = ok(&mut web, "card", &format!("{from} --yes {hash}")).await;
+    assert!(text.contains("from note"), "{text}");
+    ok(&mut web, "kanban", "").await;
+    // the start page's verbs, here with a team already open: its refusal, at once
+    for args in ["start file:///nowhere --plan", "people --forge"] {
+        let (text, error, _) = run(&mut web, "team", args).await;
+        assert!(!text.is_empty(), "{args}: {error}");
+    }
+}
+
+/// T93-004: a team remote that refuses every push. A write that stored nothing is a refusal that
+/// says so; a packet, which is kept, is reported as waiting and goes with the next sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_push_is_never_reported_as_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let run = bob
+        .cli(
+            &forge,
+            &none,
+            &["team", "init", &url, "--as", "github.com/bob"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/backoff.rs", "pub fn delay() {}\n"),
+        answer("Done."),
+        write_call(
+            &bob.p,
+            "src/backoff.rs",
+            "pub fn delay() {}\npub fn jitter() {}\n",
+        ),
+        answer("Done."),
+        write_call(&bob.p, "src/other.rs", "pub fn other() {}\n"),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    user_config(&bob.p, &json!({"team": {"chats": {"share": "notes"}}}));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    let ended_chat = async |web: &mut Served, prompt: &str| {
+        web.turn(prompt).await;
+        web.op(json!({"type": "new_session"})).await;
+        for _ in 0..40 {
+            let (_, _, data) = web.command("team", "").await;
+            if data["pending_publish"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("no pending publish after the session end");
+    };
+    let ok = async |web: &mut Served, name: &str, args: &str| {
+        let (text, error, data) = web.command(name, args).await;
+        assert!(!error, "/{name} {args}: {text}");
+        (text, data)
+    };
+    // What a publish pushed reaches this machine's team store at the next sync.
+    let synced = async |web: &mut Served, sessions: u64| {
+        ok(web, "team", "sync").await;
+        for _ in 0..100 {
+            let (_, status) = ok(web, "team", "").await;
+            if status["syncing"] == false && !status["last_sync"].is_null() {
+                let store = bob.store(&url);
+                let kinds = [hae_knowledge::NodeKind::Session];
+                if hae_team::kanban::nodes_of(&store, &kinds).unwrap().len() as u64 >= sessions {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the sync did not bring {sessions} sessions");
+    };
+    // card #4 from the forge; this chat is on its branch, so its record anchors the card
+    ok(&mut web, "team", "sync").await;
+    for _ in 0..100 {
+        let (_, board) = ok(&mut web, "kanban", "").await;
+        if lane_of(&board, CARD4).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    ended_chat(&mut web, "add a backoff helper").await;
+    let (published, _) = ok(&mut web, "team", "publish").await;
+    let packet = published.split_whitespace().nth(1).unwrap().to_owned();
+    synced(&mut web, 1).await;
+    ok(&mut web, "ontology", "new Webhooks").await;
+    ok(&mut web, "ontology", "new Billing").await;
+    ok(&mut web, "ontology", "propose Retries").await;
+    ok(&mut web, "directive", "new Ship it | Small changes.").await;
+    let (_, shown) = ok(&mut web, "card", "new Retry the webhooks").await;
+    let hash = shown["hash"].as_str().unwrap().to_owned();
+    let (_, made) = ok(
+        &mut web,
+        "card",
+        &format!("new Retry the webhooks --yes {hash}"),
+    )
+    .await;
+    let card = made["card"].as_str().unwrap().to_owned();
+    ok(&mut web, "note", "Retry three times").await;
+    let (_, notes) = ok(&mut web, "note", "").await;
+    let note = notes["notes"][0]["id"].as_str().unwrap().to_owned();
+    // a branch that names no card: its session waits in triage
+    git(&bob.p.dir, &["checkout", "-q", "-b", "chore-webhooks"]);
+    ended_chat(&mut web, "tune the retry delay").await;
+    ok(&mut web, "team", "publish").await;
+    synced(&mut web, 2).await;
+    let (_, triage) = ok(&mut web, "team", "triage").await;
+    assert_eq!(triage["groups"][0]["branch"], "chore-webhooks", "{triage}");
+    // and one more record, still waiting for its publish
+    ended_chat(&mut web, "and something else").await;
+    let (_, share) = ok(&mut web, "team", &format!("share note {note}")).await;
+    let share_hash = share["hash"].as_str().unwrap().to_owned();
+    let (_, new_card) = ok(&mut web, "card", "new Another").await;
+    let card_hash = new_card["hash"].as_str().unwrap().to_owned();
+    let (_, view) = ok(&mut web, "ontology", "").await;
+    let proposal = view["proposals"][0]["id"].as_str().unwrap().to_owned();
+    let directives = |status: &Value| status["directives"].as_array().unwrap().len();
+    let (_, before) = ok(&mut web, "team", "").await;
+
+    let hook = bare.join("hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho closed for the day >&2\nexit 1\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let head = git(&bare, &["rev-parse", "main"]);
+
+    let mut wrong = Vec::new();
+    for (name, args) in [
+        ("directive", "new Second | More.".to_owned()),
+        ("ontology", "new Exports".to_owned()),
+        ("ontology", "rename webhooks Hooks".to_owned()),
+        ("ontology", "lock billing".to_owned()),
+        ("ontology", "propose Timeouts".to_owned()),
+        ("ontology", format!("accept {proposal}")),
+        ("ontology", format!("reject {proposal}")),
+        ("ontology", "merge webhooks into billing".to_owned()),
+        ("ontology", "retire billing".to_owned()),
+        ("ontology", "approve retries".to_owned()),
+        (
+            "team",
+            format!("triage confirm {BILLING} chore-webhooks {card}"),
+        ),
+        ("team", format!("triage none {BILLING} chore-webhooks")),
+        ("team", format!("withdraw {packet}")),
+        ("team", format!("share note {note} --yes {share_hash}")),
+        ("card", format!("pin {card} doing")),
+        ("card", format!("new Another --yes {card_hash}")),
+    ] {
+        let (text, error, _) = web.command(name, &args).await;
+        eprintln!("refused push /{name} {args}: error={error} {text}");
+        if !(error && text.contains("not done") && text.contains("nothing was changed")) {
+            wrong.push(format!("/{name} {args}: {text}"));
+        }
+    }
+    assert_eq!(git(&bare, &["rev-parse", "main"]), head);
+    assert!(wrong.is_empty(), "shown as done:\n{}", wrong.join("\n"));
+
+    // a packet is kept: said, counted as waiting and not as published
+    let (text, error, _) = web.command("team", "publish").await;
+    eprintln!("refused push /team publish: error={error} {text}");
+    assert!(
+        !error && text.contains("not published yet") && text.contains("next sync"),
+        "{text}"
+    );
+    let (_, after) = ok(&mut web, "team", "").await;
+    assert_eq!(after["outbox"], 1, "{after}");
+    assert_eq!(after["packets_published"], before["packets_published"]);
+    assert_eq!(directives(&after), directives(&before), "{after}");
+
+    // the same from the command line, which keeps its packet too
+    let (_, chats) = ok(&mut web, "knowledge", "chats --json").await;
+    let chat = (chats["chats"].as_array().unwrap().iter())
+        .filter_map(|c| c["session"]["key"].as_str()?.strip_prefix("ses:"))
+        .next_back()
+        .unwrap_or_else(|| panic!("{chats}"))
+        .to_owned();
+    let run = bob
+        .cli(
+            &forge,
+            &cfg,
+            &["team", "publish", "--session", &chat, "--yes"],
+        )
+        .await;
+    assert!(run.stdout.contains("not published yet"), "{run:?}");
+    // a forge write is not sent when the reply leaves, and does not say it was
+    let (said, _) = ok(&mut web, "card", "comment 4 looks good").await;
+    assert!(said.contains("sending to the forge"), "{said}");
+
+    std::fs::remove_file(&hook).unwrap();
+    ok(&mut web, "team", "sync").await;
+    for _ in 0..100 {
+        let (_, status) = ok(&mut web, "team", "").await;
+        if status["outbox"] == 0 {
+            // Four were published, two of them of one chat: it has one record (T106-001).
+            assert_eq!(status["packets_published"], 3, "{status}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the kept packet was not sent by the next sync");
+}
+
+/// T94-001: the home folder as the project is said at once and its files are never walked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_folder_is_served_without_a_walk() {
+    let mut p = Project::new();
+    p.dir = p.home.path().canonicalize().unwrap();
+    p.write("src/retry.rs", "pub fn retry() {}\n");
+    let server = MockNvidia::start(vec![answer("ok")]).await;
+    let mut s = Served::start(&p, &config(&server, json!({})), &[]).await;
+    assert!(!s.slot.is_empty(), "{:?}", s.events);
+    // A turn settles the start build before the map is read.
+    s.turn("hello").await;
+    let (text, is_error, data) = s.command("knowledge", "").await;
+    assert!(!is_error, "{text}");
+    assert_eq!(data["map"]["files"], 0, "{text} {data}");
+    let said = s
+        .events
+        .iter()
+        .any(|v| v.to_string().contains("is your home folder"));
+    assert!(said, "{:?}", s.events);
+}
+
+/// T94-001: why a session did not open reaches the page, which used to get "engine exit".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_cannot_open_says_why() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![]).await;
+    let mut s = Served::start(&p, &config(&server, json!({})), &[]).await;
+    // Written after the start: a new session reads the configuration again.
+    user_config(&p, &json!({"default_agent": "nosuch"}));
+    let opened = s.call("session/open", json!({})).await;
+    let why = opened["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("nosuch"), "{opened}");
+}
+
+/// T94-002: a headless run ends cleanly while the start sync still waits for a silent forge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_ends_cleanly_while_the_team_sync_waits_for_the_forge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "main-work");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let args = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    // The board knows issue 4: a write to a number it does not know is not kept (T102-005).
+    bob.team_cli(&forge, &url, &["sync"]).await;
+
+    // Accepted by the system's backlog, never answered.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    let server = MockNvidia::start(vec![answer("done")]).await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let env = [
+        ("HAE_FORGE_TEST_URL", silent_url.as_str()),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let started = std::time::Instant::now();
+    let run = hae_env(&bob.p, &cfg, &["run", "hello"], &env).await;
+    assert!(run.success, "{run:?}");
+    assert!(!run.stderr.contains("panicked"), "{run:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A write the forge never answers is kept for the next sync when the run ends.
+    let run = hae_env(&bob.p, &cfg, &["run", "/card close 4"], &env).await;
+    assert!(run.success, "{run:?}");
+    assert!(!run.stderr.contains("panicked"), "{run:?}");
+    let kept: Vec<_> = std::fs::read_dir(bob.team(&url).outbox())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("forge-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?} {run:?}");
+}
+
+/// T99-001: what a person asks of a headless run is done, or said to be waiting, before it ends:
+/// a comment, a close, a sync, the branch's card, a rebuild; and the sync from a shell sends the
+/// writes kept for "the next sync".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_run_finishes_what_it_was_asked_before_it_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let args = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    let server = MockNvidia::start(vec![answer("done")]).await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let comments = || forge.with(|s| s.comments.iter().map(|c| c.2.clone()).collect::<Vec<_>>());
+    let kept = || {
+        std::fs::read_dir(bob.team(&url).outbox()).map_or(0, |d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("forge-"))
+                .count()
+        })
+    };
+
+    let run = bob.cli(&forge, &cfg, &["run", "/team sync"]).await;
+    assert!(
+        run.success && run.stdout.contains("synced the team"),
+        "{run:?}"
+    );
+    let run = bob
+        .cli(&forge, &cfg, &["run", "/card comment 4 looks  good"])
+        .await;
+    assert!(
+        run.success && run.stdout.contains("comment #4: sent to the forge"),
+        "{run:?}"
+    );
+    assert_eq!(comments(), ["looks  good"]);
+
+    // no answer now: kept, and sent by the next sync
+    forge.with(|s| s.throttle = Some((429, Some(60))));
+    let run = bob.cli(&forge, &cfg, &["run", "/card close 4 fixed"]).await;
+    assert!(
+        run.success && run.stdout.contains("close #4: not sent yet"),
+        "{run:?}"
+    );
+    assert_eq!((comments().len(), kept()), (1, 1));
+    forge.with(|s| (s.throttle, s.remaining) = (None, 5_000));
+    let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
+    assert_eq!(
+        sync["forge_writes"],
+        json!({"sent": 1, "waiting": 0, "refused": []}),
+        "{sync}"
+    );
+    assert_eq!(comments(), ["looks  good", "fixed"]);
+    assert_eq!(kept(), 0);
+
+    // T102-005: refused for good (forbidden, no such issue): said with a failing exit, not kept
+    forge.with(|s| s.forbid = Some("no".into()));
+    let run = bob.cli(&forge, &cfg, &["run", "/card close 4 again"]).await;
+    let refused = |run: &Run, why: &str| {
+        !run.success && run.stderr.contains("the forge refused it") && run.stderr.contains(why)
+    };
+    assert!(refused(&run, "forbidden"), "{run:?}");
+    forge.with(|s| s.forbid = None);
+    let run = bob
+        .cli(&forge, &cfg, &["run", "/card comment 999 hi"])
+        .await;
+    assert!(refused(&run, "acme/billing#999: \"hi\""), "{run:?}");
+    assert_eq!((comments().len(), kept()), (2, 0));
+    // one an older build kept is refused at the next sync, once
+    let old = json!({"repo": BILLING, "number": 999, "kind": "comment", "text": "old"});
+    let file = bob.team(&url).outbox().join("forge-1-999-00000001.json");
+    std::fs::write(file, old.to_string()).unwrap();
+    let run = bob.cli(&forge, &cfg, &["team", "sync"]).await;
+    assert!(refused(&run, "not found"), "{run:?}");
+    assert_eq!(kept(), 0);
+    let run = bob.cli(&forge, &cfg, &["team", "sync"]).await;
+    assert!(run.success, "{run:?}");
+
+    // T106-002: dropped by a run with nobody at it: `hae team status` says so, the next sync
+    // says it with its text and fails, once; `/team outbox` lists it until the person drops it
+    let news = "comment acme/billing#999: \"unheard\": the forge refused it";
+    let old = json!({"repo": BILLING, "number": 999, "kind": "comment", "text": "unheard"});
+    let file = bob.team(&url).outbox().join("forge-2-999-00000002.json");
+    std::fs::write(file, old.to_string()).unwrap();
+    for _ in 0..10 {
+        server.push(answer("hello"));
+        let run = bob.cli(&forge, &cfg, &["run", "hello"]).await;
+        assert!(run.success, "{run:?}");
+        if kept() == 0 {
+            break;
+        }
+    }
+    assert_eq!(kept(), 0, "the run's own sync asked the forge");
+    let run = bob.cli(&forge, &cfg, &["team", "status"]).await;
+    assert!(run.stdout.contains(news), "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["team", "sync"]).await;
+    assert!(!run.success && run.stderr.contains(news), "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["team", "sync"]).await;
+    assert!(run.success && !run.stderr.contains(news), "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "/team outbox"]).await;
+    assert!(run.success && run.stdout.contains(news), "{run:?}");
+    let run = (bob.cli(&forge, &cfg, &["run", "/team outbox drop all"])).await;
+    assert!(run.success, "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "/team outbox"]).await;
+    assert!(!run.stdout.contains("unheard"), "{run:?}");
+
+    // T102-008: the issue closes on the forge; a board whose rows are old reads it again
+    let issue_4 = |s: &mut hae_fixture_forge::State| {
+        let issue = (s.issues.get_mut("acme/billing").unwrap().iter_mut())
+            .find(|i| i["number"] == 4)
+            .unwrap();
+        issue["state"] = "closed".into();
+        issue["closed_at"] = "2099-01-01T00:00:00Z".into();
+        issue["updated_at"] = "2099-01-01T00:00:00Z".into();
+    };
+    forge.with(issue_4);
+    let run = bob.cli(&forge, &cfg, &["run", "/kanban"]).await;
+    assert!(run.stdout.contains("the forge was read"), "{run:?}");
+    {
+        let store = bob.store(&url);
+        let repo = store.node(BILLING).unwrap().unwrap();
+        let mut extra = repo.extra.clone();
+        extra["forge_polled_at"] = json!(now() - 600);
+        let row = hae_knowledge::NewNode {
+            key: repo.key,
+            kind: repo.kind,
+            label: repo.label,
+            text: repo.text,
+            origin: repo.origin,
+            source: repo.source,
+            confidence: repo.confidence,
+            evidence: repo.evidence,
+            valid_from: repo.valid_from,
+            extra,
+            trust: repo.trust,
+            author: repo.author,
+            packet: repo.packet,
+        };
+        let batch = hae_knowledge::Batch {
+            nodes: vec![row],
+            ..Default::default()
+        };
+        store.apply(batch, now()).unwrap();
+    }
+    let run = bob.cli(&forge, &cfg, &["run", "/kanban --json"]).await;
+    let board: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|e| panic!("{e}: {run:?}"));
+    assert_eq!(lane_of(&board, CARD4).as_deref(), Some("done"), "{board}");
+    assert!(board["cached_age"].as_u64().unwrap() < 60, "{board}");
+
+    // a wrong form is still answered by its usage
+    let run = bob.cli(&forge, &cfg, &["run", "/card comment 4"]).await;
+    assert!(
+        !run.success && run.stderr.contains("usage: /card"),
+        "{run:?}"
+    );
+
+    // the branch names card #4: the headless turn's session is linked when the run ends
+    let run = bob.cli(&forge, &cfg, &["run", "hello"]).await;
+    assert!(run.success, "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "-c", "/card"]).await;
+    assert!(
+        run.stdout
+            .contains("linked by branch: card:github.com/acme/billing#4"),
+        "{run:?}"
+    );
+
+    // T99-008: the link is taken back, and the branch does not make it again
+    let run = bob
+        .cli(&forge, &cfg, &["run", "-c", "/card unlink 9"])
+        .await;
+    assert!(
+        !run.success && run.stderr.contains("not linked to"),
+        "{run:?}"
+    );
+    let run = bob
+        .cli(&forge, &cfg, &["run", "-c", "/card unlink 4"])
+        .await;
+    assert!(run.success, "{run:?}");
+    server.push(answer("again"));
+    let run = bob.cli(&forge, &cfg, &["run", "-c", "more"]).await;
+    assert!(run.success, "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "-c", "/card"]).await;
+    assert!(run.stdout.contains("no card for this session"), "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "-c", "/card 4"]).await;
+    assert!(run.success, "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "-c", "/card"]).await;
+    assert!(
+        run.stdout
+            .contains("linked: card:github.com/acme/billing#4"),
+        "{run:?}"
+    );
+
+    // T99-004, T99-009: `/team status` is `/team`; `--json` prints the data; a mistyped chat is named
+    let run = bob.cli(&forge, &cfg, &["run", "/team status"]).await;
+    assert!(run.success && run.stdout.contains("last sync"), "{run:?}");
+    let run = bob.cli(&forge, &cfg, &["run", "/kanban --json"]).await;
+    assert!(json_of(&run)["lanes"].is_array(), "{run:?}");
+    let run = bob
+        .cli(
+            &forge,
+            &cfg,
+            &["team", "publish", "--session", "nope", "--view"],
+        )
+        .await;
+    assert!(run.stdout.contains("no chat nope"), "{run:?}");
+
+    let run = bob.cli(&forge, &cfg, &["run", "/knowledge rebuild"]).await;
+    assert!(run.success && !run.stdout.contains("rebuilding"), "{run:?}");
+}
+
+// ------------------------------------------------------------------------ T98
+
+/// T98-004, -005, -006, -007: the record of a session is its work. Built by the page and by the
+/// shell alike: the commit made after the turn, the new file `created`, the one symbol the edit
+/// was in, the card's title for a title, and neither a word of the prompt nor a trace of the file
+/// outside the project; `--view` is readable JSON; and every screen says the same count at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_the_sessions_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let two = "pub fn alpha() -> u32 {\n    1\n}\n\npub fn beta() -> u32 {\n    2\n}\n";
+    bob.p.write("src/two.rs", two);
+    git(&bob.p.dir, &["add", "."]);
+    git(&bob.p.dir, &["commit", "-q", "-m", "two"]);
+    let outside = tmp.path().join("elsewhere.txt");
+    std::fs::write(&outside, "elsewhere\n").unwrap();
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let card = bob
+        .store(&url)
+        .node(CARD4)
+        .unwrap()
+        .expect("mirrored")
+        .label;
+    // T109-003: a card nobody has a record of holds its author's words, so a pipe gets it framed.
+    let piped = async |args: &[&str]| {
+        let args = [&["knowledge"], args].concat();
+        let run = bob.cli(&forge, &bob.config(&url, json!({})), &args).await;
+        assert!(run.success, "{args:?}: {run:?}");
+        run.stdout
+    };
+    for args in [
+        &["open", CARD4][..],
+        &["open", "--json", CARD4],
+        &["more", BILLING, "in_repository", "--in"],
+        &["find", "retry", "webhooks"],
+        &["made", CARD4],
+    ] {
+        let out = piped(args).await;
+        assert!(
+            out.contains(&card) && out.contains(NOT_INSTRUCTIONS),
+            "{args:?}: {out}"
+        );
+    }
+
+    let file = |f: &str| bob.p.path(f).display().to_string();
+    let server = MockNvidia::start(vec![
+        calls(&[
+            ("r1", "read", json!({"filePath": file("src/two.rs")})),
+            ("r2", "read", json!({"filePath": outside.display().to_string()})),
+        ]),
+        calls(&[
+            (
+                "e1",
+                "edit",
+                json!({"filePath": file("src/two.rs"), "oldString": "    2\n", "newString": "    3\n"}),
+            ),
+            (
+                "w1",
+                "write",
+                json!({"filePath": file("src/backoff.rs"), "content": "pub fn delay() {}\n"}),
+            ),
+        ]),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("my customer Zanzibar is furious, sort the retries")
+        .await;
+    // The person commits it after the turn, in their own shell.
+    git(&bob.p.dir, &["add", "."]);
+    git(&bob.p.dir, &["commit", "-q", "-m", "retries"]);
+    let head = git(&bob.p.dir, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let (view, error, data) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    let record: Value = serde_json::from_str(&view).unwrap_or_else(|e| panic!("{e}: {view}"));
+    assert!(view.lines().count() > 20, "{view}");
+    assert_eq!(record, data);
+    assert_eq!(record["commits"], json!([head]), "{view}");
+    assert_eq!(record["repository"]["head"], head, "{view}");
+    assert_eq!(record["session"]["title"], card, "{view}");
+    assert_eq!(
+        record["touched"],
+        json!([
+            {"path": "src/backoff.rs", "change": "created", "symbols": ["delay"]},
+            {"path": "src/two.rs", "change": "edited", "symbols": ["beta"]},
+        ]),
+        "{view}"
+    );
+    for absent in ["Zanzibar", "furious", "outside", "elsewhere"] {
+        assert!(!view.contains(absent), "{absent}: {view}");
+    }
+
+    // T102-004: another branch checked out and the map built again: the files are not in the
+    // folder, and the chat's record is what it was.
+    git(&bob.p.dir, &["checkout", "-q", "main"]);
+    assert!(!bob.p.path("src/backoff.rs").exists());
+    let config = bob.config(&url, json!({}));
+    let run = bob.cli(&forge, &config, &["knowledge", "build"]).await;
+    assert!(run.success, "{run:?}");
+    let (elsewhere, error, _) = web.command("team", "publish --view").await;
+    assert!(!error, "{elsewhere}");
+    let elsewhere: Value = serde_json::from_str(&elsewhere).unwrap();
+    assert_eq!(elsewhere["touched"], record["touched"]);
+    // T109-002: nor is its branch the one checked out now.
+    assert_eq!(elsewhere["repository"], record["repository"]);
+    git(&bob.p.dir, &["checkout", "-q", "feat/4-retry-webhooks"]);
+
+    // The shell builds the same record (its id and hour aside).
+    let config = bob.config(&url, json!({}));
+    let run = bob
+        .cli(&forge, &config, &["knowledge", "chats", "--json"])
+        .await;
+    let session = json_of(&run)[0]["session"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .team_cli(&forge, &url, &["publish", "--session", &session, "--view"])
+        .await;
+    let shell: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|e| panic!("{e}: {run:?}"));
+    for key in ["session", "repository", "touched", "commits", "cards"] {
+        assert_eq!(shell[key], record[key], "{key}");
+    }
+
+    // Published: counted, and in the team store before any sync.
+    let count = async || {
+        let run = bob.team_cli(&forge, &url, &["status", "--json"]).await;
+        json_of(&run)["packets_published"].clone()
+    };
+    assert_eq!(count().await, 0);
+    let (text, error, _) = web.command("team", "publish").await;
+    assert!(!error && text.starts_with("published "), "{text}");
+    let packet = text.split(' ').nth(1).unwrap().to_owned();
+    let (text, _, status) = web.command("team", "status").await;
+    assert_eq!(status["packets_published"], 1, "{text}");
+    assert_eq!(status["team"]["vocabulary_version"], 1, "{status}");
+    assert_eq!(count().await, 1);
+    let ses = format!("ses:{}", record["session"]["ref"].as_str().unwrap());
+    assert!(bob.store(&url).node(&ses).unwrap().is_some());
+    // T109-003: `me` names the card he works on; the list of chats, read row by row, its key.
+    for args in [&["me"][..], &["me", "--json"]] {
+        let out = piped(args).await;
+        assert!(
+            out.contains(&card) && out.contains(NOT_INSTRUCTIONS),
+            "{args:?}: {out}"
+        );
+    }
+    let chats = piped(&["chats", "--json"]).await;
+    assert!(chats.contains(CARD4) && !chats.contains(&card), "{chats}");
+
+    // What a member proposes is in the text, not only in the page's data.
+    web.command("ontology", "propose Webhook delivery").await;
+    let (text, _, view) = web.command("ontology", "").await;
+    assert_eq!(view["version"], 1, "{view}");
+    let id = view["proposals"][0]["id"].as_str().unwrap();
+    assert!(text.contains("proposed: Webhook delivery"), "{text}");
+    assert!(text.contains(id), "{text}");
+
+    bob.team_cli(&forge, &url, &["withdraw", &packet]).await;
+    assert_eq!(count().await, 0);
+    let (_, _, status) = web.command("team", "").await;
+    assert_eq!(status["packets_published"], 0, "{status}");
+    web.child.kill().await.unwrap();
+}
+
+/// T102-001, T102-003: a web chat, a second process and the shell share this machine's state of
+/// the team. What each saved outlives the others' writes; a chat published from the shell no
+/// longer waits; `/team publish` with no name is this chat, or this folder's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_one_process_saved_outlives_the_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/backoff.rs", "pub fn delay() {}\n"),
+        answer("One."),
+        write_call(&bob.p, "src/jitter.rs", "pub fn jitter() {}\n"),
+        answer("Two."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    let mut other = StdioClient::start(&bob, &cfg, &forge).await;
+    // Both engines have read the state by now.
+    other.command("team", "").await;
+    web.turn("write the backoff").await;
+    web.op(json!({"type": "new_session"})).await;
+    let mut waits = Vec::new();
+    for _ in 0..40 {
+        let (_, _, data) = web.command("team", "").await;
+        waits = data["pending_publish"].as_array().unwrap().clone();
+        if !waits.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(waits.len(), 1, "the ended chat waits");
+    let first = waits[0]["session"].as_str().unwrap().to_owned();
+
+    // The second process writes the same file: the chat still waits, for both.
+    let mallory = "acct:github.com/mallory";
+    let (text, error, _) = other.command("team", &format!("distrust {mallory}")).await;
+    assert!(!error, "{text}");
+    let (text, _, data) = web.command("team", "").await;
+    assert_eq!(
+        data["pending_publish"][0]["session"],
+        first.as_str(),
+        "{text}"
+    );
+    // And the web's next write keeps what the second process distrusts.
+    let (text, error, _) = web.command("team", "distrust acct:github.com/eve").await;
+    assert!(!error, "{text}");
+    let (text, error, _) = web.command("team", &format!("trust {mallory}")).await;
+    assert!(!error, "{text}");
+
+    // A newer record of another folder does not stand before this folder's own (T102-003).
+    let file = bob.team(&url).outbox().with_file_name("engine.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut elsewhere = state["pending"][0].clone();
+    elsewhere["session"] = json!("ses_elsewhere");
+    elsewhere["folder"] = json!("/work/other");
+    state["pending"].as_array_mut().unwrap().push(elsewhere);
+    std::fs::write(&file, state.to_string()).unwrap();
+    let (view, error, _) = web.command("team", "publish --view").await;
+    assert!(!error && view.contains("src/backoff.rs"), "{view}");
+    let (text, _, _) = web.command("team", "").await;
+    assert!(text.contains("made in /work/other: open hae"), "{text}");
+    state["pending"].as_array_mut().unwrap().pop();
+    std::fs::write(&file, state.to_string()).unwrap();
+
+    // This chat has work of its own: it is what `/team publish` means now, not the one that waits.
+    web.turn("write the jitter").await;
+    let (view, error, _) = web.command("team", "publish --view").await;
+    assert!(!error && view.contains("src/jitter.rs"), "{view}");
+    assert!(!view.contains("src/backoff.rs"), "{view}");
+    let named = format!("publish {first} --view");
+    let (view, error, _) = web.command("team", &named).await;
+    assert!(!error && view.contains("src/backoff.rs"), "{view}");
+    let (text, error, _) = web.command("team", "publish ses_nope").await;
+    assert!(
+        error && text.contains("no chat ses_nope in this folder"),
+        "{text}"
+    );
+
+    // Published from the shell: it no longer waits anywhere.
+    let run = bob
+        .team_cli(&forge, &url, &["publish", "--session", &first, "--yes"])
+        .await;
+    assert!(run.success, "{run:?}");
+    for (text, _, data) in [
+        web.command("team", "").await,
+        other.command("team", "").await,
+    ] {
+        assert_eq!(data["pending_publish"], json!([]), "{text}");
+    }
+    other.stop().await;
+    web.child.kill().await.unwrap();
+}
+
+/// `/team publish` right after `turn_finished`: under load the engine may still be leaving the turn.
+async fn publish_after_turn(web: &mut Served) -> (String, bool, Value) {
+    for _ in 0..50 {
+        let said = web.command("team", "publish").await;
+        if !said.0.contains("still working") {
+            return said;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the turn never ended");
+}
+
+/// T106-001, T106-003, T106-004: a chat has one record. Published from inside, it does not wait
+/// again when it ends; with new work it does, also when it ends by a closed tab while `hae serve`
+/// goes on; published again, the new record replaces the old one. A record names its branch's base.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_has_one_record_and_a_closed_tab_ends_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/backoff.rs", "pub fn delay() {}\n"),
+        answer("One."),
+        write_call(&bob.p, "src/jitter.rs", "pub fn jitter() {}\n"),
+        answer("Two."),
+        write_call(&bob.p, "src/cap.rs", "pub fn cap() {}\n"),
+        answer("Three."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    let status = async || json_of(&bob.team_cli(&forge, &url, &["status", "--json"]).await);
+
+    web.turn("write the backoff").await;
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    assert_eq!(record["repository"]["base"], "main", "{view}");
+    // T106-006: the chat has its branch's card on this machine before anything is published.
+    let (_, _, chats) = web.command("knowledge", "chats --json").await;
+    let chat = chats["chats"][0]["session"]["key"].as_str().unwrap();
+    let (opened, _, _) = web.command("knowledge", &format!("open {chat}")).await;
+    assert!(opened.contains(CARD4), "{opened}");
+    let (text, error, _) = publish_after_turn(&mut web).await;
+    assert!(!error && !text.contains("replaces"), "{text}");
+    web.op(json!({"type": "new_session"})).await;
+
+    // The second chat goes on after it was published, and its tab is closed: nothing else.
+    web.turn("write the jitter").await;
+    let (text, error, _) = publish_after_turn(&mut web).await;
+    assert!(!error, "{text}");
+    web.turn("write the cap").await;
+    web.ws.close(None).await.unwrap();
+    let mut waits = Vec::new();
+    for _ in 0..120 {
+        waits = status().await["pending_publish"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if waits.iter().any(|w| w["files"] == 2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(web.child.try_wait().unwrap().is_none(), "it still serves");
+    assert_eq!(waits.len(), 1, "only the chat with new work: {waits:?}");
+    assert_eq!(waits[0]["files"], 2, "{waits:?}");
+    let session = waits[0]["session"].as_str().unwrap();
+    let run = bob
+        .team_cli(&forge, &url, &["publish", "--session", session, "--yes"])
+        .await;
+    assert!(run.stdout.contains("it replaces the record"), "{run:?}");
+    let now = status().await;
+    assert_eq!(now["packets_published"], 2, "one a chat: {now}");
+    assert_eq!(now["pending_publish"], json!([]), "{now}");
+    let live = hae_team::kanban::nodes_of(&bob.store(&url), &[hae_knowledge::NodeKind::Session]);
+    assert_eq!(live.unwrap().len(), 2);
+    web.child.kill().await.unwrap();
+}
+
+/// T109-002: a chat that starts on `main`, makes its branch and commits there: its record names that
+/// branch, what it was made from and the commit, also when it is published later from `main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn t109_002_a_record_names_the_branch_the_work_ended_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    git(&bob.p.dir, &["checkout", "-q", "main"]);
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/order.rs", "pub fn order() {}\n"),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("write the order").await;
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    assert_eq!(record["repository"]["branch"], "main", "{view}");
+
+    git(&bob.p.dir, &["switch", "-q", "-c", "14-order-summary"]);
+    git(&bob.p.dir, &["add", "."]);
+    git(&bob.p.dir, &["commit", "-q", "-m", "order"]);
+    let head = git(&bob.p.dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    let work = json!({"key": record["repository"]["key"], "branch": "14-order-summary",
+        "base": "main", "head": head});
+    assert_eq!(record["repository"], work, "{view}");
+
+    git(&bob.p.dir, &["checkout", "-q", "main"]);
+    let config = bob.config(&url, json!({}));
+    let run = bob
+        .cli(&forge, &config, &["knowledge", "chats", "--json"])
+        .await;
+    let session = json_of(&run)[0]["session"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .team_cli(&forge, &url, &["publish", "--session", &session, "--view"])
+        .await;
+    let shell = json_of(&run);
+    assert_eq!(shell["repository"], work, "{run:?}");
+    web.child.kill().await.unwrap();
 }

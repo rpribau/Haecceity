@@ -23,7 +23,6 @@ expression: "frame(&mut s, w, h, false)"
 
 
 
-
   Where is the wait before an upload retry decided, and what calls it?                           1
 
     explore  Find the retry wait and its callers.                                 9s · 3.0k tokens
@@ -39,6 +38,7 @@ expression: "frame(&mut s, w, h, false)"
     for      ┃ .env
     always   would allow, until this subagent ends:
              ┃ .env
+  o allow once   a always   r don't allow   f don't, say why                         tab to answer
 
-▌ o allow once   a always   r don't allow   f don't, say why
+▌ enter queues a message                                                           esc stops all 2
   manual · 1 of 2 subagents 12s · nemotron-3-ultra · high                                                2 waits   hae

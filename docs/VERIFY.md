@@ -106,7 +106,7 @@ Gaps are what hae could not see. The class still stands; a gap says how far to t
 | Where | What |
 |---|---|
 | `hae run --format text` | One stderr line after the answer: `[verdict] unchecked: nothing ran after the change to src/lib.rs (step 7)`. |
-| `hae run --format json` | A `turn_verdict` event right before `turn_finished` (protocol 4): `{"type":"turn_verdict","verdict":{"evidence":"failing","flags":[],"gaps":[],"last_change":{…},"last_run":{…},"check":{"source":"verify.command","exit":{"code":1},"duration_ms":6192},"changed_files":3,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":359194,"summary":"failing: verify.command exited 1; 3 files changed"}}`. |
+| `hae run --format json` | A `turn_verdict` event right before `turn_finished` (protocol 4; also when a rejected permission ask ended a turn that had changed or run something): `{"type":"turn_verdict","verdict":{"evidence":"failing","flags":[],"gaps":[],"last_change":{…},"last_run":{…},"check":{"source":"verify.command","exit":{"code":1},"duration_ms":6192},"changed_files":3,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":359194,"summary":"failing: verify.command exited 1; 3 files changed"}}`. |
 | `hae run` exit status | 4 when the declared check failed, or with `verify.strict` when the class is `failing`, `unchecked` or `no_change` (§4). Without either, exit codes are those of 0.1. |
 | TUI status line | The segment of §1 after the model and thinking segments, until the next turn starts; flags as `⚑ …`, gaps as ` ?`. |
 | TUI transcript | One dim line under the answer with the summary. Not restored on `--continue`. |

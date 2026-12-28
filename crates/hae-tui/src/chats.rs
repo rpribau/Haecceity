@@ -30,6 +30,8 @@ pub(crate) mod words {
     pub(crate) const MADE: &str = "made";
     pub(crate) const CARRIED: &str = "carried";
     pub(crate) const PROBABLE: &str = "probable";
+    /// A teammate's work record names the commit (T100).
+    pub(crate) const LISTED: &str = "listed";
     pub(crate) const UNKNOWN: &str = "unknown";
     pub(crate) const CONVERSATIONS: &str = "Conversations";
     pub(crate) const CONCEPT: &str = "concept";
@@ -71,6 +73,7 @@ pub(crate) mod words {
         match how {
             "made" => "made in the chat",
             "carried" => "carried: committed later",
+            "listed" => "listed in its work record",
             _ => "probable: a guess, never counted as made",
         }
     }
@@ -79,6 +82,7 @@ pub(crate) mod words {
         match how {
             "made" => MADE,
             "carried" => CARRIED,
+            "listed" => LISTED,
             _ => PROBABLE,
         }
     }
@@ -497,6 +501,18 @@ pub(crate) fn made_group(data: &Value) -> Option<Group> {
             };
             under.push(format!("{d}, turn {turn}: {what}"));
         }
+        // A teammate's chat: its record has no turns, and its row is the team store's (no id here).
+        let by = chat["session"]["by"].as_str();
+        if let Some(by) = by {
+            let did = match chat["change"].as_str() {
+                Some(change) => format!(": {} the file", clean(change)),
+                None => String::new(),
+            };
+            under.push(format!(
+                "{d}, by {}{did}",
+                clean(by.rsplit('/').next().unwrap_or(by))
+            ));
+        }
         let commits: Vec<String> = (chat["commits"].as_array().into_iter().flatten())
             .map(|c| {
                 let key = s(&c["commit"]["key"]);
@@ -516,7 +532,7 @@ pub(crate) fn made_group(data: &Value) -> Option<Group> {
             under.push(d.clone());
         }
         members.push(Member {
-            id: chat["session"]["id"].as_i64(),
+            id: chat["session"]["id"].as_i64().filter(|_| by.is_none()),
             to: Some(key.clone()),
             name: said_line(s(&chat["session"]["label"])),
             under,
@@ -526,6 +542,13 @@ pub(crate) fn made_group(data: &Value) -> Option<Group> {
         });
     }
     let mut after = Vec::new();
+    // T107-001: what the answer's limit left out is counted, never dropped in silence.
+    let past = n(&made["more"]);
+    if past > 0 {
+        after.push(format!(
+            "{past} older: hae knowledge made <name> --limit <n>"
+        ));
+    }
     if let Some(now) = made["now"].as_str() {
         after.push(format!("now: {}", clean(now)));
     }
@@ -534,7 +557,7 @@ pub(crate) fn made_group(data: &Value) -> Option<Group> {
     }
     Some(Group {
         verb: "made in".to_owned(),
-        total: members.len() as u64,
+        total: members.len() as u64 + past,
         members,
         more: None,
         after,

@@ -504,6 +504,17 @@ fn directives_vocabulary_and_proposals() {
         "{r:?}"
     );
     assert_eq!(report.new_directives, 1);
+    // T107-013: the verified vocabulary is kept, so that no reader walks the history for it, and
+    // a state of before it is completed by the next sync.
+    let state = || state::State::load(&alice.team).unwrap();
+    let vocabulary = build::vocabulary(&alice.team, NOW).unwrap();
+    assert!(vocabulary.is_some());
+    assert_eq!(state().vocabulary, vocabulary);
+    let mut before = state();
+    before.vocabulary = None;
+    before.save(&alice.team).unwrap();
+    alice.sync(NOW + 41);
+    assert_eq!(state().vocabulary, vocabulary);
     let concept = alice.store.node("concept:error-model").unwrap().unwrap();
     assert_eq!(
         (concept.trust, concept.author.as_deref()),

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { settingsOptions } from "../e2e/settings-fixtures";
 import { settingsData } from "../src/pages/settings/data";
-import { change, confirmPending, notes, pending } from "../src/pages/settings/save";
+import { askAgain, change, changeSecret, confirmPending, notes, pending } from "../src/pages/settings/save";
 import { Settings } from "../src/pages/settings/Settings";
 import { wordsFor } from "../src/pages/settings/Row";
 import { connections } from "../src/pages/settings/rows/connections";
@@ -90,7 +90,7 @@ describe("Connections (ST6m)", () => {
       for (const bad of BAD) expect(text, `${where}: ${bad}`).not.toContain(bad);
     };
     check("the list");
-    expect(bodyText(root)).toContain("It asks you to sign in. Signing in from this page comes in a later version of Haecceity.");
+    expect(bodyText(root)).toContain("It asks you to sign in.");
     expect(root.querySelector('[data-row="mcp_catalog.enabled"] [role="switch"]')?.getAttribute("aria-checked")).toBe("true");
     for (const name of ["github", "linear", "docs"]) {
       act(() => openServers("server", name));
@@ -147,6 +147,61 @@ describe("Connections (ST6m)", () => {
     expect(root.querySelector('[data-row="srv-what"] code')?.textContent).toBe("docs-server --stdio");
     expect(root.querySelector('[data-row="srv-required"] [role="switch"]')).toBeNull();
     expect(button(root, /^Remove/)).toBeUndefined();
+  });
+
+  it("What it needs to sign in (ST7a): names with Set or Not set; a script types no secret, and the value stays nowhere", async () => {
+    const { mock, root } = await open();
+    act(() => openServers("server", "linear"));
+    await settle(2);
+    const row = () => root.querySelector('[data-row="srv-needs"]')!;
+    expect(row().textContent).toContain("Each is typed once and kept as a secret, never shown again.");
+    expect(row().querySelector(".st-item")!.textContent).toBe("X-TeamNot setAdd its valueRemove");
+    act(() => button(row(), "Add its value")!.click());
+    await settle(1);
+    const field = row().querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(document.activeElement).toBe(field);
+    act(() => button(row(), "Save as a secret")!.click()); // nothing typed
+    await settle(1);
+    expect(row().querySelector('[role="alert"]')!.textContent).toBe("Type its value.");
+    act(() => typeIn(field, "planted-unit-secret"));
+    act(() => button(row(), "Save as a secret")!.click()); // a script's click
+    await settle(2);
+    expect(row().querySelector('[role="status"]')!.textContent).toContain("only a click or a key of yours");
+    expect(mock.settingsHost!.secrets).toEqual([]);
+    expect(field.value).toBe("");
+    expect(document.documentElement.outerHTML).not.toContain("planted-unit-secret");
+    expect(JSON.stringify([notes.getState(), pending.getState(), settingsData.getState()])).not.toContain("planted-unit-secret");
+    // A project's server: its names, no field and no button.
+    act(() => openServers("server", "docs"));
+    await settle(2);
+    expect(row().querySelectorAll("button, input")).toHaveLength(0);
+  });
+
+  it("a secret from a person's gesture: a known name at once, a new one after the host's confirmation, removed", async () => {
+    const { mock } = await open();
+    const row = () => settingsData.getState().host!.rows.find((r) => r.key === "mcp.linear.headers")!;
+    await act(async () => void (await changeSecret(row(), "X-Team", "planted-unit-secret", trusted, "connections")));
+    await settle(4);
+    expect(row().unset).toEqual([]);
+    expect(notes.getState()["mcp.linear.headers"]).toEqual({ kind: "saved", text: expect.stringContaining("Kept as a secret. It is never shown again.") });
+    await act(async () => void (await changeSecret(row(), "X-New", "planted-unit-secret", trusted, "connections")));
+    const view = pending.getState().current!;
+    expect(view.view.title).toBe("Give linear a new header?");
+    expect(JSON.stringify(pending.getState())).not.toContain("planted-unit-secret");
+    expect(mock.settingsHost!.secrets).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 320));
+    await act(async () => void (await confirmPending(ctx())));
+    await settle(4);
+    expect(mock.settingsHost!.secrets.map((s) => s.name)).toEqual(["X-Team", "X-New"]);
+    expect(row().value).toEqual(["X-Team", "X-New"]);
+    await act(async () => void (await changeSecret(row(), "X-Team", undefined, trusted, "connections")));
+    await settle(4);
+    expect(row().value).toEqual(["X-New"]);
+    // Expired: the page has no value to ask again with, and says so.
+    await act(async () => void (await changeSecret(row(), "X-Late", "planted-unit-secret", trusted, "connections")));
+    await act(async () => void (await askAgain(trusted, ctx())));
+    expect(pending.getState().current).toBeNull();
+    expect(notes.getState()["mcp.linear.headers"]?.text).toBe("Nothing was saved. Type the value again.");
   });
 
   it("Add a server: the three ways, the form's checks, a script's submit sends nothing", async () => {

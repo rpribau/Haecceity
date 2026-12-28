@@ -5,14 +5,60 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed (fix-T89, the findings of the retest T89)
+### Changed (sync-031: 0.3.1 merged into the 0.3.2 line)
 
-- `read` opens a path once before its ask and reads or lists only what it opened: a link swapped while the ask is open,
-  or raced with no ask, no longer returns a file nobody may read; a pipe, socket, device or a file it may not open is
-  refused with a reason (T89-001). `grep`, `glob` and `list` walk the folder that was judged, and `grep` judges and
-  searches each file through what it opened (T89-002); a project skill is read the same way.
-- No "always" is offered for any file of Haecceity's config folder: each write of your own command, agent, plugin or
-  hook script is asked, with what will be written shown (T89-003, which withdraws T87-006 there; T89-004).
+- Everything of 0.3.1 is in this line: `.env` files ask and are closed to commands, one record per chat, plan mode and
+  the exit codes of `hae run` as 0.3.1 has them, and a question that no longer takes the keyboard until you press Tab.
+- **Linux has 0.3.1's isolation, and only that one.** The mount namespace and Landlock launcher this line had (SB2) is
+  gone: it had no rule for `.env` files, a move between the home folder and `~/.config` became a copy, and in a default
+  container or on Ubuntu 24.04 it was only `partly on`. Two things of it stay: a command cannot read the environment of
+  Haecceity itself, now tried at each start, and an update of `hae` while a session runs does not stop its commands.
+
+### Fixed (fix-T90, what 0.3.1 did not get)
+
+- Two look-alikes of `'` are kept out of a subagent's label (T90-007), and a folder that became a link while a write was
+  asked is named rightly (T90-009). A key typed on the settings page closes the settings file at once, not at the next
+  start (T90-003). The table of every file reader is in `docs/design/notes/fix-T90.md`.
+
+### Added (ST7b and ST7c, signing in from the page)
+
+- **Settings › Connections**: a server that asks you to sign in has **Sign in**. Haecceity shows the address of the sign-in
+  page; it opens in a new tab only when you click it, and an address that is not on the server's own host is named first.
+  **Cancel** and **Sign out** are beside it. A server added from the registry offers the same.
+- **Settings › Team and forges** signs in to github.com (with a code to type there) and to your own Gitea, whose **sign-in
+  app** (`forge.<host>.client_id`) is now set there too. Team › Start signs in without a terminal.
+- The token never reaches the page. Closing the window ends the sign-in, one runs at a time, and a server or forge whose
+  settings change meanwhile gets no token.
+- `hae mcp login` and `hae forge login` stay, and what they and the chat say about signing in names the page first.
+- **Behaviour change:** a server that is not on this computer can no longer name an address of this computer
+  (`127.0.0.1`, `localhost`) as its sign-in page, in the page or with `hae mcp login`.
+
+### Added (ST7a, a server's secret typed in the page)
+
+- **Settings › Connections**, a server's sheet: **What it needs to sign in** takes the value of a header (a server at an
+  address) or of a variable (a program) once. `hae serve` keeps it in a file of its own that only you can read
+  (`~/.local/share/hae/secrets/`), writes a reference to it in your server list, and never sends it back. **Replace**
+  and **Remove** are beside it; removing a server deletes its secrets too, also with `hae mcp remove`. After adding a
+  server from the registry the page asks for its values in the same way.
+- A header or variable the server does not have yet is confirmed first, and so is every variable that can load code
+  (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD` and the like), set already or not.
+- A secret goes only to the server it was typed for: not to another address or program, not through a project's file,
+  not to a server a layer above your files defines or that runs outside the isolation; a later change in the page cannot
+  reuse it for another server.
+- The secret folder is closed to every tool and command in every mode, and to every child process under the isolation;
+  a chat inside a chat does not read it.
+- A secret file that is missing or not private is an empty value with a warning: Haecceity still starts (`[A15]`).
+
+### Fixed (fix-T88, the team card test that hung on Linux CI)
+
+- `a_card_from_a_note_reaches_the_board` (`crates/hae/tests/team_e2e.rs`) could wait for ever on Linux (T88-001): a stuck
+  `hae serve` that kept answering its pings reset the test's 30 s timeout on every ping. Every wait for the server now has a
+  60 s bound that a ping does not extend, and fails naming what it waited for. The `hae` runs of the binary tests and the
+  team git commands no longer wait for ever on a pipe that a child of git or of `hae` keeps open (10 s, then an error).
+  Found by reading: the hang was not reproduced here and Linux was not run. No assertion changed, no test ignored.
+
+### Fixed (fix-T89, what 0.3.1 did not get)
+
 - A write through a link to a folder that does not exist says so (T89-005); a write to a file replaced while it was
   asked fails instead of saying it succeeded (T89-006); the start-up lines read past `exec`, `nohup` and the like and use
   the `PATH` an item sets (T89-007); a project file named like a store folder (`docs/hae/team.md`) is no longer asked as
@@ -45,21 +91,36 @@ All notable changes to Haecceity are recorded here. The format follows
   T87-009), a protected file asked at every write (T87-006), one protected write ending a `--auto` run (T87-007), an
   editor not told why a protected place asks (T87-008), a subagent's label closing its quotes with a look-alike (T87-010).
 
-### Fixed (fix-T87, the findings of T87)
+### Fixed (fix-T87, what 0.3.1 did not get)
 
-- The `write`, `edit` and `read` tools decide on the file a path opens, not on its name, and write through what they
-  opened: `/dev/fd/<n>` is judged as the file it duplicates (T87-001), a link changed while an ask is open changes
-  nothing, a new file being made below the very folder that was asked about (T87-002), and a missing protected folder
-  named with a letter the volume folds (`LaunchAgentſ`) is recognised by the volume itself (T87-003). The tools no longer
-  write a device, pipe or socket, nor follow a link that points at a missing folder.
-- A write into the memory or team folder is asked once (T87-005), and a memory file no longer raises the knowledge
-  store's and the team folder's asks (T87-009). A file of your own in the config folder (a command, an agent, a plugin's
-  file) can be allowed "always" for the chat, for exactly that file; config files, the trust store and the data and
-  state folders still ask at every write (T87-006). `hae run --auto` refuses a write to Haecceity's folders with a
-  reason and goes on (T87-007). An editor is told why an ask is asked (T87-008). A subagent's label replaces every
-  quotation mark, prime and ditto mark, in the terminal and the page (T87-010).
-- The start-up lines name an outside server started through `env` or a shell, and a hook's later program, that the
-  system folders' `PATH` does not have (T87-004).
+- A subagent's label replaces every quotation mark, prime and ditto mark, in the terminal and the page (T87-010).
+
+### Fixed (fix-T91r, what 0.3.1 did not get)
+
+- A listed hook's line whose later program is named as `~/x`, `$HOME/x`, in quotes or after a redirection now starts
+  inside; `arch` and BSD `xargs -J` are read past (T91-009).
+- The words of a config file with a key in it say what holds: with the isolation off a command can still read it; with
+  it on, a command already running when the key was written keeps reading it until it ends (T91-006, T91-007).
+- An editor's raw view of a tool call (`rawInput`) and the terminal's opened `bash` output show hidden characters
+  escaped, as the diff and the page do (T91-008, T91-012).
+
+### Security round T90 (test-RET4: the retest of fix-T89; open findings)
+
+- The T89 fixes had an independent retest (`docs/bugs/T90-round.md`). `read` and `grep` hold at the root for every
+  change between the decision and the read tried (a link re-pointed or renamed over the file, the parent folder
+  replaced, a fifo, `/dev/fd`), 200 attempts per shape with no person and with one "Allow once", isolation on and off;
+  every write of a file in the config folder is asked with its diff in every mode, front end, subagent and batch item
+  tried. Tests: `crates/hae/tests/t90.rs`, `crates/hae-tui/src/subagent_tests/t90.rs`; findings ignored with their
+  numbers.
+- Found: `@file` in a message or a command reads a project file that is a link to the stored key and sends it to the
+  provider (T90-001, high); the readers of a session's start (`AGENTS.md`, `.hae/learned.md`, project agents and
+  commands, a project config's `{file:}`) and `@file` judge by name and read by name, so a racing link sends a no-read
+  file (T90-002, medium); a literal `provider.api_key` in `hae.jsonc` is readable by the model, isolation on or off
+  (T90-003, medium); an editor is shown a protected write's diff with its invisible characters as themselves (T90-004,
+  medium); and six low ones: `list` and `glob` name a no-read folder's files through a replaced folder (T90-005), a hard
+  link is read with the isolation off (T90-006), two look-alikes of `'` close a subagent's label (T90-007), a new
+  project config file spelled with a folded letter is written unasked in accept-edits (T90-008), a false "does not
+  exist" (T90-009), and launchers the start-up lines miss (T90-010).
 
 ### Security round T89 (test-RET3: the retest of T87 and T85; open findings)
 
@@ -153,8 +214,8 @@ All notable changes to Haecceity are recorded here. The format follows
   rules or an "always" say; `--auto` refuses (T84-002).
 - The settings page cannot give a new program, argument or variable to anything listed in `isolation.outside`, nor
   add it again after removing it; change it in your settings file (T84-001).
-- **Behaviour change:** what starts outside the isolation (listed hooks and servers, the browser opener) gets
-  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. Name other programs by their absolute path (T84-003).
+- What starts outside the isolation (listed hooks and servers, the browser opener) no longer runs a program a command
+  planted on your `PATH` (T84-003; its final form is in 0.3.1).
 - README, SECURITY.md and the guides name Linux and the servers that outlive a new secret (T84-004).
 
 ### Fixed (fix-T81, settings security round 2)
@@ -235,23 +296,6 @@ All notable changes to Haecceity are recorded here. The format follows
 - Settings: a server's folder is part of a relative program and is never changed in place (T68-001); an address's user
   info, path and query reach neither the settings log nor `settings/get` (T68-002); a forge host in another case is decided as its lower-case form
   (T68-003).
-
-### The isolation on Linux
-
-- **On Linux, the isolation of the commands the agent runs** (SB2, `docs/design/notes/SB2.md`). The same policy as
-  on macOS, through the same launcher: each command runs in a mount namespace of its own, where Haecceity's config,
-  data and state folders and the running `hae` are read-only and the stored keys, sign-ins, publishing keys,
-  sessions, chats and knowledge store are empty and unreadable, and in a Landlock domain that keeps it from reading
-  any other process's environment or memory (Haecceity's included). On by default where the kernel allows it (Linux
-  5.19 or later with Landlock, unprivileged user namespaces allowed); `partly on` (the process rule only) in a default
-  container and on Ubuntu 24.04 and later, where `hae doctor` names the administrator's step; `off` without Landlock
-  or as root. The same start line, doctor row, `HAE_ISOLATION=off` and `isolation.outside` as on macOS.
-- Known limits on Linux: a config, data or state folder that is a link can be re-pointed by a command (Haecceity then
-  starts no more commands in that session, and the next start reads the new folder); a secret that appears while a
-  command runs is readable by that command until it ends; a move between the home folder and `~/.config` or
-  `~/.local` is a copy; `mount`, bubblewrap and rootless containers do not work inside; the systemd user manager,
-  D-Bus services and X11 input stay open.
-- CI also runs the gate on pushes to `dev/**` branches, with a Linux step that prints the kernel's isolation facts.
 
 ### Fixed (fix-RES)
 
@@ -637,6 +681,689 @@ What you see:
   `docs/design/tui-mock/subagent-*.txt`); one child or three, waiting its turn, what came back, every way a child
   ends, an ask that names its child, after a reload, `/task` and `@agent`, `/usage`. Proposed words and questions:
   `docs/design/notes/SA7a.md`.
+
+## [0.3.1] - 2026-12-28
+
+Haecceity 0.3.1 is the stable version that replaces 0.3.0. It is still alpha: commands, settings and on-disk formats may
+change before 1.0. To install it, or to update from any earlier version, run the install script (the line at the end of
+these notes, and in the README): it replaces the `hae` program and leaves your settings, keys and sessions as they are.
+
+### Security: your keys and `.env` files
+
+With the isolation on, as it is by default on macOS and Linux, and in every mode but `yolo`, the model does not get the content
+of your stored keys, or of a `.env` file you did not allow. Several layers do this; what they do not cover is under Known limits.
+
+- **A command or a tool that names a `.env` file asks first**, to read it and to change it, in any spelling of capitals.
+  With nobody to ask (`hae run`, with `--auto` too) it is refused. `.env`, `prod.env` and `.env.local` count; `.env.example`
+  does not. The question and the saved session say how many lines changed, never the lines. To allow the files of a project
+  for good, add a `permission.read` rule to your own config; a project cannot do it.
+- **The isolation closes these files to every command, hook, MCP server and language server the agent starts**, whatever the
+  command's text: a `grep -r`, a script or a copy gets "Operation not permitted" for that file and goes on with the others.
+  It also keeps them from Haecceity's stored model keys, its sign-ins, your sessions and past chats, and from changing
+  Haecceity's settings. It is on by default and there is nothing to set. In `yolo` the `.env` files are open to commands, and
+  the stored keys stay closed.
+- **On macOS** it uses the system's own sandbox. A command starts about 7 to 12 ms later.
+- **New: on Linux** it closes the same files, by name, on kernel 5.14 or later (Ubuntu 22.04, Debian 12 and newer), x86_64 or
+  aarch64, for a user that is not root. The cost, measured on two test machines with a release build:
+
+  | With the isolation on | x86_64 | aarch64 |
+  |---|---|---|
+  | starting a program (`sh`, `git`) | 1.5 times as long | 1.6 times |
+  | `git status` over 20,000 files | 1.4 times | 1.6 times |
+  | a `cargo build` of 10 crates | no measurable cost | no measurable cost |
+  | `rg` over 20,000 files | 4.4 times | 6.1 times |
+  | `grep -r` over 20,000 files | 6.2 times | 9.1 times |
+  | `cp -r` of 1,000 files | 3.4 times | 6.4 times |
+
+  In time: 1 to 2 ms for each program, and 0.01 to 0.02 ms for each file it opens. You notice it only in a command that opens
+  thousands of files and does little with each.
+- **To turn it off:** `HAE_ISOLATION=off hae` for one start, or `"isolation": {"children": "off"}` in your own config. Then the
+  agent's commands can read your stored keys and any `.env` file they do not name. Where it is off, or cannot work, Haecceity
+  says so at start and `hae doctor` says why.
+- **Every file that is sent to the model goes through one door**: a file you name with `@`, `AGENTS.md`, the commands and
+  agents of a project or a plugin, a skill, the `read` and `grep` tools. The door looks at the file it opened, not at its name,
+  so a file swapped for a link cannot send a key.
+- **git shows a `.env` file it keeps as binary**, in `git show`, `git log -p`, `git diff` and `git stash show -p`, and git commands
+  that would print it raw ask. This hides, it does not lock: replace a key that was ever committed.
+- **A config file with a key written in it is closed to the model**, and Haecceity says so. Move the key with `hae key set`, or
+  write `{env:NAME}` in its place.
+- **Tokens are hidden in what is shown of an MCP server**: its command, its environment and its address, on the screen, in
+  `hae run` and in its JSON output. Earlier versions could print them until you approved the server: if such a run went to a log,
+  replace the token.
+- **Tokens in links are hidden or refused** when a past chat is shown and when a note or a team card is shared: a chat's
+  webhook, a signed address, `?token=`.
+- An MCP server in your `mcp.json` starts only after you approved it once. The model's tools cannot change Haecceity's
+  program, settings and data, the system's start-up folders, or a git file that runs code, without asking.
+
+`docs/PROVIDERS.md` explains the isolation and the rules for `.env` files, and shows how to allow a file.
+
+### Teams on your own Gitea, and on GitHub (experimental)
+
+- **A team can live on a Gitea of your own** (1.23 or newer), on your own network and with your own certificate authority, or
+  on github.com. It was tested with two accounts on a real self-hosted Gitea. `hae forge login <host>` signs in and
+  `hae forge check <host>` says what is wrong.
+- **The team repository** is a git repository your team owns; there is no Haecceity server. Starting or joining a team is in the
+  web page's Team place and in `/team`.
+- **Work records** say what a chat worked on: the repository, the branch it ended on and its base, files, symbols, commits,
+  the card, and the topics and decisions the agent named. Never your prompts, the answers or file contents. A record leaves
+  when you say so (`/team publish`), after you can read it, unless you set it to be automatic. One chat has one record:
+  publishing again replaces it.
+- **The board** shows the issues and pull requests of every repository of the team. A card moves by itself when a branch, a
+  pull request or a merge says so, and `/card pin` and `/card unpin` move it by hand. `/card comment` and `/card close` write to
+  the issue, and you are told when the forge refuses; `/card new` makes a card of the team's own.
+- **Directives** are short decisions of a lead that every member's agent is told (in `hae run` only if you set it).
+  **The vocabulary** (`/ontology`) holds the team's concepts and joins them to the cards, files and chats whose words name them.
+- **What a teammate published answers your questions**: `/knowledge open`, `made` and `find` on your own file, symbol, commit or
+  card name the teammates' chats that worked on it.
+- Sharing a note of a chat is off until you turn it on in your own config, and then it is one note at a time.
+
+`docs/TEAM.md` is the guide, with the exact list of what leaves your machine.
+
+### Models
+
+- **`claude-subscription`** (experimental) runs Claude models through the Claude Code program you installed and signed in to.
+  The model list is your account's own. A model with a window of 1,000,000 tokens uses all of it: the window Claude Code
+  reports is the one used, and `/usage` and `/context` show it.
+- **Long chats go on.** Making a long chat shorter (`/compact`, or by itself) failed on the newer Claude models, and a chat
+  could stop there. A chat that got stuck continues with `hae --continue`.
+- **A guided set-up** in the terminal and in the web page: choose a provider, give its key once (`hae key set` does the same),
+  choose a model. Exported keys work as before and win.
+- Claude can look at pictures (PNG, JPEG, GIF, WebP), on `anthropic` and on `claude-subscription`.
+- The built-in model data is of 2026-12-27.
+
+### What is different from 0.3.0 when you use it
+
+- **Plan mode** runs more commands that only read, such as `git show`, `git diff`, `git log -p` and `git remote -v`. It still
+  changes nothing. A refusal says what was refused, why, and what to run instead. `hae run --permission-mode plan`
+  ends with its plan or its answer, and with `--auto` it may also read outside the project.
+- **`hae run` goes on after a refusal.** Nothing refused is run; the model is told and finishes its work. Exit codes: 0 finished;
+  1 the turn failed, could not start or gave no answer; 2 a wrong command line or an empty prompt; 3 a turn that got nowhere
+  was stopped (the same call refused 5 times, or 30 refusals in a row); 4 your check failed; 141 the reader of a pipe closed it.
+  `hae knowledge open` of a name that is not there exits 1; it was 0.
+- **Terminal:** what you type always goes into your message. Press Tab to answer a question; before, a typed letter could
+  answer it.
+- **The web page** answers while the agent works (Settings, the Team place), opens the set-up when there is no key (`hae serve`
+  no longer stops), adds MCP servers from the public MCP Registry, and says when it cannot connect. Closing the tab ends the
+  chat for the team after about ten seconds.
+- **`/review`** takes a branch that exists only on the remote, or a range (`A..B`), and is told your team's directives.
+- **Your past chats are on the knowledge map**: `/knowledge made <file, symbol, commit or card>` says which chat made it,
+  `/note` keeps an idea, `/knowledge forget <chat>` deletes a chat on this machine. A model gets only short, marked quotes.
+- **The knowledge map** also reads C, C++ and C#, finds parts of names (`host` finds `HostService`), and links your projects by
+  what one uses of another.
+- **After the update:** each MCP server in your `mcp.json` asks for approval once (for scripts, allow it in your own config with
+  `"permission": {"mcp_project_server": {"<name>": "allow"}}`). The knowledge store moves to a new format, which 0.3.0 cannot
+  read, and the first builds read your chats again. A `knowledge.languages` list of yours needs `"c"`, `"cpp"` and `"csharp"`
+  added. A script that reads a card or a teammate's work with `hae knowledge … --json` through a pipe gets
+  `{"framed": "…"}`, a quote marked "not instructions".
+
+### Known limits
+
+**Platforms**
+
+- Windows is not supported. There is no build for it.
+- The ready-made Linux programs need glibc 2.35 or later. On a system with an older one (RHEL 9), build from source.
+- The programs are not signed. A macOS archive downloaded with a browser is quarantined: install with the script, or run
+  `xattr -d com.apple.quarantine hae` once.
+- The web page was tested in Chrome on macOS only. No screen reader pass was made over the terminal or the web page.
+- The built-in prompt and tuning were measured on NVIDIA Nemotron only. OpenRouter, OpenAI, `anthropic` and local servers were
+  tested against simulated servers. The quality of the web search was not measured.
+
+**Keys and `.env` files**
+
+- The isolation is not a sandbox for everything else. Commands still read and change your other files (ssh keys, other tools'
+  tokens, the project) and use the network as you, and in `auto`, the mode of `hae run`, they run with no question. For a
+  repository you do not trust, set `"permission": {"bash": "ask"}` in your own config.
+- **With the isolation off, the checks of a command's text are the only guard, and they do not see every spelling**: a script, a
+  path built while the command runs, or a pattern built from a variable can still show a `.env` file or a stored key.
+- The line that says a config file with a key "can no longer" be read by the model is shown with the isolation off too, where a
+  command that hides the name can still read and change that file.
+- A command that was already running when you wrote a key into a config file can still read that file. Stop such commands first,
+  or replace the key.
+- `.env` files are known by name. A copy under another name, or a hard link made before, is readable. The key files of a project
+  (`server.key`) are not protected.
+- **git prints a `.env` file that the repository declares as text in `.gitattributes`**, in plan mode too. So can a program that
+  reads git's store by itself, or a script that starts git.
+- While a tracked file such as `.env.local` is changed, a plain `git diff` or `git add -A` of the agent stops at it. The agent is
+  told how to leave it out. A command cannot switch to a branch where that file differs.
+- A program that loads `.env` by itself (docker compose, `dotenv`) does not get it under the agent, and some of them say nothing.
+- A key exported in your shell is readable by the agent's commands. `hae key set` keeps it where they cannot read it. What you
+  copied to the clipboard, and the pairing token of a browser that is open on `hae serve`, are readable too.
+- A command can ask a program outside the isolation to act for it (Docker, `ssh` to this machine, some terminal servers), or
+  leave a file that you run later.
+- **The text of a hook and of `verify.command` is shown whole**: a secret written there is on the screen and in a run's log. A
+  secret of an MCP server with no name that says so (`-u user:pass`) is shown too, unless it is long or has a known form.
+- **A token under 24 characters in the path of a link is not seen**, nor is a short secret with no known form typed into a chat.
+  Read a note before you share it. The id of a document in a link counts as a token, so such a link is refused.
+- On the approval screen, the word after an option whose name sounds secret is `***` even when it is no secret. Read the file
+  that the screen names before you approve a server you do not know.
+- Stored keys are in a file that only your account can read, not in the system keychain.
+- Sessions and logs saved by older versions keep what they hold.
+- Inside the isolation these do not work: `sudo`, `open` and AppleScript (macOS), 32-bit programs and programs that mount (Linux),
+  and programs with a sandbox of their own unless you switch theirs off (SwiftPM with `--disable-sandbox`, browsers with
+  `--no-sandbox`).
+- On macOS it rests on `sandbox-exec`, a system tool that Apple calls deprecated and still ships. If it goes, Haecceity says that
+  the isolation is off.
+
+**The isolation on Linux**
+
+- It is off, and Haecceity says so: on a kernel before 5.14, as root (the default in most containers), inside another sandbox, on
+  WSL2 with mirrored networking, where an administrator restricted `ptrace`, and on processors other than x86_64 and aarch64.
+- It was tried on Ubuntu 22.04 and 24.04 only, with kernels 6.8 and newer. Containers, WSL2 and GPU libraries were not tried.
+- The names and sizes of protected files can be listed; their content cannot be read.
+
+**Programs you start outside the isolation (`isolation.outside`)**
+
+- Such a program runs whatever it reads from the project as code or settings: a `Makefile`, a `package.json`, a script. Do not
+  list one that does.
+- In a hook's line these are not checked, and a program the agent put there can run outside: a later program written as
+  `~/…` or `$HOME/…`, one after a redirection such as `2>/dev/null`, one behind `arch` or `xargs -J`, one in quotes, or one
+  inside `sh -c`.
+
+**Questions and refusals**
+
+- **A value from a command (`x=$(pwd)`) before a recursive search is refused**, because the check cannot know the folder.
+  `x=$PWD` works. A recursive search is also refused when the project is your home folder.
+- **A plain `hae run`, without `--auto`, refuses a commit message written as a heredoc**; `git commit -F -` works. It also
+  refuses `printf '%s\n' "a b"`.
+- Plan mode refuses every `$(…)`, and git in another folder with `-C` or `cd`. The agent is told to use the tool's `workdir`.
+- A search pattern in quotes such as `'[^ ]*'` counts as a name, so it asks in a project with a `.env` file. So does a `sed`
+  program with a `[` in it.
+- A refused read of a stored key can say that "the memory folder is written only through /memory approve". The refusal is
+  right, the words are not.
+- When a folder that a new file needs turns into a link while the question is open, nothing is written, and the error does not
+  say why.
+- An opened command output in the terminal, and the raw input of a tool call in an editor connected with `hae acp`, can hold
+  invisible characters that are not shown. The questions you answer do show them.
+- A question that comes from a subagent does not say that it does. While the trust screen is open, a question waits behind it.
+- Several MCP tools or commands in one step run one after another, and so do their questions.
+
+**Terminal, web page and headless runs**
+
+- Slash commands typed in the terminal while a turn runs wait in the editor until it ends, a mistyped one too.
+- `hae serve --permission-mode` is accepted and has no effect: web chats start in the mode of `tui.permission_mode`, or in manual.
+- While the agent works, `/memory approve` and `reject` and the Doctor and Export buttons of Settings wait for it.
+- After a failed command, an answer can end with a paragraph that replies to a reminder you do not see. In text output two
+  sentences of the model can run together.
+- `hae run "/team publish --view"` says only "nothing to publish" after a headless chat. `hae team publish --session <id>` is the
+  command that publishes it.
+- The "checked" verdict does not see a changed file that your ignore rules leave out.
+- Edits made while a language server starts get no diagnostics.
+- On macOS, stopping an idle MCP server can leave processes it started.
+- The MCP Registry in the web page offers remote servers only. A server's address is checked when you add it, not at each
+  connection.
+
+**Teams**
+
+- Only two accounts were tried, not a larger team. On GitHub the automatic tests use a simulated GitHub.
+- Update every member, and close older versions that run beside this one: an older one can undo what this one saved, and still
+  tells its agent a directive that was replaced.
+- **A chat that worked on two branches names the last one** in its work record; the commits of both are listed. Commits made in
+  another worktree, or on a branch Haecceity never read, can be missing.
+- **`/team share` is only for a person**, at the terminal or on the web page: not for `hae run`, an editor or the model. Only
+  notes can be shared.
+- What you withdraw stays in the git history of the team repository. Records published by 0.3.1-prerelease-5 or older keep their
+  title, which was the start of the prompt.
+- One team per person. Not supported: Forgejo with the browser sign-in, GitLab, GitHub Enterprise on a private network, a Gitea
+  under a sub-path, a server's own self-signed certificate.
+- A Gitea sign-in can write every repository the account can. Use an account made for this to limit it.
+- `/kanban` shows the cards of the current repository, and `/kanban --all` those of all. A card can only be seen after a sync has
+  reached its repository, and an issue not updated in the last 90 days has no title.
+- A comment can be sent twice if Haecceity stopped before the forge answered.
+- `hae team withdraw` takes the id of a team card without the `card:…/` before it, though that is how the id is shown.
+- `/knowledge open` of a card prints the line breaks of an issue's text as `\n`. A person can be shown as `acct:<host>/<name>`.
+- The question about a card says "title matches" also for words that are only in the text of the issue.
+- A card number that does not exist can open as an empty card if an older version pinned it.
+- Some words are off: "1 groups omitted", and a comment on another repository's card does not name that repository.
+- The agent does not always mention a teammate's work on the same issue.
+
+**The knowledge map**
+
+- Past chats can show a long path with capitals and digits in its names as `***`: hiding wins over showing.
+- It matches words, not meaning, and does not cross languages. Singular and plural are different words.
+- Calls between symbols are approximate: found by name, not by a compiler.
+- `forget` cannot reach the provider, your backups, or copies a teammate already has.
+
+**Models**
+
+- A model Haecceity does not know starts with a guessed window and learns the real one from the first answer or error.
+- Pictures work only with `anthropic` and `claude-subscription`, and are kept in the session file.
+- `claude-subscription` starts one Claude Code program for each request. The folder it works in is deleted when the chat ends,
+  with any file the agent left there.
+
+The guides list the limits of each part in full: `docs/PROVIDERS.md`, `docs/TEAM.md`, `docs/KNOWLEDGE.md` and `docs/WEB-UI.md`.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+What came with the pre-releases of 0.3.1 is in their own sections below. The entries here are what changed after
+0.3.1-prerelease-5.
+
+- **Security: Linux now protects your keys and `.env` files as macOS does.** Every command, hook, MCP server and language
+  server the agent starts is kept from Haecceity's stored keys, sign-ins and settings, and from `.env` files you did not
+  allow, whatever the command's text. Before, `grep -r KEY .` in automatic mode showed them to the model with no question.
+  Nothing to install or set: Linux 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9), x86_64 or aarch64, not as
+  root. Elsewhere Haecceity says at start that the isolation is off, and `hae doctor` says why and what to do. Programs that
+  mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside. A command that opens
+  thousands of files is slower: `rg` over 20,000 files took 0.36 s in place of 0.06 s, a `cargo build` the same time
+  ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-on-linux)) (T104-001).
+- A `/card close` or `/card comment` kept while offline no longer misses the sync that should send it (T111-001).
+- **Security: a secret in an MCP server's command, environment or address is no longer printed.** Until the server was
+  approved, every `hae run` wrote it to stderr and to `--format json`; `hae trust list`, `hae mcp add` and some errors could
+  too. It is `***` now, and the program, the host and the option names stay. Your approvals hold: they are still about the
+  real command. **If such a run went to a log, replace the token** (T109-001).
+- **A work record names the branch the chat's work ended on**, its last commit and what that branch was made from. It named
+  the branch the chat started on (T109-002).
+- **`hae knowledge` through a pipe marks every card "not instructions"**, also one with no work record, and `me` when it
+  lists cards. With `--json` such an answer is `{"framed": "…"}`; `chats --json` names a card by its key (T109-003).
+- **One chat, one work record.** Publishing a chat again replaces its record in the same write; it left two, and lists,
+  `knowledge me` and withdraw did not agree. Repositories that hold such pairs show one after the next sync. A chat
+  published from inside no longer waits again when it ends, unless it did more work (T106-001).
+- **A comment or close the forge refused for good is no longer lost in silence.** You are told once, with its text, whichever `hae`
+  dropped it: `hae team sync` and `hae run "/team sync"` then exit 1. `/team outbox` keeps the text until you drop it (T106-002).
+- **Privacy: work records now name the base of the branch**, as the docs said; it was always empty. It is the name of the branch
+  yours was made from, also one you never pushed; `/team publish --view` shows it (T106-003).
+- Closing the browser tab ends the chat for the team after about ten seconds, as the docs said; its record came only when `hae
+  serve` stopped. With `team.publish: "auto"` that is when it is sent (T106-004).
+- The Team page shows the work record of the chat you just left at once, not at the next sync (T106-007).
+- **Privacy: a file the model wrote by another name of the project's folder is now in the work record** (`/tmp/…` for `/private/tmp/…`
+  on macOS, or a link of yours), by its path in the repository; such a chat could have no record at all (T106-008).
+- `hae team rebuild` no longer calls withdrawn directives new; a card that is only proposed says so in `/team` and after a
+  publish; **Confirm** in Triage links only the chats it showed; a team-only card has no "issue open" (T106-005, T106-006).
+- **Plan mode: git aimed at another repository reads that repository.** With `workdir` in a sibling clone it silently
+  answered with this project's history; with `cd` or `-C` it is refused and says to use `workdir` (T108-001).
+- **Security: the guards read a command from the folder it runs in.** With `workdir` in `.git`, `--auto` let a command
+  write `.git/config` with no question; `.env` files, keys and skill files were looked for in the wrong folder too
+  (T108-001).
+- A headless plan runs the git that only reads: `git show`, `git diff`, `git log -p`, `git branch --list "ma*"`. A refusal
+  says what was refused, why, and what to run instead (T108-002).
+- A headless plan is told that the run ends at its plan and that a question is answered in words, so it no longer ends
+  with "the briefing follows" (T108-003).
+- **`claude-subscription`: the folder Claude Code works in is one per chat, deleted when the chat ends.** It was one per
+  account, and a chat could read what another project's chat had left there. Its path, which Claude Code sends to
+  Anthropic, now holds the chat's id. An old `$TMPDIR/hae-claude-cwd-<uid>` keeps its files: delete it (T108-004).
+- **`hae knowledge open`, `more` and `show` exit 1 for a name that is not there** or a project with no store; it was 0
+  (T108-006).
+- `/review` with nothing to review says so once; every model of a provider with no key says "no key", at any width; a
+  mistyped `/team` verb is answered while a turn runs (T108-005, T108-007, T108-008).
+- The program of a `sed` or `awk` that opens no file, what `zip -x` leaves out and the title and body of a `gh pr` or `gh
+  issue` are text, not names of files (T108-010).
+- **What a teammate published is found by its own name**: `open`, `made`, `recent` and `find` take a file's or a symbol's
+  bare name, a branch, a login and a concept, also in a new clone without a map. Your own file or symbol no longer
+  answers "ambiguous" with another repository's (T107-002).
+- `/knowledge made` counts every chat and shows 20, a teammate's newest among them; it stopped at 5 and said "5 chats"
+  (T107-001). `hae knowledge made --limit <n>` is new.
+- `/knowledge open` of a card gives its chats, pull request and people first, and names what it leaves out with the
+  command that shows it (T107-003).
+- **A concept is no longer linked to a repository's name or a card's reference**, and a link by another name of a concept
+  says so. `/ontology` lists the other names; `/ontology unalias <concept> <name>` (**Other names** on the page) takes one
+  away (T107-004).
+- The Team map's side panel no longer says "0 files … Not built yet" (T107-005).
+- Paths in the titles and turns of past chats are shown; long ones with capitals and digits were hidden as `***`.
+  Titles stored before keep it. A password in a URL is hidden also when it holds a `/`, `?` or `@` (T107-006).
+- **A secret in a link's path or query is hidden**, and a passage, note or team card with one in the path is refused: a
+  chat's webhook, a signed link, `?token=`. Ids of documents and UUIDs in links go too; links to commits stay (T107-017).
+- `/knowledge open` prints a text on its own lines, and no store number that reads as an issue (T107-007).
+- `find --all` has one row for the clones of a repository (T107-008). Worktrees of a repository without a remote are one
+  entry of `/knowledge me` (T107-014). `#13` of a pull request opens the pull request (T107-015).
+- **A work record says how many symbols it does not name** when a chat changed more than 20 in one file: one more number
+  that leaves the machine (T107-009).
+- `hae team ontology approve` takes a proposal's id (T107-010); `/card comment` and `/card close` take another
+  repository's card, `owner/name#4` (T107-011).
+- A new clone says that an older store was left alone as a `[warning]`, not an `[error]` (T107-012). `/kanban` heads its
+  board `owner/name` (T107-016).
+- **`[ -f x ]` and `[[ … ]]` run in a project with a `.env` file.** Any `[` was taken as a pattern that names it: an ask in the
+  terminal, a refusal in a headless run. `cat .en[v]` still asks, and that ask now names the file (T110-001).
+- **git takes a `$(…)`**: `git diff $(git merge-base main HEAD)`, `git show "$(git rev-parse HEAD)"` and a commit message from a heredoc
+  were refused as reads of the sign-in tokens. What is still refused says what to do (T110-002).
+- `printf "a b"` runs in a plain `hae run` (T110-003).
+- The first `/team` of a `hae serve` no longer waits about 10 seconds (T107-013).
+- **Long chats on the newer Claude models go on again.** Compaction (automatic or `/compact`) asked for thinking off,
+  which those models refuse with a 400; a chat that got stuck there continues with `-c`. A turn that failed says so in
+  `hae knowledge show turn:<chat>/<n>` (T105-001).
+- **Sonnet 5.6 and Opus 5.6 use their whole 1M window on `claude-subscription`**, not 200,000 tokens, and are in the model
+  list. The window Claude Code reports with each answer is the one used; `/usage`, and `/context` before the first step,
+  show it. A prompt Claude Code itself calls too long is compacted and sent again (T105-002).
+- The built-in model data is of 2026-12-27: it adds Opus 5.6 and Sonnet 5.6 (thinking levels and the 1M window on the
+  `anthropic` provider) and 45 other models, and keeps every model it had (T105-003).
+- **A finished web chat's work record is no longer lost when the next chat opens**, and `/team distrust`, a mute or a card
+  answer saved by one `hae` is no longer undone by another one running beside it. Close older versions: they still do
+  it (T102-001).
+- `/team publish` in a chat publishes that chat, or the last finished one of the same folder; it took a chat of another
+  folder and said "nothing to publish". `/team publish <chat id>` names one, and `/team` says where a chat of another
+  folder is published. A chat published with `hae team publish` no longer waits in the list (T102-001, T102-003).
+- A chat's work record keeps its files and commits after you check out another branch. A file the chat touched is
+  now named also when it was deleted later (T102-004).
+- **A `/card comment` or `/card close` the forge refuses is no longer kept and tried for ever**, and one for a number that
+  does not exist yet can no longer land on a later issue. `/team outbox` lists what is kept, `/team outbox drop <id>`
+  drops it; `hae team sync` fails when a kept write was refused (T102-005).
+- `/kanban` says when the forge was last read, and reads it again when that is more than 30 seconds ago, also in
+  `hae run` (T102-008).
+- A withdrawn team card that was pinned no longer comes back without a name; `hae team rebuild` no longer calls old
+  directives new; **No card** also clears the "maybe"; a card pinned to Done is no longer proposed (T102-007, T102-010
+  to T102-012).
+- **Security: a `.env` file with capitals in its name asks too.** `cat PROD.ENV`, `cat .ENV` or `cat app.Env` gave the
+  file to the model with no question, also under `--auto`; only small letters were asked about (T95-002).
+- **Security: changing a `.env` file asks, as reading it does**, by `write`, `edit` or a command that does not name it (the
+  last with the isolation on). The old lines are no longer kept: the session file, the JSON export and the
+  question say how many lines changed. Sessions saved before keep theirs: delete those that hold a key (T95-003).
+- **Security: git no longer prints the `.env` files it keeps.** `git show`, `git log -p`, `git diff`, `git stash show -p` and
+  `git grep` run by the agent call them binary; commands that print git's store raw ask. This hides, it does not lock: see
+  [docs/PROVIDERS.md](docs/PROVIDERS.md#env-files-and-the-agents-commands) (T95-004).
+- Commands like `x=$(date); git show HEAD` and `git log | awk '{print $1}'` are no longer refused as a read of your keys,
+  and `find . -not -path "./.git/*"` no longer asks to edit `.git/config` (T95-005, T95-006).
+- `/diff` and `/review` name the `.env` files they leave out. A question names the file as it is (`UP.ENV`, not `UP.env`;
+  `.env`, not `HEAD:.env`), reading a file the agent wrote is no longer said to run it, and a headless run is not advised
+  to ask nobody (T95-007 to T95-010).
+- **Security: more git commands ask before they print a `.env` file git keeps**: `git blame` through `xargs`, the old
+  `git merge-tree`, a content by its id, `git show -pa`, and an alias of any of them, also one from your own git config. A
+  git subcommand `hae` does not know asks too, only where the repository keeps such a file. `git show <commit>` no longer
+  asks (T95-011).
+- **A commit whose message says `.env` is made.** The word in a commit message, an `echo`, a `printf` or a `grep` pattern is
+  text, not a read of the file; a pattern is no longer shown as a path (T95-012, T95-016).
+- `C=$PWD; git -C "$C" show` is no longer refused as a read of your sign-ins (T95-013). When a changed `.env` file stops
+  `git diff`, the agent is told how to leave it out, and that runs with no question (T95-014).
+- A change of a `.env` file is headed with its number of lines, not `+0 −0` (T95-015).
+- macOS: the isolation stays on when your home folder is a volume mounted inside a folder of yours (T95-017).
+- **Privacy: a work record no longer carries the start of your prompt.** Its title was the chat's own, which is made of
+  the first prompt; it is now the title of the card the chat is linked to, or empty. Files outside the project no longer
+  leave an `<outside>` row. Records already published keep their old title: `/team withdraw <record>` (T98-005).
+- Work records name the session's commits (they were always empty), say `created` for a file the session made, and list
+  only the symbols it edited.
+- `hae team directive new --supersedes` works: the replaced directive is no longer told to the agent, and is shown as
+  replaced. A directive every member's `hae` would withhold is refused when it is written.
+- `hae team withdraw` of an id no record has is refused instead of "withdrawn".
+- A lead's Triage answer survives `hae team rebuild` and reaches members who join later.
+- `/ontology restore <concept>` (and **Restore** on the page) undoes a retire or a merge.
+- `/team publish --view` prints the record on readable lines in the terminal, the page and `hae run`; `/ontology` lists
+  the proposals with their ids; the number of published records is the same everywhere.
+- Team and ontology commands about something that is not there (mute, unmute, trust, approve, retire, lock) say so instead of reporting success.
+- `hae run "/card comment …"`, `/card close`, `/team sync` and `/knowledge rebuild` now finish before the run ends and
+  say what happened; `hae team sync` also sends the closes and comments kept on this machine; a headless turn links
+  its session to the card its branch names.
+- `/team people --forge` answers in the terminal with a team open, and lists the people of a Gitea organisation.
+- `/card unlink [<n>]` takes a session's link to a card back, and your own board's mark of it.
+- **`hae run` goes on after a refused permission ask.** Before, one ask nobody could approve ended the turn with no
+  answer and exit 0, `/review` and plan runs included. Now the model is told what was refused and finishes its work;
+  nothing refused is run. A turn of refusals only is stopped (30 in a row, exit 3), and a turn a rejection does end
+  exits 1, or 0 when it delivered its plan or its question. No message speaks of "the user" where there was none.
+- **Terminal: an ask no longer takes your keys by itself.** Typing `/card` while an edit waited answered it "always".
+  What you type now always goes into your message; press Tab to answer the ask. The card question takes Ctrl+N instead
+  of `n`.
+- `hae run --permission-mode plan --auto` works: a plan that may read outside the project, and still changes nothing.
+  Plan mode runs `git remote -v`, `git branch`, `git stash list`, and commands with `2>/dev/null` or a `>` in quotes.
+- `/review main` works in a fresh clone that has only `origin/main`; `/review A..B` and `/review A...B` review a range.
+- `/review` is told your team's directives, in `hae run` too, and reports a change that breaks one. An unattended review
+  is offered no MCP tool.
+- More harmless commands are no longer refused as a read of `hae`'s keys: `echo "exit $?"`, and `git -C "$C"` with `C` set
+  in the same command. `git stash list` no longer counts as a restore in the verdict.
+- `hae … | head` ends quietly (exit 141) instead of a panic.
+- `/kanban orders` and `/kanban acme/orders` find the repository in the team's map, and say so when it has none.
+  `hae team publish` of an unknown chat exits 1.
+- `/compact` with an empty summary no longer says it compacted.
+- A resumed chat shows its last verdict (`/trace`) and context (`/context`); `/usage` and `/export` answer on a new
+  chat; `/usage` no longer says there is no Claude login when you signed in with a token.
+- `/team status` works, `--json` prints JSON in `hae run`, `/export <file> json` writes JSON, and `/tools`, `/doctor`
+  and `hae team publish --help` name what exists.
+- `claude-subscription`: the model's scratch folder is now in the temporary folder, where it may write without an ask.
+- A command that walks through a folder with `cd` and reads only projects with `git -C` is no longer refused as a
+  recursive read of `hae`'s keys.
+- Bad input is answered at once: an empty prompt, `hae` without a terminal (both exit 2); `hae team publish` says when
+  it does not know the chat. `hae models` lists your model's provider.
+- Terminal: the keys place no longer cuts its lines, the model picker separates provider and context and marks a
+  provider with no key, an untitled session shows its id, and a command's time leaves out the wait for your approval.
+- **Security: a command no longer shows the model a `.env` file you did not allow.** Before, only a command that named the
+  file asked; in automatic mode `grep -r KEY .`, a script or a copy printed it with no question. The isolation
+  now closes `.env` files (`.env`, `prod.env`, `.env.local`; not `.env.example`) to every command, hook and server the
+  agent starts, whatever the command's text. Your yes to a command that names one opens that file to that command. **On
+  Windows and wherever the isolation is off, a command that does not name the file can still show it.**
+  - What you may notice: a program that loads `.env` by itself (docker compose, `dotenv`, an MCP server) does not get it
+    under the agent. Have the agent name the file, or allow it in your own config:
+    `"permission": {"read": {"/path/to/project/*.env": "allow"}}`
+    ([docs/PROVIDERS.md](docs/PROVIDERS.md#env-files-and-the-agents-commands)). git commands stop at a changed `.env.*`
+    file that git tracks.
+  - Closed on every system: `edit` quoted the closest lines of a `.env` file when its text did not match, `/review` sent
+    the changes of one git tracks, and `AGENTS.md`, learned notes, project agents, commands and `{file:}` in a project's
+    config could carry one to the model under another name. The `read` and `grep` tools now ask for `UP.ENV` too. `/diff`,
+    `/review` and the knowledge map leave these files out.
+  - A `permission.read` rule with the absolute path of a project's file now also covers it in the `read` and `grep` tools.
+- Team map: published sessions, branches, pull requests, accounts and organizations open instead of "not found", down
+  to the files a session touched and their symbols; in the terminal, the web page, `/knowledge open` and for the model.
+- Team map: people are joined to the cards assigned to them, cards to the cards their text names (`hae-lab/contracts#1`,
+  `Closes #7`), repositories to the repositories their cards name, and concepts to where they were worked on. A retired
+  concept is no longer drawn. A person's page lists their cards, files and decisions, not only repositories.
+- **What a teammate publishes now answers your questions.** `/knowledge made`, `recent` and `open` on your own file,
+  symbol, commit or card name the teammates' chats that worked on it, with their branch, commits, files and symbols;
+  the agent, the web page and the terminal map show the same. Nothing more leaves anyone's machine
+  ([docs/TEAM.md](docs/TEAM.md#what-a-teammate-gets)).
+- A card says where it stands to the agent too: its lane, whether the issue and its pull request are open, closed or
+  merged, and how old that is.
+- A card opens by the name `hae` prints (`acme/billing#4`), and a method by its qualified name
+  (`StockStore::add_product`).
+- A link nobody confirmed is no longer shown as a linked session: it is marked `proposed`, stands last and counts for
+  nothing. A teammate's chat no longer says "recorded before 0.3.1".
+- An issue's text is kept up to 4,000 characters (it was 300) on each member's machine, and a cut says so with the
+  issue's address.
+- `/knowledge me` links projects by what one uses of the other (packages, Python imports) and by documents and cards
+  that name the other; no longer by shell programs both ran or names both happen to define. Projects are shown by name
+  and the Me map draws the links. A project's Python and Markdown files are read once more to find them.
+- `/knowledge made <commit id>` takes a bare id (7 or more characters) and no longer says a commit it does not know is
+  "older" than the ones read. `/knowledge chats` says "1 turn".
+- Team board: the web page's Board and Map now show every repository in the team's scope, and each card says which one
+  it belongs to; `/kanban --all` does too.
+- Team board: a card moves to Doing on your own board as soon as you work on it (a branch named for it, also with
+  `hae run`, or a link you confirm), and a published record moves it without another sync. Nothing more leaves your
+  machine.
+- Team board: a pull request that closes an issue is a chip on the issue's card, not a second card.
+- Team board: an open pull request now moves a pinned card to Review, a lead's pin really beats a newer one of a
+  member, and a pin can be taken back: `/card unpin <n>`, or **Unpin** on the card.
+- `/card` and `/card pin` refuse a card that does not exist, and name the issue when you give its pull request.
+- `hae team rebuild` keeps the issues, titles and lane history the board had, instead of dropping them until the next
+  sync.
+- Two `hae` processes of one team no longer write its local copy at the same time: a card just added could be missing
+  from the board.
+- `/kanban --json` prints the board as JSON with `hae run` too.
+- Team board: a team-only card pinned to Done no longer says its issue is open, a confirmed session no longer counts
+  as a "maybe", and the card question names a team-only card by its title with a command that works.
+- `hae serve` started in your home folder: the folder is no longer read into the knowledge graph, and the terminal
+  and the page say at once to start in a project folder. A chat that cannot open, or a server that does not answer,
+  is now said on the page instead of "Connecting…" for good.
+- `hae run` with a team no longer ends with a tokio panic, and a forge write still being sent when `hae` ends is
+  kept for the next sync.
+- Team: a write that the repository did not take (offline, push refused) now says it was not done and why, instead of
+  "queued" as a success; a work record, which is kept, says it waits for the next sync and is counted when it leaves.
+- Team place: every action (Sync now, Publish, triage, directives, ontology, `/card`, the start page) now answers
+  while the agent works, a slow one no longer holds a card move, and the pressed button shows it is working.
+- Team board: a moved card is shown in its new lane at once (and goes back, saying why, if the pin is refused), and
+  moving a card or adding one no longer waits for the agent's turn to end.
+- `claude-subscription`: the model picker of the terminal and of the web page now shows the account's live list once
+  it has answered, without a restart or a reload (close and open the picker).
+- Team map: a concept is joined to the cards, directives, files, symbols and sessions whose own words name it (its label
+  or an alias), and each link says which words. Before, a concept had links only when a model had named a session's
+  topics. Worked out on each machine; records are unchanged and nothing more leaves yours (T101-001).
+- Team map: a directive is joined to the cards and repositories it names, and a person to the repositories of the cards
+  assigned to them. A pull request that is a chip on its issue is no longer a second card. A pin taken back, an unlinked
+  session and the proposals of a session marked **No card** are gone from a card's page, and an unlinked session no
+  longer keeps its card in Doing.
+- Team map: files and symbols say their repository and folder, commits show their subject when your own map has it, and
+  the team's own repository is no longer drawn as a repository of work.
+- `/knowledge me` (terminal, page, command) lists each repository once with its folders under it. A shape copied into
+  several repositories is linked to the one it is named after, not to every copy. In `--json`, a link's `from` and `to`
+  are now repository keys (a folder's hash when it has no repository), and there are no `repository` links.
+
+### Security round T91 (test-RET5: the retest of fix-T90 and fix-T84n; open findings)
+
+- fix-T90 and fix-T84n had an independent retest (`docs/bugs/T91-round.md`). T90-001 to T90-004 hold as filed: `@file`
+  and the six start-up readers fix-T90 moved send nothing of a no-read file by four racing shapes (200 sessions each,
+  isolation on and off), descriptor paths or a change while the ask is open; a literal key in `hae.jsonc` reaches the
+  model by none of 14 routes with the isolation on; the editor's diff and output escape every hidden character.
+  T84-003's B-prime holds for what the engine starts and reads (a planted or replaced program runs inside, a read-only
+  or linked one too, a system one outside). Tests: `crates/hae/tests/t91.rs`, `crates/hae-lsp/tests/t91.rs`,
+  `crates/hae-skills/tests/t91.rs`, `crates/hae-tui/src/subagent_tests/t91.rs`; findings ignored with their numbers.
+- Found: a listed hook that runs `git` runs the project's `core.fsmonitor` outside the isolation (T91-001, medium); a
+  plugin's agents and commands are read with no project root and no credential check, so a raced project plugin or a
+  plugin's own link sends a no-read file to the provider (T91-002, medium); a token in an MCP server's argument or
+  address, or a key written with a JSON escape, does not close the settings file (T91-005, medium); and nine low ones:
+  `read` of a missing file names a no-read folder's files (T91-003), a hard link is read by the start-up readers with
+  the isolation off (T91-004), the start-up words are not true with the isolation off (T91-006), a command started
+  before a key was written keeps reading the file (T91-007), an editor's `rawInput` and the terminal's opened `bash`
+  output show hidden characters as themselves (T91-008, T91-012), a hook's later program named in five more ways runs
+  outside (T91-009), the LSP sync follows a link made after the write (T91-010), and a local skill is bundled through a
+  racing link (T91-011).
+- **Security (fix-T91r): one door for every file read to send on.** Every reader whose bytes reach the model, the provider,
+  a child or the page and whose path a model, a project, a plugin or a skill can steer opens the file once and judges
+  what was opened: inside the project when it is written inside it, never a key or token place, by name or by another
+  name of the same file (a hard link), with the isolation on or off (T91-004). A test fails when a new file read
+  appears outside the door and outside a reviewed table (`crates/hae-config/tests/one_door.rs`).
+- A plugin's agents and commands are read through it: a project plugin's file raced to a link, or a plugin command that
+  is a link to the key file, is no longer sent to the provider (T91-002). `read` of a missing file no longer names the
+  files of a folder that became a link (T91-003); the LSP sync and a local skill's bundle no longer follow a link made
+  after the check (T91-010, T91-011).
+- **Security: a key in an MCP server's argument or address closes the config file too**, and so does one written with a
+  JSON escape (`\u0041`): the model may not read it (T91-005).
+- **Security: a hook listed in `isolation.outside` that runs `git` runs it as Haecceity's own git runs**: the project's
+  `core.fsmonitor`, hooks, pager, signing and filters switched off, which a command of the model could write. A start-up
+  line says so. Any other program listed outside that reads the project's files as code or configuration still runs
+  what the agent wrote: see [docs/PROVIDERS.md](docs/PROVIDERS.md) (T91-001). `timeout`, `caffeinate` and `xargs` are
+  read past in a listed hook's line as `nice` and `env` are (T90-010); `list` and `glob` keep only files still below the
+  folder that was judged (T90-005); a hard link of a key file is refused whatever name opened it (T90-006); a project
+  config file spelled with a letter a folding disk reads as ASCII is asked (T90-008).
+
+## [0.3.1-prerelease-5] - 2026-12-25
+
+**This is a pre-release.** 0.3.0 remains the stable version: the install script installs 0.3.0 unless you name this
+one (`HAE_VERSION=0.3.1-prerelease-5`). It is a security release: it replaces every earlier 0.3.1 pre-release.
+
+### New in this one
+
+- **A security fix for what goes with your message.** A file you name with `@` in your message (or that a command
+  names) is now read through the same decision as the `read` tool, and the files read at start (`AGENTS.md`, learned
+  notes, project agents and commands, the project config) are judged on the file actually opened. So a file swapped
+  for a link can no longer send a protected file, such as your stored keys, to the model. Earlier 0.3.1 pre-releases
+  and 0.3.0 could.
+- **A config file with a key written in it is closed to the model.** A provider `api_key`, or a server header or
+  environment secret, written in the file closes it to the model's tools and commands. `hae` says so at start and in
+  `hae doctor`, and tells you to move the key with `hae key set` or `{env:NAME}`. With the isolation off a command can
+  still reach it.
+- Editors connected with `hae acp` are shown diffs and tool output with hidden characters made visible.
+- **Programs that start outside the isolation changed** (listed hooks, MCP and language servers, a browser you name in
+  `BROWSER`). They get your `PATH` without its relative and empty entries, the open projects, their git worktrees and
+  the temporary folders. A program your account can write (`npx`, `uvx` or `node` from Homebrew, anything in
+  `~/.local/bin` or cargo's folder) now starts **inside** the isolation, and a line at start names it and says why.
+  Only a program your account cannot write starts outside.
+- **The file tools decide on the file they actually opened.** In automatic and yolo modes the engine's own open files,
+  and a differently-cased or look-alike spelling of a start-up folder that does not exist yet, are now asked about
+  (automatic mode refuses them), and a link swapped while a question is open no longer moves the write: it goes where
+  you were asked about. Earlier 0.3.1 pre-releases wrote these without asking, or sent an approved write elsewhere.
+- **What you may notice.** `write` and `edit` refuse devices, pipes and sockets, refuse a dangling link used as a
+  folder, and do not overwrite a file that appears while the question is open.
+- **The reading tools too.** `read`, `grep`, `glob`, `list` and project skills also decide on the file they actually
+  opened, so a link swapped during a read can no longer return a protected file such as the stored model keys. Earlier
+  0.3.1 pre-releases and 0.3.0 could return it. `read` now refuses devices, pipes, sockets and files it may not open.
+- One write into the memory or the team folder now asks once, not several times.
+- Writes to your config folder (commands, agents, plugin files, scripts) are asked and shown every time, in every
+  mode (automatic mode, with nobody to ask, refuses them). There is no "always" for them, because a listed hook can run
+  such a file outside the isolation; if you approve the content shown, it can still be run that way. A question about
+  reaching the folder may still offer "always": the write is asked all the same.
+- In automatic mode a refused write to a protected place no longer ends the run: the model is told and goes on.
+- A write into the memory folder no longer also asks about the knowledge store and the team folder.
+- Editors connected with `hae acp` are now told why a protected place asks.
+
+Everything else is as in 0.3.1-prerelease-4, repeated here.
+
+### What changed
+
+- **Team.** The Team place shows your team's cards and repositories, and `hae team init` run at a terminal writes the
+  team into your config. Starting or joining a team on a repository that already has content works again on macOS.
+- **The web page answers while the agent works.** Settings and the Team place no longer wait for it to finish.
+- **Models.** The `claude-subscription` picker lists your account's models. Pictures (PNG, JPEG, GIF, WebP) can be
+  read with the Anthropic API and `claude-subscription`.
+- **Fewer false refusals.** Plan mode and the check for recursive reads no longer refuse ordinary look-only commands.
+- **The knowledge map.** Its naming step uses the model you are chatting with, and it matches Spanish messages and
+  capitalised names better.
+- **Turns.** The "checked" verdict no longer counts build output as your changes, and a command no longer runs before
+  the file it needs is written.
+- **Two permission fixes.** Answering "always" never lifts a `deny` rule of yours, and a subagent's own `deny` stays a
+  refusal when your rules would only ask.
+- **A security fix.** In automatic and yolo modes the model's file
+  tools can no longer write to Haecceity's own program, its config, data and state folders, or the system's start-up
+  folders without asking. 0.3.1-prerelease-3 and older had this.
+
+### Known limits
+
+- Pictures: other providers (NVIDIA, OpenRouter, OpenAI, local and custom ones) still say they cannot read images.
+  A picture you let the model read is stored in the session file.
+- `claude-subscription`: the picture reading and the live model list were not tried against the real Claude Code. The
+  terminal UI shows the new list from its next start, and the web page does not announce that it changed.
+- While the agent works, `/memory approve` and `reject` and the Doctor and Export buttons of Settings still wait.
+  The terminal UI still holds these commands in the editor until the turn ends.
+- Plan mode still refuses a command with `$` or a quoted `>` in it. A quoted text holding a `/` and the name of a
+  reading command can still be taken for a recursive read.
+- Looking things up in the knowledge map does not cross languages: a Spanish message will not match an English
+  heading, and singular and plural are different words.
+- Team: a repository appears after a sync has reached it, the board shows the current repository's cards (use
+  `/kanban --all` for the others), and `hae team status --json` does not list repositories.
+- A file excluded by an ignore rule written before the turn, and not protected or a check file, is not noticed when
+  a command changes it.
+- MCP tools and commands in one step now run one at a time, so their questions come one after another.
+- On macOS, stopping an idle stdio MCP server can leave processes it started running.
+- The new file checks were not tried on Linux beyond the automatic tests.
+- `grep`, `glob` and `list` still walk a folder by name: `glob` and `list` can still show the names (not the content)
+  of files in a protected folder, and `grep` does not return the lines of a file outside the folder it was asked about.
+- What a program already running outside the isolation starts by name itself is not checked: the line of a server's
+  `sh -c`, a name in quotes or after `xargs` in a hook's line, the programs a script runs. A command the agent runs
+  may be able to replace such a program. The new isolation tests for the rule on outside programs are skipped on Linux.
+- **Known and still open, found by an independent test after this cut; fixes are being made for the stable 0.3.1.**
+  Until then:
+  - A hook you list to run outside the isolation and that runs `git` can run a program the agent set in the project's
+    git settings, outside the isolation, where it can read your stored keys. Do not list such a hook, or keep it from
+    running `git` in a project the agent works in.
+  - The agents and commands of a plugin are read without the new file check: in a project that has a plugin, a file
+    swapped for a link at the right moment can send a protected file, such as your stored keys, to the model.
+  - A secret written as an argument or in the address of an MCP server (not as a header or an environment value) does
+    not close the config file to the model. Put it in an environment variable.
+  - With the isolation off, a command can still read a config file that holds a key, and hard links are not checked.
+  - A hook's later program behind `timeout`, `caffeinate`, `xargs` or `exec -a` is not judged and may run outside.
+
+<!-- release-notes-end: the release workflow publishes the text above this line; the detailed entries follow. -->
+
+### Security
+
+- T90-001 (high): `@file` in a message, and a command's `@path`, were read by name with no credential check, so a
+  project file replaced by a link sent the stored model key to the provider (in `hae run --auto`, with no question).
+  Both are now read through the `read` tool's decision on the opened file.
+- T90-002 (medium): the readers of a session's start and of a prompt (`AGENTS.md`, `.hae/learned.md`, project agents
+  and commands, the project config and its `{file:}`, other tools' MCP files) checked a name and then read it by name;
+  a racing link sent a planted value. Each file is now opened once and judged where the system says it is.
+- T90-003 (medium): a key written in `hae.jsonc` or `mcp.json` was readable by the model. Such a file is closed to
+  the model's tools and commands, and values held as secrets are also replaced by `***` in tool results (best effort,
+  not a boundary).
+- T90-004 (medium): `hae acp` sent the invisible characters of a diff or a tool's output as themselves. They are now
+  escaped.
+- T84-003 (medium): a program listed in `isolation.outside`, or named by `BROWSER`, could be replaced by a command the
+  agent ran and then ran with no isolation. It now runs outside only when it is installed where your account cannot
+  write, whether named by full path or bare name; otherwise it starts inside and is named at start. What starts
+  outside gets your `PATH` without the entries listed above (T87-004: a program named through a shell or a later word
+  is named too).
+- T87-001 (high): `write` and `read` reached the engine's open files through `/dev/fd/<n>` on macOS with no ask. The
+  tools now open first and judge the path the kernel reports for the handle.
+- T87-002 (high): a link swapped while an ask was open sent the approved write into a protected folder. The tools now
+  write through the handle that was judged.
+- T87-003 (medium): a missing `~/Library/LaunchAgents` spelled with a letter the file system folds was written with no
+  ask. The volume is now asked whether the name folds to a protected one.
+- T89-001 (high): `read` of a link swapped while an ask was open, or raced with no ask, returned the stored model key.
+  `read` now opens every path once, judges what it opened and reads only that. Project skills are read the same way.
+- T89-002 (high): `grep` read each file by name before the file's `read` check. It now searches the handle it judged.
+- T89-003 (medium): an "always" on a config-folder script let the model rewrite, unasked, what a listed hook runs
+  outside the isolation. No "always" is offered for a protected place.
+
+### Changed
+
+- No "always" is offered for a protected place, the config folder included (T89-003 withdraws T87-006); `--auto`
+  refuses a protected write with a reason and the turn goes on (T87-007).
+
+### Fixed
+
+- A store folder's ask is the one ask of its write (T87-005), and matches only its own paths (T87-009).
+- `hae acp` sends the reason of an ask (T87-008).
 
 ## [0.3.1-prerelease-4] - 2026-12-25
 

@@ -1067,7 +1067,9 @@ pub const ROWS: &[Row] = &[
     row("forge.*.token_env", Kind::Text(128))
         .n("A forge's token variable is named in your settings file, by hand."),
     row("forge.*.client_id", Kind::Text(256))
-        .c("The sign-in to this host registers as this app."),
+        .c("The sign-in to this host registers as this app.")
+        .g(Guard::NoSignIn)
+        .page(),
     row("forge.*.tenant", Kind::Text(128))
         .c("The sign-in to this host goes through this tenant."),
     row("forge.*.allow_private", Kind::Bool)

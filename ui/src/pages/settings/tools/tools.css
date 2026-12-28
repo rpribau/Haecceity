@@ -85,3 +85,16 @@
     justify-items: stretch;
   }
 }
+
+/* What a server needs to sign in (ST7a): the names and the one field a value is typed in. */
+.st-secrets {
+  grid-column: 1 / -1;
+  justify-items: start;
+  max-width: 560px;
+}
+
+.st-secret {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}

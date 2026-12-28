@@ -105,6 +105,9 @@ pub struct SlotsConfig {
     pub max_live: usize,
     /// A slot with no subscriber and no turn closes after this long.
     pub idle_after: Duration,
+    /// A closed tab ends its chat for the team after this long with nobody at it (T106-004): a
+    /// reload or a lost connection is back sooner.
+    pub left_after: Duration,
     /// Notices queued per subscription before it is dropped (WIRE §6).
     pub queue: usize,
     pub ring_bytes: usize,
@@ -120,6 +123,7 @@ impl Default for SlotsConfig {
         Self {
             max_live: 4,
             idle_after: Duration::from_secs(600),
+            left_after: Duration::from_secs(10),
             queue: 2048,
             ring_bytes: RING_BYTES,
             ring_events: RING_EVENTS,
@@ -163,7 +167,7 @@ struct Live {
     /// Last attach or detach; the idle clock.
     touched: Instant,
     /// The engine sent `SessionStarted`; `open` waits for it.
-    started: Option<tokio::sync::oneshot::Sender<()>>,
+    started: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     /// Set by `close_slot`: the reason `session/closed` gives.
     closing: Option<CloseReason>,
 }
@@ -276,8 +280,26 @@ impl Slots {
             live.subs.retain(|s| s.conn != conn);
             if live.subs.len() != before {
                 live.touched = Instant::now();
+                if live.subs.is_empty() {
+                    self.left_later(slot.clone());
+                }
             }
         }
+    }
+
+    /// A closed tab says nothing (no `session/detach`): when nobody came back within
+    /// `left_after`, its chat has ended for the team as in [`Self::detach`] (T106-004).
+    fn left_later(&self, slot: Arc<Slot>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let after = self.config.left_after;
+        runtime.spawn(async move {
+            tokio::time::sleep(after).await;
+            if lock(&slot.live).subs.is_empty() {
+                let _ = slot.ops.try_send(Op::SessionLeft {});
+            }
+        });
     }
 
     pub(crate) fn conn_info(&self, conn: &str) -> Result<ConnectionInfo, RpcError> {
@@ -511,12 +533,16 @@ impl Slots {
         lock(&self.table).slots.insert(id.clone(), slot.clone());
         let reader = tokio::spawn(self.clone().read(slot.clone(), handle.events, handle.task));
         *lock(&slot.reader) = Some(reader);
-        if started_rx.await.is_err() {
+        if let Err(why) = started_rx
+            .await
+            .unwrap_or_else(|_| Err("engine exit".into()))
+        {
             lock(&self.table).slots.remove(&id);
+            let why = visible(&why);
             return Err(error(
                 codes::INTERNAL_ERROR,
-                "the engine stopped before it started",
-                Some(json!({ "message": "engine exit" })),
+                format!("the engine stopped before it started: {why}"),
+                Some(json!({ "message": why })),
             ));
         }
         let (snapshot, rx) = self.subscribe(&slot, conn, None);
@@ -723,12 +749,19 @@ impl Slots {
     fn receive(&self, slot: &Slot, event: AgentEvent) {
         let loaded = matches!(event, AgentEvent::SessionLoaded { .. });
         let started = matches!(event, AgentEvent::SessionStarted { .. });
+        // An error before `SessionStarted` is why the engine will not start (T94-001).
+        let failed = match &event {
+            AgentEvent::Error { message } => Some(message.clone()),
+            _ => None,
+        };
         {
             let mut live = lock(&slot.live);
             let seq = live.state.seq + 1;
             self.publish(slot, &mut live, Notice::Event { seq, event });
-            if started && let Some(tx) = live.started.take() {
-                let _ = tx.send(());
+            if (started || failed.is_some())
+                && let Some(tx) = live.started.take()
+            {
+                let _ = tx.send(failed.map_or(Ok(()), Err));
             }
         }
         if loaded {

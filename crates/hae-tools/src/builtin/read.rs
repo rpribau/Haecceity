@@ -92,19 +92,22 @@ impl Tool for ReadTool {
             super::check_external(&ctx, real, is_dir).await?;
             // Asked also for what cannot be opened: whether a path is a fifo or a file nobody may
             // open is not told before the person or the rules allow the read.
+            let metadata = opened
+                .as_ref()
+                .map_or_else(|_| json!({}), super::opened::Opened::ask_metadata);
             super::ask(
                 &ctx,
                 keys::READ,
                 super::opened_patterns(&ctx, &path, real),
                 vec!["*".into()],
-                json!({}),
+                metadata,
             )
             .await?;
 
             let opened = match opened {
                 Ok(opened) => opened,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let mut message = not_found(&path).await;
+                    let mut message = not_found(&ctx, &path).await;
                     message.push_str(&super::did_you_mean(&ctx, &args.file_path, &path).await);
                     return Err(ToolError::Failed(message));
                 }
@@ -151,6 +154,34 @@ impl Tool for ReadTool {
             })
         })
     }
+}
+
+/// fix-T90 (T90-001): a file the engine reads to send to the model for the person (`@file` in a
+/// message, a command's `@path`), decided as [`ReadTool`] decides: opened once, the opened object
+/// judged (the outside ask, then the `read` ask the credential gate and the rules see), and read
+/// through what was opened. `None` when nothing is there or it is a folder (the text stays as typed).
+pub async fn read_judged(ctx: &ToolContext, path: &Path) -> Result<Option<Vec<u8>>, ToolError> {
+    let opened = match super::opened::Opened::open_object(path).await? {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(not_opened(path, &e)),
+    };
+    if opened.is_dir() {
+        return Ok(None);
+    }
+    super::check_external(ctx, &opened.real, false).await?;
+    super::ask(
+        ctx,
+        keys::READ,
+        super::opened_patterns(ctx, path, &opened.real),
+        vec!["*".into()],
+        opened.ask_metadata(),
+    )
+    .await?;
+    opened
+        .read(u64::MAX)
+        .map(Some)
+        .map_err(|e| super::io_error(path, e))
 }
 
 fn read_file(path: &Path, text: &str, offset: usize, limit: usize) -> Result<String, ToolError> {
@@ -384,22 +415,34 @@ fn is_binary(path: &Path, bytes: &[u8]) -> bool {
 
 /// `File not found` plus up to 3 siblings whose stem contains (or is contained in) the
 /// missing one's.
-async fn not_found(path: &Path) -> String {
+/// T91-003: the folder is opened once, judged as opened (inside the project when written inside it,
+/// never a no-read place) and listed through its descriptor, never by name again.
+async fn not_found(ctx: &ToolContext, path: &Path) -> String {
     let mut message = format!("File not found: {}", path.display());
     let (Some(dir), Some(base)) = (path.parent(), path.file_stem()) else {
         return message;
     };
     let base = base.to_string_lossy().to_lowercase();
+    let (owned, root) = (dir.to_owned(), ctx.project_root.clone());
+    let names = tokio::task::spawn_blocking(move || {
+        let opened = super::opened::Opened::object(&owned).ok()?;
+        (opened.is_dir()
+            && hae_config::opened::judge_folder(Some(&root), &owned, &opened.real).is_ok())
+        .then(|| opened.entries().ok())
+        .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
     let mut suggestions = Vec::new();
-    if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = Path::new(&entry.file_name())
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if name.contains(&base) || base.contains(&name) {
-                suggestions.push(entry.path().display().to_string());
-            }
+    for (entry, _) in names {
+        let name = Path::new(&entry)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if name.contains(&base) || base.contains(&name) {
+            suggestions.push(dir.join(&entry).display().to_string());
         }
     }
     suggestions.sort();

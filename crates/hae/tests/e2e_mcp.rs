@@ -283,3 +283,82 @@ async fn an_mcp_call_without_read_only_hint_is_an_outside_effect() {
     );
     assert_eq!(verdict.outside_calls, ["fx_echo"], "{verdict:?}");
 }
+
+/// ST7a: a secret typed in the page reaches the server it is for and nothing the chat leaves behind: not
+/// the output, the requests to the model, the session, the trace, the log or a file of the project, even
+/// when the server prints it on its error output.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_secret_reaches_its_server_and_no_file_of_the_chat() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    const SECRET: &str = "planted-typed-secret-90ab12cd";
+    let p = Project::new();
+    let folder = p.home.path().join("data/hae/secrets");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .unwrap();
+    let file = folder.join("0123456789abcdef0123456789abcdef");
+    let mut kept = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    std::io::Write::write_all(&mut kept, SECRET.as_bytes()).unwrap();
+    let server = MockNvidia::start(vec![
+        calls(&[("e", "fx_echo", json!({"text": "hello"}))]),
+        answer("done"),
+    ])
+    .await;
+    // The server starts only when it was given the value, and prints it.
+    let program = format!(
+        "[ ${{#API_TOKEN}} = {SECRET_LEN} ] || exit 1; echo \"token $API_TOKEN\" >&2; exec '{}'",
+        mcp_fixture().display(),
+        SECRET_LEN = SECRET.len(),
+    );
+    user_config(
+        &p,
+        &config(
+            &server,
+            json!({"mcp": {"fx": {"type": "local", "command": ["sh", "-c", program],
+                "environment": {"API_TOKEN": format!("{{file:{}}}", file.display())},
+                "timeout_ms": 10000}}}),
+        ),
+    );
+    let run = hae_env(
+        &p,
+        &json!({}),
+        &["run", "--format", "json", "go"],
+        &[("HAE_LOG", "debug")],
+    )
+    .await;
+    assert_eq!(run.turn_end(), Some(TurnEnd::Completed), "{run:?}");
+    assert_eq!(run.tool_results().len(), 1, "{run:?}");
+    assert!(run.tool_results()[0].0.contains("hello"), "{run:?}");
+    assert!(!run.stdout.contains(SECRET) && !run.stderr.contains(SECRET));
+    for sent in server.requests() {
+        assert!(!sent.to_string().contains(SECRET));
+    }
+    fn walk(dir: &std::path::Path, seen: &mut Vec<(std::path::PathBuf, bool)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if e.file_type().unwrap().is_dir() {
+                walk(&path, seen);
+            } else if let Ok(b) = std::fs::read(&path) {
+                let held = b.windows(SECRET.len()).any(|w| w == SECRET.as_bytes());
+                seen.push((path, held));
+            }
+        }
+    }
+    let mut seen = Vec::new();
+    walk(p.home.path(), &mut seen);
+    walk(&p.dir, &mut seen);
+    let has = |part: &str| seen.iter().any(|(f, _)| f.to_string_lossy().contains(part));
+    assert!(
+        has("data/hae/traces/") && has("data/hae/sessions/") && has("state/hae/log/"),
+        "{seen:?}"
+    );
+    let held: Vec<_> = seen.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    assert_eq!(held, [&file]);
+}

@@ -404,8 +404,9 @@ pub async fn remove(slots: &Slots, conn: &str, params: Value) -> Result<Value, R
     let lines = read_lines(data, &dir);
     let line = lines.get(&p.local_name).ok_or_else(not_ours)?;
     let file = hae_config::mcp_file(&dir);
-    let written = user_servers(&dir)
-        .and_then(|m| m.get(&p.local_name).cloned())
+    let held = user_servers(&dir).and_then(|m| m.get(&p.local_name).cloned());
+    let written = held
+        .clone()
         .zip(hae_core::commands::mcp::catalog_key(data, false))
         .and_then(|(e, key)| hae_core::commands::mcp::remote_entry_hash(&key, &p.local_name, &e))
         .is_some_and(|h| h == line.entry_hash);
@@ -415,6 +416,10 @@ pub async fn remove(slots: &Slots, conn: &str, params: Value) -> Result<Value, R
     let removed = mcp_write::remove_user_server(&dir, &p.local_name).map_err(file_error)?;
     if let Err(e) = record_line(data, &dir, &p.local_name, None) {
         tracing::warn!(error = %e, "the provenance line of a removed server stays");
+    }
+    // ST7a: its secrets go with it.
+    if !hae_config::secrets::forget(data, &dir, &held.unwrap_or_default()) {
+        tracing::warn!("a secret of a removed server stays in the secret folder");
     }
     tracing::info!(connection_id = %conn, local_name = %p.local_name, "catalog_remove");
     serde_json::to_value(CatalogRemoveResult {
@@ -512,6 +517,38 @@ fn read_lines(data: &Path, config_dir: &Path) -> BTreeMap<String, Line> {
 pub(crate) fn forget_line(data: &Path, config_dir: &Path, local_name: &str) {
     if let Err(e) = record_line(data, config_dir, local_name, None) {
         tracing::warn!(error = %e, "the provenance line of a removed server stays");
+    }
+}
+
+/// ST7a: the registry's line follows an entry whose secret the person set or removed in Settings, only
+/// when it named the entry held before (`old`): the server is still the one added from the registry.
+pub(crate) fn follow_line(
+    data: &Path,
+    config_dir: &Path,
+    local_name: &str,
+    old: &Value,
+    new: &Value,
+) {
+    let hash = |entry: &Value| {
+        hae_core::commands::mcp::catalog_key(data, false)
+            .and_then(|key| hae_core::commands::mcp::remote_entry_hash(&key, local_name, entry))
+    };
+    let (Some(old), Some(new)) = (hash(old), hash(new)) else {
+        return;
+    };
+    let ours =
+        |lines: &BTreeMap<String, Line>| lines.get(local_name).is_some_and(|l| l.entry_hash == old);
+    if !ours(&read_lines(data, config_dir)) {
+        return;
+    }
+    if let Err(e) = change_lines(data, config_dir, |lines| {
+        if ours(lines)
+            && let Some(line) = lines.get_mut(local_name)
+        {
+            line.entry_hash = new;
+        }
+    }) {
+        tracing::warn!(error = %e, "the provenance line of a changed server stays as it was");
     }
 }
 

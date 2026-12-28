@@ -2,7 +2,6 @@
 source: crates/hae-tui/src/subagent_tests.rs
 expression: "frame(&mut s, w, h, false)"
 ---
-             step 9 · waits for you
 
   ? read
       waits for you
@@ -21,8 +20,9 @@ expression: "frame(&mut s, w, h, false)"
       would allow, until this
       subagent ends:
       ┃ ~/.cargo/registry/*
-
-
-▌ o allow once   a always
+  o allow once   a always
   r don't allow   f don't, say why
+                         tab to answer
+
+▌ enter queues a message     esc stops
   manual                 1 waits   hae

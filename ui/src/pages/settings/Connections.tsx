@@ -2,7 +2,7 @@
 // from `McpStatusChanged`), sign-in state, origin and file (S1), the failure's cause and stderr as text; Reconnect
 // (`McpRestart`); "Use it in this project" (`/mcp enable|disable`, remembered for this project and applied when the
 // next chat starts, never written to the config) on a trusted gesture; a project server waiting for approval links
-// to Review. No token passes through the page; signing in from it is a later step (ST7b). A server added from
+// to Review. Signing in to a server is in its sheet (ST7b, signin/SignIn.tsx). A server added from
 // the MCP Registry (MC4: `/mcp` data's `catalog`) says so, opens its recipe and has Remove (`catalog/remove`).
 // ST6m: a server's name opens its sheet (tools/ServerSheet.tsx); Add a server opens the three ways
 // (tools/AddServer.tsx); a server added from this page since the chat started is listed from the host's settings.
@@ -22,6 +22,7 @@ import { OriginChip } from "./Row";
 import { notes } from "./save";
 import { EMPTY_DRAFT, hostServers, openServers, ownServer, serverOrigin, serverView } from "./tools/servers";
 import { settingsData } from "./data";
+import { SignInButton } from "./signin/SignIn";
 
 const CAUSE: Record<McpFailure, string> = {
   not_found: "The program was not found: check that it is installed on this computer.",
@@ -163,7 +164,7 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
                   </p>
                 )}
                 {r.catalog && changed.includes(r.server) && <p className="swarn">Changed in the registry since you added it.</p>}
-                {signIn && <p className="d">It asks you to sign in. Signing in from this page comes in a later version of Haecceity.</p>}
+                {signIn && <p className="d">It asks you to sign in.</p>}
                 {said[`mcp.${r.server}`] && (
                   <p className={said[`mcp.${r.server}`]!.kind === "saved" ? "save-note" : "save-note swarn"} role="status">
                     {visible(said[`mcp.${r.server}`]!.text)}
@@ -171,6 +172,7 @@ export function Connections({ servers, onChanged }: { servers: McpRow[] | null; 
                 )}
               </div>
               <div className="acts">
+                {signIn && status?.type !== "pending" && !gone.includes(r.server) && !removed.includes(r.server) && <SignInButton what="mcp" id={r.server} onStarted={() => openServers("server", r.server)} />}
                 {gone.includes(r.server) || removed.includes(r.server) ? (
                   <span className="st">Removed: this chat keeps it until it ends</span>
                 ) : r.catalog ? (

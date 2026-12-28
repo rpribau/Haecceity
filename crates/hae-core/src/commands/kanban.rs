@@ -1,7 +1,8 @@
 //! `/kanban [repo]`: the board as text (docs/design/KNOWLEDGE-CORE-2.md §7, §10.1): lanes, cards,
-//! chips (`maybe N`, `stalled`, `pinned`, PRs) and the unplanned count; `--json` puts
-//! `hae_team::views::Board` in `data`. The repository is this project's unless named
-//! (`repo:<host>/<owner>/<name>`, `<owner>/<name>` on this project's host, or `--all`).
+//! chips (`maybe N`, `stalled`, `pinned`, PRs) and the unplanned count; `hae_team::views::Board`
+//! is in `data`, and is the reply's text with `--json`. With `--all` each card names its repository.
+//! The repository is this project's unless named: `repo:<host>/<owner>/<name>`, or the end of the
+//! name of one the team's map holds (`<name>`, `<owner>/<name>`, `<host>/<owner>/<name>`).
 
 use hae_protocol::commands::{CommandDef, Group};
 use hae_protocol::visible;
@@ -20,28 +21,54 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
-    let team = core(ctx)?;
+/// The repository of `/kanban <args>`; `None`: every one.
+pub(super) fn repository(
+    team: &crate::team::TeamCore,
+    args: &str,
+) -> Result<Option<String>, String> {
     let words: Vec<&str> = args.split_whitespace().filter(|w| *w != "--json").collect();
     let here = team.repository().filter(|r| !r.starts_with("repo:local/"));
-    let repo = match words.as_slice() {
+    Ok(match words.as_slice() {
         [] => here,
         ["--all"] => None,
         [r] if r.starts_with("repo:") => Some((*r).to_owned()),
-        [r] if r.matches('/').count() == 1 => {
-            let host = here
-                .as_deref()
-                .and_then(|h| {
-                    h.trim_start_matches("repo:")
-                        .split('/')
-                        .next()
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| "github.com".to_owned());
-            Some(format!("repo:{host}/{r}"))
-        }
+        [r] if !r.starts_with('-') => Some(named(&*team.store(), r, here.as_deref())?),
         _ => return Err("usage: /kanban [repo | --all] [--json]".into()),
-    };
+    })
+}
+
+/// The one repository whose forge rows a look at the board may read again: the one shown, of
+/// every one this project's.
+pub(super) fn to_refresh(team: &crate::team::TeamCore, args: &str) -> Option<String> {
+    let here = || team.repository().filter(|r| !r.starts_with("repo:local/"));
+    repository(team, args).ok()?.or_else(here)
+}
+
+/// `owner/name` of `repo:<host>/owner/name`.
+fn short_repository(key: &str) -> &str {
+    let id = key.strip_prefix("repo:").unwrap_or(key);
+    id.split_once('/').map_or(id, |(_, name)| name)
+}
+
+/// How long ago, for the person.
+fn ago(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s} s ago"),
+        s if s < 3_600 => format!("{} min ago", s / 60),
+        s if s < 86_400 => format!("{} h ago", s / 3_600),
+        s => format!("{} d ago", s / 86_400),
+    }
+}
+
+fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
+    let team = core(ctx)?;
+    let json = args.split_whitespace().any(|w| w == "--json");
+    let repo = repository(team, args)?;
+    // T102-008: a front end that stays is told when the forge had something newer; one that
+    // leaves with the reply has waited for it already (`finish`).
+    if let (Some(repo), Some(team)) = (to_refresh(team, args), &ctx.team) {
+        team.refresh_board_beside(repo);
+    }
     let board = hae_team::kanban::board(
         &*team.store(),
         repo.as_deref(),
@@ -57,12 +84,20 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             }
         }
     }
+    let data = serde_json::to_value(&board).unwrap_or_default();
+    if json {
+        return Ok(Reply::plain(data.to_string()).with_data(data));
+    }
     let mut out = vec![format!(
-        "board of {}",
-        board
-            .repository
-            .as_deref()
-            .map_or_else(|| "every repository".into(), visible)
+        "board of {} · {}",
+        board.repository.as_deref().map_or_else(
+            || "every repository".into(),
+            |r| visible(short_repository(r))
+        ),
+        match board.cached_age {
+            Some(age) => format!("the forge was read {}", ago(age)),
+            None => "the forge was never read for it (/team sync)".into(),
+        }
     )];
     for lane in &board.lanes {
         out.push(format!("{} ({})", lane.lane.as_str(), lane.cards.len()));
@@ -81,9 +116,17 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
                 chips.push("issue still open".to_owned());
             }
             chips.extend(c.pull_requests.iter().map(|n| format!("PR #{n}")));
+            // `#n` alone is a card of the one repository shown; a team-only card has no number.
+            let all = board.repository.is_none();
+            if let (true, None, Some(repo)) = (all, c.number, &c.repository) {
+                chips.push(format!("about {}", visible(repo)));
+            }
             out.push(format!(
                 "  {} {}{}",
-                c.number.map_or_else(|| c.key.clone(), |n| format!("#{n}")),
+                match c.number {
+                    Some(n) if !all => format!("#{n}"),
+                    _ => visible(hae_team::kanban::short(&c.key)),
+                },
                 visible(&c.title),
                 if chips.is_empty() {
                     String::new()
@@ -100,8 +143,57 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             u.sessions.len()
         ));
     }
-    let data = serde_json::to_value(&board).unwrap_or_default();
     Ok(Reply::plain(out.join("\n")).with_data(data))
+}
+
+/// The key of the one repository of the team's map that `name` ends (T103-010); of several, the
+/// one on the host of `here`, this project's.
+pub(super) fn named(
+    store: &dyn hae_knowledge::Store,
+    name: &str,
+    here: Option<&str>,
+) -> Result<String, String> {
+    let nodes = hae_team::kanban::nodes_of(store, &[hae_knowledge::NodeKind::Repository])
+        .map_err(|e| e.to_string())?;
+    let full = |key: &str| key.trim_start_matches("repo:").to_owned();
+    let known: Vec<String> = (nodes.into_iter())
+        .map(|n| n.key)
+        .filter(|k| !k.starts_with("repo:local/"))
+        .collect();
+    let end = format!("/{}", name.to_lowercase());
+    let mut found: Vec<&String> = (known.iter())
+        .filter(|k| format!("/{}", full(k).to_lowercase()).ends_with(&end))
+        .collect();
+    let host = |key: &str| full(key).split('/').next().map(str::to_owned);
+    if found.len() > 1
+        && let Some(here) = here
+    {
+        let near = |k: &&String| host(k) == host(here);
+        if found.iter().filter(|k| near(k)).count() == 1 {
+            found.retain(near);
+        }
+    }
+    let list = |keys: Vec<String>| match keys.len() {
+        0 => "none yet (/team sync)".to_owned(),
+        n => {
+            let shown: Vec<String> = keys.iter().take(20).map(|k| visible(&full(k))).collect();
+            let more = if n > 20 { ", …" } else { "" };
+            format!("{}{more}", shown.join(", "))
+        }
+    };
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(format!(
+            "the team's map has no repository {}; it has: {}",
+            visible(name),
+            list(known)
+        )),
+        several => Err(format!(
+            "{} is more than one repository: {}",
+            visible(name),
+            list(several.iter().map(|k| (*k).clone()).collect())
+        )),
+    }
 }
 
 /// CH6 (§7.3): the card's "came from" on this machine: the person's note that links it (`note
