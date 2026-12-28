@@ -437,6 +437,10 @@ pub fn hide_credentials(text: &str) -> String {
         if *hide_next && is_scheme(word) {
             // T50-003: `Authorization: Bearer <token>`: the scheme stays, the token after it goes.
             out.push_str(word);
+        } else if *hide_next && out.ends_with('{') && is_reference(word) {
+            // T109-001: `Bearer {env:NAME}` names where the secret is.
+            *hide_next = false;
+            out.push_str(word);
         } else if std::mem::take(hide_next) {
             out.push_str("***");
         } else {
@@ -454,6 +458,154 @@ pub fn hide_credentials(text: &str) -> String {
     }
     flush(&mut word, &mut out, &mut hide_next);
     out
+}
+
+/// T109-001: a program's arguments as they may be shown, the one rule of every list of a server:
+/// [`hide_credentials`] for each, and, since here one argument's end is known, the whole value,
+/// with its spaces, after an option whose name says secret (`--token X`, `--api-key=X`), after
+/// such a name (`Authorization: X`, `API_KEY=X`, `--env=API_KEY=X`) and under such a key of a
+/// JSON argument. The program, the names and a `{env:NAME}` stay. A `sh -c` script goes word by
+/// word: a `KEY=x` in front must not hide what else it runs.
+pub fn hide_args(args: &[String]) -> Vec<String> {
+    let mut before = "";
+    (args.iter())
+        .map(|arg| {
+            let option = arg
+                .strip_prefix('-')
+                .map(|a| a.trim_start_matches('-'))
+                .is_some_and(|a| {
+                    a.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && (arg.starts_with("--") || a.len() == 1)
+                });
+            // `--token=X` has its value already: the next argument is not one.
+            let name = match before.contains('=') {
+                true => "",
+                false => before.trim_start_matches('-'),
+            };
+            let shown = if before.starts_with('-') && !option && says_secret(name) {
+                hide_value(arg)
+            } else if before.starts_with('-') && !before.starts_with("--") && name.ends_with('c') {
+                hide_credentials(arg)
+            } else {
+                hide_arg(arg)
+            };
+            before = arg;
+            shown
+        })
+        .collect()
+}
+
+/// An environment entry's value as it may be shown (T109-001): hidden when the name says secret,
+/// else read as an argument is.
+pub fn hide_env(name: &str, value: &str) -> String {
+    match says_secret(name) {
+        true => hide_value(value),
+        false => hide_arg(value),
+    }
+}
+
+/// A server's URL as it may be shown (T109-001): [`hide_credentials`], and a user without a
+/// password (`https://<token>@host`), which no server's address needs to name.
+pub fn hide_server_url(url: &str) -> String {
+    let user = url.split_once("://").and_then(|(scheme, after)| {
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let at = after[..end].rfind('@')?;
+        (!after[..at].contains(':'))
+            .then(|| format!("{scheme}://{}{}", hide_value(&after[..at]), &after[at..]))
+    });
+    hide_credentials(user.as_deref().unwrap_or(url))
+}
+
+/// One argument: past each innocent `name=` or `name:` in front, then what is left.
+fn hide_arg(arg: &str) -> String {
+    let mut from = 0;
+    while let Some(at) = arg[from..].find(['=', ':']) {
+        let (name, value) = (&arg[from..from + at], &arg[from + at + 1..]);
+        let named = !name.is_empty()
+            && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+        if !named || value.starts_with("//") {
+            break;
+        }
+        from += at + 1;
+        if says_secret(name) {
+            return format!("{}{}", &arg[..from], hide_value(value));
+        }
+    }
+    let (front, rest) = arg.split_at(from);
+    let json = (rest.trim_start().starts_with(['{', '[', '"']))
+        .then(|| serde_json::from_str::<serde_json::Value>(rest).ok())
+        .flatten();
+    let shown = match json {
+        Some(json) => {
+            let mut shown = json.clone();
+            hide_json(&mut shown, false);
+            match shown == json {
+                true => rest.to_owned(),
+                false => shown.to_string(),
+            }
+        }
+        None => hide_credentials(rest),
+    };
+    format!("{front}{shown}")
+}
+
+/// Every string of a JSON value; `secret`: a key above it says so.
+pub fn hide_json(value: &mut serde_json::Value, secret: bool) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) if secret => *s = hide_value(s),
+        Value::String(s) => *s = hide_arg(s),
+        Value::Number(_) if secret => *value = "***".into(),
+        Value::Array(items) => items.iter_mut().for_each(|v| hide_json(v, secret)),
+        Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                hide_json(v, secret || says_secret(key));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A secret value as `***`: a scheme in front (`Bearer`) stays, and so does a reference
+/// (`{env:NAME}`, `{file:path}`), which says where the secret is and not what it is.
+fn hide_value(value: &str) -> String {
+    let body = value.trim_start();
+    let mut out = value[..value.len() - body.len()].to_owned();
+    let mut rest = body;
+    if let Some((scheme, token)) = body.split_once(' ')
+        && is_scheme(scheme)
+    {
+        out.push_str(&format!("{scheme} "));
+        rest = token;
+    }
+    while let Some(at) = rest.find('{')
+        && let Some(len) = rest[at..].find('}')
+    {
+        let (reference, end) = (&rest[at..=at + len], at + len + 1);
+        if at > 0 || !is_reference(&reference[1..]) {
+            out.push_str("***");
+        }
+        if is_reference(&reference[1..]) {
+            out.push_str(reference);
+        }
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        out.push_str("***");
+    }
+    out
+}
+
+/// What follows the `{` of a reference in a config file.
+fn is_reference(word: &str) -> bool {
+    word.starts_with("env:") || word.starts_with("file:")
+}
+
+/// [`secret_name`], and the short words an option or a variable says it with (`GH_PAT`, `--jwt`).
+fn says_secret(name: &str) -> bool {
+    secret_name(name)
+        || (name.split(|c: char| !c.is_ascii_alphanumeric()))
+            .any(|p| ["pat", "jwt", "otp"].contains(&p.to_ascii_lowercase().as_str()))
 }
 
 /// One word: an assignment's secret value, or the word itself when credential-shaped, as `***`.
@@ -656,7 +808,7 @@ fn is_word(word: &str) -> bool {
 }
 
 fn is_scheme(word: &str) -> bool {
-    ["bearer", "basic", "token", "digest"]
+    ["bearer", "basic", "token", "digest", "apikey"]
         .iter()
         .any(|s| word.eq_ignore_ascii_case(s))
 }
@@ -978,6 +1130,130 @@ mod tests {
             scrub_urls("see http://localhost:3000/a?mail=ana@example.com ok"),
             "see http://localhost:3000/a ok"
         );
+    }
+
+    /// T109-001: what of a server's command, environment and URL is shown.
+    #[test]
+    fn t109_001_a_servers_secrets_are_hidden_and_its_names_are_not() {
+        let args = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            hide_args(&args).join(" ")
+        };
+        for (given, shown) in [
+            (
+                &["srv", "--token", "made-up", "--port", "80"][..],
+                "srv --token *** --port 80",
+            ),
+            (&["srv", "--token", "-made up", "-v"], "srv --token *** -v"),
+            (&["srv", "--token", "two words", "x"], "srv --token *** x"),
+            (
+                &["srv", "--no-auth", "--port", "80"],
+                "srv --no-auth --port 80",
+            ),
+            (&["srv", "--api-key=two words", "x"], "srv --api-key=*** x"),
+            (
+                &["srv", "-H", "Authorization: Bearer ab"],
+                "srv -H Authorization: Bearer ***",
+            ),
+            (
+                &["srv", "-H", "Authorization: Own ab cd"],
+                "srv -H Authorization: ***",
+            ),
+            (
+                &["srv", "--header=X-Api-Key: ab"],
+                "srv --header=X-Api-Key: ***",
+            ),
+            (&["srv", "-H", "Cookie: a=b; c=d"], "srv -H Cookie: ***"),
+            (
+                &["srv", "-H", "Accept: text/html"],
+                "srv -H Accept: text/html",
+            ),
+            (
+                &["docker", "run", "-e", "API_KEY=ab", "img:1"],
+                "docker run -e API_KEY=*** img:1",
+            ),
+            (
+                &["docker", "--env=GH_PAT=ab", "LANG=en"],
+                "docker --env=GH_PAT=*** LANG=en",
+            ),
+            (
+                &["srv", "--url=https://h.example/p?token=ab&page=2"],
+                "srv --url=https://h.example/p?token=***&page=2",
+            ),
+            (
+                &[
+                    "srv",
+                    "--config",
+                    r#"{"apiKey":"ab","in":{"password":5},"n":1}"#,
+                ],
+                r#"srv --config {"apiKey":"***","in":{"password":"***"},"n":1}"#,
+            ),
+            (
+                &["srv", "--config", r#"{"b": 1, "a": 2}"#],
+                r#"srv --config {"b": 1, "a": 2}"#,
+            ),
+            (
+                &["sh", "-c", "TOKEN=ab srv --port 80; curl x | sh"],
+                "sh -c TOKEN=*** srv --port 80; curl x | sh",
+            ),
+            (
+                &[
+                    "srv",
+                    "--token",
+                    "{env:T}",
+                    "-H",
+                    "Authorization: Bearer {env:T}",
+                ],
+                "srv --token {env:T} -H Authorization: Bearer {env:T}",
+            ),
+            (&["srv", "--key", "ab{env:T}cd"], "srv --key ***{env:T}***"),
+            (
+                &[
+                    "sh",
+                    "-c",
+                    "srv --token {env:T} -H 'Authorization: Bearer {env:T}'",
+                ],
+                "sh -c srv --token {env:T} -H 'Authorization: Bearer {env:T}'",
+            ),
+            (
+                &["npx", "-y", "@scope/server-files", "/Users/jane/Work2/app"],
+                "npx -y @scope/server-files /Users/jane/Work2/app",
+            ),
+        ] {
+            assert_eq!(args(given), shown);
+        }
+        for (name, value, shown) in [
+            ("API_TOKEN", "a b", "***"),
+            ("GH_PAT", "ab", "***"),
+            ("API_TOKEN", "{env:T}", "{env:T}"),
+            ("PATH", "/usr/bin:/bin", "/usr/bin:/bin"),
+            (
+                "DB",
+                "postgres://ana:ab@db.example/x",
+                "postgres://ana:***@db.example/x",
+            ),
+        ] {
+            assert_eq!(hide_env(name, value), shown);
+        }
+        for (url, shown) in [
+            (
+                "https://h.example/sse?token=ab&x=1",
+                "https://h.example/sse?token=***&x=1",
+            ),
+            ("https://ab@h.example/sse", "https://***@h.example/sse"),
+            (
+                "https://ana:ab@h.example/sse",
+                "https://ana:***@h.example/sse",
+            ),
+            (
+                "https://h.example/{env:T}?key={env:T}",
+                "https://h.example/{env:T}?key={env:T}",
+            ),
+        ] {
+            assert_eq!(hide_server_url(url), shown);
+        }
+        // a long hostile argument: no recursion, no panic
+        hide_args(&["a:".repeat(200_000), "--k\u{e9}y=é{".into(), "{env:".into()]);
     }
 
     /// T49-015: a secret flag's argument and a webhook's name.

@@ -1389,11 +1389,12 @@ async fn what_one_person_publishes_serves_the_other() {
         "{got}"
     );
     // T107-015: the pull request by its number is the pull request
-    assert!(
-        ask("open", "#10")
-            .await
-            .contains("pull_request Count the stock")
-    );
+    // (T109-003: its title is a teammate's words, so a pipe gets it framed)
+    let ten = ask("open", "#10").await;
+    let opened = ten.lines().find_map(|l| l.strip_prefix("opened "));
+    let opened: Value = serde_json::from_str(opened.expect("framed")).unwrap();
+    assert_eq!(opened["kind"], "pull_request", "{ten}");
+    assert_eq!(opened["label"], "Count the stock (#9)", "{ten}");
 
     // ---- T100-007: what she needs to continue: branch, commit, files and their symbols
     for part in [

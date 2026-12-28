@@ -1389,7 +1389,15 @@ async fn no_card_stops_the_proposer_and_keeps_proposals_out_of_the_packet() {
         confirmed: true,
     })
     .await;
-    let (_, _, data) = command(&mut h, "team", "publish --view").await;
+    // As above: the command may be answered before the link.
+    let mut data = json!(null);
+    for _ in 0..50 {
+        data = command(&mut h, "team", "publish --view").await.2;
+        if data["cards"].as_array().map(Vec::len) == Some(2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(data["cards"].as_array().map(Vec::len), Some(2), "{data}");
 }
 
@@ -1889,6 +1897,17 @@ async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
     let outbox = s.double.paths.outbox();
     let kept = || std::fs::read_dir(&outbox).map_or(0, |d| d.count());
     let mut h = engine(s, vec![]).await;
+    // The engine's own sync at its start ends first: a sync asked for beside it is refused.
+    let mut synced = false;
+    for _ in 0..200 {
+        let (_, _, data) = command(&mut h, "team", "").await;
+        synced = data["last_sync"].is_u64() && data["syncing"] == false;
+        if synced {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(synced, "the sync at the start did not end");
     let (text, error, _) = command(&mut h, "card", "close 42 fixed in #88").await;
     assert!(!error, "{text}");
     // T107-011: named with its repository
@@ -1927,6 +1946,20 @@ async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
     let (_, said) = said_of(&mut h, "comment 43 for whoever comes").await;
     assert!(said.contains("not kept"), "{said}");
     assert_eq!(kept(), 1);
+    // A sync leaves a write that is locked, and a process another test starts holds a copy of the
+    // engine's lock until it runs its program: the one sync below is asked for with the lock free.
+    let waits = std::fs::read_dir(&outbox).unwrap().next().unwrap().unwrap();
+    let file = std::fs::File::open(waits.path()).unwrap();
+    let mut free = false;
+    for _ in 0..100 {
+        free = file.try_lock().is_ok();
+        if free {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(free, "the write is still locked");
+    file.unlock().unwrap();
     forge.set_offline(false);
     forge.item(REPO, hae_forge::test_support::issue(43, "New", 1));
     h.send(Op::TeamSync {}).await;

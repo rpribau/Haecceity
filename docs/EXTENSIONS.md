@@ -1145,7 +1145,8 @@ other item stays pending, and stderr says so once per item, with the lines the d
   project_code: sh fmt.sh
 ```
 
-The exit code does not change. A project `verify.command` stays pending the same way; declare an eval's or CI's check
+A secret written in a server's command, environment or address is shown as `***` (T109-001); a hook's or a check's text
+is shown whole. The exit code does not change. A project `verify.command` stays pending the same way; declare an eval's or CI's check
 with `--check` or in `HAE_CONFIG_CONTENT` instead. `--format json` carries `trust_pending` events.
 
 ### An approved item's file is edited

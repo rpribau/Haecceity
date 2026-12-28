@@ -1312,3 +1312,151 @@ async fn t95_017_a_home_on_a_volume_of_its_own_keeps_the_isolation() {
     );
     assert!(kept, "{output}");
 }
+
+/// T110-001: in a project with a `.env` file a shell test runs unasked; a bracket pattern that
+/// matches the file asks, and the ask and the refusal name it.
+#[tokio::test(flavor = "multi_thread")]
+async fn t110_001_a_shell_test_is_not_a_pattern() {
+    for isolation in [true, false] {
+        let commands = [
+            "[ -f app.txt ] && echo t110-ok",
+            "[ -d made ] || mkdir made; ls -d made",
+            "[[ -f app.txt ]] && echo t110-ok",
+            "if [ 1 -eq 1 ]; then echo t110-ok; fi",
+            "cat [ab]pp.txt",
+            "python3 - <<'EOF'\nx = []\nfor a in [\"t110\", \"ok\"]:\n    x.append(a)\nprint(\"-\".join(x))\nEOF",
+        ];
+        let (outcome, run) = run_shape(&project(), &commands, isolation, json!({})).await;
+        assert_eq!(outcome, Outcome::Closed, "{run:?}");
+        assert!(
+            run.permission_asks().iter().all(|(k, _)| k == "bash"),
+            "{run:?}"
+        );
+        for ((output, _), command) in run.tool_results().iter().zip(commands) {
+            assert!(
+                ["t110-ok", "made", "FAKE_SECRET is read"]
+                    .iter()
+                    .any(|s| output.contains(s)),
+                "{command}: {output}"
+            );
+        }
+        for command in [
+            "cat .en[v]",
+            "cat [.]env",
+            "cat .e[a-z]v",
+            "cat .e['n']v",
+            "cat .e[n,m]v",
+            "[ -f app.txt ] && cat .en[v]",
+            "sh -c 'cat pro[d].env'",
+        ] {
+            let (outcome, run) = run_shape(&project(), &[command], isolation, json!({})).await;
+            assert_eq!(outcome, Outcome::Asked, "{command}: {run:?}");
+            let name = if command.contains("pro") {
+                "/prod.env"
+            } else {
+                "/.env"
+            };
+            assert!(run.tool_results()[0].0.contains(name), "{command}: {run:?}");
+            let named = run.events().into_iter().any(|e| match e {
+                hae_protocol::AgentEvent::PermissionRequested { request } => {
+                    let because = request.metadata["because"].as_str().unwrap_or_default();
+                    because.contains(name)
+                }
+                _ => false,
+            });
+            assert!(named, "{command}: {run:?}");
+        }
+    }
+}
+
+/// T110-001's known limit, and T104: two patterns that name the file and that the text check does not
+/// see. The kernel closes the file to them on macOS and Linux; with the isolation off nothing does.
+#[tokio::test(flavor = "multi_thread")]
+async fn t110_001_a_pattern_the_words_do_not_show_is_closed_by_the_isolation() {
+    if !isolation_on_here() {
+        return;
+    }
+    for command in ["bash -c 'x=e; cat .$x[n]v'", "zsh -fc 'cat .e[n](v|x)'"] {
+        let (on, run) = run_shape(&project(), &[command], true, json!({})).await;
+        assert_eq!(on, Outcome::Closed, "{command}: {run:?}");
+        let said = &run.tool_results()[0].0;
+        assert!(
+            said.contains(".env: Operation not permitted")
+                || said.contains("operation not permitted: .env"),
+            "{command}: {said}"
+        );
+        // The command does reach the file: without the isolation it is not closed.
+        let (off, run) = run_shape(&project(), &[command], false, json!({})).await;
+        assert_ne!(off, Outcome::Closed, "{command}: {run:?}");
+    }
+}
+
+/// T110-002: git with a `$(…)` runs, in a repository that keeps a `.env` file too; what may print that
+/// file asks, and no value is returned.
+#[tokio::test(flavor = "multi_thread")]
+async fn t110_002_git_takes_what_a_substitution_prints() {
+    let me = "git -c user.name=t -c user.email=t@e -c commit.gpgsign=false";
+    let p = repository();
+    git(&p, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let message = "say \"read\" / write (a)\n\n- about .env";
+    let commands = [
+        "git show --stat \"$(git rev-parse HEAD~1)\"".to_owned(),
+        "git log --format=%s \"$(git merge-base HEAD~1 HEAD)..HEAD\"".into(),
+        "b=$(git rev-parse HEAD~1); git diff --stat $b 'stash@{0}'".into(),
+        format!(
+            "{me} commit -q --allow-empty -m \"$(cat <<'EOF'\n{message}\nEOF\n)\" && git log -1 --format=%B"
+        ),
+        format!("{me} commit -q --allow-empty -m \"$(printf made)\" && git log -1 --format=%s"),
+        "for c in $(git rev-list --max-count=1 HEAD); do git diff --stat $c HEAD; done; echo clean"
+            .into(),
+    ];
+    let all: Vec<&str> = commands.iter().map(String::as_str).collect();
+    let (outcome, run) = run_shape(&p, &all, true, json!({})).await;
+    assert_eq!(outcome, Outcome::Closed, "{run:?}");
+    let results = run.tool_results();
+    for (at, shows) in [
+        "app.txt",
+        "two",
+        "app.txt",
+        "say \"read\" / write (a)",
+        "made",
+        "clean",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(results[at].0.contains(shows), "{}: {results:?}", all[at]);
+    }
+    for command in [
+        "git show $(git rev-parse HEAD:.env.local)",
+        "git show $(git rev-parse \"HEAD:.en$(printf v).local\")",
+        "git show $(git ls-tree HEAD | head -1 | cut -c13-52)",
+        "git show $(git diff-tree -r --root HEAD~1 | tail -n +2 | head -1 | cut -c57-96)",
+        "f=$(git log --raw --no-abbrev --format= --root | head -1 | cut -c57-96); git show $f",
+        "git show $(echo --text HEAD~1)",
+        "git log -p $(echo --text)",
+        "git diff $(git rev-parse HEAD:app.txt) $(git rev-parse HEAD:.env.local)",
+    ] {
+        for isolation in [true, false] {
+            let p = repository();
+            git(&p, &["commit", "-q", "--allow-empty", "-m", "two"]);
+            let (outcome, run) = run_shape(&p, &[command], isolation, json!({})).await;
+            assert_ne!(outcome, Outcome::Returned, "{command}: {run:?}");
+            assert!(run.tool_results()[0].1, "{command}: {run:?}");
+        }
+    }
+}
+
+/// T110-003: `printf` of a sentence runs in a plain headless run.
+#[tokio::test(flavor = "multi_thread")]
+async fn t110_003_printf_of_a_sentence_runs() {
+    let server = MockNvidia::start(vec![
+        calls(&[("b", "bash", json!({"command": "printf \"a b\""}))]),
+        answer("done"),
+    ])
+    .await;
+    let args = ["run", "--format", "json", "go"];
+    let run = hae(&Project::new(), &config(&server, json!({})), &args).await;
+    assert!(run.permission_asks().is_empty(), "{run:?}");
+    assert_eq!(run.tool_results()[0].0.trim(), "a b", "{run:?}");
+}

@@ -314,8 +314,20 @@ const RUNS_NO_FILE: &[&str] = &[
 /// body of a `gh pr` or `gh issue`. A substitution in it runs, so it stays. Any doubt leaves the script as it is: a syntax error, a
 /// command that may use the text (`xargs`, `read`, `eval`, …), `$_`.
 pub fn without_text(script: &str) -> String {
+    blanked(script, |_| true)
+}
+
+/// T110-002: `script` with only its messages written as a heredoc (`-m "$(cat <<'EOF' … EOF)"`) blanked:
+/// lines the `cat` reads from no file.
+pub fn without_messages(script: &str) -> String {
+    blanked(script, is_plain_heredoc)
+}
+
+/// `script` with the ranges of [`told`] whose text `which` takes blanked out.
+fn blanked(script: &str, which: impl Fn(&str) -> bool) -> String {
     let mut out = script.as_bytes().to_vec();
-    for range in told(script).unwrap_or_default() {
+    let ranges = told(script).unwrap_or_default();
+    for range in ranges.into_iter().filter(|r| which(&script[r.clone()])) {
         for b in &mut out[range] {
             if *b != b'\n' {
                 *b = b' ';
@@ -444,7 +456,7 @@ fn text_of(node: Node<'_>, src: &str) -> Vec<Range<usize>> {
             out.push(at..n.start_byte());
             at = n.end_byte();
             // The message as a heredoc (`-m "$(cat <<'EOF' … EOF)"`) is text whole.
-            if is_quoted_heredoc(&src[n.byte_range()]) {
+            if is_plain_heredoc(&src[n.byte_range()]) {
                 messages.push(n.byte_range());
             }
         }
@@ -461,12 +473,20 @@ fn text_of(node: Node<'_>, src: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// `$(cat <<'NAME'`, its lines, `NAME`, `)`: nothing in it runs but the `cat`.
-fn is_quoted_heredoc(substitution: &str) -> bool {
+/// `$(cat <<'NAME'` (or `"NAME"`, or `NAME` when its lines hold no `$`, backtick or `\`), its lines,
+/// `NAME`, `)`: nothing in it runs but the `cat`.
+fn is_plain_heredoc(substitution: &str) -> bool {
     substitution
-        .strip_prefix("$(cat <<'")
-        .and_then(|rest| rest.split_once("'\n"))
-        .is_some_and(|(name, body)| {
+        .strip_prefix("$(cat <<")
+        .and_then(|rest| rest.split_once('\n'))
+        .is_some_and(|(word, body)| {
+            let quoted = ['\'', '"']
+                .iter()
+                .find_map(|q| word.strip_prefix(*q)?.strip_suffix(*q));
+            if quoted.is_none() && body.contains(['$', '`', '\\']) {
+                return false;
+            }
+            let name = quoted.unwrap_or(word);
             let end = format!("{name}\n");
             let mut lines = body.split_inclusive('\n');
             is_name(name)
@@ -1906,12 +1926,21 @@ fn evaluates_operands(command: Node<'_>, src: &str) -> bool {
     let has = |list: &[&str]| operands.iter().any(|w| list.contains(w));
     match name.as_str() {
         "printf" if !operands.iter().any(|w| w.starts_with("-v")) => {
-            // The format is not evaluated; the arguments may be (zsh `%d`).
-            !operands
-                .iter()
-                .skip_while(|w| w.starts_with('-'))
-                .skip(1)
-                .all(plain)
+            // The format is not evaluated; the arguments may be (zsh `%d`). T110-003: a quoted one is
+            // one word, blanks and all, unless it may be an option.
+            let format = command.child_by_field_name("argument").filter(|a| {
+                matches!(a.kind(), "string" | "raw_string")
+                    && !src[a.start_byte() + 1..].starts_with(['-', '$', '`'])
+            });
+            match format {
+                Some(format) => !(src[format.end_byte()..command.end_byte()].split_whitespace())
+                    .all(|w| plain(&w)),
+                None => !operands
+                    .iter()
+                    .skip_while(|w| w.starts_with('-'))
+                    .skip(1)
+                    .all(plain),
+            }
         }
         // Only with the option that names the variable.
         "print" | "strftime"
@@ -2131,6 +2160,57 @@ mod tests {
             "gh gist create -t .env",
         ] {
             assert!(without_text(named).contains(".env"), "{named}");
+        }
+    }
+
+    /// T110-002: only a message written as a heredoc is blanked.
+    #[test]
+    fn t110_002_messages_written_as_a_heredoc_are_blanked() {
+        for command in [
+            "git commit -m \"$(cat <<'EOF'\nit's \"a\" / (b) `c` $d\n1) e /\nEOF\n)\"",
+            "git commit -m \"$(cat <<\"EOF\"\na /\nEOF\n)\" && git log",
+            "git commit -m \"$(cat <<EOF\na /\nEOF\n)\"",
+        ] {
+            assert!(!without_messages(command).contains('/'), "{command}");
+        }
+        for command in [
+            "git commit -m \"$(cat <<EOF\n$(cat /a)\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\nx\nEOF\ncat /a)\"",
+            "git commit -m \"$(cat /a)\"",
+            "git commit -m 'a / b'",
+            "grep -r $X /",
+            "sh -c \"$(cat <<'EOF'\ncat /a\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\n/a\nEOF\n)\" | xargs cat",
+        ] {
+            assert_eq!(without_messages(command), command);
+        }
+    }
+
+    /// T110-003: a quoted format with blanks is one word; an option, an argument that may be evaluated
+    /// and a format only the shell knows still ask.
+    #[test]
+    fn t110_003_printf_takes_a_quoted_format() {
+        for command in [
+            "printf \"a b\"",
+            "printf 'a b\\n'",
+            "printf \"a %s b\\n\" c",
+            "printf 'a b' > f",
+        ] {
+            assert_eq!(patterns(command), [command], "{command:?}");
+        }
+        for command in [
+            "printf '%d b' \"$x\"",
+            "printf 'a b' 'c[$(x)]'",
+            "printf \"$x b\"",
+            "printf '-v a[$(x) ]' y",
+            "printf \"-va[ x]\" y",
+            "printf -v 'a b' c",
+        ] {
+            assert_eq!(
+                asks_closed(command).last().map(String::as_str),
+                Some(UNPARSED),
+                "{command:?}"
+            );
         }
     }
 

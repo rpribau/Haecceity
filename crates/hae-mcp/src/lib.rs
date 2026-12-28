@@ -545,9 +545,16 @@ impl Inner {
 
     /// Report `failure`, with the last lines of the server's stderr (never logged: they are
     /// the server's text and may hold secrets it printed).
-    fn fail(&self, name: &str, generation: u64, failure: Failure, stderr: &Stderr) {
+    fn fail(&self, name: &str, generation: u64, mut failure: Failure, stderr: &Stderr) {
+        // T109-001: a program that refuses its key may print it, bare: its own secrets go by
+        // value, what only looks like one went in `clean`.
+        let secrets = self.configs.get(name).map(secrets_of).unwrap_or_default();
+        let hide = |text: &str| {
+            (secrets.iter()).fold(text.to_owned(), |t, s| t.replace(s.as_str(), "***"))
+        };
+        failure.message = hide(&failure.message);
         tracing::warn!(server = name, error = %failure.message, "MCP server failed");
-        let stderr: Vec<String> = stderr.lock().unwrap().iter().cloned().collect();
+        let stderr: Vec<String> = stderr.lock().unwrap().iter().map(|l| hide(l)).collect();
         self.update(name, generation, |s| {
             s.tools.clear();
             s.hints.clear();
@@ -693,9 +700,25 @@ fn schema_for_model(server: &str, tool: &str, schema: serde_json::Value) -> serd
 /// The last lines of a local server's stderr, escaped and capped.
 type Stderr = Arc<Mutex<VecDeque<String>>>;
 
-/// `text` escaped with [`visible`] (one line, nothing hidden) and cut to [`TEXT_CHARS`].
+/// The secrets written in a server's definition, longest first, as the settings page counts them;
+/// of `Bearer <token>` the token too. A value under 6 characters could be any word.
+fn secrets_of(config: &McpServerConfig) -> Vec<String> {
+    let entry = hae_config::mcp_write::server_entry(config);
+    let mut out: Vec<String> = (hae_config::mcp_write::literal_secret_values(&entry).into_iter())
+        .flat_map(|(_, v)| {
+            let token = v.rsplit(' ').next().unwrap_or_default().to_owned();
+            [v, token]
+        })
+        .filter(|v| v.trim().len() >= 6)
+        .collect();
+    out.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    out
+}
+
+/// `text` with what looks like a credential hidden (T109-001), escaped with [`visible`] (one
+/// line, nothing hidden) and cut to [`TEXT_CHARS`].
 fn clean(text: &str) -> String {
-    let shown = visible(text.trim());
+    let shown = visible(&hae_protocol::text::hide_credentials(text.trim()));
     if shown.chars().count() <= TEXT_CHARS {
         return shown;
     }

@@ -11,6 +11,7 @@ use hae_config::{
     ProviderConfig, display_path,
 };
 use hae_protocol::commands::{Busy, CommandDef, Group};
+use hae_protocol::text::hide_credentials;
 use serde_json::{Value, json};
 
 use super::{Builtin, CommandCtx, Reply};
@@ -286,7 +287,11 @@ pub fn mcp_line(server: &McpServerConfig) -> String {
             enabled,
             ..
         } => (
-            format!("local {}", command.first().map_or("?", String::as_str)),
+            // a whole command line written as one string holds its secrets (T109-001)
+            format!(
+                "local {}",
+                (command.first()).map_or("?".to_owned(), |p| hide_credentials(p))
+            ),
             environment.keys(),
             "env",
             *enabled,
@@ -946,7 +951,7 @@ fn mcp_value(server: &McpServerConfig) -> Value {
             ..
         } => {
             value["type"] = json!("local");
-            value["command"] = json!(command.first());
+            value["command"] = json!(command.first().map(|p| hide_credentials(p)));
             value["cwd"] = json!(cwd);
             value["environment"] = json!(environment.keys().collect::<Vec<_>>());
         }

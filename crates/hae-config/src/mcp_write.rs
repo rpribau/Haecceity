@@ -278,8 +278,11 @@ fn check_name(name: &str) -> Result<(), McpFileError> {
 
 fn check_entry(name: &str, entry: &Value, literal: bool) -> Result<(), McpFileError> {
     check_name(name)?;
-    serde_json::from_value::<McpServerConfig>(entry.clone())
-        .map_err(|e| McpFileError::Invalid(visible(&e.to_string())))?;
+    serde_json::from_value::<McpServerConfig>(entry.clone()).map_err(|e| {
+        // serde quotes the value, which may be a command line or a URL (T109-001).
+        let e = hae_protocol::text::hide_credentials(&e.to_string());
+        McpFileError::Invalid(visible(&e))
+    })?;
     let secrets = literal_secrets(entry);
     if !literal && !secrets.is_empty() {
         return Err(McpFileError::Literal(secrets));

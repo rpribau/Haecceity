@@ -1909,7 +1909,7 @@ impl TeamCore {
             .ok_or_else(|| Refusal::Store("not joined to the team".into()))?;
         let roster = self.team.roster().ok_or(Refusal::OutOfScope)?;
         let history = &self.opts.history;
-        before_record(
+        let ended = before_record(
             &*project,
             &*self.store(),
             &self.paths(),
@@ -1936,6 +1936,7 @@ impl TeamCore {
             secrets: &self.opts.secrets,
             vocabulary: vocabulary.as_ref(),
             scope: &roster.scope,
+            ended: ended.as_ref(),
             now: now_secs(),
         };
         let mut packet = self.team.build(&*project, &input)?;
@@ -2856,7 +2857,8 @@ fn card_node(card: &str, label: &str, now: u64) -> NewNode {
 /// What a record is made of, read again before it is built, by the engine and by `hae team
 /// publish` alike (T98-004): the branch's card (§6.1 rule 1, when the session ended before the
 /// turn's proposer ran) and the commits made since the last build of the store. Nothing for a
-/// repository outside the team's scope: no record is built there.
+/// repository outside the team's scope: no record is built there. Returns where the chat's work
+/// ended (T109-002), for [`PacketInput::ended`].
 pub fn before_record(
     project: &dyn Store,
     team: &dyn Store,
@@ -2864,10 +2866,12 @@ pub fn before_record(
     history: &hae_knowledge::ExtractConfig,
     scope: &hae_team::Scope,
     session: &str,
-) {
+) -> Option<hae_knowledge::extract::git::Ended> {
+    use hae_knowledge::{NodeKind, Relation};
     let root = &history.root;
-    if !hae_knowledge::extract::git::identity(root).is_some_and(|i| scope.contains(&i.repository)) {
-        return;
+    let id = hae_knowledge::extract::git::identity(root)?;
+    if !scope.contains(&id.repository) {
+        return None;
     }
     let now = now_secs();
     recorded_branch_link(project, team, paths, session, now);
@@ -2881,6 +2885,25 @@ pub fn before_record(
     if let Err(e) = (project.apply(commits, now)).and_then(|_| project.apply(produced, now)) {
         tracing::warn!(error = %e, "team: the record may miss the last commits");
     }
+    // The commits `packet::build` takes: a `probable` one is a guess.
+    let mut commits: Vec<(u64, String)> = Vec::new();
+    if let Ok(Some(chat)) = project.node(&format!("ses:{session}")) {
+        for e in project.edges_of(chat.id).unwrap_or_default() {
+            if e.src == chat.id
+                && e.relation == Relation::Produced
+                && e.trust != Trust::Proposed
+                && let Ok(Some(n)) = project.node_by_id(e.dst)
+                && n.kind == NodeKind::Commit
+                && n.expired_at.is_none()
+                && let Some(sha) = n.key.strip_prefix("commit:")
+            {
+                commits.push((n.valid_from, sha.to_owned()));
+            }
+        }
+    }
+    commits.sort();
+    let commits: Vec<String> = commits.into_iter().map(|(_, sha)| sha).collect();
+    Some(hae_knowledge::extract::git::ended_on(root, &id, &commits))
 }
 
 /// The work records that wait for the person on this machine (`hae team status`).

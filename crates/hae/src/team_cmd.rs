@@ -870,7 +870,7 @@ fn publish_session(
     let vocabulary = build::vocabulary(&team, now)?;
     let secrets = hae_core::commands::secrets_of(loaded);
     let history = extract_config(&loaded.config.knowledge, root, secrets.clone());
-    before_record(
+    let ended = before_record(
         &project,
         &team_store(&team, now)?,
         &team,
@@ -893,6 +893,7 @@ fn publish_session(
         secrets: &secrets,
         vocabulary: vocabulary.as_ref(),
         scope: &scope,
+        ended: ended.as_ref(),
         now,
     };
     let mut built = packet::build(&project, &input);

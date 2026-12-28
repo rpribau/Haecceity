@@ -342,8 +342,10 @@ fn server(value: &Value, ctx: &Context) -> Result<(Value, Vec<String>), String> 
     }
     let mut entry = Value::Object(out);
     translate_all(&mut entry, ctx.workspace.as_deref(), &mut notes)?;
-    serde_json::from_value::<crate::McpServerConfig>(entry.clone())
-        .map_err(|e| format!("not a valid server: {e}"))?;
+    serde_json::from_value::<crate::McpServerConfig>(entry.clone()).map_err(|e| {
+        let e = hae_protocol::text::hide_credentials(&e.to_string());
+        format!("not a valid server: {e}")
+    })?;
     Ok((entry, notes))
 }
 

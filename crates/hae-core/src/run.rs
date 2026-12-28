@@ -697,7 +697,15 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         }
         // T56-002: a recursive read (`grep -r`, `rg`, `find`, `tar`, `cp -r`, …) of a folder that
         // holds one (the data folder, the home folder, `/`), or of a folder it cannot resolve.
-        if let Some(why) = recursive_over(&script_all, root, &places) {
+        // T110-002: the lines of a commit message (`-m "$(cat <<'EOF' …)"`) are no paths.
+        let command = request.metadata["command"].as_str().unwrap_or_default();
+        let without = hae_tools::builtin::without_messages(command);
+        let read = if without == command {
+            &script_all
+        } else {
+            &without
+        };
+        if let Some(why) = recursive_over(read, root, &places) {
             return Err(ToolError::Failed(format!(
                 "refused: {why} (sign-in tokens and keys are never read by a command; search a \
                  folder that does not hold Haecceity's data folder, such as the project)"
@@ -826,21 +834,39 @@ fn command_bases(script: &str, root: &Path) -> Vec<PathBuf> {
     bases
 }
 
-/// T54-019: `name` matches the shell pattern `pattern` (`*`, `?`, `[a-z]`, `[!x]`), one path component.
-fn glob_match(name: &str, pattern: &str) -> bool {
+/// T54-019: `name` matches the shell pattern `pattern` (`*`, `?`, `[a-z]`, `[!x]`), one path component,
+/// or is written exactly so (a folder called `[id]`). T110-001: a `[` that nothing closes is itself; a
+/// set only the shell knows (`[[:alpha:]]`, `[$x]`) takes any character.
+pub(crate) fn glob_match(name: &str, pattern: &str) -> bool {
     fn go(n: &[char], p: &[char]) -> bool {
         match p.first() {
             None => n.is_empty(),
             Some('*') => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
             Some('?') => !n.is_empty() && go(&n[1..], &p[1..]),
             Some('[') => {
-                let Some(end) = p.iter().skip(2).position(|c| *c == ']').map(|i| i + 2) else {
-                    return !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]);
-                };
-                let (negate, set) = match p[1] {
-                    '!' | '^' => (true, &p[2..end]),
-                    _ => (false, &p[1..end]),
-                };
+                let negate = matches!(p.get(1), Some('!' | '^'));
+                let from = 1 + usize::from(negate);
+                let (mut end, mut any) = (from, false);
+                // A `]` that comes first is one of the set.
+                while p.get(end) != Some(&']') || end == from {
+                    let Some(c) = p.get(end) else {
+                        return n.first() == Some(&'[') && go(&n[1..], &p[1..]);
+                    };
+                    any |= ['$', '`'].contains(c);
+                    let class = (*c == '[').then(|| p.get(end + 1)).flatten();
+                    let closes = |mark: &char| {
+                        let rest = p.get(end + 2..)?;
+                        rest.windows(2).position(|w| w[0] == *mark && w[1] == ']')
+                    };
+                    match class
+                        .filter(|m| [':', '.', '='].contains(m))
+                        .and_then(closes)
+                    {
+                        Some(at) => (end, any) = (end + at + 4, true),
+                        None => end += 1,
+                    }
+                }
+                let set = &p[from..end];
                 let Some(c) = n.first() else { return false };
                 let mut inside = false;
                 let mut i = 0;
@@ -853,13 +879,13 @@ fn glob_match(name: &str, pattern: &str) -> bool {
                         i += 1;
                     }
                 }
-                inside != negate && go(&n[1..], &p[end + 1..])
+                (any || inside != negate) && go(&n[1..], &p[end + 1..])
             }
             Some(c) => n.first() == Some(c) && go(&n[1..], &p[1..]),
         }
     }
     let (n, p): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
-    go(&n, &p)
+    name == pattern || go(&n, &p)
 }
 
 /// T56-002: the real paths a glob `pattern` (absolute) matches now, `*`, `?` and `[…]` per
@@ -1107,7 +1133,8 @@ fn recursive_over(
     if roots.is_empty() {
         if let Some(word) = unresolved {
             return Some(format!(
-                "a recursive read of `{word}`, a path it cannot resolve"
+                "this command reads whole folders and `{word}` may be a path it cannot resolve before \
+                 the command runs; run the part it comes from on its own, then write its result here"
             ));
         }
         roots.push(root.to_path_buf());
@@ -1293,6 +1320,7 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
         .collect();
     commands.extend(inner);
     let known = crate::gate_words::literals(script);
+    let computed = crate::gate_words::computed(script);
     let bases = command_bases(script, root);
     let mut dirs = Vec::new();
     for (words, is_command) in &commands {
@@ -1333,8 +1361,17 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
             } else {
                 "BCGLMOSUXln"
             };
+            // T110-002: a word a `$(…)` gives may be the id of a blob, or `--text`, unless what it runs
+            // prints commits.
+            let inlined = |a: &String| crate::gate_words::inline(a, &computed);
+            let unknown_word = || {
+                (args.iter().filter(|a| !a.starts_with('-')))
+                    .flat_map(|a| crate::gate_words::substitutions(&inlined(a)))
+                    .any(|run| !crate::gate_words::prints_revisions(&run))
+            };
             let as_text = || {
                 has(&["--text", "--binary"])
+                    || unknown_word()
                     || args.iter().any(|a| {
                         let short = a.strip_prefix('-').filter(|a| !a.starts_with('-'));
                         (short.and_then(|a| a.split(|c| valued.contains(c)).next()))
@@ -1405,7 +1442,9 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
                 }
             };
             let by_id = || {
-                let ids: Vec<String> = args.iter().filter_map(values).flatten().collect();
+                let ids: Vec<String> = (args.iter())
+                    .flat_map(|a| values(a).unwrap_or_else(|| vec![inlined(a)]))
+                    .collect();
                 let ids = (ids.iter()).flat_map(|a| a.split(|c: char| !c.is_ascii_alphanumeric()));
                 let mut ids: Vec<&str> = ids
                     .filter(|a| a.len() >= 4 && a.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -1500,14 +1539,16 @@ impl CallGate {
                 continue;
             }
             self.manager.denied(request)?;
+            // T110-001: the dialog shows the command, not the patterns: the words name the file.
+            let names = patterns.join(", ");
             let ask = PermissionAsk {
                 permission: permission.to_owned(),
                 patterns,
                 always: Vec::new(),
                 metadata: serde_json::json!({
                     "command": request.metadata["command"],
-                    "message": "this command names a file Haecceity guards",
-                    "because": "this command names a file Haecceity guards: one that shapes what runs in later sessions or commands, or a key or token file",
+                    "message": format!("this command names a file Haecceity guards: {names}"),
+                    "because": format!("this command names {names}, which Haecceity guards: a file that shapes what runs in later sessions or commands, or a key or token file"),
                 }),
             };
             self.manager
@@ -1523,7 +1564,10 @@ impl CallGate {
             let kept: Vec<String> = kept.unwrap_or_default();
             if !kept.is_empty() {
                 self.manager.denied(request)?;
-                let because = "this git command can print what the repository keeps of a .env file (a commit, a stash or the index); a plain `git show`, `git diff` or `git log -p` leaves such a file out";
+                let because = format!(
+                    "this git command can print what the repository keeps of a .env file ({}) in a commit, a stash or the index; a plain `git show`, `git diff` or `git log -p` leaves such a file out",
+                    kept.join(", ")
+                );
                 let ask = PermissionAsk {
                     permission: keys::READ.to_owned(),
                     patterns: kept,
@@ -7776,6 +7820,103 @@ mod t56_tests {
             "C=$OLDPWD; grep -r planted $C",
         ] {
             assert!(check(command).is_err(), "{command}");
+        }
+    }
+
+    /// T110-002: a `$(…)` is judged as the command it is, and what it gives git is a revision or a
+    /// message; given to a reader, or to git as a folder, it is still a path nobody can say.
+    #[test]
+    fn t110_002_what_a_substitution_gives_git_is_no_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (data, root) = (home.join(".local/share/hae"), home.join("work/app"));
+        std::fs::create_dir_all(data.join("model-keys")).unwrap();
+        std::fs::write(data.join("model-keys/keys.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let ask = |command: &str| PermissionAsk {
+            patterns: hae_tools::builtin::bash_command_patterns(command),
+            ..bash(command)
+        };
+        let message = "it's \"read\" / write (a `b` $c)\n\n1) x / y\n- ~ and ..";
+        let refused: Vec<String> = [
+            "git diff $(git merge-base main HEAD)".to_owned(),
+            "git diff --stat $(git rev-parse HEAD~1)".into(),
+            "git log --oneline \"$(git merge-base main HEAD)..HEAD\"".into(),
+            "git show \"$(git rev-parse HEAD)\"".into(),
+            "git diff $(git merge-base HEAD~1 HEAD)...HEAD --stat".into(),
+            "base=$(git merge-base HEAD~1 HEAD); git diff \"$base\"..HEAD".into(),
+            "for c in $(git rev-list HEAD~3..HEAD); do git show --stat $c; done".into(),
+            "git commit -q --allow-empty -m \"$(printf one)\"".into(),
+            "git add $(git ls-files -m) && git commit -m x".into(),
+            format!("git commit -m \"$(cat <<'EOF'\n{message}\nEOF\n)\""),
+            format!(
+                "git add -A && git commit -qam \"$(cat <<\"X\"\n{message}\nX\n)\" && git log -1"
+            ),
+            "git commit -m \"$(cat <<EOF\nread / write\nEOF\n)\"".into(),
+        ]
+        .iter()
+        .filter_map(|c| {
+            Some(format!(
+                "{c}: {}",
+                credentials(&ask(c), &root, Some(&data)).err()?
+            ))
+        })
+        .collect();
+        assert!(refused.is_empty(), "{refused:#?}");
+        let at = data.display();
+        for command in [
+            format!("git diff $(grep -r planted {at})"),
+            format!("git show $(find {at})"),
+            format!("git commit -m \"$(grep -r planted {at})\""),
+            format!("git commit -m \"$(cat <<EOF\n$(grep -r planted {at})\nEOF\n)\""),
+            format!("git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; grep -r planted {at}"),
+            format!("git diff $(git merge-base main HEAD) {at}"),
+            "git diff $(cat a) $(cat b)".into(),
+            "git diff --no-index $(git describe) x".into(),
+            "git diff $(git merge-base main HEAD) $X".into(),
+            "for d in $(cat where); do grep -r planted $d; done".into(),
+            "for d in $(cat where); do git diff $d $d; done".into(),
+            "git -C $(cat where) grep planted".into(),
+            "git diff $(git describe); grep -r planted $(cat where)".into(),
+            "D=$(cat where); git log $D; grep -r planted $D".into(),
+            "D=$(cat where); git -C $D log".into(),
+            "grep -r planted $(git describe)".into(),
+            "git show $X".into(),
+        ] {
+            let got = credentials(&ask(&command), &root, Some(&data));
+            assert!(got.is_err(), "{command}");
+        }
+        // The refusal says which word, and what to do.
+        let why = credentials(&ask("git diff $(cat a) $(cat b)"), &root, Some(&data));
+        let why = why.unwrap_err().to_string();
+        assert!(why.contains("write its result here"), "{why}");
+    }
+
+    /// T110-001: the sets of the shell's patterns.
+    #[test]
+    fn t110_001_glob_match_reads_sets_as_the_shell() {
+        for (name, pattern) in [
+            ("b", "[]b]"),
+            ("]", "[]b]"),
+            ("a", "[!]b]"),
+            ("k", "[[:alpha:]]"),
+            ("k]", "[[:alpha:]x]]"),
+            ("[id]", "[id]"),
+            ("i", "[id]"),
+            ("[", "["),
+            ("a[b", "a[b"),
+        ] {
+            assert!(glob_match(name, pattern), "{name} {pattern}");
+        }
+        for (name, pattern) in [
+            ("b", "[!]b]"),
+            ("ab", "[ab]"),
+            ("x", "["),
+            ("x", "[]"),
+            ("x", "[["),
+            ("c", "[ab]"),
+        ] {
+            assert!(!glob_match(name, pattern), "{name} {pattern}");
         }
     }
 

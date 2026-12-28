@@ -1073,11 +1073,11 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
         let value = serde_json::json!({
             "project": store.project(),
             "store": store.dir(),
-            "approvals": store.approvals().collect::<Vec<_>>(),
+            "approvals": store.approvals().map(|a| a.shown()).collect::<Vec<_>>(),
             "ignored": store.problems,
             "user": {
                 "store": user.dir(),
-                "approvals": user.approvals().collect::<Vec<_>>(),
+                "approvals": user.approvals().map(|a| a.shown()).collect::<Vec<_>>(),
                 "ignored": user.problems,
             },
         });
@@ -1090,7 +1090,7 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
             approval.kind.as_str().to_owned(),
             visible(&approval.id),
             civil_date(approval.approved_at),
-            visible(&approval.summary),
+            visible(&approval.shown().summary),
         ]);
     }
     match store.dir() {
@@ -1107,7 +1107,7 @@ fn trust_list(project_root: &std::path::Path, json: bool) -> Result<ExitCode> {
             approval.kind.as_str().to_owned(),
             visible(&approval.id),
             civil_date(approval.approved_at),
-            visible(&approval.summary),
+            visible(&approval.shown().summary),
         ]);
     }
     if let (Some(dir), true) = (user.dir(), mine.len() > 1) {

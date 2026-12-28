@@ -253,15 +253,86 @@ fn base_of(
         m.strip_prefix("origin/").unwrap_or(m).to_owned()
     });
     // A commit id or an expression (`HEAD~2`) is no branch; the remote's own copy is no base.
-    let named = |m: &String| {
-        m != branch
-            && m != "HEAD"
-            && !(m.len() >= 7 && m.chars().all(|c| c.is_ascii_hexdigit()))
-            && !m.contains(['~', '^', ':', '@', '{', ' '])
-    };
-    (made.filter(named))
+    (made.filter(|m| m != branch && is_branch(m)))
         .or_else(|| default.map(str::to_owned))
         .map(|b| cap(&b, 100))
+}
+
+/// A name the reflog gives as a branch: not a commit id nor an expression (`HEAD~2`).
+fn is_branch(name: &str) -> bool {
+    name != "HEAD"
+        && !(name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit()))
+        && !name.contains(['~', '^', ':', '@', '{', ' '])
+}
+
+/// T109-002: where a chat's work ended, as its record says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ended {
+    pub branch: Option<String>,
+    /// As [`Identity::base`] is decided, for `branch`.
+    pub base: Option<String>,
+    pub head: Option<String>,
+}
+
+/// The branch the last of `commits` (the chat's, oldest first) was made on, as this folder's
+/// reflog of HEAD says, and that commit. A commit it does not hold (made in another worktree, or
+/// expired): the last of `commits` and the branch checked out now (`id`). No commit: `id` as it is.
+pub fn ended_on(root: &Path, id: &Identity, commits: &[String]) -> Ended {
+    let Some(last) = commits.last() else {
+        return Ended {
+            branch: id.branch.clone(),
+            base: id.base.clone(),
+            head: id.head.clone(),
+        };
+    };
+    let git = |args: &[&str]| {
+        Some(output("git", root, args, DEADLINE)?.trim().to_owned()).filter(|s| !s.is_empty())
+    };
+    let log =
+        git(&["log", "-g", "-n", "5000", "--format=%H %gs", "HEAD", "--"]).unwrap_or_default();
+    let lines = || log.lines().rev().filter_map(|l| l.split_once(' '));
+    // `git switch` and `git branch -m` of the branch checked out: (the branch left, the one after).
+    let moved = |entry: &str| -> Option<(String, String)> {
+        let (from, to) = (entry.strip_prefix("checkout: moving from "))
+            .or_else(|| entry.strip_prefix("Branch: renamed "))?
+            .split_once(" to ")?;
+        let name = |b: &str| b.strip_prefix("refs/heads/").unwrap_or(b).to_owned();
+        Some((name(from), name(to)))
+    };
+    // Before the first move the branch was the one it left.
+    let mut on = lines()
+        .find_map(|(_, entry)| moved(entry))
+        .map(|(from, _)| from)
+        .or_else(|| id.branch.clone());
+    let mut made: Option<(Option<String>, &str)> = None;
+    for (sha, entry) in lines() {
+        if let Some((from, to)) = moved(entry) {
+            if let Some((branch, _)) = &mut made
+                && entry.starts_with("Branch: ")
+                && *branch == Some(from)
+            {
+                *branch = Some(to.clone());
+            }
+            on = Some(to);
+        } else if (["commit", "cherry-pick", "revert", "rebase"].iter())
+            .any(|verb| entry.starts_with(verb))
+            || entry.contains("(pick)")
+        {
+            // Not a pull, a merge or a reset: those bring a commit made somewhere else.
+            if commits.iter().any(|c| c == sha) {
+                made = Some((on.clone(), sha));
+            }
+        }
+    }
+    let (branch, head) = made.unwrap_or((None, last));
+    let branch = (branch.filter(|b| is_branch(b) && !b.starts_with("origin/")))
+        .map(|b| cap(&b, 100))
+        .or_else(|| id.branch.clone());
+    Ended {
+        base: (branch.as_deref()).and_then(|b| base_of(b, id.default_branch.as_deref(), git)),
+        branch,
+        head: Some(head.to_owned()),
+    }
 }
 
 /// The `Repository`, `Forge` (`Repository hosted_on Forge`) and current `Branch` (`Branch
@@ -966,6 +1037,71 @@ mod tests {
         assert_eq!(base().as_deref(), Some("main"));
         git(&["switch", "-q", "main"]);
         assert_eq!(base(), None, "the default branch has none");
+    }
+
+    /// T109-002: a chat's work ended on the branch of its last commit, whatever is checked out.
+    #[test]
+    fn t109_002_a_chats_work_ended_where_its_last_commit_was_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(tmp.path())
+                .env("HOME", tmp.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let commit = |what: &str| {
+            git(&["commit", "-q", "--allow-empty", "-m", what]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let ended = |commits: &[&String]| {
+            let id = identity_with("git", tmp.path(), Duration::from_secs(30)).unwrap();
+            let commits: Vec<String> = commits.iter().map(|c| (*c).clone()).collect();
+            let e = ended_on(tmp.path(), &id, &commits);
+            (e.branch.unwrap(), e.base, e.head.unwrap())
+        };
+        let on = |branch: &str, base: Option<&str>, head: &String| {
+            (branch.to_owned(), base.map(str::to_owned), head.clone())
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let first = commit("one");
+        assert_eq!(ended(&[&first]), on("main", None, &first), "never moved");
+        git(&["switch", "-q", "-c", "14-order"]);
+        assert_eq!(
+            ended(&[]),
+            on("14-order", Some("main"), &first),
+            "no commit"
+        );
+        let a = commit("a");
+        git(&["switch", "-q", "main"]);
+        assert_eq!(ended(&[&a]), on("14-order", Some("main"), &a));
+        // Merged since, and other work after it: neither moves the chat.
+        git(&["merge", "-q", "--ff-only", "14-order"]);
+        let other = commit("other");
+        assert_eq!(ended(&[&a]), on("14-order", Some("main"), &a));
+        // Two branches: the last commit's.
+        git(&["switch", "-q", "-c", "15-tax"]);
+        let b = commit("b");
+        git(&["switch", "-q", "14-order"]);
+        assert_eq!(ended(&[&a, &b]), on("15-tax", Some("main"), &b));
+        // A branch renamed after it.
+        git(&["switch", "-q", "15-tax"]);
+        git(&["branch", "-m", "15-vat"]);
+        assert_eq!(ended(&[&b]).0, "15-vat");
+        // Made with no branch, and unknown to this folder's reflog: the one checked out.
+        git(&["checkout", "-q", "--detach"]);
+        let loose = commit("loose");
+        git(&["switch", "-q", "14-order"]);
+        assert_eq!(ended(&[&loose]), on("14-order", Some("main"), &loose));
+        let unknown = "a".repeat(40);
+        assert_eq!(ended(&[&unknown]), on("14-order", Some("main"), &unknown));
+        assert_eq!(ended(&[&first, &other]).0, "main");
     }
 
     fn email(name: &str) -> String {

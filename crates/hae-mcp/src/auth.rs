@@ -347,13 +347,12 @@ fn allowed(url: &reqwest::Url) -> bool {
 }
 
 fn parse_url(text: &str, what: &str) -> Result<reqwest::Url, AuthError> {
+    // The server's own address may hold a token (T109-001).
+    let shown = || untrusted(&hae_protocol::text::hide_server_url(text));
     let url = reqwest::Url::parse(text)
-        .map_err(|_| failed(format!("{what} is not a URL: {}", untrusted(text))))?;
+        .map_err(|_| failed(format!("{what} is not a URL: {}", shown())))?;
     if !allowed(&url) {
-        return Err(failed(format!(
-            "{what} must use HTTPS: {}",
-            untrusted(text)
-        )));
+        return Err(failed(format!("{what} must use HTTPS: {}", shown())));
     }
     Ok(url)
 }

@@ -415,7 +415,9 @@ impl Hide {
             },
             ConfigError::Invalid { at, message } => ConfigError::Invalid {
                 at: self.apply(&at),
-                message: self.apply(&message),
+                // serde quotes the value, which may be a server's command line or URL (T109-001);
+                // after the references are back, which stay.
+                message: hae_protocol::text::hide_credentials(&self.apply(&message)),
             },
             ConfigError::Substitution {
                 placeholder,

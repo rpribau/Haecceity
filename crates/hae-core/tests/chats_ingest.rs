@@ -887,6 +887,7 @@ fn the_work_record_takes_these_facts_of_the_chat_and_no_other() {
         secrets: &[],
         vocabulary: None,
         scope: &scope,
+        ended: None,
         now: 300,
     };
     // The packet's id is new at every build.

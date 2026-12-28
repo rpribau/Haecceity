@@ -373,7 +373,8 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
             print_found(&answer, json)?;
         }
         KnowledgeCommand::Chats { json } => {
-            let rows = store.chats(200)?;
+            let mut rows = store.chats(200)?;
+            hae_knowledge::query::guard_chats(&mut rows, at_terminal());
             if json {
                 println!("{}", serde_json::to_string(&rows)?);
             } else if rows.is_empty() {
@@ -579,11 +580,19 @@ fn me(loaded: &LoadedConfig, data_dir: &Path, json: bool, now: u64) -> Result<Ex
         }
         hae_core::team_links::add_to_me(&*team.store(), &mut view);
     }
+    let lines = hae_core::commands::me_lines(&view);
+    if let Some(framed) = hae_knowledge::query::guard_me(&view, &lines, at_terminal()) {
+        match json {
+            true => println!("{}", serde_json::json!({"framed": framed})),
+            false => print!("{framed}"),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if json {
         println!("{}", serde_json::to_string(&view)?);
         return Ok(ExitCode::SUCCESS);
     }
-    for line in hae_core::commands::me_lines(&view) {
+    for line in lines {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
@@ -673,10 +682,7 @@ fn print_answer(store: &SqliteStore, q: &Query, json: bool) -> Result<Answer> {
 /// any other reader (a model's `bash`, a pipe, a nested `hae` with or without the mark) gets the
 /// `knowledge` tool's capped, framed text ([`hae_knowledge::query::guard`]).
 fn print_found(answer: &Answer, json: bool) -> Result<()> {
-    use std::io::IsTerminal;
-    let person =
-        std::io::stdout().is_terminal() && std::env::var_os(hae_config::UNDER_SESSION).is_none();
-    if let Some(framed) = hae_knowledge::query::guard(answer, person) {
+    if let Some(framed) = hae_knowledge::query::guard(answer, at_terminal()) {
         if json {
             println!("{}", serde_json::json!({"framed": framed}));
         } else {
@@ -689,6 +695,11 @@ fn print_found(answer: &Answer, json: bool) -> Result<()> {
         print!("{}", for_human(answer));
     }
     Ok(())
+}
+
+/// The gate of the shell for [`hae_knowledge::query::guard`], which knows the session mark.
+fn at_terminal() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
 /// An answer of the team store: under a session (a model's `bash`) framed as its `knowledge`

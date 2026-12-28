@@ -468,6 +468,31 @@ pub(crate) fn named(words: &[String], cwd: &Path) -> Vec<(String, Vec<PathBuf>)>
                 bases.extend(bases.clone().iter().map(|b| b.join(&expanded)));
             }
         }
+        // T110-001: a `[…]` the split above cuts (`.en['v']`, `.e[n,m]v`), as the shell reads it, also in
+        // a quoted command.
+        if text.contains('[') {
+            let bracket = |text: &str| {
+                (crate::gate_words::words(text).into_iter())
+                    .map(|w| w.text)
+                    .filter(|w| w.contains('['))
+                    .collect::<Vec<_>>()
+            };
+            let mut whole = bracket(text);
+            let quoted = |w: &&String| w.contains(char::is_whitespace);
+            whole.extend(
+                (whole.iter().filter(quoted))
+                    .flat_map(|w| bracket(w))
+                    .collect::<Vec<_>>(),
+            );
+            whole.retain(|w| !tokens.contains(&w.as_str()));
+            whole.sort();
+            whole.dedup();
+            for word in whole {
+                let paths = bases.iter().flat_map(|base| glob(&base.join(&word)));
+                let paths = paths.flat_map(|path| [real(&path), path]).collect();
+                out.push((word, paths));
+            }
+        }
     }
     out
 }
@@ -543,7 +568,8 @@ fn expand(word: &str) -> PathBuf {
 }
 
 /// `path` with its glob components (`*`, `?`, `[`) matched against the disk, case ignored; a
-/// path without one is itself.
+/// path without one is itself. T110-001: a `[…]` is matched as the shell does (`.en[v]` is `.env`,
+/// `[abc].txt` is not), so the `[` of a test, which nothing closes, names no file.
 fn glob(path: &Path) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::new()];
     for part in path.components() {
@@ -556,8 +582,16 @@ fn glob(path: &Path) -> Vec<PathBuf> {
         for base in &out {
             for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                // `[…]` classes are not parsed: any name matches (toward asking).
-                if pattern.contains('[') || crate::wildcard_match(&name.to_lowercase(), &pattern) {
+                let low = name.to_lowercase();
+                // A range means one thing in each case (`[X-w]`): as written too.
+                let found = match pattern.contains('[') {
+                    true => {
+                        crate::run::glob_match(&low, &pattern)
+                            || crate::run::glob_match(&name, &part.as_os_str().to_string_lossy())
+                    }
+                    false => crate::wildcard_match(&low, &pattern),
+                };
+                if found {
                     next.push(base.join(name));
                 }
             }
@@ -721,6 +755,83 @@ mod tests {
             "rm -not -path .git/config",
         ] {
             assert!(names_it(named), "{named}");
+        }
+    }
+
+    /// T110-001: a `[…]` names the files it matches, however it is quoted; the `[` of a test, an
+    /// index and a list in code name none.
+    #[test]
+    fn t110_001_a_bracket_names_what_it_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("[id]");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        for file in [".env", "prod.env", "a.txt", "main.c", "sub/.env.local"] {
+            std::fs::write(project.join(file), "").unwrap();
+        }
+        let names_one = |command: &str| {
+            named(&[command.to_owned()], &project)
+                .iter()
+                .any(|(_, paths)| paths.iter().any(|p| p.to_string_lossy().contains(".env")))
+        };
+        for named in [
+            "cat .en[v]",
+            "cat [.]env",
+            "cat .e[a-z]v",
+            "cat .e[!a]v",
+            "cat .e[^]a]v",
+            "cat .e[]n]v",
+            "cat .E[N]v",
+            "cat .e[X-w]v .en[X-w]",
+            "cat .e[[:alpha:]]v",
+            "cat .e[[=n=]]v",
+            "cat .e[[.n.]]v",
+            "cat .e[n,m]v",
+            "cat .e['n']v",
+            "cat .e[\"n\"]v",
+            "cat .e[\\n]v",
+            "cat .\\e[n]v",
+            "cat .e[' 'n]v",
+            "cat ['.']env",
+            "cat ['p']rod.en[v]",
+            "cat .e[$x]v",
+            "cat .e[${x}]v",
+            "cat .e{[n],x}v",
+            "cat ./s[u]b/.e*",
+            "cd s[u]b; cat .e[n]v.*",
+            "cat --file=.en[v]",
+            "[ -f a.txt ] && cat .en[v]",
+            "[ -f .env ]",
+            "[[ -s .en[v] ]]",
+            "sh -c 'cat .en[v]'",
+            "sh -c \"cat .e['n']v\"",
+            "python3 -c \"import os; os.system('cat .en[v]')\"",
+            "cat *[v]",
+        ] {
+            assert!(names_one(named), "{named}");
+        }
+        for names_none in [
+            "[ -f package.json ] && echo ok",
+            "[ -d src ] || mkdir src",
+            "[[ -f x ]]",
+            "[[ $x == y && -n \"$z\" ]]",
+            "if [ 1 -eq 1 ]; then ls; fi",
+            "if [ ! -d dist ]; then mkdir dist; fi",
+            "while [ $i -lt 3 ]; do i=$((i+1)); done",
+            "ls -a [p]ackage.json",
+            "cat [abc].txt",
+            "ls *.[ch]",
+            "ls [a-z]*.txt",
+            "jq '.[]' a.json",
+            "jq '.[] | .a[0]' a.json",
+            "grep -o '\"name\": \"[^\"]*\"' package.json",
+            "echo ${a[0]} \"${a[@]}\"",
+            "python3 -c \"x = ['a', 'b']; print(x[0])\"",
+            "python3 - <<'EOF'\nx = []\nfor a in [\"b\", \"c\"]:\n    x.append(d[\"a\"])\nEOF",
+            "sed -E 's/\"([^\"]*)\"/x/' a.txt",
+            "tr -d '[:space:]' < a.txt",
+            "ls -a [",
+        ] {
+            assert!(!names_one(names_none), "{names_none}");
         }
     }
 

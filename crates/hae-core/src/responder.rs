@@ -65,6 +65,14 @@ fn refused(feedback: &str) -> PermissionReply {
     }
 }
 
+/// The same for files the engine says why it guards, by name.
+fn refused_for(request: &PermissionRequest, because: &str) -> PermissionReply {
+    refused(&format!(
+        "{REFUSED} It was refused for `{}`: {because}.",
+        request.patterns.join("`, `")
+    ))
+}
+
 impl Responder {
     /// `auto`: approve what is not excepted (`hae run --auto`), in plan mode only a place outside
     /// the project (its edits are denied before any ask); `plan`: the run is in plan mode; `questions`: `ask_user` is answered with [`NO_ANSWER`] outside plan mode.
@@ -226,10 +234,7 @@ impl Responder {
                 )),
                 // A guarded file (`.env`): naming these tools as the way out would contradict it.
                 keys::READ | keys::GREP | keys::GLOB | keys::LIST if !because.is_empty() => {
-                    refused(&format!(
-                        "{REFUSED} It was refused for `{}`: {because}.",
-                        request.patterns.join("`, `")
-                    ))
+                    refused_for(request, because)
                 }
                 keys::READ | keys::GREP | keys::GLOB | keys::LIST => refused(REFUSED),
                 _ => refused(PLAN_REFUSED),
@@ -238,8 +243,11 @@ impl Responder {
             PermissionReply::Once
         } else {
             // Without `--auto`, or a forced ask `--auto` never approves (T47-001): the model is
-            // told, and the turn goes on without it (T103-002).
-            refused(REFUSED)
+            // told, and the turn goes on without it (T103-002); of a guarded file, which one (T110-001).
+            match request.metadata["because"].as_str() {
+                Some(because) if request.permission == keys::READ => refused_for(request, because),
+                _ => refused(REFUSED),
+            }
         }
     }
 }

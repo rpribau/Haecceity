@@ -43,7 +43,7 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let query = match (verb, rest) {
         ("", _) => return overview(core),
         ("status", "") => return Ok(status(core, &ctx.live.session_id, tier_target(ctx))),
-        ("me", "" | "--json") => return Ok(me(core, ctx.team.as_deref())),
+        ("me", "" | "--json") => return Ok(me(core, ctx.team.as_deref(), ctx.config_write)),
         ("rebuild", "") => return Ok(rebuild(false)),
         ("rebuild", "--all") => return Ok(rebuild(true)),
         ("reject", id) => return reject(core, id),
@@ -52,7 +52,7 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         ("show", name) if name.starts_with("turn:") => return show_turn(core, name),
         ("show", name) if !name.is_empty() => return show(core, name),
         ("made", name) if !name.is_empty() => return made(ctx, core, name),
-        ("chats", "" | "--json") => return chats(core, ctx.team.as_deref()),
+        ("chats", "" | "--json") => return chats(core, ctx.team.as_deref(), ctx.config_write),
         // CH7 (§9.4): a person's act only (`acts_for_person` gates it before this runs).
         ("forget", rest) if !rest.is_empty() => return forget(ctx, core, rest),
         ("more", rest) => parse_more(rest).ok_or(MORE_USAGE)?,
@@ -391,7 +391,11 @@ fn made(ctx: &CommandCtx, core: &KnowledgeCore, name: &str) -> Result<Reply, Str
 }
 
 /// `/knowledge chats` (§5): this project's chats, newest first, with what each produced.
-fn chats(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Result<Reply, String> {
+fn chats(
+    core: &KnowledgeCore,
+    team: Option<&crate::team::TeamCore>,
+    person: bool,
+) -> Result<Reply, String> {
     use hae_knowledge::words;
     if !core.config().chats.enabled {
         return Ok(Reply::plain(format!(
@@ -401,7 +405,8 @@ fn chats(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Result<R
         ))
         .with_data(json!({ "chats": [] })));
     }
-    let rows = core.store().chats(CHATS_SHOWN).map_err(|e| e.to_string())?;
+    let mut rows = core.store().chats(CHATS_SHOWN).map_err(|e| e.to_string())?;
+    hae_knowledge::query::guard_chats(&mut rows, person);
     if rows.is_empty() {
         return Ok(Reply::plain(format!(
             "no {} of this project on the map yet",
@@ -651,7 +656,7 @@ fn overview(core: &KnowledgeCore) -> Result<Reply, String> {
 
 /// `/knowledge me` (KNOWLEDGE-CORE-2.md §4.3, TK1): the person's projects, their repositories and
 /// the links between projects, as text; the data is the `MeView` itself (`--json`).
-fn me(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Reply {
+fn me(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>, person: bool) -> Reply {
     let mut view: MeView = core.me();
     // §4.3: the cards the person's published sessions link to, from the team store (TK6).
     if let Some((team, me)) = team.and_then(|t| Some((t, t.me()?))) {
@@ -671,6 +676,9 @@ fn me(core: &KnowledgeCore, team: Option<&crate::team::TeamCore>) -> Reply {
         lines.push("one project so far: the others join as you open them".into());
     }
     lines.push("search them all: /knowledge find --all <words>".into());
+    if let Some(framed) = hae_knowledge::query::guard_me(&view, &lines, person) {
+        return Reply::plain(framed.clone()).with_data(json!({ "framed": framed }));
+    }
     let data = serde_json::to_value(&view).unwrap_or_default();
     Reply::plain(lines.join("\n")).with_data(data)
 }

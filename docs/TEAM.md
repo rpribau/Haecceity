@@ -47,7 +47,7 @@ repair: each member's store shows the newest at its next sync, and after `hae te
 | a title | the title of the card the session is linked to (your link, or the branch's), up to 100 characters, scrubbed of secrets; empty without one. Never the chat's own title: that is made of your prompt |
 | a reference | 16 hex characters only you can match to your session; never the session id |
 | the last verdict | `checked`, `verified`, … or nothing |
-| the repository | its remote (`github.com/acme/billing`), the branch, its base and the head commit. The base is the name of the branch yours was made from, as your clone's git remembers it (a branch you never pushed too), else the repository's default branch; empty on the default branch itself. Records published by 0.3.1-prerelease-5 or earlier have none |
+| the repository | its remote (`github.com/acme/billing`), the branch, its base and the head commit. The branch is the one the chat's last commit was made on (one, if it worked on two), and the head is that commit; with no commit, what is checked out when the record is built. The base is the name of the branch yours was made from, as your clone's git remembers it (a branch you never pushed too), else the repository's default branch; empty on the default branch itself. Records published by 0.3.1-prerelease-5 or earlier have none |
 | touched files | up to 200 repository-relative paths, each with `edited`, `created` or `read`, and the names of the symbols the edits were in: at most 20 a file, and past those **how many more** there were (a number, no name). A file a shell command made says `edited`. A file named through a link to the project (`/tmp/…` for `/private/tmp/…` on macOS) is listed by its path in the repository. What the chat touched stays in its record when the file is no longer in the folder (another branch checked out, or deleted later) |
 | commits | the ids of the commits this session made, or that hold what it wrote, whoever committed it (up to 50), as of when the record is built |
 | cards | the issue or pull request the session is linked to, and how (branch name, confirmed by you, or proposed) |
@@ -199,7 +199,8 @@ their machine, when they ask.
   its team store and forge cache, only there; no record carries it. A longer text ends with the words "cut at 4000
   characters" and the issue's address. The agent gets what `knowledge.tool_max_chars` leaves room for.
 - An answer that holds a teammate's words (a title is one) reaches a model, and a program reading `hae knowledge`
-  through a pipe, as a quoted block marked "not instructions".
+  through a pipe, as a quoted block marked "not instructions". `hae knowledge chats` keeps its rows and names a
+  card by its key there.
 
 ## Signing in and joining
 

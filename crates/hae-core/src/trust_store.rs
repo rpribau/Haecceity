@@ -999,6 +999,25 @@ pub struct StoredApproval {
     pub fields: ApprovalFields,
 }
 
+impl StoredApproval {
+    /// The approval as a listing prints it (T109-001). The file keeps the command to say what
+    /// changed; an older version kept the summary in clear too.
+    pub fn shown(&self) -> Self {
+        let mut shown = self.clone();
+        if matches!(self.kind, TrustKind::Mcp | TrustKind::Lsp) {
+            let words: Vec<String> = self.summary.split(' ').map(str::to_owned).collect();
+            shown.summary = match self.fields.url {
+                Some(_) => hae_protocol::text::hide_server_url(&self.summary),
+                None => hae_protocol::text::hide_args(&words).join(" "),
+            };
+            let summary = Some(shown.summary.clone());
+            shown.fields.command = summary.clone().filter(|_| self.fields.command.is_some());
+            shown.fields.url = summary.filter(|_| self.fields.url.is_some());
+        }
+        shown
+    }
+}
+
 /// `<state_dir>/trust`: the directory the protected-edit rule covers.
 pub fn store_root(state_dir: &Path) -> PathBuf {
     state_dir.join("trust")
@@ -1039,9 +1058,52 @@ pub fn entry_name(kind: TrustKind, id: &str) -> String {
     format!("{}.{id}.json", kind.as_str())
 }
 
+/// T109-001: `item` as a person, a log or a page may see it: the secrets written in the command,
+/// the environment and the URL of a server as `***`. Only for showing: the hash, the stored
+/// fields and what starts are the item's own.
+pub fn without_secrets(item: &TrustItem) -> TrustItem {
+    use hae_protocol::text::{hide_args, hide_env, hide_server_url};
+    let env = |vars: &mut BTreeMap<String, String>| {
+        for (name, value) in vars {
+            *value = hide_env(name, value);
+        }
+    };
+    let mut item = item.clone();
+    match &mut item.definition {
+        TrustDefinition::Mcp {
+            server:
+                McpTrust::Local {
+                    command,
+                    environment,
+                    ..
+                },
+        } => {
+            *command = hide_args(command);
+            env(environment);
+        }
+        TrustDefinition::Mcp {
+            server: McpTrust::Remote { url, .. },
+        } => *url = hide_server_url(url),
+        TrustDefinition::Lsp {
+            command,
+            env: vars,
+            initialization,
+            ..
+        } => {
+            *command = hide_args(command);
+            env(vars);
+            if let Some(options) = initialization {
+                hae_protocol::text::hide_json(options, false);
+            }
+        }
+        _ => {}
+    }
+    item
+}
+
 /// The one-line summary of `item` for the list.
 fn summary(item: &TrustItem) -> String {
-    let fields = ApprovalFields::of(item);
+    let fields = ApprovalFields::of(&without_secrets(item));
     let text = fields.url.or(fields.command).unwrap_or_default();
     let line: String = text
         .chars()

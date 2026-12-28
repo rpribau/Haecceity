@@ -168,6 +168,8 @@ pub struct PacketInput<'a> {
     pub vocabulary: Option<&'a crate::Vocabulary>,
     /// The roster's scope: no packet outside it (audit F5).
     pub scope: &'a crate::Scope,
+    /// Where the chat's work ended (T109-002); `None`: the branch it started on, as stored.
+    pub ended: Option<&'a hae_knowledge::extract::git::Ended>,
     pub now: u64,
 }
 
@@ -193,7 +195,8 @@ pub enum Refusal {
 /// Build the packet of `input.session` from the project store, never from the session file.
 ///
 /// What it reads (all keys of the project store): `ses:<id>`, its `works_on` edges to
-/// the `Repository` and `Branch` (TK1; base and head from the branch's `extra`), its turns'
+/// the `Repository` and `Branch` (TK1; base and head from the branch's `extra`; `input.ended`
+/// comes before that branch, T109-002), its turns'
 /// calls' `touches` edges (one that states a change, CH2: created or edited; else read), the
 /// symbols its turns touched, the last turn's verdict,
 /// `Topic groups Session` and the `Decision`/`Problem`/`Fact` nodes that `support` its turns,
@@ -487,7 +490,14 @@ pub fn build(
     }
     concepts.truncate(CONCEPTS_MAX);
     notes.truncate(NOTES_MAX);
-    let branch_name = branch.as_ref().map(|b| clean(&b.label, TITLE_MAX));
+    let ended = match input.ended {
+        Some(ended) => ended.clone(),
+        None => branch.map_or_else(Default::default, |b| hae_knowledge::extract::git::Ended {
+            base: text_of(&b.extra, "base"),
+            head: text_of(&b.extra, "head"),
+            branch: Some(b.label),
+        }),
+    };
     // The person's own link first, then the branch's.
     let title = (near.iter())
         .filter(|(e, n, o)| *o && e.relation == Relation::Links && n.kind == NodeKind::Card)
@@ -510,14 +520,10 @@ pub fn build(
         },
         repository: PacketRepository {
             key: repo.key.clone(),
-            branch: branch_name,
-            base: branch
-                .as_ref()
-                .and_then(|b| text_of(&b.extra, "base"))
-                .map(|b| clean(&b, TITLE_MAX)),
-            head: branch
-                .as_ref()
-                .and_then(|b| text_of(&b.extra, "head"))
+            branch: ended.branch.map(|b| clean(&b, TITLE_MAX)),
+            base: ended.base.map(|b| clean(&b, TITLE_MAX)),
+            head: ended
+                .head
                 .filter(|h| h.len() <= 64 && h.chars().all(|c| c.is_ascii_hexdigit())),
         },
         touched,

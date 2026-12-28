@@ -232,6 +232,7 @@ pub(crate) fn read_plugin(
         }
         if let Err(crate::ConfigError::Invalid { at, message }) = crate::load::deserialize(&config)
         {
+            let message = hae_protocol::text::hide_credentials(&message); // as `load` does (T109-001)
             warnings.push(skip(format!("invalid value at config.{at}: {message}")));
             return None;
         }

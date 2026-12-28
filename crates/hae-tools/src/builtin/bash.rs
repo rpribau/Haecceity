@@ -16,7 +16,7 @@ use crate::{Capture, Captured, Tool, ToolContext, ToolError, ToolOutput};
 mod permission;
 
 use permission::Analysis;
-pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words, without_text};
+pub use permission::{INTERPRETER_INPUT, UNPARSED, shell_words, without_messages, without_text};
 
 /// The patterns the permission ask of `command` carries (one per simple command, then the
 /// [`UNPARSED`] / [`INTERPRETER_INPUT`] markers), for reading a stored call without running it

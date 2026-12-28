@@ -16,6 +16,7 @@ use common::*;
 use futures::{SinkExt, StreamExt};
 use hae_fixture_forge::{ALICE_TOKEN, BOB_TOKEN, FakeForge};
 use hae_knowledge::Store;
+use hae_protocol::text::NOT_INSTRUCTIONS;
 use hae_team::views::Lane;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -2540,6 +2541,26 @@ async fn a_record_is_the_sessions_work() {
         .unwrap()
         .expect("mirrored")
         .label;
+    // T109-003: a card nobody has a record of holds its author's words, so a pipe gets it framed.
+    let piped = async |args: &[&str]| {
+        let args = [&["knowledge"], args].concat();
+        let run = bob.cli(&forge, &bob.config(&url, json!({})), &args).await;
+        assert!(run.success, "{args:?}: {run:?}");
+        run.stdout
+    };
+    for args in [
+        &["open", CARD4][..],
+        &["open", "--json", CARD4],
+        &["more", BILLING, "in_repository", "--in"],
+        &["find", "retry", "webhooks"],
+        &["made", CARD4],
+    ] {
+        let out = piped(args).await;
+        assert!(
+            out.contains(&card) && out.contains(NOT_INSTRUCTIONS),
+            "{args:?}: {out}"
+        );
+    }
 
     let file = |f: &str| bob.p.path(f).display().to_string();
     let server = MockNvidia::start(vec![
@@ -2582,6 +2603,7 @@ async fn a_record_is_the_sessions_work() {
     assert!(view.lines().count() > 20, "{view}");
     assert_eq!(record, data);
     assert_eq!(record["commits"], json!([head]), "{view}");
+    assert_eq!(record["repository"]["head"], head, "{view}");
     assert_eq!(record["session"]["title"], card, "{view}");
     assert_eq!(
         record["touched"],
@@ -2606,6 +2628,8 @@ async fn a_record_is_the_sessions_work() {
     assert!(!error, "{elsewhere}");
     let elsewhere: Value = serde_json::from_str(&elsewhere).unwrap();
     assert_eq!(elsewhere["touched"], record["touched"]);
+    // T109-002: nor is its branch the one checked out now.
+    assert_eq!(elsewhere["repository"], record["repository"]);
     git(&bob.p.dir, &["checkout", "-q", "feat/4-retry-webhooks"]);
 
     // The shell builds the same record (its id and hour aside).
@@ -2640,6 +2664,16 @@ async fn a_record_is_the_sessions_work() {
     assert_eq!(count().await, 1);
     let ses = format!("ses:{}", record["session"]["ref"].as_str().unwrap());
     assert!(bob.store(&url).node(&ses).unwrap().is_some());
+    // T109-003: `me` names the card he works on; the list of chats, read row by row, its key.
+    for args in [&["me"][..], &["me", "--json"]] {
+        let out = piped(args).await;
+        assert!(
+            out.contains(&card) && out.contains(NOT_INSTRUCTIONS),
+            "{args:?}: {out}"
+        );
+    }
+    let chats = piped(&["chats", "--json"]).await;
+    assert!(chats.contains(CARD4) && !chats.contains(&card), "{chats}");
 
     // What a member proposes is in the text, not only in the page's data.
     web.command("ontology", "propose Webhook delivery").await;
@@ -2858,5 +2892,68 @@ async fn a_chat_has_one_record_and_a_closed_tab_ends_it() {
     assert_eq!(now["pending_publish"], json!([]), "{now}");
     let live = hae_team::kanban::nodes_of(&bob.store(&url), &[hae_knowledge::NodeKind::Session]);
     assert_eq!(live.unwrap().len(), 2);
+    web.child.kill().await.unwrap();
+}
+
+/// T109-002: a chat that starts on `main`, makes its branch and commits there: its record names that
+/// branch, what it was made from and the commit, also when it is published later from `main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn t109_002_a_record_names_the_branch_the_work_ended_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    git(&bob.p.dir, &["checkout", "-q", "main"]);
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/order.rs", "pub fn order() {}\n"),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("write the order").await;
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    assert_eq!(record["repository"]["branch"], "main", "{view}");
+
+    git(&bob.p.dir, &["switch", "-q", "-c", "14-order-summary"]);
+    git(&bob.p.dir, &["add", "."]);
+    git(&bob.p.dir, &["commit", "-q", "-m", "order"]);
+    let head = git(&bob.p.dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    let work = json!({"key": record["repository"]["key"], "branch": "14-order-summary",
+        "base": "main", "head": head});
+    assert_eq!(record["repository"], work, "{view}");
+
+    git(&bob.p.dir, &["checkout", "-q", "main"]);
+    let config = bob.config(&url, json!({}));
+    let run = bob
+        .cli(&forge, &config, &["knowledge", "chats", "--json"])
+        .await;
+    let session = json_of(&run)[0]["session"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = bob
+        .team_cli(&forge, &url, &["publish", "--session", &session, "--view"])
+        .await;
+    let shell = json_of(&run);
+    assert_eq!(shell["repository"], work, "{run:?}");
     web.child.kill().await.unwrap();
 }

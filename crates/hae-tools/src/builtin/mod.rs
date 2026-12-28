@@ -24,7 +24,8 @@ use hae_protocol::{ToolDefinition, keys};
 
 pub use bash::{
     BashArgs, BashTool, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT, UNPARSED as BASH_UNPARSED,
-    command_patterns as bash_command_patterns, shell_words, stop_background_jobs, without_text,
+    command_patterns as bash_command_patterns, shell_words, stop_background_jobs, without_messages,
+    without_text,
 };
 pub use edit::{EditArgs, EditTool};
 pub use glob::{GlobArgs, GlobTool};

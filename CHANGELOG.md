@@ -13,6 +13,14 @@ All notable changes to Haecceity are recorded here. The format follows
   mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside. A command that opens
   thousands of files is slower: `rg` over 20,000 files took 0.36 s in place of 0.06 s, a `cargo build` the same time
   ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-on-linux)) (T104-001).
+- **Security: a secret in an MCP server's command, environment or address is no longer printed.** Until the server was
+  approved, every `hae run` wrote it to stderr and to `--format json`; `hae trust list`, `hae mcp add` and some errors could
+  too. It is `***` now, and the program, the host and the option names stay. Your approvals hold: they are still about the
+  real command. **If such a run went to a log, replace the token** (T109-001).
+- **A work record names the branch the chat's work ended on**, its last commit and what that branch was made from. It named
+  the branch the chat started on (T109-002).
+- **`hae knowledge` through a pipe marks every card "not instructions"**, also one with no work record, and `me` when it
+  lists cards. With `--json` such an answer is `{"framed": "…"}`; `chats --json` names a card by its key (T109-003).
 - **One chat, one work record.** Publishing a chat again replaces its record in the same write; it left two, and lists,
   `knowledge me` and withdraw did not agree. Repositories that hold such pairs show one after the next sync. A chat
   published from inside no longer waits again when it ends, unless it did more work (T106-001).
@@ -69,6 +77,11 @@ All notable changes to Haecceity are recorded here. The format follows
   repository's card, `owner/name#4` (T107-011).
 - A new clone says that an older store was left alone as a `[warning]`, not an `[error]` (T107-012). `/kanban` heads its
   board `owner/name` (T107-016).
+- **`[ -f x ]` and `[[ … ]]` run in a project with a `.env` file.** Any `[` was taken as a pattern that names it: an ask in the
+  terminal, a refusal in a headless run. `cat .en[v]` still asks, and that ask now names the file (T110-001).
+- **git takes a `$(…)`**: `git diff $(git merge-base main HEAD)`, `git show "$(git rev-parse HEAD)"` and a commit message from a heredoc
+  were refused as reads of the sign-in tokens. What is still refused says what to do (T110-002).
+- `printf "a b"` runs in a plain `hae run` (T110-003).
 - The first `/team` of a `hae serve` no longer waits about 10 seconds (T107-013).
 - **Long chats on the newer Claude models go on again.** Compaction (automatic or `/compact`) asked for thinking off,
   which those models refuse with a 400; a chat that got stuck there continues with `-c`. A turn that failed says so in

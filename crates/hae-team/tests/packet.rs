@@ -241,6 +241,7 @@ fn input<'a>(
         secrets: &[],
         vocabulary: Some(vocab),
         scope,
+        ended: None,
         now: NOW,
     }
 }

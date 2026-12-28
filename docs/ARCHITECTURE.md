@@ -1335,7 +1335,8 @@ go through `external_directory` as usual.
   `bash` command naming the trust store or a config file (when not provably read-only) asks that path's `edit`, and
   one naming a `.env` file its `read`, before the `bash` ask; both are forced asks `--auto` rejects. What is only text to
   the command (a commit message, an `echo`, a `grep` pattern: `without_text` in hae-tools, from the syntax tree) names no
-  file (T95-012). Once that `read` is
+  file (T95-012). A `[…]` is matched as the shell does, so the `[` of a test is no pattern (T110-001), and what a `$(…)` gives
+  git is a revision or a message, no folder (`gate_words::given_to_git`, T110-002). Once that `read` is
   through, the files it named are the only `.env` files the command's policy lets it read (`PermissionGate::env_reads`,
   T95-001); a command that names none is held by the kernel, not by this check, and with the isolation off by nothing.
   `pending.md` is changed under `pending.lock` (`staging::locked`).

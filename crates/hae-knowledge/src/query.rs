@@ -1046,6 +1046,33 @@ pub fn holds_said(a: &Answer) -> bool {
         || rows(a).iter().any(|n| is_said(n.kind, &n.key))
 }
 
+/// Whether `a` holds a row whose title or text somebody wrote outside the project's files
+/// (T109-003): said text, a note, and what comes from the forge or the team. A published record
+/// is a row of kind session. The rule of [`guard`].
+fn holds_words(a: &Answer) -> bool {
+    use NodeKind as K;
+    let theirs = |kind: NodeKind| {
+        matches!(
+            kind,
+            K::Card
+                | K::Issue
+                | K::PullRequest
+                | K::Directive
+                | K::Concept
+                | K::Person
+                | K::Team
+                | K::Organization
+                | K::Decision
+                | K::Problem
+                | K::Fact
+                | K::Topic
+        )
+    };
+    holds_said(a)
+        || matches!(a, Answer::Opened(o) if theirs(o.node.kind))
+        || rows(a).iter().any(|n| theirs(n.kind))
+}
+
 /// At most `max` characters of `text` around the first of `words` (lower-cased whole words,
 /// as [`terms`] gives them), `…` where it is cut; the start when no word is in it. The quote of
 /// a chat hit (§6.1) and of every turn's text a model reads (`[A19]`).
@@ -1230,11 +1257,39 @@ fn left_out(a: &Answer, parts: &[Part], kept: &[bool], said: Said) -> String {
 /// T61-001: the one rule for who reads said text in which form (`[A19]`). A person gets the long
 /// form of [`for_human`]; anyone else (a model by any way in: the tool, a `hae` its `bash` ran, a
 /// `hae run` it started) gets [`for_model`]'s capped, framed text for an answer holding said
-/// text. `None` means the answer is not said text, or the reader is a person: print it as before.
+/// text or a teammate's words ([`holds_words`]). `None` means it holds neither, or the reader is
+/// a person: print it as before.
 /// T64-001: `person` is what the caller's gate says (a paired page, the terminal), and no process
 /// under the session mark is ever one, whatever flag its client sent.
 pub fn guard(answer: &Answer, person: bool) -> Option<String> {
-    (!reader_is_person(person) && holds_said(answer)).then(|| for_model(answer, READER_MAX_CHARS))
+    (!reader_is_person(person) && holds_words(answer)).then(|| for_model(answer, READER_MAX_CHARS))
+}
+
+/// [`guard`] for `me`, which is no [`Answer`] (T109-003): its `lines` framed when the view holds
+/// cards, whose titles are a teammate's words.
+pub fn guard_me(view: &crate::MeView, lines: &[String], person: bool) -> Option<String> {
+    if reader_is_person(person) || view.cards.is_empty() {
+        return None;
+    }
+    let mut out = frame();
+    for line in lines {
+        let shown = match hae_protocol::text::suspicious(line) {
+            Some(_) => WITHHELD,
+            None => line,
+        };
+        out.push_str(&format!("{}\n", json(shown)));
+    }
+    Some(out)
+}
+
+/// [`guard`] for the list of the project's chats (T109-003): rows a script reads one by one, so a
+/// card is named by its key there, not by the title somebody gave it.
+pub fn guard_chats(rows: &mut [ChatRow], person: bool) {
+    if !reader_is_person(person) {
+        for card in rows.iter_mut().flat_map(|r| &mut r.cards) {
+            card.label.clone_from(&card.key);
+        }
+    }
 }
 
 /// T65-001: the one predicate of [`guard`], for a verb that is not a knowledge answer (`/search`):
