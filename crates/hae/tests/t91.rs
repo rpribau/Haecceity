@@ -8,7 +8,7 @@
 //!
 //! The races are counted: each prints `T91 <what>: <hits> of <n>` (run with `--nocapture`).
 //! Linux: every test here is under `cfg(unix)`; set B's under the `macos`/`linux` pattern of
-//! `isolation.rs`. Nothing here was compiled or run on Linux.
+//! `isolation.rs`; both run there in CI (T104).
 #![cfg(unix)]
 
 mod common;

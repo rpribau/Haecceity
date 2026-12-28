@@ -10,7 +10,7 @@ use crate::packet::Packet;
 use crate::repo;
 use crate::roster::{MemberStatus, ROSTER_FILE, Roster};
 use crate::sign;
-use crate::state::State;
+use crate::state::{ChatRecords, State};
 use crate::vocabulary::{ConceptStatus, PROPOSALS_DIR, VOCABULARY_FILE, Vocabulary};
 use crate::{CardLineKind, SyncReport, TeamPaths, Withheld};
 use hae_knowledge::{
@@ -819,8 +819,9 @@ pub(crate) fn apply(
     // is about every session of it), so the lines are read again after the records.
     // T98-002: a directive held until now may be the one another replaces.
     let any = |k: fn(&Kind) -> bool| (paths.iter()).any(|p| classify(p).is_some_and(|p| k(&p)));
-    let (records, directives) = (
+    let (records, withdrawals, directives) = (
         any(|k| matches!(k, Kind::Packet { .. })),
+        any(|k| matches!(k, Kind::Withdrawn { .. })),
         any(|k| matches!(k, Kind::Directive { .. })),
     );
     let again = |p: &&String| match classify(p) {
@@ -847,6 +848,7 @@ pub(crate) fn apply(
     let identity_withheld: BTreeSet<String> = out.iter().map(|w| w.file.clone()).collect();
     let mut cards_done: BTreeSet<String> = BTreeSet::new();
     let mut roster_deferred = false;
+    let mut new_directives: Vec<String> = Vec::new();
     for (kind, path) in kinds {
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             roster_deferred |= kind == Kind::Roster;
@@ -882,7 +884,7 @@ pub(crate) fn apply(
                 id,
                 now,
                 &mut out,
-                &mut report,
+                &mut new_directives,
             ),
             Kind::Packet { login, id } => apply_packet(
                 store, state, &trusted, reader, &path, login, id, now, &mut out,
@@ -895,7 +897,7 @@ pub(crate) fn apply(
             ),
             Kind::Cards { login } => {
                 if cards_done.insert(login.clone()) {
-                    apply_cards(store, &trusted, reader, login, now, &mut out)
+                    apply_cards(store, state, &trusted, reader, login, now, &mut out)
                 } else {
                     Ok(false)
                 }
@@ -917,6 +919,13 @@ pub(crate) fn apply(
         if store.node(&key)?.is_some_and(|n| n.live()) {
             expire(store, key, now)?;
         }
+    }
+    // T106-005: one withdrawn since is no news (a rebuild and a first sync read its file again).
+    for key in new_directives {
+        report.new_directives += u64::from(store.node(&key)?.is_some_and(|n| n.live()));
+    }
+    if records || withdrawals {
+        count_works_on(store, now)?;
     }
     // A deferred roster is accepted again (and every file re-applied) by the next sync.
     if !roster_deferred {
@@ -1140,6 +1149,7 @@ fn apply_vocabulary(
     }
     store.apply(b, now)?;
     state.vocabulary_version = Some(vocab.version);
+    state.vocabulary = Some(vocab);
     Ok(true)
 }
 
@@ -1233,6 +1243,26 @@ pub fn published(team: &TeamPaths, account: &str) -> u64 {
         .count() as u64
 }
 
+/// The records of one chat of `login` at `head`, withdrawn ones too (T106-001).
+pub(crate) fn same_chat(
+    clone: &Path,
+    head: &str,
+    login: &str,
+    reference: &str,
+) -> crate::Result<Vec<String>> {
+    let files: Vec<String> = (repo::ls_tree(clone, head)?.into_iter())
+        .filter(|f| matches!(classify(f), Some(Kind::Packet { login: l, .. }) if l == login))
+        .collect();
+    let found = repo::show_many(clone, head, &files)?;
+    let mut ids: Vec<String> = (found.values())
+        .filter_map(|b| serde_json::from_slice::<Packet>(b).ok())
+        .filter(|p| p.session.reference == reference)
+        .map(|p| p.id)
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
 /// The accepted roster at the clone's head (scope, role), if any.
 pub fn roster(team: &TeamPaths, _now: u64) -> crate::Result<Option<Roster>> {
     with_trusted(team, |_, trusted| Ok(trusted.roster.clone()))
@@ -1249,7 +1279,7 @@ fn apply_directive(
     id: &str,
     now: u64,
     out: &mut Vec<Withheld>,
-    report: &mut SyncReport,
+    new: &mut Vec<String>,
 ) -> crate::Result<bool> {
     // A lead's signed withdrawal retracts it for good (T48-009): the old bytes committed again
     // stay retracted.
@@ -1349,7 +1379,7 @@ fn apply_directive(
     }
     store.apply(b, now)?;
     if !was_live && crate::directive::live_at(front, now) && !state.muted.iter().any(|m| m == id) {
-        report.new_directives += 1;
+        new.push(key);
     }
     Ok(true)
 }
@@ -1476,6 +1506,10 @@ fn apply_packet(
     out: &mut Vec<Withheld>,
 ) -> crate::Result<bool> {
     if state.withdrawn.contains(&format!("{login}/{id}")) {
+        // Its place among the chat's records still counts: an older one does not come back.
+        if let (Some((p, v)), _) = packet_at(trusted, reader, path, now) {
+            stands(store, state, trusted, reader, path, &p, &v, now)?;
+        }
         return Ok(false);
     }
     let (found, why) = packet_at(trusted, reader, path, now);
@@ -1521,14 +1555,22 @@ fn apply_packet_version(
     if let Some(row) = &row
         && row.author.as_deref() != Some(p.author.as_str())
     {
-        // Theirs: the file that owns the row's packet, and its standing record's rank.
-        let theirs = (row.packet.as_deref())
-            .and_then(|id| packet_owner(state, trusted, reader, id, now, None))
+        // Theirs: the chat's first record of the row's author (published again, the row holds a
+        // later one), and its standing record's rank.
+        let author = row.author.as_deref().and_then(login_of).unwrap_or_default();
+        let theirs = (state.records.get(&chat_key(author, p)))
+            .map(|c| c.first.clone())
+            .or_else(|| {
+                let id = row.packet.as_deref()?;
+                packet_owner(state, trusted, reader, id, now, None)
+            })
             .and_then(|f| Some((reader.rank(&packet_at(trusted, reader, &f, now).0?.1), f)));
         let key = format!("ses {}", p.session.reference);
         let winner = match (&theirs, state.claims.get(&key)) {
             (None, _) => None,
-            (Some((_, f)), Some(d)) if d == f || d == path => Some(d.clone()),
+            (Some((_, f)), Some(d)) if d == path || folder_login(d) == folder_login(f) => {
+                Some(d.clone())
+            }
             (Some(t), _) => Some(t.clone().min((reader.rank(v), path.to_owned())).1),
         };
         if let Some(w) = &winner {
@@ -1552,8 +1594,7 @@ fn apply_packet_version(
     // Re-applied (a new roster applies every file again): the rows are the same, the daily
     // count is not raised twice.
     if row.is_some_and(|n| n.packet.as_deref() == Some(id.as_str())) {
-        let detail = p.built_at + u64::from(state.detail_days()) * 86_400 >= now;
-        store.apply(packet_batch(store, p, detail), now)?;
+        stands(store, state, trusted, reader, path, p, v, now)?;
         return Ok(false);
     }
     let day = cap_day(state, &reader.history, &v.at, p.built_at, now);
@@ -1566,10 +1607,68 @@ fn apply_packet_version(
         return refuse(out, "over the daily cap".into());
     }
     *count += 1;
-    let detail = p.built_at + u64::from(state.detail_days()) * 86_400 >= now;
-    store.apply(packet_batch(store, p, detail), now)?;
-    count_works_on(store, p, now)?;
-    Ok(true)
+    stands(store, state, trusted, reader, path, p, v, now)
+}
+
+/// `<login> <session ref>`, the chat of `p` in [`State::records`].
+fn chat_key(login: &str, p: &Packet) -> String {
+    format!("{login} {}", p.session.reference)
+}
+
+/// T106-001: a chat has one record, the newest its author published (by the commit that first
+/// held it). `true` when that is `p`, whose rows are then written. Every other one is replaced:
+/// its rows go and it never comes back, also when the newest is withdrawn; so a repository that
+/// holds two of one chat (0.3.1-prerelease-5 published them so) shows one in every store.
+#[allow(clippy::too_many_arguments)]
+fn stands(
+    store: &dyn Store,
+    state: &mut State,
+    trusted: &Trusted,
+    reader: &Reader,
+    path: &str,
+    p: &Packet,
+    v: &Version,
+    now: u64,
+) -> crate::Result<bool> {
+    let login = folder_login(path);
+    let key = chat_key(login, p);
+    let mut chat = state.records.get(&key).cloned().unwrap_or(ChatRecords {
+        newest: path.to_owned(),
+        first: path.to_owned(),
+    });
+    let id_of = |f: &str| match classify(f) {
+        Some(Kind::Packet { id, .. }) => id,
+        _ => String::new(),
+    };
+    // Two of one commit: the later id. One id at two paths (a file moved by hand) is one record.
+    let order = |f: &str| match f == path {
+        true => Some((v.first(), p.id.clone())),
+        false => (packet_at(trusted, reader, f, now).0).map(|(_, v)| (v.first(), id_of(f))),
+    };
+    let mine = order(path);
+    if order(&chat.first).is_none_or(|first| mine.as_ref() < Some(&first)) {
+        chat.first = path.to_owned();
+    }
+    let newest = order(&chat.newest);
+    let stands = newest <= mine || newest.as_ref().is_some_and(|(_, id)| *id == p.id);
+    let replaced = match stands {
+        true => id_of(&chat.newest),
+        false => p.id.clone(),
+    };
+    if stands {
+        chat.newest = path.to_owned();
+    }
+    state.records.insert(key, chat);
+    if stands && !state.withdrawn.contains(&format!("{login}/{}", p.id)) {
+        let detail = p.built_at + u64::from(state.detail_days()) * 86_400 >= now;
+        store.apply(packet_batch(store, p, detail), now)?;
+    }
+    // After the rows of the newest: the chat's own row is one of them now, and stays.
+    if !stands || replaced != p.id {
+        store.expire_packet(&replaced, now)?;
+        state.withdrawn.insert(format!("{login}/{replaced}"));
+    }
+    Ok(stands)
 }
 
 /// The rank of the standing version of a record or a piece file (`None`: none stands).
@@ -1755,8 +1854,8 @@ fn folder_login(path: &str) -> &str {
 
 /// The rows [`packet_batch`] and its neighbours write. Raise it when they write more from the
 /// same file: a store an older build filled applies every file once more at its next sync.
-/// 1 (T100): a session's commits, its symbols, its base and head.
-pub(crate) const ROWS: u32 = 1;
+/// 1 (T100): a session's commits, its symbols, its base and head. 2 (T106): one record a chat.
+pub(crate) const ROWS: u32 = 2;
 
 /// The rows of one packet (§5.5 retention: `File`/`Symbol` rows and `touches` edges only when
 /// `detail`). Rows only this packet makes carry its id (`expire_packet` withdraws them); shared
@@ -1901,6 +2000,9 @@ fn packet_batch(store: &dyn Store, p: &Packet, detail: bool) -> Batch {
             b.nodes.push(n);
             let mut e = mine(edge(&ses, &key, Relation::Touches, at));
             e.extra = json!({"change": t.change});
+            if t.more_symbols > 0 {
+                e.extra["more_symbols"] = t.more_symbols.into();
+            }
             b.edges.push(e);
             for symbol in &t.symbols {
                 let sym = format!("sym:{repo_id}:{}::{symbol}", t.path);
@@ -1915,28 +2017,34 @@ fn packet_batch(store: &dyn Store, p: &Packet, detail: bool) -> Batch {
     b
 }
 
-/// `Person works_on Repository` with the packet count in `extra` (audit F12).
-fn count_works_on(store: &dyn Store, p: &Packet, now: u64) -> crate::Result<()> {
-    let person = person_key(&p.author);
-    let repo = &p.repository.key;
-    let (Some(src), Some(dst)) = (store.node(&person)?, store.node(repo)?) else {
-        return Ok(());
-    };
-    let packets = store
-        .edges_of(src.id)?
-        .into_iter()
-        .find(|e| e.src == src.id && e.dst == dst.id && e.relation == Relation::WorksOn)
-        .and_then(|e| e.extra.get("packets").and_then(Value::as_u64))
-        .unwrap_or(0);
-    let mut e = edge(&person, repo, Relation::WorksOn, p.built_at);
-    e.extra = json!({"packets": packets + 1, "last_day": p.session.day});
-    store.apply(
-        Batch {
-            edges: vec![e],
-            ..Batch::default()
-        },
-        now,
-    )?;
+/// `Person works_on Repository` with the packet count in `extra` (audit F12): the records that
+/// stand, counted again after a sync that brought or withdrew one (T106-001).
+fn count_works_on(store: &dyn Store, now: u64) -> crate::Result<()> {
+    let mut counts: BTreeMap<(String, String), (u64, String)> = BTreeMap::new();
+    for s in crate::kanban::nodes_of(store, &[NodeKind::Session])? {
+        let text = |k: &str| s.extra.get(k).and_then(Value::as_str).unwrap_or_default();
+        if let (Some(author), Some(_)) = (&s.author, &s.packet) {
+            let of = (person_key(author), text("repository").to_owned());
+            let (count, last) = counts.entry(of).or_default();
+            *count += 1;
+            *last = (*last).as_str().max(text("day")).to_owned();
+        }
+    }
+    let mut b = Batch::default();
+    for person in crate::kanban::nodes_of(store, &[NodeKind::Person])? {
+        for (e, repo) in crate::kanban::neighbours(store, &person, Relation::WorksOn, true)? {
+            let of = (person.key.clone(), repo.key);
+            if e.extra.get("packets").is_some() && !counts.contains_key(&of) {
+                store.unlink(e.id, now)?;
+            }
+        }
+    }
+    for ((person, repo), (count, last)) in counts {
+        let mut e = edge(&person, &repo, Relation::WorksOn, now);
+        e.extra = json!({"packets": count, "last_day": last});
+        b.edges.push(e);
+    }
+    store.apply(b, now)?;
     Ok(())
 }
 
@@ -1961,7 +2069,7 @@ fn apply_withdrawn(
 ) -> crate::Result<bool> {
     let account = trusted.identities.get(login).map(|i| i.primary.clone());
     let mut lines: Vec<(crate::Withdrawn, bool)> = Vec::new();
-    let any = signed_lines(trusted, reader, path, login, out, |line, lead| {
+    let any = signed_lines(trusted, reader, path, login, out, |line, lead, _| {
         if let Ok(w) = serde_json::from_str(line) {
             lines.push((w, lead));
         }
@@ -2007,14 +2115,15 @@ fn apply_withdrawn(
 
 /// The lines of an append-only file of `login` (T48-013): the union of every signed version it
 /// ever had whose key was live for `login` at that version's time, each distinct line once with
-/// whether `login` was a lead at the first version that held it. False when none verifies.
+/// whether `login` was a lead at the first version that held it, and that version's commits.
+/// False when none verifies.
 fn signed_lines(
     trusted: &Trusted,
     reader: &Reader,
     path: &str,
     login: &str,
     out: &mut Vec<Withheld>,
-    mut line: impl FnMut(&str, bool),
+    mut line: impl FnMut(&str, bool, &[At]),
 ) -> bool {
     let versions = reader.versions(path);
     let mut why = versions.current.map(str::to_owned);
@@ -2032,7 +2141,7 @@ fn signed_lines(
         let lead = trusted.is_lead(login, &v.at);
         for l in String::from_utf8_lossy(&v.bytes).lines() {
             if seen.insert(l.to_owned()) {
-                line(l, lead);
+                line(l, lead, &v.at);
             }
         }
     }
@@ -2043,10 +2152,11 @@ fn signed_lines(
 /// Every `cards.<key8>.jsonl` of `login`, merged by time (two machines, one person; audit F11).
 /// A line about a session counts when the session is the person's own (its row's author) or
 /// the person is a lead; a line about a branch only from a lead (§8.1, §6.3; T48-006). T98-003: a
-/// lead's line about a branch is their word on each session the branch had that day and no card
-/// of its own (what `/team triage` showed), and "no card" is read back too.
+/// lead's line about a branch is their word on each session the branch had then and no card of
+/// its own (what `/team triage` showed), and "no card" is read back too.
 fn apply_cards(
     store: &dyn Store,
+    state: &State,
     trusted: &Trusted,
     reader: &Reader,
     login: &str,
@@ -2061,13 +2171,13 @@ fn apply_cards(
             Ok(Some(n)) if n.live() && n.author.as_deref() == Some(identity.primary.as_str()))
     };
     let prefix = format!("people/{login}/cards.");
-    let mut lines: Vec<(crate::CardLine, bool)> = Vec::new();
+    let mut lines: Vec<(crate::CardLine, bool, Vec<At>)> = Vec::new();
     for path in reader
         .files
         .iter()
         .filter(|f| f.starts_with(&prefix) && f.ends_with(".jsonl"))
     {
-        signed_lines(trusted, reader, path, login, out, |line, lead| {
+        signed_lines(trusted, reader, path, login, out, |line, lead, at| {
             if let Ok(l) = serde_json::from_str::<crate::CardLine>(line)
                 && l.by == identity.primary
                 && match (&l.session, &l.branch) {
@@ -2076,20 +2186,20 @@ fn apply_cards(
                     (None, None) => true,
                 }
             {
-                lines.push((l, lead));
+                lines.push((l, lead, at.to_vec()));
             }
         });
     }
-    lines.sort_by_key(|(l, _)| l.at);
+    lines.sort_by_key(|(l, _, _)| l.at);
     // A lead's word on a branch is one on each session it is about (T98-003).
     let mut words: Vec<(crate::CardLine, bool)> = Vec::new();
-    for (l, lead) in lines {
+    for (l, lead, at) in lines {
         let (None, Some(branch), true) = (&l.session, &l.branch, l.kind != CardLineKind::Unpin)
         else {
             words.push((l, lead));
             continue;
         };
-        for reference in branch_sessions(store, branch, l.at)? {
+        for reference in branch_sessions(store, state, &reader.history, branch, &at)? {
             let linked = (words.iter().rev())
                 .find(|(w, _)| w.session.as_ref() == Some(&reference))
                 .is_some_and(|(w, _)| w.kind == CardLineKind::Link);
@@ -2191,23 +2301,31 @@ pub fn again(n: Node) -> NewNode {
     }
 }
 
-/// The `session.ref`s of the branch `<repo id>@<name>` a lead's word given `at` is about: recorded
-/// by then (or begun that day: a record made again is newer than the word), and with no card
-/// their own record states.
-fn branch_sessions(store: &dyn Store, branch: &str, at: u64) -> crate::Result<Vec<String>> {
+/// The `session.ref`s of the branch `<repo id>@<name>` a lead's word is about: their first record
+/// was in the repository when the word was committed (`at`), so `/team triage` had shown them, and
+/// none of their own states a card. Not a later chat of the same day (T106-006): on `main` that is
+/// everybody's.
+fn branch_sessions(
+    store: &dyn Store,
+    state: &State,
+    history: &History,
+    branch: &str,
+    at: &[At],
+) -> crate::Result<Vec<String>> {
     let Some(node) = (store.node(&format!("branch:{branch}"))?).filter(Node::live) else {
         return Ok(Vec::new());
     };
-    let day = crate::day_of(at);
     let mut out = Vec::new();
     for (_, s) in crate::kanban::neighbours(store, &node, Relation::WorksOn, false)? {
         let Some(reference) = s.key.strip_prefix("ses:") else {
             continue;
         };
-        let begun = s.extra.get("day").and_then(Value::as_str);
+        let login = s.author.as_deref().and_then(login_of).unwrap_or_default();
+        let shown = (state.records.get(&format!("{login} {reference}")))
+            .is_some_and(|c| history.held(&history.versions(&c.first), at));
         let own_card = (crate::kanban::neighbours(store, &s, Relation::Links, true)?.iter())
             .any(|(e, _)| e.packet.is_some() && e.trust != Trust::Proposed);
-        if !own_card && (s.valid_from <= at || begun.is_some_and(|d| d <= day.as_str())) {
+        if shown && !own_card {
             out.push(reference.to_owned());
         }
     }

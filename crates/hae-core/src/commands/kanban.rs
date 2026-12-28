@@ -44,6 +44,12 @@ pub(super) fn to_refresh(team: &crate::team::TeamCore, args: &str) -> Option<Str
     repository(team, args).ok()?.or_else(here)
 }
 
+/// `owner/name` of `repo:<host>/owner/name`.
+fn short_repository(key: &str) -> &str {
+    let id = key.strip_prefix("repo:").unwrap_or(key);
+    id.split_once('/').map_or(id, |(_, name)| name)
+}
+
 /// How long ago, for the person.
 fn ago(secs: u64) -> String {
     match secs {
@@ -84,10 +90,10 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     }
     let mut out = vec![format!(
         "board of {} · {}",
-        board
-            .repository
-            .as_deref()
-            .map_or_else(|| "every repository".into(), visible),
+        board.repository.as_deref().map_or_else(
+            || "every repository".into(),
+            |r| visible(short_repository(r))
+        ),
         match board.cached_age {
             Some(age) => format!("the forge was read {}", ago(age)),
             None => "the forge was never read for it (/team sync)".into(),
@@ -142,7 +148,7 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
 
 /// The key of the one repository of the team's map that `name` ends (T103-010); of several, the
 /// one on the host of `here`, this project's.
-fn named(
+pub(super) fn named(
     store: &dyn hae_knowledge::Store,
     name: &str,
     here: Option<&str>,

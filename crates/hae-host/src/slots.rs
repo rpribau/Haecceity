@@ -103,6 +103,9 @@ pub struct SlotsConfig {
     pub max_live: usize,
     /// A slot with no subscriber and no turn closes after this long.
     pub idle_after: Duration,
+    /// A closed tab ends its chat for the team after this long with nobody at it (T106-004): a
+    /// reload or a lost connection is back sooner.
+    pub left_after: Duration,
     /// Notices queued per subscription before it is dropped (WIRE §6).
     pub queue: usize,
     pub ring_bytes: usize,
@@ -118,6 +121,7 @@ impl Default for SlotsConfig {
         Self {
             max_live: 4,
             idle_after: Duration::from_secs(600),
+            left_after: Duration::from_secs(10),
             queue: 2048,
             ring_bytes: RING_BYTES,
             ring_events: RING_EVENTS,
@@ -274,8 +278,26 @@ impl Slots {
             live.subs.retain(|s| s.conn != conn);
             if live.subs.len() != before {
                 live.touched = Instant::now();
+                if live.subs.is_empty() {
+                    self.left_later(slot.clone());
+                }
             }
         }
+    }
+
+    /// A closed tab says nothing (no `session/detach`): when nobody came back within
+    /// `left_after`, its chat has ended for the team as in [`Self::detach`] (T106-004).
+    fn left_later(&self, slot: Arc<Slot>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let after = self.config.left_after;
+        runtime.spawn(async move {
+            tokio::time::sleep(after).await;
+            if lock(&slot.live).subs.is_empty() {
+                let _ = slot.ops.try_send(Op::SessionLeft {});
+            }
+        });
     }
 
     pub(crate) fn conn_info(&self, conn: &str) -> Result<ConnectionInfo, RpcError> {

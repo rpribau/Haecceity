@@ -16,7 +16,7 @@ use hae_protocol::{AgentEvent, Op, PermissionReply, PermissionRequest, ToolCall,
 use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
 use serde_json::{Value, json};
 
-const PLAN_FEEDBACK: &str = "not available in a headless plan run; use read, grep, glob, list";
+const PLAN_FEEDBACK: &str = "refused: this needs a person's yes, and nobody is at the keyboard";
 const REFUSED: &str = "refused: nobody is at the keyboard in this run";
 const PLAN_OUTSIDE: &str = "refused: this is outside the project";
 const MEMORY_FEEDBACK: &str = "the memory folder is written only through /memory approve";

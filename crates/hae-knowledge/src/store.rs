@@ -99,7 +99,7 @@ pub trait Store: Send + Sync {
     }
 
     /// §4.3: which chats made `name` (a file, a symbol, a commit or a card), newest first, at
-    /// most `limit` (5 by default, 20 at most). `Invalid` when the name does not resolve.
+    /// most `limit`. `Invalid` when the name does not resolve.
     fn made(&self, name: &str, limit: u32) -> Result<Made> {
         let _ = limit;
         Err(KnowledgeError::Invalid(format!(

@@ -29,9 +29,10 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
         other => other?,
     };
     let mut text = format!(
-        "session: {}\nlast step: {}\n{NO_COST}",
+        "session: {}\nlast step: {}\ncontext: {}\n{NO_COST}",
         tokens(&session.total_usage),
-        tokens(&session.last_usage)
+        tokens(&session.last_usage),
+        super::context::line(ctx)
     );
     // CS1: the Claude plan limits, asked of Claude Code itself (`get_usage`, no Messages request).
     let c = &ctx.loaded.config;
@@ -108,6 +109,7 @@ mod tests {
             text,
             "session: 100 in, 20 out (5 reasoning), 120 total\n\
              last step: 0 in, 0 out (0 reasoning), 0 total\n\
+             context: no model step yet\n\
              cost not available (no price table for the provider yet)"
         );
     }

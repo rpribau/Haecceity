@@ -249,14 +249,13 @@ impl Tool for BashTool {
                     Vec::new()
                 };
                 always.dedup();
-                super::ask(
-                    &ctx,
-                    keys::BASH,
-                    patterns,
-                    always,
-                    json!({ "command": args.command, "description": args.description }),
-                )
-                .await?;
+                let mut metadata =
+                    json!({ "command": args.command, "description": args.description });
+                // T108-001: the gate reads the command's words from the folder it runs in.
+                if workdir != ctx.project_root {
+                    metadata["workdir"] = workdir.to_string_lossy().into();
+                }
+                super::ask(&ctx, keys::BASH, patterns, always, metadata).await?;
             }
 
             let timeout_ms = args.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);
@@ -325,7 +324,7 @@ async fn run(
     ctx: &ToolContext,
 ) -> Result<RunResult, ToolError> {
     let (shell, flag) = shell();
-    let child_env = ctx.permissions.child_env();
+    let child_env = ctx.permissions.child_env(workdir);
     let reads = ctx.permissions.env_reads();
     let mut cmd = CommandWrap::from(hae_config::child::command_reading(&shell, &reads));
     {

@@ -402,6 +402,7 @@ export function teamStore(fx: TeamFixture = teamFixture()) {
     else if (verb === "retire" && c) c.status = "retired";
     else if (verb === "restore" && c) c.status = "active";
     else if (verb === "rename" && c) c.label = rest.slice(1).join(" ");
+    else if (verb === "unalias" && c) c.aliases = c.aliases.filter((x) => x !== rest.slice(1).join(" "));
     else if (verb === "reject") f.ontology.proposals = f.ontology.proposals.filter((p) => p.id !== slug);
     else if (verb === "new" || verb === "approve" || verb === "propose" || verb === "accept") {
       // `accept <id>` (the engine's): the proposal's topic, else its label, becomes a concept; the proposal is consumed.

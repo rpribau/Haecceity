@@ -64,6 +64,8 @@ export interface TeamStatus {
   packets_published: number;
   pending_publish: PendingPublish[];
   outbox: number;
+  /** Closes and comments the forge refused for good, not told yet (T106-002). */
+  refused: string[];
   withheld: Withheld[];
   directives: DirectiveRow[];
   unplanned: { repository: string; sessions: number }[];
@@ -260,6 +262,7 @@ export function parseStatus(v: unknown): TeamStatus | null {
         : null,
     ),
     outbox: nat(o.outbox),
+    refused: Array.isArray(o.refused) ? o.refused.filter((l): l is string => typeof l === "string") : [],
     withheld: list(o.withheld, (w) => (str(w.file) ? { login: str(w.login) ?? "", file: str(w.file)!, reason: str(w.reason) ?? "" } : null)),
     directives: list(o.directives, directive),
     unplanned: list(o.unplanned, (u) => (str(u.repository) ? { repository: str(u.repository)!, sessions: nat(u.sessions) } : null)),

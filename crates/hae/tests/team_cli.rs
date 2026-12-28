@@ -147,6 +147,18 @@ async fn two_people_init_join_vouch_sync_and_a_directive() {
     )
     .await;
     assert_eq!(json_line(&run)["outcome"], "pushed", "{run:?}");
+    // T107-010: a lead approves it by the id `/ontology` lists
+    assert!(team(&lead, &configured, &["sync"]).await.success);
+    let lead_paths = hae_team::TeamPaths::new(&lead.home.path().join("data/hae"), &url);
+    let proposals = || hae_team::build::proposals(&lead_paths, 1).unwrap();
+    let id = proposals()[0].id.clone();
+    let run = team(&lead, &configured, &["ontology", "approve", &id, "--json"]).await;
+    assert_eq!(json_line(&run)["outcome"], "pushed", "{run:?}");
+    assert!(proposals().is_empty());
+    let vocabulary = hae_team::build::vocabulary(&lead_paths, 1)
+        .unwrap()
+        .unwrap();
+    assert!(vocabulary.concept("payments").is_some());
 
     let run = team(
         &lead,

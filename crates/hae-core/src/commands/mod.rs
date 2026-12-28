@@ -61,7 +61,7 @@ pub mod web;
 
 pub use config::{mcp_line, safe_url, scrub, secrets_of, sign_in_secrets};
 pub use knowledge::me_lines;
-pub use ontology::known_topic;
+pub use ontology::{accepts, known_topic, proposal};
 pub use version::version_lines;
 
 /// The registration list: one line per command file, sorted by name.
@@ -323,22 +323,8 @@ pub(crate) fn beside(name: &str, args: &str) -> bool {
         "ontology" => words.next().is_some(),
         "team" => match words.next() {
             Some("triage") => words.next().is_some(),
-            Some(verb) => matches!(
-                verb,
-                "sync"
-                    | "publish"
-                    | "outbox"
-                    | "withdraw"
-                    | "show"
-                    | "mute"
-                    | "unmute"
-                    | "allow"
-                    | "distrust"
-                    | "trust"
-                    | "start"
-                    | "join"
-                    | "people"
-            ),
+            // Every other verb, so that a mistyped one gets its usage line now (T108-008).
+            Some(verb) => !matches!(verb, "share" | "status"),
             None => false,
         },
         _ => false,
@@ -462,8 +448,8 @@ pub const PERSON_COMMANDS: &[(&str, &[&str])] = &[
     (
         "ontology",
         &[
-            "approve", "new", "rename", "merge", "retire", "restore", "lock", "unlock", "propose",
-            "accept", "reject",
+            "approve", "new", "rename", "merge", "unalias", "retire", "restore", "lock", "unlock",
+            "propose", "accept", "reject",
         ],
     ),
     ("mcp", &["enable", "disable", "login"]),
@@ -717,6 +703,21 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted, "keep BUILTINS sorted by name");
+    }
+
+    /// T107-004: every verb `/ontology` lists is a person's: one added to the command and not to
+    /// the table would be the agent's to run.
+    #[test]
+    fn every_ontology_verb_is_a_persons() {
+        let args = builtin("ontology").unwrap().def.args;
+        let verbs: Vec<&str> = (args.trim_matches(['[', ']']).split(" | "))
+            .flat_map(|form| form.split(' ').next().unwrap_or("").split('|'))
+            .filter(|v| !v.starts_with("--"))
+            .collect();
+        assert!(verbs.len() > 10 && verbs.contains(&"unalias"), "{verbs:?}");
+        for verb in verbs {
+            assert!(person_command("ontology", &format!("{verb} x")), "{verb}");
+        }
     }
 
     /// `[A12]` (CH4): the writing commands of chats are person-only and need a person at the

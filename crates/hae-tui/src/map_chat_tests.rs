@@ -641,6 +641,12 @@ fn a_file_says_which_chats_made_it_and_unknown_is_a_sentence() {
     );
     key(&mut s, KeyCode::Esc);
     assert_eq!(knowledge(key(&mut s, KeyCode::Enter)), "open ses:c1");
+    // T107-001: chats past the answer's limit are counted
+    let mut many = made_file();
+    many["answer"]["more"] = json!(6);
+    let out = frame(&mut on_file(many), 80, 24, false);
+    assert!(out.contains("made in 9"), "{out}");
+    assert!(out.contains("6 older: hae knowledge made"), "{out}");
     let mut s = on_file(made_unknown());
     let out = frame(&mut s, 80, 24, false);
     assert!(out.contains("made in 0"), "{out}");

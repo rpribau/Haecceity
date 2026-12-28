@@ -68,6 +68,10 @@ pub struct TeamStatus {
     pub pending_publish: Vec<PendingPublish>,
     /// Packets and forge writes waiting for a push.
     pub outbox: u64,
+    /// Closes and comments the forge refused for good that the person was not told yet, a line
+    /// each (T106-002).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     pub withheld: Vec<crate::Withheld>,
     pub directives: Vec<DirectiveRow>,
     pub unplanned: Vec<UnplannedCount>,
@@ -176,6 +180,23 @@ pub struct TeamInfo {
     pub vocabulary_version: Option<u64>,
 }
 
+impl PendingPublish {
+    /// Its card in words (T106-006).
+    pub fn card_text(&self) -> Option<String> {
+        let card = self.card.as_deref()?;
+        Some(card_text(card, self.proposed))
+    }
+}
+
+/// A card a record names, in words: a proposal is not a link (T106-006).
+pub fn card_text(card: &str, proposed: bool) -> String {
+    let card = hae_protocol::text::visible(card);
+    match proposed {
+        true => format!("{card} (proposed, not confirmed)"),
+        false => card,
+    }
+}
+
 /// A session whose packet waits for the person's answer (§5.3, audit F6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingPublish {
@@ -185,6 +206,9 @@ pub struct PendingPublish {
     pub files: u64,
     pub commits: u64,
     pub card: Option<String>,
+    /// `card` is only proposed: nobody confirmed it (T106-006).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proposed: bool,
     /// The folder of the chat when it is not the one asked about: its record is built from that
     /// folder's knowledge, so it is published there (T102-003).
     #[serde(default, skip_serializing_if = "Option::is_none")]

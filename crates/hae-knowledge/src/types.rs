@@ -916,6 +916,9 @@ pub mod unknown {
 pub struct Made {
     pub subject: crate::query::NodeRef,
     pub chats: Vec<MadeIn>,
+    /// Chats past the limit, which `chats` leaves out (T107-001).
+    #[serde(default, skip_serializing_if = "crate::query::is_zero")]
+    pub more: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub now: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

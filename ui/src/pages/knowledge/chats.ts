@@ -54,7 +54,7 @@ export const W = {
   forgetThis: "Forget this chat…",
   suggestions: (n: number) => `${n === 1 ? "1 suggestion" : `${n} suggestions`} to keep`,
   suggestionsFine: " · named by the model, nothing saved",
-  madeIn: (n: number) => `Made in ${n === 1 ? "1 chat" : `${n} chats`}`,
+  madeIn: (n: number, more = 0) => `Made in ${n + more === 1 ? "1 chat" : `${n + more} chats`}${more ? `, the newest ${n} read` : ""}`,
   madeInHead: "Made in",
   carriesHead: "Carries the change of",
   probablyHead: "Probably from",
@@ -169,6 +169,8 @@ export interface MadeIn {
 export interface Made {
   subject: Ref;
   chats: MadeIn[];
+  /** Chats past the engine's limit (T107-001). */
+  more: number;
   now: string | null;
   unknown: string | null;
 }
@@ -197,7 +199,7 @@ export function parseMade(v: unknown): Made | null {
     const turns = list(c.turns, (t): MadeTurn | null => (num(t.turn) ? { turn: t.turn, kind: str(t.kind) ? t.kind : "edited", hunks: list(t.hunks, hunk) } : null));
     return { session, day: str(c.day) ? c.day : "", turns, commits: list(c.commits, commitOf), unknown: str(c.unknown) ? c.unknown : null, change: str(c.change) ? c.change : null };
   });
-  return { subject, chats, now: str(a.now) ? a.now : null, unknown: str(a.unknown) ? a.unknown : null };
+  return { subject, chats, more: num(a.more) ? a.more : 0, now: str(a.now) ? a.now : null, unknown: str(a.unknown) ? a.unknown : null };
 }
 
 /** `lines 40-61 (still there: 44-65)`: one hunk as a person reads it. */

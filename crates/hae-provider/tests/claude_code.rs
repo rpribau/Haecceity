@@ -314,6 +314,41 @@ async fn the_folder_native_names_is_one_the_agent_may_use() {
     }
 }
 
+/// T108-004: each chat has a folder of its own, the same in all its requests, and it goes with what
+/// is in it when that chat ends; a chat name that is no plain name gives none.
+#[tokio::test]
+async fn the_folder_native_names_is_the_chats_own() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut fake = Fake::new();
+    let temp = tempfile::tempdir().unwrap();
+    fake.env
+        .insert("TMPDIR".into(), temp.path().display().to_string());
+    let server = upstream(ok(text_reply("Hello"))).await;
+    let provider = fake.provider(settings(&server));
+    for chat in ["ses_a", "ses_a", "ses_b", "../ses_c"] {
+        let mut request = request(vec![Message::User {
+            content: "hi".into(),
+        }]);
+        request.chat = chat.into();
+        collect(&provider, request).await.unwrap();
+    }
+    let log = fake.log();
+    let cwd = |i: usize| PathBuf::from(log[i]["cwd"].as_str().unwrap());
+    let (a, b) = (cwd(0), cwd(2));
+    assert_eq!(a, cwd(1), "the cache prefix stays");
+    assert!(a.ends_with("ses_a") && b.ends_with("ses_b"), "{a:?} {b:?}");
+    assert_eq!(a.parent(), b.parent());
+    assert_eq!(Some(cwd(3).as_path()), a.parent());
+    assert_eq!(provider.scratch("", "ses_a"), Some(a.clone()));
+    for none in ["", ".", "..", "../ses_c"] {
+        assert_eq!(provider.scratch("", none), None, "{none}");
+        provider.chat_ended(none);
+    }
+    std::fs::write(a.join("x"), "x").unwrap();
+    provider.chat_ended("ses_a");
+    assert!(!a.exists() && b.is_dir());
+}
+
 #[tokio::test]
 async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -561,7 +596,7 @@ async fn the_picker_and_usage_come_from_claude_code_itself() {
         .insert("FAKE_AUTH".into(), r#"{"loggedIn": false}"#.into());
     fake.env.remove("CLAUDE_CODE_OAUTH_TOKEN");
     let p = fake.provider(json!({}));
-    assert_eq!(p.list_models().await.unwrap().len(), 9);
+    assert_eq!(p.list_models().await.unwrap().len(), 11);
     assert_eq!(
         p.discover_models().await.unwrap_err(),
         "Claude Code is signed out"
@@ -1090,4 +1125,38 @@ async fn thinking_off_per_model_and_the_named_refusal() {
     let body: Value = serde_json::from_str(&p.prepare(&req).unwrap().body).unwrap();
     assert_eq!(body["thinking"]["type"], "adaptive");
     assert_eq!(body["output_config"], json!({"effort": "low"}));
+}
+
+/// T105-002: the window Claude Code used comes with the answer, before its usage; its own "Prompt
+/// is too long" (no request, no status) is an overflow, not a transport error to repeat.
+#[tokio::test]
+async fn the_window_and_the_overflow_claude_code_reports() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let ask = || {
+        let mut req = request(vec![Message::User {
+            content: "hi".into(),
+        }]);
+        req.model = "claude-sonnet-5-6".into();
+        req
+    };
+    let mut fake = Fake::new();
+    let server = upstream(ok(text_reply("Hello"))).await;
+    fake.env.insert("FAKE_WINDOW".into(), "200000".into());
+    let events = collect(&fake.provider(settings(&server)), ask()).await;
+    let events = events.unwrap();
+    let at = |f: fn(&ProviderEvent) -> bool| events.iter().position(f);
+    let window = at(|e| matches!(e, ProviderEvent::ContextWindow(200_000)));
+    let usage = at(|e| matches!(e, ProviderEvent::Usage(_)));
+    assert!(window.is_some() && window < usage, "{events:?}");
+
+    fake.env.insert(
+        "FAKE_NATIVE_ERROR".into(),
+        "invalid_request:Prompt is too long".into(),
+    );
+    let error = collect(&fake.provider(settings(&server)), ask()).await;
+    let error = error.unwrap_err();
+    assert!(
+        matches!(error, ProviderError::ContextOverflow { .. }),
+        "{error:?}"
+    );
 }

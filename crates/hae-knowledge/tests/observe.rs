@@ -2,6 +2,8 @@
 
 use hae_knowledge::*;
 
+include!("../../hae-protocol/tests/fixtures/shapes.rs");
+
 const SECRET: &str = "sk-planted-secret-123";
 
 fn secrets() -> Vec<String> {
@@ -143,6 +145,71 @@ fn a_planted_secret_is_scrubbed_everywhere() {
         let json = serde_json::to_string(&observe(&o, &secrets())).unwrap();
         assert!(!json.contains(SECRET), "{json}");
         assert!(json.contains("***"), "{json}");
+    }
+}
+
+/// T107-006: a turn's label and text, a chat's title: a secret with slashes in it is hidden, a
+/// path is not.
+#[test]
+fn t107_006_labels_hide_secrets_with_slashes_and_show_paths() {
+    let stored = |said: &str| {
+        let title = Observation::TitleChanged {
+            session: "s1".into(),
+            title: said.into(),
+        };
+        let batches = [observe(&turn(said), &[]), observe(&title, &[])];
+        serde_json::to_string(&batches).unwrap()
+    };
+    for secret in SECRETS {
+        let json = stored(&format!("use {secret} now"));
+        assert!(!json.contains(secret), "{json}");
+        assert_eq!(json.matches("use *** now").count(), 4, "{json}");
+    }
+    for (url, password) in URLS {
+        let json = stored(&format!("use {url} now"));
+        for part in password.split(['/', '@', '?']).filter(|p| p.len() > 1) {
+            assert!(!json.contains(part), "{part}: {json}");
+        }
+    }
+    for path in PATHS {
+        let json = stored(&format!("read {path} now"));
+        assert!(!json.contains("***"), "{json}");
+        assert_eq!(
+            json.matches(&format!("read {path} now")).count(),
+            4,
+            "{json}"
+        );
+    }
+}
+
+/// T107-017: a turn's label and text and a chat's title: a secret in a link's path is `***`, a
+/// link's query is dropped, an ordinary link stays.
+#[test]
+fn t107_017_labels_hide_a_secret_in_a_link() {
+    let stored = |link: &str| {
+        let said = format!("see {link} now");
+        let title = Observation::TitleChanged {
+            session: "s1".into(),
+            title: said.clone(),
+        };
+        let batches = [observe(&turn(&said), &[]), observe(&title, &[])];
+        serde_json::to_string(&batches).unwrap()
+    };
+    for (link, secret) in PATH_LINKS {
+        let json = stored(link);
+        assert!(!json.contains(secret), "{json}");
+        let hidden = format!("see {} now", link.replacen(secret, "***", 1));
+        assert!(json.contains(&hidden), "{hidden}: {json}");
+    }
+    for (link, secret) in QUERY_LINKS {
+        let json = stored(link);
+        assert!(!json.contains(secret), "{json}");
+        let kept = link.split(['?', '#']).next().unwrap();
+        assert!(json.contains(&format!("see {kept} now")), "{json}");
+    }
+    for link in PLAIN_LINKS {
+        let json = stored(link);
+        assert!(!json.contains("***"), "{json}");
     }
 }
 

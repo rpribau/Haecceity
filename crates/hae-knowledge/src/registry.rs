@@ -485,7 +485,8 @@ pub fn card_sessions(data_dir: &Path, card: &str) -> Vec<CardSession> {
 /// `find` over every registered store that opens (`Query::Find` with `scope: all`; §4 point 2):
 /// `own` answers for its project (with this turn's `seeds`), every other store is opened on its
 /// file (never created) and asked with `scope: project`; the hits are merged by score, each label
-/// prefixed with its project's name ([`crate::query::merge_found`]). A store that does not open
+/// prefixed with its project's name, one row for the folders of one repository
+/// ([`crate::query::merge_found`]). A store that does not open
 /// is skipped.
 pub fn find_all(
     data_dir: &Path,
@@ -530,11 +531,19 @@ pub fn find_all(
             }
         };
         match answer {
-            Ok(a) => parts.push((r.name(), a)),
+            Ok(a) => parts.push((r, a)),
             Err(e) => tracing::warn!(error = %e, project = %r.hash, "find --all: store skipped"),
         }
     }
-    parts.sort_by(|a, b| a.0.cmp(&b.0));
+    // T107-008: a repository's folders hold the same things, so one row for them: this project's,
+    // else the first by name of the best.
+    parts.sort_by_key(|(r, _)| (Some(&r.hash) != own_hash.as_ref(), r.name()));
+    let parts = (parts.into_iter())
+        .map(|(r, a)| {
+            let repository = r.repository.clone().unwrap_or_else(|| r.hash.clone());
+            (r.name(), repository, a)
+        })
+        .collect();
     Ok(crate::query::merge_found(text, *limit, parts))
 }
 

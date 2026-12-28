@@ -31,6 +31,14 @@ async fn knowledge(p: &Project, args: &[&str]) -> Run {
     run
 }
 
+/// `hae knowledge` for a name that is on no map: exit 1 (T108-006).
+async fn unknown(p: &Project, args: &[&str]) -> Run {
+    let args: Vec<&str> = [&["knowledge"], args].concat();
+    let run = hae(p, &json!({}), &args).await;
+    assert_eq!(run.code, Some(1), "{args:?}: {run:?}");
+    run
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn status_and_build_on_an_empty_project() {
     let p = Project::new();
@@ -77,9 +85,9 @@ async fn open_and_find_answer_on_an_empty_store() {
     let p = Project::new();
     // An empty store: `build` makes it (a read verb no longer does).
     knowledge(&p, &["build"]).await;
-    let run = knowledge(&p, &["open", "hae-core"]).await;
+    let run = unknown(&p, &["open", "hae-core"]).await;
     assert_eq!(run.stdout, "not found: hae-core\n");
-    let run = knowledge(&p, &["open", "--json", "src"]).await;
+    let run = unknown(&p, &["open", "--json", "src"]).await;
     let out: Value = serde_json::from_str(run.stdout.trim()).unwrap();
     assert_eq!(out, json!({"kind": "not_found", "name": "src"}));
     // FTS5 syntax in the words is only words.
@@ -402,7 +410,10 @@ async fn read_verbs_create_no_store() {
         &["me"],
         &["me", "--json"],
     ] {
-        let run = knowledge(&p, args).await;
+        let run = match args[0] {
+            "open" | "more" | "show" => unknown(&p, args).await,
+            _ => knowledge(&p, args).await,
+        };
         assert_eq!(
             tree(&data),
             before,
@@ -416,6 +427,30 @@ async fn read_verbs_create_no_store() {
                 run.stderr.contains("has no knowledge store yet"),
                 "{args:?}: {run:?}"
             );
+        }
+    }
+}
+
+/// T108-006: a name that is on no map is said and exits 1, with a store and without one, also as
+/// JSON; a name that is there, or fits several nodes, exits 0.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_on_no_map_is_no_success() {
+    let p = Project::new();
+    for built in [false, true] {
+        if built {
+            p.write("src/lib.rs", "pub fn there() {}\n");
+            assert!(knowledge(&p, &["build"]).await.success);
+            let run = knowledge(&p, &["open", "src"]).await;
+            assert!(run.success, "{run:?}");
+        }
+        for args in [
+            &["open", "nosuch"][..],
+            &["open", "--json", "nosuch"],
+            &["more", "nosuch", "contains"],
+            &["show", "nosuch"],
+        ] {
+            let run = unknown(&p, args).await;
+            assert!(!run.stdout.is_empty() || !run.stderr.is_empty());
         }
     }
 }

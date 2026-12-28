@@ -1006,7 +1006,8 @@ const PLAN_READ_ONLY: &[&str] = &[
     "false", "node",
 ];
 
-/// The `git` subcommands plan mode runs.
+/// The `git` subcommands that change nothing, whatever their arguments (but for the flags
+/// [`git_read_only`] refuses).
 const PLAN_GIT: &[&str] = &[
     "status",
     "log",
@@ -1018,17 +1019,84 @@ const PLAN_GIT: &[&str] = &[
     "grep",
     "shortlog",
     "describe",
+    // T108-002
+    "cat-file",
+    "diff-tree",
+    "for-each-ref",
+    "ls-tree",
+    "merge-base",
+    "name-rev",
+    "rev-list",
+    "show-ref",
 ];
 
+/// Whether `git` `args` only read (T108-002): the one rule for plan mode and, through
+/// [`plan_read_only`], for the guards. What such a command may print of a `.env` file is the
+/// guards' question (`run.rs::kept_env_files`), not this one's.
+fn git_read_only(args: &[String]) -> bool {
+    let args = match args {
+        [pager, rest @ ..] if pager == "--no-pager" => rest,
+        args => args,
+    };
+    (args.first().is_some_and(|s| PLAN_GIT.contains(&s.as_str())) || plan_git_lists(args))
+        && !args.iter().any(|a| {
+            a.starts_with("-O")
+                || abbreviates(a, "--output")
+                || abbreviates(a, "--open-files-in-pager")
+                // Into a submodule, whose git the overrides leave alone (T49-013).
+                || a.starts_with("--recurse-submodules")
+                || a.starts_with("--ignore-submodules")
+                || a.starts_with("--submodule")
+        })
+}
+
+/// `a` is the long option `long`, whole or cut short as git takes it.
+fn abbreviates(a: &str, long: &str) -> bool {
+    let name = a.split('=').next().unwrap_or(a);
+    name.starts_with(long) || (name.len() >= 3 && long.starts_with(name))
+}
+
 /// Whether `git` `args` only list, for the subcommands that write with other arguments: every
-/// argument is named here, so none can create or change anything (T103-003).
+/// option is named here, and a word that is no option counts only beside one that makes git list
+/// (`branch --list 'ma*'`): alone it would be the name of a new branch or tag (T103-003, T108-002).
 fn plan_git_lists(args: &[String]) -> bool {
+    let Some((sub, rest)) = args.split_first() else {
+        return false;
+    };
     let only = |rest: &[String], flags: &[&str]| rest.iter().all(|a| flags.contains(&a.as_str()));
-    match args.split_first() {
-        Some((sub, rest)) if sub == "remote" => only(rest, &["-v", "--verbose"]),
-        Some((sub, rest)) if sub == "branch" => only(
-            rest,
-            &[
+    let lists = |flags: &[&str], listing: &[&str]| {
+        let name = |a: &str| a.split('=').next().unwrap_or_default().to_owned();
+        let listed = rest.iter().any(|a| listing.contains(&name(a).as_str()));
+        rest.iter().all(|a| match a.starts_with('-') {
+            true => [flags, listing]
+                .iter()
+                .any(|f| f.contains(&name(a).as_str())),
+            false => listed,
+        })
+    };
+    const SHOWN: [&str; 6] = [
+        "--sort",
+        "--format",
+        "--column",
+        "--no-column",
+        "-i",
+        "--ignore-case",
+    ];
+    const LISTING: [&str; 6] = [
+        "--list",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+    ];
+    match (sub.as_str(), rest) {
+        ("remote", [get, ..]) if get == "get-url" => {
+            rest[1..].iter().all(|a| !a.starts_with('-')) && rest.len() == 2
+        }
+        ("remote", _) => only(rest, &["-v", "--verbose"]),
+        ("branch", _) => {
+            let flags = [
                 "-a",
                 "--all",
                 "-r",
@@ -1038,11 +1106,17 @@ fn plan_git_lists(args: &[String]) -> bool {
                 "-av",
                 "-avv",
                 "--verbose",
-                "--list",
                 "--show-current",
-            ],
-        ),
-        Some((sub, rest)) if sub == "stash" => rest == ["list"],
+            ];
+            lists(&[&flags[..], &SHOWN].concat(), &LISTING)
+        }
+        ("tag", _) => lists(&SHOWN, &[&["-l"][..], &LISTING].concat()),
+        ("stash", [verb, more @ ..]) => (verb == "list" && more.is_empty()) || verb == "show",
+        ("worktree", [verb, more @ ..]) => verb == "list" && only(more, &["-v", "--porcelain"]),
+        ("reflog", rest) => {
+            rest.first().is_some_and(|verb| verb == "show")
+                || rest.iter().all(|a| a.starts_with('-'))
+        }
         _ => false,
     }
 }
@@ -1062,7 +1136,14 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
             "reading other projects' knowledge is the user's decision; not in plan mode".into(),
         ),
         keys::BASH => {
-            let refused = plan_read_only(patterns).err()?;
+            let first = plan_read_only(patterns).err()?;
+            // One that has no other form (`touch f` in `echo $(touch f)`) is what is refused.
+            let refused = (patterns.iter())
+                .find(|p| {
+                    plan_read_only(std::slice::from_ref(p)).is_err() && plan_instead(p).is_none()
+                })
+                .cloned()
+                .unwrap_or(first);
             // T75-003: refused for what it does, so say that.
             let network = patterns.iter().find(|p| {
                 let mut words = p.split_whitespace();
@@ -1071,7 +1152,10 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
             });
             let why = match network {
                 Some(p) => format!("`{p}` reaches the network, which plan mode does not allow"),
-                None => format!("`{refused}` is not read-only"),
+                None => match plan_instead(&refused) {
+                    Some(instead) => return plan_refusal(&refused, instead),
+                    None => format!("`{refused}` is not read-only"),
+                },
             };
             (
                 "plan mode",
@@ -1084,6 +1168,50 @@ fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
         permission: permission.to_owned(),
         pattern,
     })
+}
+
+/// A `bash` command plan mode refuses in words that say what to run instead.
+fn plan_refusal(pattern: &str, why: &str) -> Option<ToolError> {
+    Some(ToolError::PermissionDenied {
+        permission: "plan mode".into(),
+        pattern: format!("`{pattern}`: {why}"),
+    })
+}
+
+/// T108-002: why a command that may well only read is not taken as one, and the form that is;
+/// `None` when it is simply not read-only.
+fn plan_instead(pattern: &str) -> Option<&'static str> {
+    if [BASH_UNPARSED, BASH_INTERPRETER_INPUT].contains(&pattern) {
+        return None;
+    }
+    let Some((words, globbed)) = plan_words(pattern) else {
+        let program = pattern.split_whitespace().next().unwrap_or_default();
+        return (PLAN_READ_ONLY.contains(&program) && pattern.contains(['$', '`'])).then_some(
+            "the shell works out part of it (a variable or a substitution), so plan mode cannot \
+             tell what it reads; write the words out",
+        );
+    };
+    let git = words.first().is_some_and(|w| w == "git");
+    let args = words.get(1..).unwrap_or_default();
+    let moved =
+        |a: &String| a == "-C" || a.starts_with("--git-dir") || a.starts_with("--work-tree");
+    // What the command is without the options that name another folder.
+    let mut here = args;
+    while let Some(option) = here.first().filter(|a| moved(a)) {
+        here = here
+            .get(if option.contains('=') { 1.. } else { 2.. })
+            .unwrap_or_default();
+    }
+    if git && here.len() < args.len() && git_read_only(here) {
+        Some(
+            "plan mode runs git in the folder bash starts in; pass that folder as bash's \
+             `workdir` and leave the option out",
+        )
+    } else if git && globbed && git_read_only(args) {
+        Some("the shell may turn the pattern into other words; put it in quotes")
+    } else {
+        None
+    }
 }
 
 /// `Err(pattern)` for the first `bash` pattern that is not provably read-only: a marker, an unquoted
@@ -1103,27 +1231,10 @@ pub(crate) fn plan_read_only(patterns: &[String]) -> Result<(), String> {
         };
         // A word that starts with one of `flags`; prefixes catch abbreviated long options.
         let flag = |flags: &[&str]| args.iter().any(|a| flags.iter().any(|f| a.starts_with(f)));
-        let abbreviates = |a: &str, long: &str| {
-            let name = a.split('=').next().unwrap_or(a);
-            name.starts_with(long) || (name.len() >= 3 && long.starts_with(name))
-        };
         PLAN_READ_ONLY.contains(&program.as_str())
             && match program.as_str() {
                 // A glob or brace word could expand to a flag below.
-                "git" => {
-                    !globbed
-                        && (args.first().is_some_and(|s| PLAN_GIT.contains(&s.as_str()))
-                            || plan_git_lists(args))
-                        && !args.iter().any(|a| {
-                            a.starts_with("-O")
-                                || abbreviates(a, "--output")
-                                || abbreviates(a, "--open-files-in-pager")
-                                // Into a submodule, whose git the overrides leave alone (T49-013).
-                                || a.starts_with("--recurse-submodules")
-                                || a.starts_with("--ignore-submodules")
-                                || a.starts_with("--submodule")
-                        })
-                }
+                "git" => !globbed && git_read_only(args),
                 "find" => !globbed && !flag(&["-exec", "-ok", "-delete", "-fprint", "-fls"]),
                 "rg" => !globbed && !flag(&["--pre", "--hostname-bin"]),
                 "node" => matches!(args, [a] if a == "-v" || a == "--version"),
@@ -1154,29 +1265,51 @@ const PLAN_CONTENT_READERS: &[&str] = &[
     "cat", "head", "tail", "wc", "diff", "cut", "tr", "jq", "rg", "grep", "file",
 ];
 
-/// Whether the reads of read-only `bash` `patterns` (V0.2.1-PLAN-FIX §2.2) may run unasked in
-/// plan mode, as the `read` tool's: `false` (ask) for a path outside `root` (absolute elsewhere,
-/// `~`, a `..` component, a link out of it), a path `read` asks for (`.env`), a glob a content
+/// The folder a `bash` command runs in: the `workdir` its ask carries when that is not the
+/// project's folder, else `root` (T108-001).
+pub(crate) fn runs_in(metadata: &serde_json::Value, root: &Path) -> PathBuf {
+    (metadata["workdir"].as_str()).map_or_else(|| root.to_path_buf(), PathBuf::from)
+}
+
+/// Whether the reads of read-only `bash` `patterns` (V0.2.1-PLAN-FIX §2.2), run in `start`, may run
+/// unasked in plan mode, as the `read` tool's: `Ok(Some(why))` (ask) for a path outside `root` and
+/// `start` (absolute elsewhere, `~`, a `..` component, a link out of it; the person was asked for
+/// `start` itself), a path `read` asks for (`.env`), a glob a content
 /// reader expands (it may reach a `.env`), a recursive read that includes hidden files or follows
 /// links (`grep -r`, `diff -r`, `rg --hidden`/`-u`/`-L`, `find -L`), a `cd` that may leave the
 /// project (no operand, `-`, a `CDPATH` name), `jq` (its program reads the environment and
-/// files), and a `git` command that prints file contents it was not given by name (`git grep`,
-/// `git show`, `git diff` and `git log` with a patch, T40-002); `Err` for a path `read` denies
-/// and for `git` in a repository whose config names a program (T40-004).
+/// files), and a `git` command that prints file contents it was not given by name where a `read`
+/// rule beyond the built-in ones closes files (`closed`), or outside what git tracks (T40-002); a
+/// `.env` file git keeps is hidden by the attributes every child has, and what goes round them is
+/// asked for by the guards, in this mode as in the others (T108-002). `Err` for a path `read`
+/// denies, for `git` in a repository whose config names a program (T40-004), and for `git` after a
+/// `cd` into another repository, which git would not use (T108-001).
 fn plan_reads_allowed(
     patterns: &[String],
     root: &Path,
+    start: &Path,
+    closed: Option<&str>,
     read: &dyn Fn(&str) -> PermissionAction,
-) -> Result<bool, ToolError> {
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let inside = |dir: &Path| dir.starts_with(&canonical_root);
+) -> Result<Option<String>, ToolError> {
+    use hae_knowledge::safe_git::locate;
+    let real_path = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let canonical_root = real_path(root);
+    let start = real_path(start);
+    let within = |dir: &Path| {
+        (dir.strip_prefix(&canonical_root))
+            .or_else(|_| dir.strip_prefix(&start))
+            .map(Path::to_path_buf)
+    };
     // Every directory the shell may be in when a later simple command runs: a `cd` that fails
     // leaves it where it was, so each one adds to the set (T40-001).
-    let mut bases = vec![canonical_root.clone()];
-    let mut allowed = true;
+    let mut bases = vec![start.clone()];
+    let mut asks = None;
     for pattern in patterns.iter().flat_map(|p| plan_parts(p)) {
+        let mut ask = |why: String| {
+            asks.get_or_insert_with(|| format!("`{}`: {why}", pattern.trim()));
+        };
         let Some((words, globbed)) = plan_words(pattern) else {
-            return Ok(false);
+            return Ok(Some(format!("`{}` cannot be read", pattern.trim())));
         };
         let Some((program, args)) = words.split_first() else {
             continue;
@@ -1195,24 +1328,55 @@ fn plan_reads_allowed(
                 [dir]
                     if !dir.starts_with('-')
                         && !(cdpath && !dir.starts_with('.') && !dir.starts_with('/')) => {}
-                _ => allowed = false,
+                _ => ask("it may leave the project; pass the folder as bash's `workdir`".into()),
             }
         }
         if program == "git" {
-            // git runs pinned to the root's repository (T49-009); a repository a `cd` enters is
-            // not used, but a hostile one there still refuses (T40-004).
+            let refuse = |why: String| {
+                Err(ToolError::PermissionDenied {
+                    permission: "plan mode".to_owned(),
+                    pattern: format!("`{pattern}`: {why}"),
+                })
+            };
             for base in &bases {
                 if let Some(why) = git_runs_config(base) {
-                    return Err(ToolError::PermissionDenied {
-                        permission: "plan mode".to_owned(),
-                        pattern: format!(
-                            "`{pattern}`: {why}; describe this step in the plan instead"
-                        ),
-                    });
+                    return refuse(format!("{why}; describe this step in the plan instead"));
                 }
             }
+            // git runs pinned to the repository of the folder the command starts in (T49-009).
+            let repository = |dir: &Path| Some(locate(dir, true).ok()??.git_dir);
+            let pinned = repository(&start);
+            if bases.iter().any(|base| repository(base) != pinned) {
+                return refuse(
+                    "the `cd` before it leads to another repository, and plan mode runs git only \
+                     in the one bash starts in; pass that folder as bash's `workdir` instead of `cd`"
+                        .into(),
+                );
+            }
+            let has = |flags: &[&str]| args.iter().any(|a| flags.iter().any(|f| abbreviates(a, f)));
             if git_prints_contents(args) {
-                allowed = false;
+                if let Some(rule) = closed {
+                    ask(format!(
+                        "it prints files it does not name, and the permission rules close some of \
+                         them to `read` ({rule}); use `--stat`, or read the files you need"
+                    ));
+                } else if has(&["--no-index", "--untracked", "--no-exclude-standard"]) {
+                    ask("it prints files git does not track; use the grep and read tools".into());
+                } else if has(&["--ext-diff"])
+                    || (args.iter().any(|a| a == "diff")
+                        && !has(&["--no-ext-diff"])
+                        && crate::run::git_setting(&start, "diff.external").is_some())
+                {
+                    ask(
+                        "it starts the diff program of your git config; add `--no-ext-diff`".into(),
+                    );
+                } else if hae_config::child::git_attributes(&hae_config::child::EnvReads::Allowed(
+                    Vec::new(),
+                ))
+                .is_none()
+                {
+                    ask("it may print a .env file git keeps; use `--stat`".into());
+                }
             }
         }
         let recursive = match program.as_str() {
@@ -1238,12 +1402,21 @@ fn plan_reads_allowed(
                     && (args.iter().any(|a| cluster(a, &['L'])) || long(&["--dereference"]))
             }
             "du" => args.iter().any(|a| cluster(a, &['L'])) || long(&["--dereference"]),
-            // `env`, `$ENV`, `input_filename`, `--rawfile`, modules from `~/.jq`.
-            "jq" => true,
             _ => false,
         };
-        if recursive || (globbed && PLAN_CONTENT_READERS.contains(&program.as_str())) {
-            allowed = false;
+        if recursive {
+            ask(
+                "it goes through every folder, hidden files and links too; use the grep, glob or \
+                 list tool"
+                    .into(),
+            );
+        }
+        if program == "jq" {
+            // `env`, `$ENV`, `input_filename`, `--rawfile`, modules from `~/.jq`.
+            ask("a jq program can read the environment and other files; use the read tool".into());
+        }
+        if globbed && PLAN_CONTENT_READERS.contains(&program.as_str()) {
+            ask("its pattern may name a .env file; name the files, or use the grep tool".into());
         }
         // `ls .env` or `find -name .env` shows a name; `git show HEAD:.env` and `< .env` read it.
         let contents = PLAN_CONTENT_READERS.contains(&program.as_str()) || program == "git";
@@ -1255,7 +1428,13 @@ fn plan_reads_allowed(
                 _ if arg.starts_with('-') || arg == "<" => continue,
                 _ => arg.as_str(),
             };
-            if path.is_empty() {
+            // `':(top,exclude)*.env'`, `':!.env'`: what the command leaves alone, as the note about a
+            // closed `.env` file tells the model to write it.
+            let left_out = path.starts_with(":!")
+                || path.starts_with(":^")
+                || (path.strip_prefix(":(").and_then(|p| p.split_once(')')))
+                    .is_some_and(|(magic, _)| magic.split(',').any(|m| m == "exclude"));
+            if path.is_empty() || (program == "git" && left_out) {
                 continue;
             }
             let reals: Vec<PathBuf> = bases
@@ -1266,11 +1445,15 @@ fn plan_reads_allowed(
                 || Path::new(path)
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
-                || (Path::new(path).is_absolute() && !Path::new(path).starts_with(root))
-                || reals.iter().any(|real| !inside(real));
+                || (Path::new(path).is_absolute()
+                    && !Path::new(path).starts_with(root)
+                    && !Path::new(path).starts_with(&start))
+                || reals.iter().any(|real| within(real).is_err());
             if outside {
-                allowed = false;
-                continue;
+                ask(format!(
+                    "`{path}` is outside the project; a run with `--auto` may look there with the \
+                     read, grep, glob or list tool, or with bash's `workdir`"
+                ));
             }
             if program == "cd" {
                 for real in reals {
@@ -1280,16 +1463,15 @@ fn plan_reads_allowed(
                 }
                 continue;
             }
-            if !(contents || stdin) {
+            if outside || !(contents || stdin) {
                 continue;
             }
             // The word as written and, through a link or from a directory a `cd` entered, the file
             // it names.
-            let real = reals.iter().filter_map(|real| {
-                real.strip_prefix(&canonical_root)
-                    .ok()
-                    .map(|r| r.to_string_lossy().into_owned())
-            });
+            let real = reals
+                .iter()
+                .filter_map(|real| within(real).ok())
+                .map(|r| r.to_string_lossy().into_owned());
             for spelling in std::iter::once(path.to_owned()).chain(real) {
                 match read(&spelling) {
                     PermissionAction::Deny => {
@@ -1298,32 +1480,32 @@ fn plan_reads_allowed(
                             pattern: spelling,
                         });
                     }
-                    PermissionAction::Ask => allowed = false,
+                    PermissionAction::Ask => ask(format!(
+                        "`{spelling}` is a file the permission rules ask about before it is read"
+                    )),
                     PermissionAction::Allow => {}
                 }
             }
         }
     }
-    Ok(allowed)
+    Ok(asks)
 }
 
 /// Whether plan-mode `git` `args` (a [`PLAN_GIT`] subcommand first) print the contents of files
 /// they do not name (T40-002): `grep` (a tree walk, `--no-index` included), `show` (a commit's
-/// patch, a blob by id), `diff` without a names-only format, `log` with a patch, `status -v`.
-/// `blame` names its file, which the read check sees. Fails closed: an option that might be an
-/// abbreviated patch option counts.
+/// patch, a blob by id), `cat-file`, `diff` without a names-only format, `log` with a patch,
+/// `status -v`. `blame` names its file, which the read check sees. Fails closed: an option that
+/// might be an abbreviated patch option counts.
 fn git_prints_contents(args: &[String]) -> bool {
-    let Some((sub, args)) = args.split_first() else {
+    let mut args = args.iter().filter(|a| *a != "--no-pager");
+    let Some(sub) = args.next() else {
         return false;
     };
+    let args: Vec<&String> = args.collect();
     let short = |letters: &[char]| {
         args.iter().any(|a| {
             a.starts_with('-') && !a.starts_with("--") && a.chars().any(|c| letters.contains(&c))
         })
-    };
-    let abbreviates = |a: &str, long: &str| {
-        let name = a.split('=').next().unwrap_or(a);
-        name.starts_with(long) || (name.len() >= 3 && long.starts_with(name))
     };
     let any_long = |flags: &[&str]| {
         args.iter()
@@ -1349,7 +1531,7 @@ fn git_prints_contents(args: &[String]) -> bool {
             "--inter-hunk-context",
         ]);
     let names_only = args.iter().any(|a| {
-        a == "-s"
+        *a == "-s"
             || [
                 "--stat",
                 "--shortstat",
@@ -1365,9 +1547,10 @@ fn git_prints_contents(args: &[String]) -> bool {
             .any(|f| a.starts_with(f))
     });
     match sub.as_str() {
-        "grep" | "show" => true,
+        "grep" | "show" | "cat-file" => true,
         "diff" => patch || !names_only,
-        "log" => patch,
+        "stash" => args.iter().any(|a| *a == "show") && (patch || !names_only),
+        "log" | "reflog" | "diff-tree" => patch,
         "status" => short(&['v']) || any_long(&["--verbose"]),
         _ => false,
     }
@@ -1382,9 +1565,9 @@ fn git_runs_config(root: &Path) -> Option<String> {
     safe_git::prepare(root, safe_git::Scope::Person, &[]).err()
 }
 
-/// The environment of every `bash` child in plan mode (T49-009): git pinned to the repository
-/// [`git_runs_config`] checked, with the overrides; where that refuses, git pinned to a folder
-/// that does not exist, so no git runs at all.
+/// The environment of a `bash` child that starts in `root` in plan mode (T49-009): git pinned to
+/// the repository [`git_runs_config`] checked, with the overrides; where that refuses, git pinned
+/// to a folder that does not exist, so no git runs at all.
 pub(crate) fn plan_child_env(root: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
     use hae_knowledge::safe_git;
     match safe_git::prepare(root, safe_git::Scope::Person, &[]) {
@@ -1504,6 +1687,21 @@ fn plan_words(pattern: &str) -> Option<(Vec<String>, bool)> {
                 continue;
             }
             '$' | '`' | '(' | ')' | ';' | '&' | '|' | '!' | '#' => return None,
+            // `stash@{0}`, `@{u}`: no list and no range, so the shell leaves it as it is.
+            '{' if chars.as_str().split_once('}').is_some_and(|(inner, _)| {
+                !inner.contains("..")
+                    && !inner.is_empty()
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-_/".contains(c))
+            }) =>
+            {
+                let (inner, after) = chars.as_str().split_once('}')?;
+                word.push('{');
+                word.push_str(inner);
+                word.push('}');
+                chars = after.chars();
+            }
             // `~` expands only at the start of a word.
             '*' | '?' | '[' | ']' | '{' | '}' => {
                 globbed = true;
@@ -1883,7 +2081,7 @@ impl PermissionManager {
                             &p.request.patterns,
                             &p.request.metadata,
                         ),
-                        Ok(true)
+                        Ok((true, _))
                     )
                 });
                 *pending = still;
@@ -1906,19 +2104,20 @@ impl PermissionManager {
     #[cfg(test)]
     fn decide(&self, permission: &str, patterns: &[String]) -> (bool, Option<String>) {
         match self.decision(permission, patterns, &serde_json::Value::Null) {
-            Ok(allowed) => (allowed, None),
+            Ok((allowed, _)) => (allowed, None),
             Err(ToolError::PermissionDenied { pattern, .. }) => (false, Some(pattern)),
             Err(e) => panic!("not a decision: {e}"),
         }
     }
 
-    /// Whether all `patterns` are allowed under the current rules, or the denial.
+    /// Whether all `patterns` are allowed under the current rules, or the denial; and why plan mode
+    /// asks about a command that only reads (T108-002).
     fn decision(
         &self,
         permission: &str,
         patterns: &[String],
         metadata: &serde_json::Value,
-    ) -> Result<bool, ToolError> {
+    ) -> Result<(bool, Option<String>), ToolError> {
         let mode = self.mode();
         // Plan mode is read-only before any rule or approval: an "always" given earlier, or the
         // user's own allow rule, would otherwise lift a rule (v0.2.1 §B2 2, T39-001).
@@ -2010,14 +2209,15 @@ impl PermissionManager {
         }
         // A read-only command in plan mode runs unasked only where the `read` tool would: what it
         // reads is decided as `read`, and a path outside the project asks (T39-001 known limit).
-        if mode == PermissionMode::Plan
-            && permission == keys::BASH
-            && !plan_reads_allowed(patterns, &root, &|path| {
+        let mut because = None;
+        if mode == PermissionMode::Plan && permission == keys::BASH {
+            let start = runs_in(metadata, &root);
+            let closed = self.closed_reads();
+            because = plan_reads_allowed(patterns, &root, &start, closed.as_deref(), &|path| {
                 let spelled = resolved_spelling(path).unwrap_or_else(|| path.to_owned());
                 ruled_as(keys::READ, &spelled)
-            })?
-        {
-            all_allowed = false;
+            })?;
+            all_allowed &= because.is_none();
         }
         // A bash command the check cannot parse, or code fed to an interpreter, may run anything:
         // no allow rule (`* allow` included) vouches for it, so it asks. `exit_plan` always asks.
@@ -2028,7 +2228,23 @@ impl PermissionManager {
         if mode == PermissionMode::Yolo && !yolo_keeps(permission, patterns) {
             all_allowed = true;
         }
-        Ok(all_allowed)
+        Ok((all_allowed, because))
+    }
+
+    /// A rule beyond the built-in ones that keeps files from `read`, as `read: <pattern>`: git
+    /// knows nothing of it, so what git prints of files it does not name may be one of them.
+    fn closed_reads(&self) -> Option<String> {
+        let built_in = default_ruleset().0;
+        [&self.ruleset, &self.floor, &self.inherited]
+            .into_iter()
+            .find_map(|rules| {
+                (lock(rules).0.iter().rev())
+                    .filter(|r| wildcard_match(keys::READ, &r.permission))
+                    // An allow of everything outranks what stands before it.
+                    .take_while(|r| r.pattern != "*" || r.action != PermissionAction::Allow)
+                    .find(|r| r.action != PermissionAction::Allow && !built_in.contains(r))
+                    .map(|r| format!("{}: {}", r.permission, r.pattern))
+            })
     }
 
     /// Some pattern asks because of an `ask` rule narrower than `*` (a config file, `*.env`).
@@ -2050,7 +2266,7 @@ impl PermissionManager {
     /// The rules alone decide `ask`: `Ok(true)` allowed, `Ok(false)` it would ask, `Err` denied.
     /// The trust state reads a non-project rule this way (TR2); nothing is asked.
     pub(crate) fn rules_allow(&self, ask: &PermissionAsk) -> Result<bool, ToolError> {
-        self.decided(ask).map(|(_, allowed)| allowed)
+        self.decided(ask).map(|(_, allowed, _)| allowed)
     }
 
     /// The rules deny `ask` (or an edit goes through a linked `learned.md`): the error
@@ -2059,8 +2275,12 @@ impl PermissionManager {
         self.decided(ask).map(|_| ())
     }
 
-    /// The patterns `ask` is decided on and whether all are allowed, or the denial.
-    fn decided(&self, ask: &PermissionAsk) -> Result<(Vec<String>, bool), ToolError> {
+    /// The patterns `ask` is decided on, whether all are allowed and why plan mode asks
+    /// ([`Self::decision`]), or the denial.
+    fn decided(
+        &self,
+        ask: &PermissionAsk,
+    ) -> Result<(Vec<String>, bool, Option<String>), ToolError> {
         let mut patterns = if ask.patterns.is_empty() {
             vec!["*".to_owned()]
         } else {
@@ -2095,8 +2315,8 @@ impl PermissionManager {
                 )));
             }
         }
-        let all_allowed = self.decision(&ask.permission, &patterns, &ask.metadata)?;
-        Ok((patterns, all_allowed))
+        let (all_allowed, because) = self.decision(&ask.permission, &patterns, &ask.metadata)?;
+        Ok((patterns, all_allowed, because))
     }
 
     /// [`PermissionGate::ask`] with the triggering tool call recorded in the request.
@@ -2105,18 +2325,18 @@ impl PermissionManager {
         tool_call_id: Option<String>,
         ask: PermissionAsk,
     ) -> Result<(), ToolError> {
-        let patterns = match self.decided(&ask) {
+        let (patterns, because) = match self.decided(&ask) {
             Err(e) => {
                 if matches!(e, ToolError::PermissionDenied { .. }) {
                     tracing::debug!(permission = %ask.permission, action = "deny", "permission decided");
                 }
                 return Err(e);
             }
-            Ok((_, true)) => {
+            Ok((_, true, _)) => {
                 tracing::debug!(permission = %ask.permission, action = "allow", "permission decided");
                 return Ok(());
             }
-            Ok((patterns, false)) => patterns,
+            Ok((patterns, false, because)) => (patterns, because),
         };
         let request = PermissionRequest {
             id: String::new(),
@@ -2161,6 +2381,8 @@ impl PermissionManager {
             request.metadata["because"] = PROTECTED_BECAUSE.into();
         } else if patterns.iter().any(|p| env_edit(&ask.permission, p)) {
             request.metadata["because"] = ENV_EDIT_BECAUSE.into();
+        } else if let Some(why) = because {
+            request.metadata["because"] = why.into();
         }
         // T89-003: nor for a protected place, in any mode: any file of the config folder may be
         // code that runs outside the isolation (a hook's script, a plugin, a command's `!`cmd``),
@@ -3652,8 +3874,8 @@ mod mode_tests {
         patterns: &[&str],
     ) -> PermissionAction {
         match manager.decided(&ask(permission, patterns)) {
-            Ok((_, true)) => Allow,
-            Ok((_, false)) => Ask,
+            Ok((_, true, _)) => Allow,
+            Ok((_, false, _)) => Ask,
             Err(ToolError::PermissionDenied { .. }) => Deny,
             Err(e) => panic!("{permission} {patterns:?}: {e}"),
         }
@@ -4180,6 +4402,26 @@ mod mode_tests {
             "git stash list",
             "git log --all --date=iso --format='%h %an <%ae> %s' -30 --stat",
             "git log \"--format=%an <%ae>\"",
+            // T108-002: a word beside a listing option is a pattern or a commit, no new name
+            "git branch --list x",
+            "git branch --list 'ma*'",
+            "git branch -a --contains HEAD --sort=-committerdate",
+            "git branch --merged main",
+            "git tag",
+            "git tag -l 'v*'",
+            "git tag --points-at HEAD",
+            "git remote get-url origin",
+            "git worktree list --porcelain",
+            "git stash show -p stash@{0}",
+            "git reflog",
+            "git reflog show main",
+            "git --no-pager log -p -1",
+            "git show HEAD@{1}",
+            "git show",
+            "git ls-tree -r HEAD",
+            "git rev-list --count HEAD",
+            "git merge-base main HEAD",
+            "git cat-file -p HEAD:a.rs",
             "echo '>' a",
             "echo a\\>b",
             "cat a 2>/dev/null",
@@ -4276,7 +4518,28 @@ mod mode_tests {
             "git branch -d x",
             "git branch x",
             "git branch -a x",
-            "git branch --list x",
+            "git branch 'ma*'",
+            "git branch -a --sort=x new",
+            "git branch --list ma*",
+            "git branch --list -D x",
+            "git branch -m a b",
+            "git branch --edit-description",
+            "git branch --set-upstream-to=o/x",
+            "git tag -d v1",
+            "git tag -a v1",
+            "git tag -l -f v1",
+            "git reflog expire --all",
+            "git reflog delete x@{1}",
+            "git worktree add x",
+            "git worktree prune",
+            "git remote get-url",
+            "git remote get-url --push o",
+            "git --no-pager push",
+            "git --no-pager diff --output=f",
+            "git stash show --output=f",
+            "git diff-tree -p HEAD --output=f",
+            "git show {a,--output=f}",
+            "git show a{1..3}",
             "git remote add o u",
             "git remote -v update",
             "git remote show o",
@@ -4514,7 +4777,8 @@ mod mode_tests {
             ("wc -l < .env", Ask),
             ("tail < a.txt", Allow),
             ("git show HEAD:.env", Ask),
-            // `git show` asks whatever it names: a blob id prints a `.env` unnamed (T40-002).
+            // `git show` asks whatever it names while a rule closes `secret/*`: a commit prints it
+            // unnamed (T40-002).
             ("git show HEAD:a.rs", Ask),
             ("ls .env", Allow),
             ("ls -la", Allow),
@@ -4576,7 +4840,11 @@ mod mode_tests {
         std::fs::write(outside.path().join("x"), "x").unwrap();
         std::os::unix::fs::symlink(outside.path(), p.join("sub/out")).unwrap();
         let (m, _, _) = manager(Plan, &[], &[]);
-        m.set_ruleset(default_ruleset(), p);
+        // T108-002: a rule of the person's that closes files git knows nothing about; without one
+        // `plan_mode_t108_patches_run` holds.
+        let mut rules = default_ruleset();
+        rules.0.push(rule("read", "secret/*", Ask));
+        m.set_ruleset(rules, p);
         #[rustfmt::skip]
         let cases: &[(&[&str], PermissionAction)] = &[
             (&["cd"], Ask),
@@ -4632,6 +4900,62 @@ mod mode_tests {
         ];
         for (patterns, want) in cases {
             assert_eq!(action(&m, "bash", patterns), *want, "{patterns:?}");
+        }
+    }
+
+    /// T108-002: git's patches run unasked where only the built-in rules close files (git hides those
+    /// from every child, T95-004); what reads files git does not track, or is named, still asks, and
+    /// the ask says what, why and what to run instead.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_mode_t108_patches_run() {
+        let project = tempfile::tempdir().unwrap();
+        let (m, _, mut rx) = manager(Plan, &[], &[]);
+        m.set_ruleset(default_ruleset(), project.path());
+        #[rustfmt::skip]
+        let cases: &[(&str, PermissionAction)] = &[
+            ("git show", Allow),
+            ("git show --stat HEAD", Allow),
+            ("git show HEAD:a.rs", Allow),
+            ("git show HEAD:.env", Ask),
+            ("git show HEAD:conf/.env.local", Ask),
+            ("git diff HEAD~1 HEAD", Allow),
+            ("git diff --no-ext-diff", Allow),
+            ("git diff --ext-diff", Ask),
+            ("git log -p -1 --ext-diff", Ask),
+            ("git log -p -1", Allow),
+            ("git --no-pager log -p", Allow),
+            ("git stash show -p stash@{0}", Allow),
+            ("git status -v", Allow),
+            ("git grep KEY", Allow),
+            ("git grep --no-index KEY", Ask),
+            ("git grep --untracked KEY", Ask),
+            ("git diff --no-index a b", Ask),
+            ("git blame .env", Ask),
+        ];
+        for (command, want) in cases {
+            assert_eq!(action(&m, "bash", &[command]), *want, "{command}");
+        }
+        for (command, why) in [
+            ("ls -la ..", "`ls -la ..`: `..` is outside the project"),
+            ("grep -r x .", "use the grep"),
+            ("cat *.txt", "name the files"),
+            ("git grep --no-index x", "files git does not track"),
+        ] {
+            let no = PermissionReply::Reject { feedback: None };
+            let (request, _) = asked(&m, &mut rx, ask("bash", &["git log", command]), no).await;
+            let said = request.metadata["because"].as_str().unwrap_or_default();
+            assert!(said.contains(why), "{command}: {said}");
+        }
+        for (command, instead) in [
+            ("git -C ../orders log", "workdir"),
+            ("git branch --list ma*", "in quotes"),
+            ("echo \"== $r\"", "write the words out"),
+            ("touch f", "describe this step in the plan instead"),
+            ("sed -n \"${r}p\" f", "not read-only"),
+        ] {
+            let said = m.denied(&ask("bash", &[command])).unwrap_err().to_string();
+            assert!(said.contains(command) && said.contains(instead), "{said}");
         }
     }
 

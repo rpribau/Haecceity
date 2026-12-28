@@ -125,11 +125,15 @@ fn answer_raw(c: &Connection, q: &Query, seeds: &Seeds) -> Sql<Answer> {
             },
         },
         Query::Recent { name, limit: l } => match resolve(c, name, seeds)? {
-            Ok(node) => Answer::Recent(Recent {
-                name: name.clone(),
-                items: recent(c, node.id, limit(*l, DEFAULT_LIMIT))?,
-                chats: super::chat::recent_chats(c, &node)?,
-            }),
+            Ok(node) => {
+                let (chats, chats_more) = super::chat::recent_chats(c, &node)?;
+                Answer::Recent(Recent {
+                    name: name.clone(),
+                    items: recent(c, node.id, limit(*l, DEFAULT_LIMIT))?,
+                    chats,
+                    chats_more,
+                })
+            }
             Err(found) => not_resolved(name, found),
         },
         Query::Made { name, limit: l } => match resolve(c, name, seeds)? {
@@ -521,7 +525,7 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
         out.extend(more);
         commits = made;
     }
-    sort_groups(&mut out);
+    sort_groups(node.kind, &mut out);
     let mut evidence: Vec<Evidence> = Vec::new();
     let candidates = std::iter::once(&node.evidence)
         .chain(out.iter().flat_map(|g| g.nodes.iter().map(|n| &n.evidence)));

@@ -824,6 +824,7 @@ fn the_work_record_takes_these_facts_of_the_chat_and_no_other() {
         branch: Some("main".into()),
         head: Some(sha.into()),
         default_branch: Some("main".into()),
+        base: None,
     };
     store.apply(history, 100).unwrap();
     let base = [

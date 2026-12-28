@@ -87,9 +87,13 @@ pub trait PermissionGate: Send + Sync {
         false
     }
 
-    /// Environment changes for every process the call starts once its asks are through
-    /// (`None`: removed): plan mode's git hardening (T49-009), the session mark (T49-014).
-    fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    /// Environment changes for a process the call starts in `dir` once its asks are through
+    /// (`None`: removed): plan mode's git hardening, which pins git to the repository of that
+    /// folder (T49-009, T108-001), and the session mark (T49-014).
+    fn child_env(
+        &self,
+        _dir: &std::path::Path,
+    ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         Vec::new()
     }
 

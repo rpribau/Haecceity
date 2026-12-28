@@ -309,8 +309,9 @@ const RUNS_NO_FILE: &[&str] = &[
 
 /// T95-012: `script` with what is only text to its commands blanked out: the arguments of an `echo`
 /// or `printf` whose output goes to no pipe and no `$(…)`, a commit message (`-m`, or a heredoc to
-/// `-F -`), `git log --grep`, the pattern of a `grep`, and a heredoc a `cat` writes to a file. A
-/// substitution in it runs, so it stays. Any doubt leaves the script as it is: a syntax error, a
+/// `-F -`), `git log --grep`, the pattern of a `grep`, a heredoc a `cat` writes to a file and
+/// (T108-010) a `sed` or `awk` program that opens no file, what `zip -x` leaves out, the title and
+/// body of a `gh pr` or `gh issue`. A substitution in it runs, so it stays. Any doubt leaves the script as it is: a syntax error, a
 /// command that may use the text (`xargs`, `read`, `eval`, …), `$_`.
 pub fn without_text(script: &str) -> String {
     let mut out = script.as_bytes().to_vec();
@@ -370,6 +371,29 @@ fn told(script: &str) -> Option<Vec<Range<usize>>> {
             "cat" => (Vec::new(), args.is_empty() && stays()),
             grep @ ("grep" | "egrep" | "fgrep" | "rg") => (grep_pattern(grep, &values), false),
             "git" => git_text(&values),
+            "sed" if stays() => {
+                let empty = |i: usize| ["''", "\"\""].contains(&&src[args[i].0.byte_range()]);
+                let in_place = values
+                    .iter()
+                    .any(|v| v.starts_with(['-']) && v.contains('i'));
+                // What it writes into a file may be run by another command.
+                let kept = in_place
+                    && (names
+                        .iter()
+                        .any(|n| *n != "sed" && !RUNS_NO_FILE.contains(n))
+                        || names.iter().filter(|n| **n == "sed").count() > 1);
+                (
+                    if kept {
+                        Vec::new()
+                    } else {
+                        sed_program(&values, empty)
+                    },
+                    false,
+                )
+            }
+            "awk" | "gawk" | "mawk" if stays() => (awk_program(&values), false),
+            "zip" => (zip_left_out(&values), false),
+            "gh" => (gh_text(&values), false),
             _ => continue,
         };
         out.extend(text.into_iter().flat_map(|at| text_of(args[at].0, src)));
@@ -493,6 +517,141 @@ fn git_text(args: &[&str]) -> (Vec<usize>, bool) {
         && (args.iter().any(|a| matches!(*a, "-F-" | "--file=-"))
             || (args.windows(2)).any(|w| matches!(w, ["-F" | "--file", "-"])));
     (text, stdin)
+}
+
+/// Which of `args` is the program of `sed`, when it opens and runs nothing; `empty`: the argument is
+/// written `''` (the BSD `-i ''`).
+fn sed_program(args: &[&str], empty: impl Fn(usize) -> bool) -> Vec<usize> {
+    let (mut at, mut given) = (0, Vec::new());
+    while let Some(arg) = args.get(at).filter(|a| a.starts_with('-')) {
+        match *arg {
+            "-n" | "-E" | "-r" | "-nE" | "-nr" | "-En" => {}
+            "-i" => at += usize::from(args.get(at + 1).is_some() && empty(at + 1)),
+            "-e" => {
+                at += 1;
+                given.push(at);
+            }
+            // `-f` reads its program from a file; any other option may take the next word.
+            _ => return Vec::new(),
+        }
+        at += 1;
+    }
+    if given.is_empty() {
+        given.push(at);
+    }
+    given.retain(|i| args.get(*i).is_some_and(|p| sed_opens_nothing(p)));
+    given
+}
+
+/// Whether every command of a `sed` program is `[address[,address]] p|d|q|=` or an `s` whose flags
+/// are `g`, `p`, `i` or a number: no `r`, `w` or `e`, which open or run what they name.
+fn sed_opens_nothing(program: &str) -> bool {
+    /// What follows the `end` that closes a pattern: a backslash keeps the next character.
+    fn after(rest: &str, end: char) -> Option<&str> {
+        let mut chars = rest.char_indices();
+        while let Some((at, c)) = chars.next() {
+            if c == '\\' {
+                chars.next();
+            } else if c == end {
+                return Some(&rest[at + end.len_utf8()..]);
+            }
+        }
+        None
+    }
+    fn command(mut rest: &str) -> Option<&str> {
+        loop {
+            rest = match rest.chars().next()? {
+                '/' => after(&rest[1..], '/')?,
+                '0'..='9' | '$' | ',' | ' ' => &rest[1..],
+                _ => break,
+            };
+        }
+        let name = rest.chars().next()?;
+        rest = rest.get(1..)?;
+        match name {
+            'p' | 'd' | 'q' | '=' => {}
+            's' => {
+                let end = rest.chars().next()?;
+                if end.is_alphanumeric() || rest.contains('\n') {
+                    return None;
+                }
+                rest = after(after(&rest[end.len_utf8()..], end)?, end)?;
+                rest = rest.trim_start_matches(|c: char| "gpiI".contains(c) || c.is_ascii_digit());
+            }
+            _ => return None,
+        }
+        let rest = rest.trim_start_matches(' ');
+        (rest.is_empty() || rest.starts_with(';')).then(|| rest.trim_start_matches([';', ' ']))
+    }
+    let mut rest = program.trim();
+    while !rest.is_empty() {
+        let Some(next) = command(rest) else {
+            return false;
+        };
+        rest = next;
+    }
+    // The `/` of a `[/]` ends the pattern in some versions of sed only: in doubt.
+    !program.is_empty() && !program.contains('[')
+}
+
+/// Which of `args` is the program of `awk`, when nothing in it can open a file or run a command.
+fn awk_program(args: &[&str]) -> Vec<usize> {
+    let mut at = 0;
+    while let Some(arg) = args.get(at).filter(|a| a.starts_with('-')) {
+        at += match *arg {
+            "-F" | "-v" => 2,
+            joined if joined.starts_with("-F") => 1,
+            // `-f` reads its program from a file; any other option may take the next word.
+            _ => return Vec::new(),
+        };
+    }
+    let opens = |p: &&str| {
+        p.contains(['>', '|', '@', '<'])
+            || ["getline", "system", "ARG"].iter().any(|w| p.contains(w))
+    };
+    match args.get(at) {
+        Some(program) if !program.is_empty() && !opens(program) => vec![at],
+        _ => Vec::new(),
+    }
+}
+
+/// The names after `zip -x`: what the archive leaves out.
+fn zip_left_out(args: &[&str]) -> Vec<usize> {
+    let (mut out, mut leaving) = (Vec::new(), false);
+    for (i, arg) in args.iter().enumerate() {
+        match *arg {
+            "-x" | "--exclude" => leaving = true,
+            // Its value is unknown: it may be the `@` that ends the list.
+            "" => return Vec::new(),
+            "@" => leaving = false,
+            flag if flag.starts_with('-') => {
+                // Any other option may take the next word, the `-x` too.
+                if flag.len() < 2 || !flag[1..].chars().all(|c| "0123456789qrvyjo".contains(c)) {
+                    return Vec::new();
+                }
+                leaving = false;
+            }
+            _ if leaving => out.push(i),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The title and the body `gh` sends for a pull request or an issue.
+fn gh_text(args: &[&str]) -> Vec<usize> {
+    if !matches!(args, ["pr" | "issue", "create" | "edit" | "comment", ..]) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (i, arg) in args.iter().enumerate().skip(2) {
+        if matches!(*arg, "-t" | "--title" | "-b" | "--body") {
+            out.extend((i + 1 < args.len()).then_some(i + 1));
+        } else if arg.starts_with("--title=") || arg.starts_with("--body=") {
+            out.push(i);
+        }
+    }
+    out
 }
 
 /// Which of `args` is the pattern `grep` looks for; none when an option here could make it a file.
@@ -1886,6 +2045,15 @@ mod tests {
             "grep -n \"\\.env\" .gitignore",
             "grep -rn -A 3 --include='*.md' '.env' docs | head",
             "grep -ne .env .gitignore; git grep -n -e .env; rg -i .env docs",
+            // T108-010
+            "sed -n '/.env/p' .gitignore",
+            "sed 's/.env/x/; s|a|.env|g; 3,/b/d' list; ls | head",
+            "sed -i 's/.env/x/' .gitignore; git diff",
+            "sed -i '' -e 's/.env/x/' .gitignore",
+            "awk '/.env/ {print $1}' .gitignore",
+            "awk -F : '$1 == \".env\"' .gitignore",
+            "zip -qr out.zip src -x .env '*/.env'",
+            "gh pr create --title \"keep .env out\" --body='the .env' -b .env",
         ] {
             let left = without_text(text);
             assert_eq!(left.len(), text.len());
@@ -1930,6 +2098,37 @@ mod tests {
             "cat $(grep -o .env .gitignore)",
             "grep -o .env .gitignore | xargs cat",
             "echo 'a; cat .env",
+            // T108-010
+            "sed -n p .env",
+            "sed 'r .env' a",
+            "sed '1r.env' a",
+            "sed 's/a/b/w .env' a",
+            "sed 's/a/cat .env/e' a",
+            "sed -f .env a",
+            "sed -s .env a",
+            "sed 's/[/]/.env/;r .env' a",
+            "sed '/[/p;s/]/.env/' a",
+            "sed 's/a/.env/' list | xargs cat",
+            "cat $(sed 's/a/.env/' list)",
+            "sed 's/a/.env/' list | cat",
+            "sed -i 's/a/cat .env/' x.sh; sh x.sh",
+            "sed -i 's/a/r .env/' x.sed; sed -f x.sed b",
+            "sed 's/a/cat .env/' a > x.sh; sh x.sh",
+            "awk 1 .env",
+            "awk 'BEGIN {while ((getline l < \".env\") > 0) print l}'",
+            "awk 'BEGIN {system(\"cat .env\")}'",
+            "awk 'BEGIN {ARGV[1] = \".env\"; ARGC = 2} 1'",
+            "awk '{print > \".env\"}' a",
+            "awk -f .env a",
+            "awk '{print \".env\"}' a | xargs cat",
+            "zip out.zip .env",
+            "zip out.zip -x a @ .env",
+            "zip out.zip -x a -r .env",
+            "zip -b -x .env",
+            "zip out.zip -- -x .env",
+            "gh pr create --title x --body-file .env",
+            "gh pr create --title \"$(cat .env)\"",
+            "gh gist create -t .env",
         ] {
             assert!(without_text(named).contains(".env"), "{named}");
         }

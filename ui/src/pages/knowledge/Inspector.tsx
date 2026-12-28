@@ -64,15 +64,23 @@ function MapView({ api }: { api: ExplorerApi }) {
   return (
     <>
       <header>
-        <div className="kind">The map</div>
-        <h2>{visible(api.project)}</h2>
+        <div className="kind">{api.team ? "The team's map" : "The map"}</div>
+        <h2>{api.team ? "The team" : visible(api.project)}</h2>
       </header>
+      {/* T107-005: the team's map is read from its records and the forge; it has no files, no sessions and no build of its own. */}
       <p className="txt">
-        {count(s.nodes)} things and {count(s.edges)} connections, read from {count(s.files)} files, git and {count(s.sessions)}{" "}
-        {plural("session", s.sessions)}.{s.last_build_at !== null ? ` Built ${when(s.last_build_at).slice(0, 10)}.` : " Not built yet."}
+        {count(s.nodes)} things and {count(s.edges)} connections
+        {api.team ? (
+          ", from the work the team published, its cards and what its leads wrote."
+        ) : (
+          <>
+            , read from {count(s.files)} files, git and {count(s.sessions)} {plural("session", s.sessions)}.
+            {s.last_build_at !== null ? ` Built ${when(s.last_build_at).slice(0, 10)}.` : " Not built yet."}
+          </>
+        )}
       </p>
-      <p className="fine">Open a concept to see what is inside it; select anything to see where it came from.</p>
-      <Section title="Concepts">
+      <p className="fine">Open a {api.team ? "group" : "concept"} to see what is inside it; select anything to see where it came from.</p>
+      <Section title={api.team ? "Groups" : "Concepts"}>
         {api.tree.concepts.map((c) => {
           const n = tree.get(c.key)!;
           const members = n.loaded ? tree.total(c.key) : 0;
@@ -98,7 +106,7 @@ function ConceptView({ api, k }: { api: ExplorerApi; k: string }) {
   return (
     <>
       <header>
-        <div className="kind">{n.kind === "bucket" ? `Dependencies of ${api.name(tree.parent.get(k) ?? "")}` : "Concept"}</div>
+        <div className="kind">{n.kind === "bucket" ? `Dependencies of ${api.name(tree.parent.get(k) ?? "")}` : api.team ? "The team's map" : "Concept"}</div>
         <h2>{api.name(k)}</h2>
       </header>
       <p className="txt">{c ? c.text : "What the manifest depends on."}</p>

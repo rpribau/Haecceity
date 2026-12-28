@@ -69,9 +69,11 @@ fn team_data(pending: usize) -> Value {
                 commits: 1,
                 card: None,
                 folder: None,
+                proposed: false,
             })
             .collect(),
         outbox: 0,
+        refused: Vec::new(),
         withheld: Vec::new(),
         directives: vec![
             directive(

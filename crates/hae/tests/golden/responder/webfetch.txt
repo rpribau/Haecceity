@@ -58,7 +58,7 @@ done
 --- stderr
 [tool] webfetch
 [permission] rejected webfetch http://127.0.0.1:9/nothing (headless plan run)
-[tool error] webfetch: not available in a headless plan run; use read, grep, glob, list
+[tool error] webfetch: refused: this needs a person's yes, and nobody is at the keyboard in this plan run. Plan with read, grep, glob, list, and bash for commands that only read (ls, cat, git log, git show, git diff), and say in the plan what you could not look at.
 [verdict] no_change: answered, nothing changed
 
 === plan_auto: hae run --permission-mode plan --auto go
@@ -69,7 +69,7 @@ done
 --- stderr
 [tool] webfetch
 [permission] rejected webfetch http://127.0.0.1:9/nothing (headless plan run)
-[tool error] webfetch: not available in a headless plan run; use read, grep, glob, list
+[tool error] webfetch: refused: this needs a person's yes, and nobody is at the keyboard in this plan run. Plan with read, grep, glob, list, and bash for commands that only read (ls, cat, git log, git show, git diff), and say in the plan what you could not look at.
 [verdict] no_change: answered, nothing changed
 
 === questions: hae run --questions go

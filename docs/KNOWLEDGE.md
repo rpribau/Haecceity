@@ -118,7 +118,7 @@ those files. There is no file watcher.
 | `/knowledge more <name> <relation> [--in] [--kind <kind>] [--offset n] [--limit n]` | One group of `open` paged, in the same order, with its real total (32 by default, at most 200). The relation is outgoing unless `--in` (or written `<-calls-`); `--kind dependency` is a package's dependency group |
 | `/knowledge show <name>` | The lines the node's evidence names (a symbol's, a heading's, the file's first 200), at most 200, scrubbed. It refuses what the map does not read (hidden, ignored, excluded, a link, too large), anything outside the project, the knowledge store itself and files that are not text |
 | `/knowledge find <words>` | The nodes that best match the words (ranked by text and by closeness to what this turn touched) |
-| `/knowledge find --all <words>` | The same over every project this machine has opened, each hit prefixed with its project's name (credential shapes hidden) |
+| `/knowledge find --all <words>` | The same over every project this machine has opened, each hit prefixed with its project's name (credential shapes hidden). The folders of one repository are one row: this project's, else the first by name |
 | `/knowledge me` | Your projects on this machine, their repositories and branches, [the links between projects](#what-links-two-projects) and, with a team, the cards your published sessions link to; `open repo:<key>` adds the projects on that repository, `recent card:<key>` the sessions of every project that link the card |
 | `/knowledge path <a> -> <b>` | The shortest chain of links between two things (`to` works instead of `->`) |
 | `/knowledge recent <name>` | What past sessions did about it: turns, calls, verdicts, decisions, newest first |
@@ -140,8 +140,8 @@ whole words only. There is no stemming and there are no synonyms (`parsing` does
 
 A symbol also answers to its qualified name, as its key and a work record write it (`StockStore::add_product`,
 `src/stock.rs::StockStore::add_product`). With a team, a card answers to `owner/name#4`, `name#4` and, in its own
-repository, `#4`, and `open`, `made` and `recent` also name what teammates published about your file, symbol, commit or
-card ([`TEAM.md`](TEAM.md#what-a-teammate-gets)).
+repository, `#4`; `open`, `made`, `recent` and `find` also name what teammates published about your file, symbol, commit
+or card, and find by its own name what only they have ([`TEAM.md`](TEAM.md#what-a-teammate-gets)).
 
 The same from a shell, for scripts, with no API key and no model:
 
@@ -149,7 +149,7 @@ The same from a shell, for scripts, with no API key and no model:
 |---|---|
 | `hae knowledge build` | `built: N inserted, …` and the counts (`{"applied": {…}, "stats": {…}}`) |
 | `hae knowledge status` | the store's path and counts (`{"store": "<path>", "stats": {…}}`) |
-| `hae knowledge open <name>` | the node as a tree (the `Answer` JSON) |
+| `hae knowledge open <name>` | the node as a tree (the `Answer` JSON); exits 1 when no node has that name, as `more` and `show` do |
 | `hae knowledge find [--all] <words>` | the ranked hits (the `Answer` JSON). When past chats match and the output is not a terminal (a pipe, a program a session started), the same hits come as the framed quote a model gets, because a chat's words must not reach a model as if they were instructions. `open` and `made` do the same, so `open` of a file a teammate published work on is framed too; with `--json` the framed text is the one field `framed` |
 | `hae knowledge me` | your projects, repositories, cards and links (the `/knowledge me --json` shape) |
 | `hae knowledge forget <key> [--yes]` | deletes an orphan store after asking (nothing else deletes one) |
@@ -257,7 +257,8 @@ map and in tool answers, marked as the model's.
 ### What links two projects
 
 `/knowledge me` has one entry per repository, with its folders under it (the one last worked in first), its branches and
-its links; a folder outside git is an entry of its own. It links two of them only on evidence that one was made with the
+its links; a repository without a remote is one entry with its git worktrees, and a folder outside git is an entry of
+its own. It links two of them only on evidence that one was made with the
 other in mind, and the link says which. **`uses`**: one declares a dependency on a package the other defines, or
 imports, in Python, a name from a module the other defines (`orders → contracts: uses contracts.Order`). **`mentions`**
 ("named in"): a document of the one names the other's repository (`hae-lab/contracts`, `hae-lab/contracts#1`, its
@@ -283,7 +284,8 @@ Each project's past chats are on its map, on by default, kept on your machine on
   turn the lines it changed and whether they are still there, and each commit's word: `made` (committed in the chat),
   `carried` (holds the file exactly as the chat left it), `probable` (a guess); for a teammate's
   chat `listed` (its work record names the commit); `unknown` with its reason, never an
-  empty list. A commit may be given by its id alone, 7 to 40 characters (`made 4f2c91a`).
+  empty list. A commit may be given by its id alone, 7 to 40 characters (`made 4f2c91a`). It counts every chat and shows
+  the newest 20 (`hae knowledge made <name> --limit <n>` for more).
 - `/knowledge chats` (and `hae knowledge chats`) lists this project's chats with what each produced; a chat's `open`
   shows its files, symbols, commits, notes and subagents. The web UI's Knowledge page and the terminal map's
   Conversations page show the same.

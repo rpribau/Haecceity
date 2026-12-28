@@ -345,6 +345,8 @@ pub struct KnowledgeCore {
     started: Mutex<HashSet<String>>,
     /// The one startup warning (§4.3): the store was corrupt and set aside.
     warning: Mutex<Option<String>>,
+    /// What [`NOT_TAKEN`] held: worth knowing, and nothing failed (T107-012).
+    note: Mutex<Option<String>>,
     /// The team store (docs/design/KNOWLEDGE-CORE-2.md §8.3 step 4, audit F10; TK0): the seam the
     /// `knowledge` tool's routing reads (TK4: keys `directive:`, `concept:`, `card:`, `person:`,
     /// `repo:`, `team:` go here) and TK6 sets with [`KnowledgeCore::with_team`]. `None` today.
@@ -770,7 +772,7 @@ impl KnowledgeCore {
             note
         });
         // T49-013: a refused repository is said once, where the person looks.
-        let warning = [warning, note, git_skipped(&extract)]
+        let warning = [warning, git_skipped(&extract)]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{a}\n{b}"));
@@ -797,6 +799,7 @@ impl KnowledgeCore {
             seeds: Mutex::default(),
             started: Mutex::default(),
             warning: Mutex::new(warning),
+            note: Mutex::new(note),
             team: None,
             progress,
             chats: Mutex::default(),
@@ -1796,6 +1799,11 @@ impl KnowledgeCore {
         crate::run::lock(&self.warning).take()
     }
 
+    /// The startup note, once: an older store of this repository, or why this one is read again.
+    pub fn take_note(&self) -> Option<String> {
+        crate::run::lock(&self.note).take()
+    }
+
     /// Why the build reads no git history here, if `knowledge.git` is on and the shared git
     /// decision refuses the project's repository (`/knowledge status`, T49-013).
     pub fn git_skipped(&self) -> Option<String> {
@@ -1952,6 +1960,7 @@ impl KnowledgeCore {
             None => self.own(query).map(|answer| Read {
                 answer,
                 from_team: false,
+                joined: false,
             }),
         }
     }
@@ -2070,7 +2079,7 @@ pub fn cap_new_nodes(batch: &mut Batch, room: u64, exists: &dyn Fn(&str) -> bool
     before - batch.nodes.len()
 }
 
-/// The note [`KnowledgeCore::open`] leaves in a new store folder for the start's one warning:
+/// The note [`KnowledgeCore::open`] leaves in a new store folder for the start's one note:
 /// an old store of the same repository was not taken (T49-018), or the store was brought up to
 /// this format (FIND.md).
 const NOT_TAKEN: &str = "not-taken.txt";

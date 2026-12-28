@@ -13,6 +13,9 @@ pub struct ChatRequest {
     /// Provider id (`hae_config::Config::provider_ids`); empty means the default provider.
     /// Not part of the body: [`crate::ProviderSet`] routes by it.
     pub provider: String,
+    /// The chat this request belongs to (a subagent's: its caller's); empty for one of no chat. Not
+    /// part of the body: [`Provider::scratch`] is a folder of that chat.
+    pub chat: String,
     /// The model id as the provider knows it (no provider segment).
     pub model: String,
     /// System prompt first, then history.
@@ -159,6 +162,8 @@ pub enum ProviderEvent {
     ReasoningDelta(String),
     TextDelta(String),
     ToolCall(ToolCall),
+    /// The model's window as the server side states it with this answer (Claude Code does).
+    ContextWindow(u64),
     Usage(Usage),
     Finish(FinishReason),
 }
@@ -170,7 +175,7 @@ impl ProviderEvent {
         let text = match &mut self {
             Self::ReasoningDelta(t) | Self::TextDelta(t) => t,
             Self::ToolCall(call) => &mut call.arguments,
-            Self::Usage(_) | Self::Finish(_) => return self,
+            Self::ContextWindow(_) | Self::Usage(_) | Self::Finish(_) => return self,
         };
         if hae_config::keys::echoes(text, key) {
             *text = hae_config::keys::NOT_SHOWN.into();
@@ -197,11 +202,15 @@ pub trait Provider: Send + Sync {
     /// `GET /models`, without ids that are clearly not chat models ([`crate::looks_like_chat`]).
     fn list_models(&self) -> BoxFuture<'_, Result<Vec<String>, ProviderError>>;
 
-    /// A folder of `provider`'s own that its model is told of and may use ([`crate::ProviderSet`]:
-    /// `claude-subscription`, T103-009): the engine allows it without an ask.
-    fn scratch(&self, _provider: &str) -> Option<std::path::PathBuf> {
+    /// The folder `provider`'s model is told of in `chat` and may use ([`crate::ProviderSet`]:
+    /// `claude-subscription`, T103-009): the engine allows it without an ask. No other chat has the
+    /// same one (T108-004).
+    fn scratch(&self, _provider: &str, _chat: &str) -> Option<std::path::PathBuf> {
         None
     }
+
+    /// `chat` ended: the folder [`Self::scratch`] gave it goes, with what is in it (T108-004).
+    fn chat_ended(&self, _chat: &str) {}
 
     /// What `provider`'s own server says about `model` (window, output limit, tools), when it
     /// says anything ([`crate::ProviderSet`]: Ollama, LM Studio, OpenRouter). Never an error.

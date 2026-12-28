@@ -273,14 +273,22 @@ config names a program that cannot be switched off; a line at start says which. 
 starts inside. The same holds, with nothing switched off, for a server started by `npx`, `uvx` or `node server.js`, a
 hook that runs `make`, `npm run` or a script of the project: they run what the agent can edit. Do not list those.
 
-**Cost.** On macOS about 7 to 9 ms more per command, and about 20 ms once at each start for the check. On Linux
-more for each command and for each file a program opens; how much is not measured yet.
+**Cost.** On macOS about 7 to 12 ms more per command, and about 20 ms once at each start for the check.
+
+On Linux a command starts 1 to 2 ms later, and each file a program opens takes 0.02 to 0.04 ms more. You do not notice it in
+a build or an ordinary command; you do in one that opens thousands of files and does little with each. Measured on GitHub's
+Ubuntu 24.04 machine: `rg` over 20,000 small files 0.36 s in place of 0.06 s, `grep -r` over the same 0.80 s in place of 0.13 s,
+`cp -r` of 1,000 files 0.21 s in place of 0.06 s (4 to 6 times as long), `git status` over the 20,000 files 0.07 s in place of
+0.05 s, a `cargo build` of 10 crates 4.6 s in place of 4.5 s. If that is too slow for your work, the isolation can be turned off
+([above](#the-isolation-of-the-agents-commands)). That leaves open what it closes: the agent's commands, hooks and servers can
+then read your stored keys and sign-ins, read a `.env` file they do not name (`grep -r`, a script) with no question, and change
+Haecceity's settings.
 
 <a id="the-isolation-on-linux"></a>
 **On Linux.** No setting, no other program to install and no rights beyond your own are needed. It works on **kernel 5.14 or
 later**, x86_64 and aarch64, as a normal user: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 (with Rocky and Alma), Amazon Linux
-2023 and what came after them. **It has not been run on a real Linux yet**: these
-are the systems whose kernels have what it needs. `hae doctor` says what holds on yours.
+2023 and what came after them. Its tests run on Ubuntu 22.04 and 24.04 (x86_64) and 22.04 (aarch64), with kernels 6.8 and
+7.0; the others are named because their kernels have what it needs, and were not tried. `hae doctor` says what holds on yours.
 
 Each program the agent starts asks a small process of Haecceity's (`hae __session` in `ps`) for every file it opens, renames,
 links or removes. That process looks at the file itself, not at the name used, opens it for the program if the policy lets it,
@@ -403,7 +411,7 @@ What Haecceity sends to a model comes from its profile (`crates/hae-provider/src
 first:
 
 1. the **models.dev snapshot** `data/models-dev.json` (window, output limit, tool calling, reasoning flag; shared
-   data, a hint; refreshed by `python3 -I scripts/refresh-models.py`, never fetched at runtime);
+   data, a hint; refreshed by `python3 -I scripts/refresh-models.py --keep-missing`, never fetched at runtime);
 2. **built-in measured profiles**, only on `nvidia`: the five Nemotron models (`KNOWN_MODELS` in `models.rs`) and
    seven models measured on 2026-12-07: `minimaxai/minimax-m3.1-flash`, `mistralai/mistral-large-4-1t-a52b`,
    `moonshotai/kimi-k3.1-pro`, `poolside/laguna-xs-2.1` (no parallel calls), `stepfun-ai/step-5-preview`,
@@ -447,6 +455,7 @@ Laguna) see `research/providers-measured.md` §4.
 
 On a context-overflow error Haecceity reads the window from the message (`maximum context length is N`, `context
 length of N`, `context window of N`, `N … maximum`), else halves the current one, compacts, and retries once. The
+same when Claude Code refuses the prompt itself (`Prompt is too long`). The
 window is kept per model reference in `<data_dir>/learned-limits.json` (next to `sessions/`) and used whenever it is
 lower than the profile's.
 
@@ -509,10 +518,11 @@ your key).
 
 ## 14. The models.dev data
 
-`data/models-dev.json` is a trimmed copy of `https://models.dev/api.json` (fetched 2026-12-08; providers `nvidia`,
+`data/models-dev.json` is a trimmed copy of `https://models.dev/api.json` (fetched 2026-12-27; providers `nvidia`,
 `openrouter`, `openai`, `anthropic`; fields `context`, `output`, `tool_call`, `reasoning`, `temperature`). models.dev
-is MIT licensed (`Copyright (c) 2025 models.dev`); the full licence text is the file's `license` key and is
-reproduced in [`../NOTICE.md`](../NOTICE.md).
+lists no retired model, but the file keeps those it had (`--keep-missing`, T105-003): a proxy, a local endpoint or the
+provider may still serve them. It is MIT licensed (`Copyright (c) 2025 models.dev`); the full licence text is the
+file's `license` key and is reproduced in [`../NOTICE.md`](../NOTICE.md).
 
 ## 15. Claude on your Claude subscription (`claude-subscription`, experimental)
 
@@ -547,10 +557,12 @@ process Haecceity starts, redacted everywhere.
 
 | Route sent to Claude Code | Window | Short names |
 |---|---|---|
+| `claude-sonnet-5-6[1m]` | 1 000 000 | |
 | `claude-sonnet-5-5[1m]` | 1 000 000 | `sonnet`, `sonnet-5.5` |
 | `claude-sonnet-5[1m]` | 1 000 000 | |
 | `claude-haiku-5-5[1m]` | 1 000 000 | `haiku` |
 | `claude-haiku-4-5-20251001` | 200 000 | `claude-haiku-4-5` |
+| `claude-opus-5-6[1m]` | 1 000 000 | |
 | `claude-opus-5-5[1m]` | 1 000 000 | `opus` |
 | `claude-opus-5[1m]` | 1 000 000 | |
 | `claude-opus-4-8[1m]` | 1 000 000 | |
@@ -558,8 +570,14 @@ process Haecceity starts, redacted everywhere.
 | `claude-fable-5-1[1m]` | 1 000 000 | |
 | `claude-mythos-5-2[1m]`, `claude-mythos-5-1[1m]` | 1 000 000 | verified organizations only; never in the picker |
 
-Short, dotted and `anthropic/…` forms resolve to these. Another Claude id is sent as typed and budgeted at 200 000
-(Claude Code's own default for an unknown id); an unknown `…[1m]` id gets no window promise. Another vendor's id
+Short, dotted and `anthropic/…` forms resolve to these. Another Claude id is sent as typed. It is
+budgeted at 1 000 000 when it is a Fable or Mythos, a Sonnet from 5 or an Opus from 4.7, which run with that window by
+default on every plan (Claude Code's documentation, 2026-12-27), and else at 200 000; Opus 4.6 and Sonnet 4.6 have 1M
+only as `…[1m]`, on some plans or for usage credits, so a typed `…[1m]` id gets no window promise. **Claude Code's own
+figure wins:** each answer says which window it used (`modelUsage.<model>.contextWindow`), and Haecceity budgets by that
+from then on, larger or smaller (T105-002); not for an id Claude Code says it does not recognise. `/context`, `/usage`
+and the `usage_updated` event show the window in use. To compact earlier (each request of a long chat counts in full
+against your plan), set `"models": {"claude-sonnet-5-6": {"context_window": 200000}}`. Another vendor's id
 (`gpt-5.1`, `o3`, `gemini-3-pro`) is refused at once with `Model not found for provider claude-subscription: …`,
 so your `fallback_models` serve the turn. `hae models --provider claude-subscription` asks Claude Code for
 your account's own picker (no model request), adding every pinned route it did not name; when Claude Code cannot answer (signed out, not
@@ -652,7 +670,9 @@ Each model call starts `claude -p --model <route> --input-format stream-json --o
 --verbose --include-partial-messages --tools '' --system-prompt-file <f> --settings <f> --setting-sources ''
 --strict-mcp-config --disable-slash-commands --max-turns 1 --permission-mode dontAsk --no-session-persistence
 --mcp-config <json> [--effort <e>] --session-id <uuid>` in its own process group, in the private folder
-`$TMPDIR/hae-claude-cwd-<uid>`: Claude Code names it to the model, so it is one the agent may write. Claude Code's own tools, skills, settings files,
+`$TMPDIR/hae-claude-cwd-<uid>/<chat id>`: Claude Code names it to the model (so the chat's id leaves the machine in
+that path), and the agent may use it without an ask. It is that chat's alone, and it is deleted with what is in it
+when the chat ends: another chat's folder is a place outside the project like any other (T108-004). Claude Code's own tools, skills, settings files,
 slash commands, memory, `CLAUDE.md` files, `@file` mentions, auto-compaction and retries are off. Haecceity's tools
 are listed to it as `mcp__hae__<name>` by an inert inventory that refuses every call: Haecceity runs the tools.
 The conversation is replayed as stream-json frames. `ANTHROPIC_BASE_URL` is a loopback relay on a random port and

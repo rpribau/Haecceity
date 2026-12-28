@@ -542,6 +542,13 @@ pub(crate) fn made_group(data: &Value) -> Option<Group> {
         });
     }
     let mut after = Vec::new();
+    // T107-001: what the answer's limit left out is counted, never dropped in silence.
+    let past = n(&made["more"]);
+    if past > 0 {
+        after.push(format!(
+            "{past} older: hae knowledge made <name> --limit <n>"
+        ));
+    }
     if let Some(now) = made["now"].as_str() {
         after.push(format!("now: {}", clean(now)));
     }
@@ -550,7 +557,7 @@ pub(crate) fn made_group(data: &Value) -> Option<Group> {
     }
     Some(Group {
         verb: "made in".to_owned(),
-        total: members.len() as u64,
+        total: members.len() as u64 + past,
         members,
         more: None,
         after,

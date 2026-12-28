@@ -166,24 +166,32 @@ async fn a_claude_turn_keeps_the_login_token_out_of_tools_sessions_and_traces() 
     assert_eq!(session["provider"], "claude-subscription");
 }
 
-/// T103-009: the folder Claude Code tells the model it works in takes a write in a plain
-/// `hae run`; the temporary folder beside it is still outside.
+/// T103-009, T108-004: the folder Claude Code tells the model it works in is this chat's own. It
+/// takes a write in a plain `hae run` and goes when the chat ends; another chat's folder and the
+/// temporary folder beside it are outside.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_scratch_folder_takes_a_write_without_an_ask() {
+async fn the_scratch_folder_is_the_chats_own_and_goes_with_it() {
     use std::os::unix::fs::MetadataExt;
     let p = Project::new();
     let fakes = tempfile::tempdir().unwrap();
     let (claude, path_var) = fake_claude(&fakes);
     let temp = tempfile::tempdir().unwrap();
     let uid = std::fs::metadata(p.home.path()).unwrap().uid();
-    let scratch = temp.path().join(format!("hae-claude-cwd-{uid}"));
-    for (file, written) in [
-        (scratch.join("probe.py"), true),
-        (temp.path().join("beside.py"), false),
-        (temp.path().join("hae-claude-cwd-x/probe.py"), false),
-    ] {
-        let input = json!({"filePath": file.to_str().unwrap(), "content": "print(1)\n"});
-        let server = upstream("mcp__hae__write", input).await;
+    let all = temp.path().join(format!("hae-claude-cwd-{uid}"));
+    // What an older version left in the folder every project shared, and what another chat keeps.
+    let other = all.join("ses_other");
+    std::fs::create_dir_all(&other).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(all.join("old.txt"), "old project's words\n").unwrap();
+    std::fs::write(other.join("notes.txt"), "other project's words\n").unwrap();
+
+    let run = async |tool: &str, file: &std::path::Path, args: &[&str]| {
+        let mut input = json!({"filePath": file.to_str().unwrap()});
+        if tool == "write" {
+            input["content"] = "print(1)\n".into();
+        }
+        let server = upstream(&format!("mcp__hae__{tool}"), input).await;
         let config = json!({
             "model": "claude-subscription/sonnet",
             "providers": {"claude-subscription": {"settings": {"upstream_url": server.uri()}}},
@@ -191,7 +199,7 @@ async fn the_scratch_folder_takes_a_write_without_an_ask() {
         let run = hae_env(
             &p,
             &config,
-            &["run", "try it"],
+            args,
             &[
                 ("PATH", &path_var),
                 ("TMPDIR", temp.path().to_str().unwrap()),
@@ -206,7 +214,40 @@ async fn the_scratch_folder_takes_a_write_without_an_ask() {
         )
         .await;
         assert!(run.success, "{run:?}");
-        assert_eq!(file.exists(), written, "{}: {run:?}", file.display());
-        assert_eq!(!run.stderr.contains("[permission]"), written, "{run:?}");
+        let sent = server.received_requests().await.unwrap();
+        let sent = String::from_utf8_lossy(&sent.last().unwrap().body).into_owned();
+        (run, sent)
+    };
+    for (tool, file) in [
+        ("write", temp.path().join("beside.py")),
+        ("write", temp.path().join("hae-claude-cwd-x/probe.py")),
+        ("write", all.join("probe.py")),
+        ("read", all.join("old.txt")),
+        ("read", other.join("notes.txt")),
+    ] {
+        let (run, sent) = run(tool, &file, &["run", "try it"]).await;
+        assert!(
+            run.stderr
+                .contains("[permission] rejected external_directory"),
+            "{run:?}"
+        );
+        assert!(!sent.contains("project's words"), "{sent}");
+        assert!(tool == "read" || !file.exists(), "{}", file.display());
     }
+    // The chat's own folder, whose name is known once the chat is: no ask, and gone at the end.
+    let id = p.sessions()[0]["id"].as_str().unwrap().to_owned();
+    let own = all.join(&id);
+    assert!(!own.exists());
+    let (run, _) = run(
+        "write",
+        &own.join("probe.py"),
+        &["run", "--session", &id, "again"],
+    )
+    .await;
+    assert!(run.stderr.contains("[tool] write"), "{run:?}");
+    for word in ["[permission]", "[tool error]"] {
+        assert!(!run.stderr.contains(word), "{run:?}");
+    }
+    assert!(!own.exists());
+    assert!(other.join("notes.txt").exists());
 }

@@ -101,8 +101,17 @@ fn a_model_of_a_provider_with_no_key_says_so() {
     let no_key = Some("no key".to_owned());
     let without = notes(&[]);
     assert!(without.contains(&no_key), "{without:?}");
+    // T108-007: also the rows that say something else.
+    let every = |notes: &[Option<String>]| {
+        (notes.iter()).all(|n| n.as_deref().is_some_and(|n| n.starts_with("no key")))
+    };
+    assert!(every(&without), "{without:?}");
+    assert!(without.iter().any(|n| *n != no_key), "{without:?}");
     let with = notes(&[("NVIDIA_API_KEY", "nvapi-test")]);
-    assert!(!with.contains(&no_key), "{with:?}");
+    assert!(
+        with.iter().flatten().all(|n| !n.contains("no key")),
+        "{with:?}"
+    );
 }
 
 /// No knowledge build unless a test asks for one.

@@ -424,12 +424,19 @@ fn for_model_frames_cuts_whole_groups_and_caps() {
     assert!(full.starts_with(&frame()));
     assert!(!full.contains("groups omitted"), "{full}");
     insta::assert_snapshot!("for_model_open_package", full);
-    // A budget that holds the head and one group: the rest dropped whole, and said so.
-    let head_and_one = full.find("<-groups-").unwrap() + 40;
+    // A budget one short of it all: the last groups dropped whole, and said so.
+    let head_and_one = full.chars().count() - 1;
     let cut = for_model(&a, head_and_one);
     assert!(cut.chars().count() <= head_and_one);
     assert!(cut.contains("-contains->"), "{cut}");
-    assert!(cut.ends_with("groups omitted\n"), "{cut}");
+    // T107-003: which, and how one is read.
+    assert!(cut.contains("groups omitted: "), "{cut}");
+    assert!(
+        cut.contains(
+            "groups --in (1). Read one with `more`: hae knowledge more \"pkg:crates/core\" about --in"
+        ),
+        "{cut}"
+    );
     assert!(!cut.contains("(cut)"));
     // Smaller than the frame: a hard cut, exactly at the cap.
     let tiny = for_model(&a, 120);
@@ -735,7 +742,8 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     };
     let mut labels: Vec<&str> = found.hits.iter().map(|h| h.label.as_str()).collect();
     labels.sort();
-    assert_eq!(labels, ["alpha: parse_invoice", "beta: parse_invoice"]);
+    // T107-008: two folders of one repository are one row, this project's own.
+    assert_eq!(labels, ["alpha: parse_invoice"]);
     assert!(!ghost.join("core.sqlite").exists());
     assert!(
         !store_dir(&data, &ghost).exists(),
@@ -787,6 +795,56 @@ fn two_projects_on_one_remote_merge_in_find_all() {
     // The JSON is `MeView`'s (TK0's shape) and holds no store path.
     let text = serde_json::to_string(&me).unwrap();
     assert!(!text.contains("core.sqlite"));
+}
+
+/// T107-014: the linked worktrees of a repository without a remote are one entry of `me`, and what
+/// two projects share is not said with the names of a minified file.
+#[test]
+fn t107_014_worktrees_without_a_remote_are_one_repository() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let main = base.join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&main, &["worktree", "add", "-q", "../side"]);
+    let other = base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "start"]);
+
+    let facts = registry::ProjectFacts {
+        symbols: (["$", "$$", "A", "createStore", "useState"].into_iter())
+            .map(|s| (s.to_owned(), ["web/app.js".to_owned()].into()))
+            .collect(),
+        files: [("web/app.js".to_owned(), "same".to_owned())].into(),
+        ..Default::default()
+    };
+    let rows: Vec<_> = [&main, &base.join("side"), &other]
+        .into_iter()
+        .map(|root| (registry::row(root, true, 1, 10), Some(facts.clone())))
+        .collect();
+    assert_eq!(
+        rows[0].0.repository.as_deref(),
+        Some(&*format!("repo:local/{}", registry::project_hash(&main))),
+        "the main folder keeps its key"
+    );
+    let me = hae_knowledge::query::me_view(&rows);
+    assert_eq!(me.repositories.len(), 2, "{:?}", me.repositories);
+    assert_eq!(me.links.len(), 1, "{:?}", me.links);
+    assert_eq!(me.links[0].label, "createStore, useState, $");
+    assert_eq!(me.links[0].count, 5);
 }
 
 /// T101-006: a file or symbol a teammate published says its repository and folder, alone in its

@@ -6,9 +6,10 @@
 
 use crate::map::{DocAreaFact, Labelled, MapFacts, PackageFact};
 use crate::query::{
-    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT, MADE_MAX,
-    MAX_LIMIT, NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, Recent, Seeds, commit_key,
-    disambiguate, group_of, hidden, more_of, overview_of, path_keys, sort_groups, terms, why_of,
+    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT, MAX_LIMIT,
+    NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, RECENT_CHATS, Recent, Seeds,
+    commit_key, disambiguate, group_of, hidden, more_of, overview_of, path_keys, sort_groups,
+    terms, why_of,
 };
 use crate::store::{Result, Store};
 use crate::types::{
@@ -871,11 +872,13 @@ impl Inner {
             ));
         }
         out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.session.key.cmp(&b.1.session.key)));
+        let more = out.len().saturating_sub(limit.max(1) as usize) as u32;
         let chats: Vec<MadeIn> = (out.into_iter())
-            .take(limit.clamp(1, MADE_MAX) as usize)
+            .take(limit.max(1) as usize)
             .map(|(_, c)| c)
             .collect();
         Made {
+            more,
             subject: NodeRef::of(subject, 0.0),
             unknown: chats
                 .is_empty()
@@ -1032,7 +1035,7 @@ impl Inner {
                 }
             })
             .collect();
-        sort_groups(&mut groups);
+        sort_groups(node.kind, &mut groups);
         let mut evidence: Vec<Evidence> = Vec::new();
         let candidates = std::iter::once(&node.evidence).chain(
             groups
@@ -1450,17 +1453,21 @@ impl Store for MemStore {
                 },
             },
             Query::Recent { name, limit: l } => match s.resolve(name) {
-                Ok(node) => Answer::Recent(Recent {
-                    name: name.clone(),
-                    items: s.recent(node.id, limit(*l, DEFAULT_LIMIT)),
+                Ok(node) => {
                     // CH3: the chats that changed it come first (the model's "which chat made this").
-                    chats: match node.kind {
+                    let made = match node.kind {
                         NodeKind::File | NodeKind::Symbol | NodeKind::Commit | NodeKind::Card => {
-                            s.made(node, MADE_LIMIT).chats
+                            Some(s.made(node, RECENT_CHATS))
                         }
-                        _ => Vec::new(),
-                    },
-                }),
+                        _ => None,
+                    };
+                    Answer::Recent(Recent {
+                        name: name.clone(),
+                        items: s.recent(node.id, limit(*l, DEFAULT_LIMIT)),
+                        chats_more: made.as_ref().map_or(0, |m| m.more),
+                        chats: made.map(|m| m.chats).unwrap_or_default(),
+                    })
+                }
                 Err(c) => Inner::not_resolved(name, c),
             },
             Query::Made { name, limit: l } => match s.resolve(name) {

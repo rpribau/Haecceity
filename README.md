@@ -322,8 +322,12 @@ repository's.<br><br>
 - In the preview, on macOS and Linux, every command the agent runs is under a policy that keeps it from Haecceity's own
   stored keys, sign-ins and settings, and from `.env` files (it still reads and writes your other files). It is a layer beside the other
   checks, not a guarantee. On Linux it needs kernel 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9) and a
-  user that is not root, and **it has not been run on a real Linux yet**; where it is off, Haecceity says so at start.
+  user that is not root; where it is off, Haecceity says so at start. Its tests run on Ubuntu 22.04 and 24.04 only.
   Windows has no such isolation yet.
+- On Linux the isolation makes a command that opens thousands of files slower: a search of 20,000 files with `rg` took
+  0.36 s in place of 0.06 s, `git status` there 0.07 s in place of 0.05 s, a `cargo build` the same time. You can turn it
+  off (`HAE_ISOLATION=off`, or `"isolation": {"children": "off"}` in your own config); then the agent's commands can read
+  your stored keys and any `.env` file they do not name, and change Haecceity's settings.
   [`docs/PROVIDERS.md`](docs/PROVIDERS.md#the-isolation-of-the-agents-commands).
 
 ## Status and limits

@@ -5,17 +5,79 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
-- **Security: Linux now protects your keys and `.env` files as macOS does** (not yet run on a real Linux: to be confirmed
-  before the release). Every command, hook, MCP server and language
+- **Security: Linux now protects your keys and `.env` files as macOS does.** Every command, hook, MCP server and language
   server the agent starts is kept from Haecceity's stored keys, sign-ins and settings, and from `.env` files you did not
   allow, whatever the command's text. Before, `grep -r KEY .` in automatic mode showed them to the model with no question.
   Nothing to install or set: Linux 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9), x86_64 or aarch64, not as
   root. Elsewhere Haecceity says at start that the isolation is off, and `hae doctor` says why and what to do. Programs that
-  mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside
+  mount or sandbox themselves (bubblewrap, rootless Podman) and 32-bit programs do not run inside. A command that opens
+  thousands of files is slower: `rg` over 20,000 files took 0.36 s in place of 0.06 s, a `cargo build` the same time
   ([docs/PROVIDERS.md](docs/PROVIDERS.md#the-isolation-on-linux)) (T104-001).
+- **One chat, one work record.** Publishing a chat again replaces its record in the same write; it left two, and lists,
+  `knowledge me` and withdraw did not agree. Repositories that hold such pairs show one after the next sync. A chat
+  published from inside no longer waits again when it ends, unless it did more work (T106-001).
+- **A comment or close the forge refused for good is no longer lost in silence.** You are told once, with its text, whichever `hae`
+  dropped it: `hae team sync` and `hae run "/team sync"` then exit 1. `/team outbox` keeps the text until you drop it (T106-002).
+- **Privacy: work records now name the base of the branch**, as the docs said; it was always empty. It is the name of the branch
+  yours was made from, also one you never pushed; `/team publish --view` shows it (T106-003).
+- Closing the browser tab ends the chat for the team after about ten seconds, as the docs said; its record came only when `hae
+  serve` stopped. With `team.publish: "auto"` that is when it is sent (T106-004).
+- The Team page shows the work record of the chat you just left at once, not at the next sync (T106-007).
+- **Privacy: a file the model wrote by another name of the project's folder is now in the work record** (`/tmp/…` for `/private/tmp/…`
+  on macOS, or a link of yours), by its path in the repository; such a chat could have no record at all (T106-008).
+- `hae team rebuild` no longer calls withdrawn directives new; a card that is only proposed says so in `/team` and after a
+  publish; **Confirm** in Triage links only the chats it showed; a team-only card has no "issue open" (T106-005, T106-006).
+- **Plan mode: git aimed at another repository reads that repository.** With `workdir` in a sibling clone it silently
+  answered with this project's history; with `cd` or `-C` it is refused and says to use `workdir` (T108-001).
+- **Security: the guards read a command from the folder it runs in.** With `workdir` in `.git`, `--auto` let a command
+  write `.git/config` with no question; `.env` files, keys and skill files were looked for in the wrong folder too
+  (T108-001).
+- A headless plan runs the git that only reads: `git show`, `git diff`, `git log -p`, `git branch --list "ma*"`. A refusal
+  says what was refused, why, and what to run instead (T108-002).
+- A headless plan is told that the run ends at its plan and that a question is answered in words, so it no longer ends
+  with "the briefing follows" (T108-003).
+- **`claude-subscription`: the folder Claude Code works in is one per chat, deleted when the chat ends.** It was one per
+  account, and a chat could read what another project's chat had left there. Its path, which Claude Code sends to
+  Anthropic, now holds the chat's id. An old `$TMPDIR/hae-claude-cwd-<uid>` keeps its files: delete it (T108-004).
+- **`hae knowledge open`, `more` and `show` exit 1 for a name that is not there** or a project with no store; it was 0
+  (T108-006).
+- `/review` with nothing to review says so once; every model of a provider with no key says "no key", at any width; a
+  mistyped `/team` verb is answered while a turn runs (T108-005, T108-007, T108-008).
+- The program of a `sed` or `awk` that opens no file, what `zip -x` leaves out and the title and body of a `gh pr` or `gh
+  issue` are text, not names of files (T108-010).
+- **What a teammate published is found by its own name**: `open`, `made`, `recent` and `find` take a file's or a symbol's
+  bare name, a branch, a login and a concept, also in a new clone without a map. Your own file or symbol no longer
+  answers "ambiguous" with another repository's (T107-002).
+- `/knowledge made` counts every chat and shows 20, a teammate's newest among them; it stopped at 5 and said "5 chats"
+  (T107-001). `hae knowledge made --limit <n>` is new.
+- `/knowledge open` of a card gives its chats, pull request and people first, and names what it leaves out with the
+  command that shows it (T107-003).
+- **A concept is no longer linked to a repository's name or a card's reference**, and a link by another name of a concept
+  says so. `/ontology` lists the other names; `/ontology unalias <concept> <name>` (**Other names** on the page) takes one
+  away (T107-004).
+- The Team map's side panel no longer says "0 files … Not built yet" (T107-005).
+- Paths in the titles and turns of past chats are shown; long ones with capitals and digits were hidden as `***`.
+  Titles stored before keep it. A password in a URL is hidden also when it holds a `/`, `?` or `@` (T107-006).
+- **A secret in a link's path or query is hidden**, and a passage, note or team card with one in the path is refused: a
+  chat's webhook, a signed link, `?token=`. Ids of documents and UUIDs in links go too; links to commits stay (T107-017).
+- `/knowledge open` prints a text on its own lines, and no store number that reads as an issue (T107-007).
+- `find --all` has one row for the clones of a repository (T107-008). Worktrees of a repository without a remote are one
+  entry of `/knowledge me` (T107-014). `#13` of a pull request opens the pull request (T107-015).
+- **A work record says how many symbols it does not name** when a chat changed more than 20 in one file: one more number
+  that leaves the machine (T107-009).
+- `hae team ontology approve` takes a proposal's id (T107-010); `/card comment` and `/card close` take another
+  repository's card, `owner/name#4` (T107-011).
+- A new clone says that an older store was left alone as a `[warning]`, not an `[error]` (T107-012). `/kanban` heads its
+  board `owner/name` (T107-016).
+- The first `/team` of a `hae serve` no longer waits about 10 seconds (T107-013).
 - **Long chats on the newer Claude models go on again.** Compaction (automatic or `/compact`) asked for thinking off,
   which those models refuse with a 400; a chat that got stuck there continues with `-c`. A turn that failed says so in
   `hae knowledge show turn:<chat>/<n>` (T105-001).
+- **Sonnet 5.6 and Opus 5.6 use their whole 1M window on `claude-subscription`**, not 200,000 tokens, and are in the model
+  list. The window Claude Code reports with each answer is the one used; `/usage`, and `/context` before the first step,
+  show it. A prompt Claude Code itself calls too long is compacted and sent again (T105-002).
+- The built-in model data is of 2026-12-27: it adds Opus 5.6 and Sonnet 5.6 (thinking levels and the 1M window on the
+  `anthropic` provider) and 45 other models, and keeps every model it had (T105-003).
 - **A finished web chat's work record is no longer lost when the next chat opens**, and `/team distrust`, a mute or a card
   answer saved by one `hae` is no longer undone by another one running beside it. Close older versions: they still do
   it (T102-001).

@@ -412,6 +412,41 @@ async fn session_start_hooks_run_for_the_new_session() {
     h.shutdown().await;
 }
 
+/// T108-008: a mistyped `/team` verb gets its answer while the turn runs, not after it.
+#[tokio::test]
+async fn a_mistyped_team_verb_is_answered_while_a_turn_runs() {
+    let wait = Arc::new(WaitTool::default());
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![calls(&[("w1", "wait", "{}")]), text("done")]);
+    let deps = deps(
+        dir.path(),
+        provider.clone(),
+        registry(vec![wait.clone()]),
+        json!({}),
+    );
+    let mut h = Harness::from_deps(deps, provider, dir).await;
+    h.send(Op::UserInput { text: "go".into() }).await;
+    loop {
+        if let AgentEvent::ToolCallStarted { .. } = recv(&mut h.handle).await {
+            break;
+        }
+    }
+    h.send(command("team", "snyc")).await;
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let AgentEvent::CommandReply { is_error, .. } = recv(&mut h.handle).await {
+                break is_error;
+            }
+        }
+    })
+    .await;
+    assert_eq!(answered, Ok(true), "answered before the turn ended");
+    if let Some(token) = wait.token.lock().unwrap().as_ref() {
+        token.cancel();
+    }
+    h.shutdown().await;
+}
+
 /// `/new` sent while a turn runs waits for it (`Busy::Wait`): the turn ends and is saved in the
 /// old session before the switch; nothing is dropped.
 #[tokio::test]

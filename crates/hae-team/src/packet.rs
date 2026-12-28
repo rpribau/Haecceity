@@ -65,6 +65,14 @@ pub struct Packet {
     pub notes: Vec<Note>,
 }
 
+impl Packet {
+    /// The card a screen names the record by: a decided one before a proposed one (T106-006).
+    pub fn main_card(&self) -> Option<&PacketCard> {
+        let decided = |c: &&PacketCard| c.trust != hae_knowledge::Trust::Proposed;
+        self.cards.iter().find(decided).or(self.cards.first())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketSession {
     /// `s:` + 16 hex of sha256(team hash ‖ session id) (audit F19).
@@ -104,6 +112,13 @@ pub struct Touched {
     pub path: String,
     pub change: Change,
     pub symbols: Vec<String>,
+    /// How many more the chat changed in the file, past [`SYMBOLS_PER_FILE_MAX`] (T107-009).
+    #[serde(default, skip_serializing_if = "none")]
+    pub more_symbols: u32,
+}
+
+fn none(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,19 +435,21 @@ pub fn build(
         .filter(|(p, _)| path_ok(p))
         .take(TOUCHED_MAX)
     {
-        let symbols = match change {
+        let mut symbols: Vec<String> = match change {
             Change::Edited | Change::Created => {
                 (symbols.remove(&path).unwrap_or_default().into_iter())
                     .filter(|q| !q.is_empty())
-                    .take(SYMBOLS_PER_FILE_MAX)
                     .collect()
             }
             Change::Read | Change::Deleted => Vec::new(),
         };
+        let more_symbols = symbols.len().saturating_sub(SYMBOLS_PER_FILE_MAX) as u32;
+        symbols.truncate(SYMBOLS_PER_FILE_MAX);
         kept.push(Touched {
             path: clean(&path, 1_000),
             change,
             symbols,
+            more_symbols,
         });
     }
     let touched = kept;
@@ -580,6 +597,29 @@ pub fn session_ref(team_hash: &str, session: &str) -> String {
     h.update(team_hash.as_bytes());
     h.update(session.as_bytes());
     format!("s:{}", &format!("{:x}", h.finalize())[..16])
+}
+
+/// What a record says a chat did (T106-001): two records of one chat with the same are one to a
+/// person. Not what a later turn or the model tier adds with no work: the verdict, the labels, a
+/// proposal, a file only read.
+pub fn work(p: &Packet) -> String {
+    use sha2::{Digest, Sha256};
+    let touched: Vec<_> = (p.touched.iter())
+        .filter(|t| t.change != Change::Read)
+        .collect();
+    let cards: Vec<_> = (p.cards.iter())
+        .filter(|c| c.trust != hae_knowledge::Trust::Proposed)
+        .map(|c| &c.key)
+        .collect();
+    let of = (
+        &p.repository.key,
+        &p.repository.branch,
+        touched,
+        &p.commits,
+        cards,
+    );
+    let bytes = serde_json::to_vec(&of).unwrap_or_default();
+    format!("{:x}", Sha256::digest(&bytes))
 }
 
 /// The repository path of a packet: `people/<login>/packets/<yyyy>/<mm>/<id>.json`, the year and

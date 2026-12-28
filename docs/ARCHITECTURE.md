@@ -87,7 +87,7 @@ Decisions from the original design that still hold:
    `crates/hae-core/src/session.rs`).
 5. **Model profiles** (PV2, `crates/hae-provider/src/profile.rs`) decide window, output limit, sampling, thinking
    field, rejected fields and first-byte wait per `(provider, model)`, merged lowest first: the models.dev snapshot
-   (`data/models-dev.json`, refreshed by `scripts/refresh-models.py`, never fetched at runtime) → built-in measured
+   (`data/models-dev.json`, refreshed by `scripts/refresh-models.py --keep-missing`, never fetched at runtime) → built-in measured
    profiles (the Nemotron table `KNOWN_MODELS` in `models.rs`: 262 144 tokens for the four large models, 65 536 for
    `nvidia/nemotron-3.5-bolt-e4b`; and seven other NVIDIA models measured 2026-12-07; only on `nvidia`; and the pinned
    Claude routes of `claude-subscription`, `claude_code/catalog.rs`, CS1) → what Ollama,
@@ -174,7 +174,7 @@ is unchanged). No tool output, model text, prompt or diff. `call`/`hook`/`remind
 | Slash-command registry | `hae-protocol/src/commands.rs`; entries in `hae-core/src/commands/` and `hae-tui/src/commands/` | `CommandDef{name, aliases, summary, group, args, takes_args, class, run, surfaces, busy, hidden}` and `CommandDef::DEFAULT`, `Group`, `Class` (`Control`, `Prompt`), `Run` (`Engine`, `Frontend`, `Turn`), `Surfaces`, `Busy` (`Now`, `Wait`), `normalize`, `parse_slash`, `find`, `suggest`, `unknown_message`; `hae_core::commands::{builtin_commands, version_lines}`, `hae_tui::builtin_commands`; `EngineDeps::commands` (the front end's own defs, for `/help` and the reserved names) | **New** (CMD-P0): one file per command plus one line in `BUILTINS`/`COMMANDS`; recipe in `design/notes/CMD-P0.md`. CM3 adds `/agents`, `/hooks`, `/plugins`, `/tools` (`Busy::Now`, project items marked); CM5 adds `/diff` and the prompt turns `/init`, `/review`, `/security-review` (hidden agents `hae-init`, `hae-review`). CM4: `/config`, `/memory` (AG3: `pending | approve <n> | reject <n>`), `/doctor`, `/trace` (whitelisted fields, every reply through `commands::config::scrub`; `design/notes/CM4.md`) |
 | Config | `hae-config/src/schema.rs`, `providers.rs` | `Config`, `ProviderConfig`, `ProviderEntry`, `Dialect`, `BUILTIN_PROVIDERS`, `DEFAULT_PROVIDER`, `Config::{provider_ids, provider_config, parse_model_ref, model_ref, provider_key_names}`, `VerifyConfig` (V1), `ModelOverride`, `AgentConfig`, `AgentMode`, `CommandConfig`, `McpServerConfig::{Local, Remote}` (+ `McpServerOptions`, flattened, and `enabled()`/`timeout_ms()`/`options()`; MC2), `PermissionConfig`, `CompactionConfig`, `ToolOutputConfig`, `TuiConfig`, `DEFAULT_MODEL`, `DEFAULT_BASE_URL`, `CONFIG_SCHEMA_VERSION` | **Yes**: `providers`, `ProviderEntry`, `Dialect`, `ProviderConfig.dialect` and the reference functions (PV1); `version` added and `small_model` removed (v0.1, C3/B15); `PermissionConfig::deserialize` implemented (was a stub); `timeout_ms` doc now covers each tool call |
 | Config loading | `hae-config/src/load.rs`, `paths.rs` | `load(&LoadOptions) -> Result<LoadedConfig, ConfigError>`, `parse_jsonc`, `merge_values`, `substitute`, `config_dir/data_dir/state_dir`, `frontmatter::{parse, FrontmatterError}` | **Yes**: `LoadedConfig.warnings` (v0.1, C3); `frontmatter` added (extensions F2); `LoadedConfig.{trusted_permission, project_commands}` and `Default` (F1, T24-001); markdown agent/command layers, `LoadedConfig.sources` (`ItemSource`), `display_path`, `BUILTIN_AGENTS` (F3); `LoadedConfig.skills`, `SkillInfo`, `discover_skills`, `MAX_SKILLS`, `skill` rows in `sources` (F5); `LoadedConfig.{trusted_agent_permission, project_env_reads}`, `escapes_root`, `within` (T25-001…004); `LoadedConfig.plugins`, `PluginInfo`, `PluginsConfig`, `ItemSource.plugin`, `plugin` rows, `HookConfig.plugin_dir` (F8) |
-| Provider | `hae-provider/src/{request,registry}.rs` | `trait Provider { stream_chat(ChatRequest) -> BoxFuture<Result<EventStream>>; list_models() }`, `ProviderEvent::{ReasoningDelta, TextDelta, ToolCall, Usage, Finish}`, `ToolChoice`, `ProviderSet` (routes by `ChatRequest::provider`, builds each provider on first use with its own key) | Signature no; `ChatRequest.provider` and `ProviderSet` (PV1); the doc comment now says core retries a stream that fails after output (`StreamIdle`, `Transport`) |
+| Provider | `hae-provider/src/{request,registry}.rs` | `trait Provider { stream_chat(ChatRequest) -> BoxFuture<Result<EventStream>>; list_models() }`, `ProviderEvent::{ReasoningDelta, TextDelta, ToolCall, ContextWindow, Usage, Finish}`, `ToolChoice`, `ProviderSet` (routes by `ChatRequest::provider`, builds each provider on first use with its own key) | Signature no; `ChatRequest.provider` and `ProviderSet` (PV1); the doc comment now says core retries a stream that fails after output (`StreamIdle`, `Transport`) |
 | Provider impl | `hae-provider/src/{client,error,models,http}.rs` | `ApiKey::resolve(config, env, project_root)`, `NvidiaProvider::new(config, key)`, `ProviderError` + `is_retryable`, `KNOWN_MODELS`, `model_info`, `looks_like_chat`, `build_client`, `ChatRequest::without_param` | **Yes**: `ProviderError::Config`, a provider with no key variables sends no auth header, `anthropic.rs` (PV5a) wired behind `Dialect::AnthropicMessages` (PV1); `claude_code/` (`ClaudeCodeProvider`, CS1) behind `Dialect::ClaudeCode`: the official Claude Code CLI on the user's subscription through a loopback single-admission relay (notes `docs/design/notes/CS1.md`); `check_model_id` and `UnsupportedModel` removed, `UnsupportedParam` and `FirstByteTimeout` added, an in-stream `error` event is a `ProviderError` (PV0); `RateLimited` carries `retry_after` and is also produced by 503 with `Retry-After` (T17-001); `build_client` added (T15-001), now also used by `webfetch` and MCP HTTP and adds `SSL_CERT_FILE` roots on every platform (B1) |
 | Tools | `hae-tools/src/tool.rs` | `trait Tool { name; definition; execute(args, ToolContext) -> BoxFuture<Result<ToolOutput, ToolError>> }`, `trait PermissionGate { ask(PermissionAsk) }`, `ToolContext`, `ToolError` | No |
 | Registry | `hae-tools/src/{registry,truncate}.rs` | `ToolRegistry::{with_builtins, register, get, parse_arguments, definitions(visible)}`, `truncate_output` | Signatures no; `parse_arguments` now coerces string scalars and returns plainer errors |
@@ -605,10 +605,12 @@ knows exit **2** with `unknown command /x; did you mean /y?` and no request. A c
   policy without `--auto` and never approves;
 - `allow`/`deny` rules from the config apply either way;
 - start mode `--permission-mode` or `auto` (`tui.permission_mode` is ignored); in plan mode (`--permission-mode plan`,
-  `--agent plan` or the user's `default_agent: plan`) every ask is rejected with feedback: `not available in a headless
-  plan run; use read, grep, glob, list`, or for one of those four what was refused (trust items open no ask). With
+  `--agent plan` or the user's `default_agent: plan`) every ask is rejected with feedback
+  (`responder.rs::PLAN_REFUSED`, which names the tools and the `bash` commands that do run), or for a `bash` command, `read`,
+  `grep`, `glob` or `list` what was refused and why (T108-002) (trust items open no ask). With
   `--auto` a plan run may also read outside the project (`external_directory` is answered `Once`, nothing else;
   T103-003); it stays a plan: edits and commands that write are denied before any ask.
+  The model is told that the run ends at `exit_plan` and that a question is answered in words (`PLAN_ALONE`, T108-003).
   `exit_plan` and `ask_user` are rejected without feedback, so the turn ends `PermissionRejected` (exit 0, as the plan or
   the question was delivered) and `--format text`
   prints the plan (`metadata.plan`), or `[question] <question>` and one `  - <option>` line per option, on stdout.
@@ -1078,15 +1080,19 @@ is set and, with `approve`, that request is answered `Once` after the mode is se
 2. plan mode's hard denies come first, before any rule or approval (`plan_denied`, T39-001): every `edit`,
    `todowrite` (`plan mode: the plan is your checklist`), and a `bash` request with a pattern `plan_read_only`
    cannot prove read-only (`Permission denied: plan mode `<pattern>` is not read-only; describe this step in the
-   plan instead`). Read-only: no marker, no `>`, words that `plan_words` reads without `$`, backtick, `(`, `;`,
+   plan instead`, or what to run instead where a form that reads exists: `plan_instead`, T108-002). Read-only: no marker, no `>`, words that `plan_words` reads without `$`, backtick, `(`, `;`,
    `&`, `|`, `!`, `#`, a program in `PLAN_READ_ONLY` named exactly (no path, no `NAME=value` prefix), `git` with a
-   `PLAN_GIT` subcommand and no `-O`/`--output`/`--open-files-in-pager` (abbreviations included), `find` without
+   `PLAN_GIT` subcommand (`git_read_only`, the one rule for what a git command may do) and no `-O`/`--output`/`--open-files-in-pager` (abbreviations included), `find` without
    `-exec`/`-ok`/`-delete`/`-fprint`/`-fls`, `rg` without `--pre`/`--hostname-bin`, `file` without `-C`; `git`,
    `find`, `rg`, `file` also refuse an unquoted glob or brace word. A read-only command then asks where the `read`
    tool would (`plan_reads_allowed`): a path word outside the project (absolute elsewhere, `~`, `..`, a link out),
    a path a content reader (`PLAN_CONTENT_READERS`, `git`, a `<` redirect) reads that `read` asks for (`.env`) or
-   denies (then denied), a glob a content reader expands, a recursive read with hidden files (`grep -r`, `diff -r`,
-   `rg --hidden`/`-u`/`--no-ignore`). The check runs again when a dialog opened
+   denies (then denied), git that prints files it does not name where the rules close files of the person's own, or
+   with an option that leaves git's own files (`--no-index`, `--ext-diff`; a `.env` file git keeps is shown as binary, T95),
+   a glob a content reader expands, a recursive read with hidden files (`grep -r`, `diff -r`,
+   `rg --hidden`/`-u`/`--no-ignore`). The ask says why. git runs in the repository of the folder `bash` starts in
+   (`workdir`), and is denied after a `cd` into another one; the guards read a command's words from that folder too, in
+   every mode (`runs_in`, T108-001). The check runs again when a dialog opened
    before plan mode is approved after it. Plan mode skips the session's "always" approvals; `ask_for` offers no
    "always" in plan mode; edit/write and `todowrite` are hidden from the model there;
 3. an approval for `*` does not lift an ask from a rule narrower than `*` (a config file, `*.env`), matching what

@@ -84,6 +84,7 @@ fn compute(
     let (mut open_pr, mut merged_pr, mut branch_recent, mut confirmed_session) =
         (false, false, false, false);
     let mut maybe: HashSet<i64> = HashSet::new();
+    let mut sessions: HashSet<i64> = HashSet::new();
     for link in &links {
         let Some(src) = team.node_by_id(link.src)? else {
             continue;
@@ -115,7 +116,9 @@ fn compute(
                 }
             }
             NodeKind::Session => {
-                facts.sessions += 1;
+                // Its branch and its person may both have linked it (T106-001).
+                sessions.insert(src.id);
+                facts.sessions = sessions.len() as u64;
                 last_event = last_event.max(at);
                 if link.trust == Trust::Confirmed {
                     confirmed_session = true;
@@ -453,7 +456,11 @@ pub fn state_line(
             }
             let pull = node.extra.get("is_pull").and_then(Value::as_bool) == Some(true);
             let what = if pull { "pull request" } else { "issue" };
-            parts.extend(on_forge(&node.extra).map(|s| format!("{what} {s}")));
+            // T106-006: a team-only card has a state and no issue.
+            match card_number(node) {
+                Some(_) => parts.extend(on_forge(&node.extra).map(|s| format!("{what} {s}"))),
+                None => parts.push("the team's own card, no issue".to_owned()),
+            }
             // A mirrored card's own pull request says the same again.
             let own = node.key.replacen("card:", "pr:", 1);
             for (e, pr) in neighbours(team, node, Relation::Links, false)? {
@@ -765,10 +772,13 @@ pub fn me_cards(
         if s.author.as_deref() != Some(account) {
             continue;
         }
-        for (e, card) in neighbours(team, &s, Relation::Links, true)? {
-            if card.kind == NodeKind::Card && e.counts() {
-                *counts.entry(card.key).or_default() += 1;
-            }
+        let cards: std::collections::BTreeSet<String> =
+            (neighbours(team, &s, Relation::Links, true)?.into_iter())
+                .filter(|(e, card)| card.kind == NodeKind::Card && e.counts())
+                .map(|(_, card)| card.key)
+                .collect();
+        for card in cards {
+            *counts.entry(card).or_default() += 1;
         }
     }
     let mut out = Vec::new();

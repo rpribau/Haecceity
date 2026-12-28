@@ -312,7 +312,8 @@ fn status(team: &TeamCore) -> Reply {
     Reply::plain(text).with_data(data)
 }
 
-/// `/team outbox` (T102-005): what this machine keeps for the next sync, and how to drop it.
+/// `/team outbox` (T102-005): what this machine keeps for the next sync, and how to drop it;
+/// then what the forge refused for good, with its text, until it is dropped too (T106-002).
 fn outbox(team: &TeamCore) -> Reply {
     let kept = team.outbox();
     let mut text: Vec<String> = (kept.iter())
@@ -322,10 +323,18 @@ fn outbox(team: &TeamCore) -> Reply {
         true => "nothing waits to be sent".into(),
         false => "the next sync sends them · /team outbox drop <id>|all: never send it".into(),
     });
-    let rows: Vec<_> = (kept.iter())
-        .map(|(id, what)| serde_json::json!({ "id": id, "what": what }))
-        .collect();
-    Reply::plain(text.join("\n")).with_data(serde_json::json!({ "outbox": rows }))
+    let refused = crate::team::refused(&team.paths());
+    if !refused.is_empty() {
+        text.push("not sent (/team outbox drop <id>|all: no longer listed):".into());
+        text.extend(refused.iter().map(|(id, line)| format!("{id}  {line}")));
+    }
+    let rows = |of: &[(String, String)]| -> Vec<_> {
+        (of.iter())
+            .map(|(id, what)| serde_json::json!({ "id": id, "what": what }))
+            .collect()
+    };
+    let data = serde_json::json!({ "outbox": rows(&kept), "refused": rows(&refused) });
+    Reply::plain(text.join("\n")).with_data(data)
 }
 
 /// The `/team` line of `team.chats.share`.
@@ -651,6 +660,9 @@ fn status_text(s: &TeamStatus) -> String {
             ""
         }
     ));
+    for line in &s.refused {
+        out.push(format!("not sent: {line}"));
+    }
     if s.merged {
         out.push(hae_team::views::MERGED_NOTE.to_owned());
     }
@@ -660,10 +672,7 @@ fn status_text(s: &TeamStatus) -> String {
             visible(&p.title),
             p.files,
             p.commits,
-            p.card
-                .as_deref()
-                .map(|c| format!(", {}", visible(c)))
-                .unwrap_or_default(),
+            p.card_text().map(|c| format!(", {c}")).unwrap_or_default(),
             match &p.folder {
                 Some(folder) =>
                     format!("made in {}: open hae there to publish it", visible(folder)),
@@ -765,7 +774,7 @@ fn triage(team: &TeamCore, evaluate: bool) -> Result<Reply, String> {
         hae_team::proposer::triage(&*store, own.as_deref(), now()).map_err(|e| e.to_string())?;
     // A lead's triage also lists the concept proposals waiting for `/ontology accept|reject`.
     if own.is_none() {
-        t.concept_proposals = super::ontology::proposals(team)
+        t.concept_proposals = super::ontology::proposals(&team.paths())
             .into_iter()
             .map(Into::into)
             .collect();

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -114,6 +114,8 @@ pub struct Identity {
     pub head: Option<String>,
     /// `origin/HEAD`'s branch, when the clone knows it.
     pub default_branch: Option<String>,
+    /// The branch the current one was made from ([`base_of`]).
+    pub base: Option<String>,
 }
 
 impl Identity {
@@ -131,9 +133,19 @@ impl Identity {
 }
 
 /// The project's [`Identity`], `None` outside a git repository (or `git` absent, or past the
-/// deadline). At most five commands, one 2 s deadline for all of them.
+/// deadline). At most seven commands, one 2 s deadline for all of them.
 pub fn identity(root: &Path) -> Option<Identity> {
     identity_with("git", root, DEADLINE)
+}
+
+/// The folder of the repository `root` is a linked worktree of (`<folder>/.git/worktrees/<name>`,
+/// checked by [`crate::safe_git::locate`]): without a remote it names them all (T107-014).
+fn main_folder(root: &Path) -> Option<PathBuf> {
+    let repo = crate::safe_git::locate(root, true).ok()??;
+    let trees = repo.git_dir.parent()?;
+    let common = trees.parent()?;
+    let linked = trees.file_name()? == "worktrees" && common.file_name()? == ".git";
+    (linked && repo.git_dir.join("commondir").is_file()).then(|| common.parent().map(Into::into))?
 }
 
 pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> Option<Identity> {
@@ -183,7 +195,10 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
             (format!("repo:{id}"), label, Some(id))
         }
         None => (
-            format!("repo:local/{}", crate::registry::project_hash(root)),
+            format!(
+                "repo:local/{}",
+                crate::registry::project_hash(&main_folder(root).unwrap_or_else(|| root.into()))
+            ),
             folder(),
             None,
         ),
@@ -193,6 +208,8 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
     if expired.get() {
         return None;
     }
+    // After the check: a slow reflog costs the base, not the identity.
+    let base = (branch.as_deref()).and_then(|b| base_of(b, default_branch.as_deref(), git));
     Some(Identity {
         repository,
         label: cap(&label, 100),
@@ -200,7 +217,51 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
         branch: branch.map(|b| cap(&b, 100)),
         head,
         default_branch,
+        base,
     })
+}
+
+/// T106-003: the branch `branch` was made from, as this clone's reflog says (`git switch -c`,
+/// `git checkout -b`), else the default branch; none for the default branch itself, and none
+/// when neither is known. A name only, never a guess from the commits.
+fn base_of(
+    branch: &str,
+    default: Option<&str>,
+    git: impl Fn(&[&str]) -> Option<String>,
+) -> Option<String> {
+    if default == Some(branch) {
+        return None;
+    }
+    let log = |of: &str| git(&["log", "-g", "--format=%gs", of, "--"]);
+    let made = log(&format!("refs/heads/{branch}")).and_then(|l| {
+        let first = l.lines().last()?;
+        Some(first.strip_prefix("branch: Created from ")?.to_owned())
+    });
+    let made = match made.as_deref() {
+        // `git switch -c <branch>`: where HEAD was then.
+        Some("HEAD") => log("HEAD").and_then(|l| {
+            let to = format!(" to {branch}");
+            (l.lines().rev())
+                .find_map(|l| l.strip_prefix("checkout: moving from ")?.strip_suffix(&to))
+                .map(str::to_owned)
+        }),
+        _ => made,
+    };
+    let made = made.map(|m| {
+        let m = m.strip_prefix("refs/remotes/").unwrap_or(&m);
+        let m = m.strip_prefix("refs/heads/").unwrap_or(m);
+        m.strip_prefix("origin/").unwrap_or(m).to_owned()
+    });
+    // A commit id or an expression (`HEAD~2`) is no branch; the remote's own copy is no base.
+    let named = |m: &String| {
+        m != branch
+            && m != "HEAD"
+            && !(m.len() >= 7 && m.chars().all(|c| c.is_ascii_hexdigit()))
+            && !m.contains(['~', '^', ':', '@', '{', ' '])
+    };
+    (made.filter(named))
+        .or_else(|| default.map(str::to_owned))
+        .map(|b| cap(&b, 100))
 }
 
 /// The `Repository`, `Forge` (`Repository hosted_on Forge`) and current `Branch` (`Branch
@@ -245,10 +306,11 @@ pub fn identity_batch(id: &Identity, session: Option<&str>, at: u64) -> Batch {
     }
     let branch = id.branch_key();
     if let (Some(key), Some(name)) = (&branch, &id.branch) {
-        let extra = match &id.head {
-            Some(head) => serde_json::json!({ "head": head }),
-            None => serde_json::json!({}),
-        };
+        let mut extra = serde_json::Map::new();
+        for (k, v) in [("head", &id.head), ("base", &id.base)] {
+            extra.extend(v.as_ref().map(|v| (k.to_owned(), v.as_str().into())));
+        }
+        let extra = serde_json::Value::Object(extra);
         batch.nodes.push(det_node(
             key,
             NodeKind::Branch,
@@ -855,6 +917,55 @@ mod tests {
             repo.unwrap().extra,
             serde_json::json!({ "remote": "github.com/Acme/billing" })
         );
+    }
+
+    /// T106-003: a branch's base is the branch it was made from, else the default branch.
+    #[test]
+    fn a_branch_knows_what_it_was_made_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(tmp.path())
+                .env("HOME", tmp.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let base = || {
+            let id = identity_with("git", tmp.path(), Duration::from_secs(30)).unwrap();
+            let batch = identity_batch(&id, None, 7);
+            let branch = batch.nodes.iter().find(|n| n.kind == NodeKind::Branch);
+            let of = branch.unwrap().extra.get("base").cloned();
+            of.map(|b| b.as_str().unwrap().to_owned())
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        assert_eq!(base(), None, "main came from nothing");
+        for (make, from) in [
+            (&["switch", "-q", "-c", "feat/a"][..], Some("main")),
+            (&["checkout", "-q", "-b", "feat/b"], Some("feat/a")),
+            (&["switch", "-q", "-c", "fix/c", "main"], Some("main")),
+            // a commit is no branch, and this clone knows no default one
+            (&["switch", "-q", "-c", "fix/d", "HEAD~0"], None),
+        ] {
+            git(make);
+            assert_eq!(base().as_deref(), from, "{make:?}");
+        }
+        git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        assert_eq!(base().as_deref(), Some("main"), "the default branch");
+        git(&["switch", "-q", "-c", "fix/e", "--no-track", "origin/main"]);
+        assert_eq!(base().as_deref(), Some("main"));
+        git(&["switch", "-q", "main"]);
+        assert_eq!(base(), None, "the default branch has none");
     }
 
     fn email(name: &str) -> String {

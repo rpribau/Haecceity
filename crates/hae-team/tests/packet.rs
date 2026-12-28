@@ -455,6 +455,24 @@ fn the_record_states_what_the_session_did() {
     // Not the commit of that hour no chat of this machine made.
     assert_eq!(packet.commits, [after]);
 
+    // T107-009: past the cap of a file, the record says how many it does not name
+    let mut b = Batch::default();
+    for n in 0..25 {
+        let key = format!("sym:{path}::helper_{n:02}");
+        b.nodes.push(node(
+            &key,
+            NodeKind::Symbol,
+            &format!("helper_{n:02}"),
+            START,
+        ));
+        b.edges.push(edge("turn:s1/1", &key, Relation::Touches));
+    }
+    store.apply(b, NOW).unwrap();
+    let packet = build(&store, &input(&scope, &vocab, &redact, Level::Work)).unwrap();
+    let file = packet.touched.iter().find(|t| t.path == path).unwrap();
+    assert_eq!((file.symbols.len(), file.more_symbols), (20, 7));
+    assert!(hae_team::packet::view(&packet).contains("\"more_symbols\": 7"));
+
     // a symbol shaped like a credential refuses the packet, as any string does
     let mut b = Batch::default();
     let key = format!("sym:{path}::GITHUB_TOKEN");

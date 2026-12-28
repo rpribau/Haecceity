@@ -16,8 +16,8 @@
 //! - per directive, `packet` `links:<directive key>`: `Directive references Card|Repository` its
 //!   title or text names (T101-005);
 //! - per card, directive, file, symbol and session, `packet` `links:<its key>`: `about Concept`
-//!   when its own words name an active concept by its label or an alias; `extra.why` says which
-//!   words (T101-001). A record is not changed and nothing is published;
+//!   when its own words, but no repository's or card's name in them, name an active concept by its
+//!   label or an alias; `extra.why` says which words, and whose alias (T101-001, T107-004). A record is not changed and nothing is published;
 //! - per published session, `packet` the session's own, so they expire with it: `Person authored
 //!   Session|Decision|Problem|Fact` and `Person touches File`.
 //!
@@ -153,7 +153,10 @@ pub fn connect(store: &dyn Store, now: u64) -> hae_team::Result<()> {
                 }
             }
         }
-        let named = named_by(&concepts, [("title", &*card.label), ("text", &*card.text)]);
+        let named = named_by(
+            (&concepts, &repositories),
+            [("title", &*card.label), ("text", &*card.text)],
+        );
         let whose = match shown.id == card.id {
             true => "its".to_owned(),
             false => format!("{}'s", short(&card.key)),
@@ -235,7 +238,10 @@ pub fn connect(store: &dyn Store, now: u64) -> hae_team::Result<()> {
     }
 
     for d in of(NodeKind::Directive) {
-        for (concept, says) in named_by(&concepts, [("title", &*d.label), ("text", &*d.text)]) {
+        for (concept, says) in named_by(
+            (&concepts, &repositories),
+            [("title", &*d.label), ("text", &*d.text)],
+        ) {
             let why = because(&format!("its {says}"));
             want(&d.key, &d.key, &concept, Relation::About, why);
         }
@@ -257,7 +263,7 @@ pub fn connect(store: &dyn Store, now: u64) -> hae_team::Result<()> {
     let mut read: BTreeSet<i64> = BTreeSet::new();
     for s in of(NodeKind::Session) {
         let mut about: BTreeMap<String, String> = BTreeMap::new();
-        let own = named_by(&concepts, [("title", s.label.as_str())]);
+        let own = named_by((&concepts, &repositories), [("title", s.label.as_str())]);
         for (concept, says) in own {
             about.insert(concept, format!("its {says}"));
         }
@@ -271,9 +277,9 @@ pub fn connect(store: &dyn Store, now: u64) -> hae_team::Result<()> {
             // `money.py`, `money_test.go`: the name without its ending
             let stem = f.label.split('.').find(|p| !p.is_empty()).unwrap_or("");
             for (concept, name) in concepts.named_in(stem) {
-                let why = format!("it changed {}, named \"{name}\"", f.label);
+                let why = format!("it changed {}, named {name}", f.label);
                 about.entry(concept.clone()).or_insert(why);
-                let why = because(&format!("its name says \"{name}\""));
+                let why = because(&format!("its name says {name}"));
                 want(&f.key, &f.key, &concept, Relation::About, why);
             }
             if !read.insert(f.id) {
@@ -281,7 +287,7 @@ pub fn connect(store: &dyn Store, now: u64) -> hae_team::Result<()> {
             }
             for (_, sym) in neighbours(store, &f, Relation::Defines, true)? {
                 for (concept, name) in concepts.named_in(&sym.label) {
-                    let why = because(&format!("its name says \"{name}\""));
+                    let why = because(&format!("its name says {name}"));
                     want(&sym.key, &sym.key, &concept, Relation::About, why);
                 }
             }
@@ -409,14 +415,14 @@ pub fn name_commits(
 
 /// The concepts the parts of a thing name → which part, by which name: `title says "Money"`.
 fn named_by<'a>(
-    concepts: &Concepts,
+    (concepts, repositories): (&Concepts, &Repositories),
     parts: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (part, text) in parts {
-        for (concept, name) in concepts.named_in(text) {
+        for (concept, name) in concepts.named_in(&repositories.taken_out_of(text)) {
             out.entry(concept)
-                .or_insert_with(|| format!("{part} says \"{name}\""));
+                .or_insert_with(|| format!("{part} says {name}"));
         }
     }
     out
@@ -995,7 +1001,7 @@ mod tests {
         assert_eq!(
             opened(&store, "concept:money"),
             [
-                r#"<- about card:hae/orders#4: its title says "Minor units""#,
+                r#"<- about card:hae/orders#4: its title says "Minor units", another name of Money"#,
                 r#"<- about directive:d1: its title says "Money""#,
                 "<- about ses:s:1",
                 r#"<- about sym:hae/orders:src/error_codes.py::parse_money: its name says "Money""#,
@@ -1030,6 +1036,53 @@ mod tests {
             nodes_of(&store, &[NodeKind::File, NodeKind::Symbol])
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// T107-004: a repository's name and a card's reference are not the word they spell, and a
+    /// word that is another name says whose.
+    #[test]
+    fn t107_004_a_repository_name_is_no_word_and_an_alias_is_said() {
+        let store = worded();
+        let mut b = Batch::default();
+        b.nodes.push(named(
+            "concept:price",
+            NodeKind::Concept,
+            "Price",
+            json!({"status": "active", "aliases": ["Order"]}),
+        ));
+        for (id, title) in [
+            ("d2", "Change hae/orders first, then orders#4"),
+            ("d3", "Release what an order holds"),
+        ] {
+            let key = format!("directive:{id}");
+            b.nodes
+                .push(named(&key, NodeKind::Directive, title, json!({})));
+        }
+        store.apply(b, 1).unwrap();
+        for d in ["directive:d2", "directive:d3"] {
+            let mut b = Batch::default();
+            b.edges.push(edge(
+                d,
+                "repo:git.lab/hae/orders",
+                Relation::AppliesTo,
+                json!({}),
+                1,
+            ));
+            store.apply(b, 1).unwrap();
+        }
+        connect(&store, 2).unwrap();
+        let price = opened(&store, "concept:price");
+        assert!(
+            price.contains(
+                &r#"<- about directive:d3: its title says "Order", another name of Price"#
+                    .to_owned()
+            ),
+            "{price:?}"
+        );
+        assert!(
+            !price.iter().any(|l| l.contains("directive:d2")),
+            "{price:?}"
         );
     }
 

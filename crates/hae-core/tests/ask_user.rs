@@ -368,3 +368,15 @@ async fn ask_user_interrupted_is_neutral() {
         request.messages
     );
 }
+
+/// T108-003: where a person can answer, plan mode still asks for approval and says nothing of a run
+/// that ends with the plan.
+#[tokio::test]
+async fn a_plan_with_a_person_there_waits_for_approval() {
+    let mut h = started(vec![text("ok")], json!({}), PermissionMode::Plan, true, &[]).await;
+    h.turn("go").await;
+    let request = h.provider.requests().remove(0);
+    let sent = format!("{:?} {:?}", request.messages, request.tools);
+    assert!(sent.contains("Plan mode is on") && sent.contains("wait for approval"));
+    assert!(!sent.contains("Nobody is at the keyboard"), "{sent}");
+}

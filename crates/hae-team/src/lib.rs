@@ -34,6 +34,7 @@ pub use views::*;
 pub use vocabulary::{Concept, ConceptProposal, ConceptStatus, Vocabulary};
 
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Every file of the team repository carries this `v` (bumped only with a migration of readers).
@@ -270,9 +271,34 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
                         "nothing withdrawn: the team repository has no record {name}"
                     )));
                 }
+                // T106-001: the word is about the chat, so its replaced records go with it, also
+                // for a reader that shows each of them.
+                let file = files.iter().find(|f| {
+                    matches!(build::classify(f), Some(build::Kind::Packet { id, .. }) if id == packet)
+                });
+                let owner = file.and_then(|f| f.split('/').nth(1)).unwrap_or_default();
+                let of = file
+                    .and_then(|f| read(head, f))
+                    .and_then(|b| serde_json::from_slice::<Packet>(&b).ok())
+                    .map(|p| p.session.reference);
+                let state = state::State::load(team)?;
                 let gone = |k: &String| k.rsplit(['/', ':']).next() == Some(packet);
-                if state::State::load(team)?.withdrawn.iter().any(gone) {
-                    return Err(TeamError::Invalid(format!("{name} is already withdrawn")));
+                if state.withdrawn.iter().any(gone) {
+                    let newest = (of.as_ref())
+                        .and_then(|r| state.records.get(&format!("{owner} {r}")))
+                        .and_then(|c| build::classify(&c.newest));
+                    return Err(TeamError::Invalid(match newest {
+                        Some(build::Kind::Packet { id, .. })
+                            if id != packet
+                                && !state.withdrawn.contains(&format!("{owner}/{id}")) =>
+                        {
+                            format!(
+                                "{name} was replaced when its chat was published again: withdraw \
+                                 {id}, the record that stands"
+                            )
+                        }
+                        _ => format!("{name} is already withdrawn"),
+                    }));
                 }
                 if !found.contains(&true) {
                     lead_check(head).map_err(|_| {
@@ -281,14 +307,13 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
                         ))
                     })?;
                 }
-                let line = serde_json::to_string(&Withdrawn {
-                    v: FILE_VERSION,
-                    packet: packet.to_owned(),
-                    at: now,
-                })
-                .map_err(|e| TeamError::Invalid(e.to_string()))?;
-                let path = format!("people/{login}/{}", cards::WITHDRAWN_FILE);
-                append_line(clone, head, &path, &line, &key, &mut paths)?;
+                let mut ids = match &of {
+                    Some(r) => build::same_chat(clone, head, owner, r)?,
+                    None => Vec::new(),
+                };
+                ids.retain(|id| id != packet);
+                ids.push(packet.to_owned());
+                withdraw_lines(clone, head, &login, &ids, now, &key, &mut paths)?;
             }
             Verb::Card(line) => {
                 if line.by != author {
@@ -531,6 +556,38 @@ fn append_line(
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');
     repo::write_signed(clone, path, &bytes, key, paths)
+}
+
+/// `ids` withdrawn by `login`, one signed line each; one the file names already is not repeated.
+fn withdraw_lines(
+    clone: &Path,
+    head: &str,
+    login: &str,
+    ids: &[String],
+    at: u64,
+    key: &sign::PrivateKey,
+    paths: &mut Vec<String>,
+) -> Result<()> {
+    let path = format!("people/{login}/{}", cards::WITHDRAWN_FILE);
+    let have = repo::show(clone, head, &path).unwrap_or_default();
+    let have: std::collections::HashSet<String> = String::from_utf8_lossy(&have)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Withdrawn>(l).ok())
+        .map(|w| w.packet)
+        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    for id in ids.iter().filter(|id| !have.contains(*id)) {
+        let line = Withdrawn {
+            v: FILE_VERSION,
+            packet: id.clone(),
+            at,
+        };
+        lines.push(serde_json::to_string(&line).map_err(|e| TeamError::Invalid(e.to_string()))?);
+    }
+    match lines.is_empty() {
+        true => Ok(()),
+        false => append_line(clone, head, &path, &lines.join("\n"), key, paths),
+    }
 }
 
 /// A roster edit of a lead (§3.5, §8.1, audit F4, F14).
@@ -855,6 +912,10 @@ fn apply_head(
     let full = full || state.last_applied.is_none() || state.rows < build::ROWS;
     let mut report = build::apply(team, store, state, &reader, changed, full, now, deadline)?;
     report.offline = offline.unwrap_or(state.offline);
+    // A state of before T107-013 has the version alone.
+    if state.vocabulary_version.is_some() && state.vocabulary.is_none() {
+        state.vocabulary = build::vocabulary(team, now).ok().flatten();
+    }
     state.last_applied = Some(head);
     state.rows = build::ROWS;
     state.offline = report.offline;
@@ -885,7 +946,9 @@ pub fn rebuild(team: &TeamPaths, store: &dyn hae_knowledge::Store, now: u64) -> 
     state.withheld.clear();
     state.packets_per_day.clear();
     state.withdrawn.clear();
+    state.records.clear();
     state.vocabulary_version = None;
+    state.vocabulary = None;
     apply_head(team, store, &mut state, true, Some(false), now, None)
 }
 
@@ -919,7 +982,8 @@ pub fn publish(team: &TeamPaths, packet: &Packet, now: u64) -> Result<VerbOutcom
     flush_outbox(team, &key, now)
 }
 
-/// Push every packet of the outbox in one commit; on success they leave the outbox.
+/// Push every packet of the outbox in one commit, the earlier records of the same chats withdrawn
+/// in it (T106-001); on success they leave the outbox.
 pub fn flush_outbox(team: &TeamPaths, key: &sign::PrivateKey, _now: u64) -> Result<VerbOutcome> {
     let outbox = team.outbox();
     let mut waiting: Vec<(PathBuf, Packet)> = Vec::new();
@@ -941,9 +1005,22 @@ pub fn flush_outbox(team: &TeamPaths, key: &sign::PrivateKey, _now: u64) -> Resu
         }
     }
     waiting.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+    // A chat published twice before it could be sent: only the later one is sent.
+    let chat = |p: &Packet| (p.author.clone(), p.session.reference.clone());
+    let last: BTreeMap<_, _> = (waiting.iter())
+        .map(|(_, p)| (chat(p), p.id.clone()))
+        .collect();
+    waiting.retain(|(file, p)| {
+        let stands = last.get(&chat(p)) == Some(&p.id);
+        if !stands {
+            let _ = std::fs::remove_file(file);
+        }
+        stands
+    });
     let message = format!("hae team: publish {} packet(s)", waiting.len());
     let outcome = repo::write_with_retry(team, &message, |clone, head| {
         let mut paths = Vec::new();
+        let mut replaced: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
         for (file, p) in &waiting {
             // Dropped by the person, or pushed by another process, since it was read.
             if !file.is_file() {
@@ -955,6 +1032,15 @@ pub fn flush_outbox(team: &TeamPaths, key: &sign::PrivateKey, _now: u64) -> Resu
                 continue;
             }
             repo::write_signed(clone, &path, &repo::json_bytes(p)?, key, &mut paths)?;
+            let older = build::same_chat(clone, head, &login, &p.session.reference)?;
+            let of = replaced.entry(login).or_default();
+            // the hour the record says too, not the second (audit F7)
+            of.0 = of.0.max(p.built_at);
+            of.1.extend(older);
+        }
+        for (login, (at, ids)) in replaced {
+            // A full file stops no publish: a reader folds the chat's records by itself.
+            let _ = withdraw_lines(clone, head, &login, &ids, at, key, &mut paths);
         }
         Ok(paths)
     })?;

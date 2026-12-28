@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::AppState;
 use crate::app::{ModelChoice, level_word, levels, shown};
-use crate::chrome::{self, Grid, L, MARGIN, cut, lead, lr, pad, pad_to, place, styled, title};
+use crate::chrome::{
+    self, Grid, L, MARGIN, cut, lead, lr, pad, pad_to, place, styled, title, width,
+};
 use crate::keymap::Action;
 use crate::render::{model_label, tokens, visible};
 use crate::theme::{self, Role};
@@ -474,11 +476,24 @@ impl AppState {
             }
             notes.extend(m.note.as_deref().map(visible));
             let dot = format!(" {} ", theme::glyph(theme::SEP));
-            let right = if notes.is_empty() {
+            let mut right = if notes.is_empty() {
                 Vec::new()
             } else {
                 vec![styled(notes.join(&dot), Role::Quiet)]
             };
+            // T108-007: "no key" stays on a line too short for all of it; the name is cut last.
+            let no_key = "no key";
+            if m.note.as_deref().is_some_and(|n| n.starts_with(no_key)) {
+                let fits = |left: &[_], right: &[_]| width(left) + width(right) + MARGIN < g.w;
+                if !fits(&left, &right) {
+                    right = vec![styled(no_key.to_owned(), Role::Quiet)];
+                }
+                if !fits(&left, &right) {
+                    let room = g.inner().saturating_sub(no_key.len() + 2);
+                    left = lead(i == selected);
+                    left.push(styled(cut(&id(m), room), Role::Ink));
+                }
+            }
             model_rows.push(lr(left, right, g.w));
         }
         if rows.is_empty() {

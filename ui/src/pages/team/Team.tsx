@@ -145,7 +145,7 @@ export function Team() {
             Sync now
           </button>
         </div>
-        {(status.pending_publish.length > 0 || status.withheld.length > 0 || status.outbox > 0) && (
+        {(status.pending_publish.length > 0 || status.withheld.length > 0 || status.outbox > 0 || status.refused.length > 0) && (
           <ul className="team-notes">
             {newest && (
               <li className="tone-attn">
@@ -175,6 +175,11 @@ export function Team() {
                 {status.outbox === 1 ? "it and drops it" : "them and drops one"}.
               </li>
             )}
+            {status.refused.map((line) => (
+              <li key={line} className="tone-attn">
+                Not sent: {visible(line)}. <code>/team outbox</code> keeps the text until you drop it.
+              </li>
+            ))}
             {status.withheld.length > 0 && (
               <li>
                 <details>

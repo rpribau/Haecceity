@@ -2799,6 +2799,25 @@ fn model_picker_snapshots() {
     insta::assert_snapshot!("model_picker_pinned", screen(&mut s, 80, 24).backend());
 }
 
+/// T108-007: every row of a provider with no key says so, also where the line is short.
+#[test]
+fn model_picker_says_no_key_on_every_row_at_any_width() {
+    let mut s = picker_state(SUPER_VL, true, Some(1024));
+    let mut models = known_models();
+    for m in &mut models {
+        m.note = Some(match m.note.take() {
+            Some(note) => format!("no key, {note}"),
+            None => "no key".to_owned(),
+        });
+    }
+    s.set_models(models);
+    open_picker(&mut s, "/model");
+    for w in [28, 40, 60, 80, 120] {
+        let drawn = format!("{}", screen(&mut s, w, 24).backend());
+        assert_eq!(drawn.matches("no key").count(), 5, "{w}:\n{drawn}");
+    }
+}
+
 #[test]
 fn model_picker_enter_sends_one_set_model_with_the_level() {
     let mut s = picker_state(SUPER_VL, true, None);

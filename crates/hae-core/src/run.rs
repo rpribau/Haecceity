@@ -101,6 +101,9 @@ const DONE_WORDS: &[&str] = &[
 /// Appended to the newest user or tool message while plan mode is on: each turn, every 5th step,
 /// and when the model was not told (v0.2.1 §B5, V0.2.1-PLAN-FIX §4).
 pub(crate) const PLAN_ON_REMINDER: &str = "<system-reminder>\nPlan mode is on. You are planning, not doing. Nothing you do now may change the project.\nAllowed: read, grep, glob, list; bash only for read-only commands (ls, cat, git status, git diff, rg); ask_user; exit_plan.\nDenied: creating, writing, deleting or opening files, and any command that changes something. Do not try it; put the step in the plan.\nDo this, in order:\n1. If the request does not say what to build, where it goes, or what it must contain, call ask_user first. One question, 2 to 4 options.\n2. Read only what the plan needs.\n3. Call exit_plan with the plan: numbered steps still to do, the files, how to check the result. Do no step before the user approves.\n</system-reminder>";
+/// Follows [`PLAN_ON_REMINDER`] where nobody approves the plan (T108-003): `exit_plan` ends such a
+/// run, so what the model kept for later is never written.
+pub(crate) const PLAN_ALONE: &str = "\n\n<system-reminder>\nNobody is at the keyboard: this run ends when you call exit_plan or ask_user, and you write nothing after it.\nIf the request is a question, or asks for an explanation, a briefing or a review: write it in full as your answer and do not call exit_plan.\nIf the request is to change something: call exit_plan once, and put in `plan` everything that was asked for, also an answer or a briefing it asks for beside the steps. Never write that something follows.\n</system-reminder>";
 /// Appended when plan mode was left by a mode change, not by an approved plan.
 pub(crate) const PLAN_OFF_REMINDER: &str = "<system-reminder>\nPlan mode is off. You may edit files and run commands again, within the user's permissions.\n</system-reminder>";
 /// `/learn` in plan mode: its agent could never write `learned.md` under the hard deny.
@@ -150,6 +153,11 @@ pub(crate) async fn run(
         tracing::warn!("{warning}");
         engine.error(warning).await;
     }
+    if let Some(note) = engine.kc.as_ref().and_then(|kc| kc.take_note()) {
+        tracing::info!("{note}");
+        // T107-012: said as the config's warnings are; nothing failed.
+        engine.error(format!("config: {note}")).await;
+    }
     engine.save().await;
     engine.forward_mcp_status();
     engine.register_plugins();
@@ -182,6 +190,7 @@ pub(crate) async fn run(
         }
     }
     engine.save().await;
+    engine.provider.chat_ended(&engine.session.id);
     // CH2 (CHATS-IN-ONTOLOGY.md §10.4): a backfill still reading stops at its next chat.
     if let Some(kc) = &engine.kc {
         kc.stop_backfill();
@@ -588,6 +597,8 @@ pub(crate) fn no_read_place(real: &Path, root: &Path) -> bool {
 }
 
 fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Result<(), ToolError> {
+    // T108-001: a command's words are read from the folder it runs in.
+    let root = &crate::permission::runs_in(&request.metadata, root);
     let mut places = crate::permission::credentials();
     // The engine's own data folder, when it is not the person's (a test, `--profile`).
     if let Some(data) = data
@@ -1377,7 +1388,10 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
                     if !is_command || !runs {
                         continue;
                     }
-                    match here.iter().find_map(|dir| git_alias(dir, sub)) {
+                    match here
+                        .iter()
+                        .find_map(|dir| git_setting(dir, &format!("alias.{sub}")))
+                    {
                         Some(alias) if depth < 4 => {
                             let line = match alias.strip_prefix('!') {
                                 Some(line) => format!("{line} {}", args.join(" ")),
@@ -1408,11 +1422,11 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
     dirs
 }
 
-/// What the person's or the repository's git config calls `name`; `None` when it is no alias.
-fn git_alias(dir: &Path, name: &str) -> Option<String> {
+/// What the person's or the repository's git config sets `key` to; `None` when it is not set.
+pub(crate) fn git_setting(dir: &Path, key: &str) -> Option<String> {
     use hae_config::child::Class;
     let out = hae_config::child::std_command_as("git", Class::EngineGit)
-        .args(["config", "--get", &format!("alias.{name}")])
+        .args(["config", "--get", key])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1441,11 +1455,7 @@ impl CallGate {
             }
             words.push(named);
         }
-        // The engine's working directory, which the memory guard carries; else the project root.
-        let cwd = self
-            .memory
-            .as_ref()
-            .map_or(self.root.as_path(), |(_, cwd)| cwd);
+        let cwd = &crate::permission::runs_in(&request.metadata, &self.root);
         let (mut edits, mut files) = (Vec::new(), Vec::new());
         let mut reads: Vec<String> = Vec::new();
         let real_root = crate::isolation::resolve(&self.root);
@@ -1513,7 +1523,7 @@ impl CallGate {
             let kept: Vec<String> = kept.unwrap_or_default();
             if !kept.is_empty() {
                 self.manager.denied(request)?;
-                let because = "this git command can print what the repository keeps of a .env file (a commit, a stash or the index)";
+                let because = "this git command can print what the repository keeps of a .env file (a commit, a stash or the index); a plain `git show`, `git diff` or `git log -p` leaves such a file out";
                 let ask = PermissionAsk {
                     permission: keys::READ.to_owned(),
                     patterns: kept,
@@ -1546,7 +1556,8 @@ impl CallGate {
         // T42-005: any word whose real path is inside a pending skill's folder (a file or a
         // folder, read from the project root or from a directory the command `cd`s into) is
         // refused too: `cd <skill>/scripts && sh q.sh` names no skill file as a word.
-        for path in skill_paths(&script, &self.root, &dirs) {
+        let start = crate::permission::runs_in(&request.metadata, &self.root);
+        for path in skill_paths(&script, &start, &dirs) {
             let Some(installed) = self.installed.iter().find(|i| path.starts_with(&i.dir)) else {
                 continue;
             };
@@ -1562,7 +1573,7 @@ impl CallGate {
                 )));
             }
         }
-        let files = crate::permission::bound_files(&script, &self.root, &dirs, &[]);
+        let files = crate::permission::bound_files(&script, &start, &dirs, &[]);
         let mut shown = Vec::new();
         for (path, hash) in &files {
             // `""`: the command cannot be parsed; it may name anything, so no skill is assumed
@@ -1626,7 +1637,10 @@ impl CallGate {
             script.push_str(command);
         }
         let words = crate::gate_words::plain(&script);
-        let bases = command_bases(&script, &self.root);
+        let bases = command_bases(
+            &script,
+            &crate::permission::runs_in(&request.metadata, &self.root),
+        );
         if let Some(note) = crate::written::note(&files, &words, &bases, &self.root) {
             request.metadata["written"] = note.text.into();
             if let Some(reason) = note.reason {
@@ -1642,9 +1656,9 @@ impl PermissionGate for CallGate {
         self.images
     }
 
-    fn child_env(&self) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    fn child_env(&self, start: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         let mut env = if self.manager.mode() == PermissionMode::Plan {
-            crate::permission::plan_child_env(&self.root)
+            crate::permission::plan_child_env(start)
         } else {
             Vec::new()
         };
@@ -1696,6 +1710,7 @@ impl PermissionGate for CallGate {
                 .into_iter()
                 .filter_map(|(f, ask)| f.as_ref().map(|(d, c)| (d, c, ask)))
             {
+                let cwd = &crate::permission::runs_in(&request.metadata, cwd);
                 let named = match request.permission.as_str() {
                     keys::EDIT => {
                         crate::memory::touches(dir, &real_paths(&request.patterns, &self.root), cwd)
@@ -2595,6 +2610,9 @@ impl Engine {
     /// and LSP servers, the permission mode, the ledger and the trust approvals stay.
     async fn switch_session(&mut self, mut session: Session, cancel: &CancellationToken) {
         self.save().await;
+        if session.id != self.session.id {
+            self.provider.chat_ended(&self.session.id);
+        }
         if !self.agents.get(&session.agent).is_some_and(is_primary) {
             self.error(format!(
                 "session agent '{}' is not available; using '{}'",
@@ -2867,10 +2885,11 @@ impl Engine {
     }
 
     /// The folders outside the project the engine itself points the model at, allowed: the spill
-    /// directory, and the scratch folder of the turn's provider (T103-009).
+    /// directory, and the scratch folder this chat has of the turn's provider (T103-009, T108-004).
     fn own_folders(&self) -> Vec<PermissionRule> {
         let (provider, _) = self.config.parse_model_ref(&self.effective_model());
-        (std::iter::once(self.spill_dir.clone()).chain(self.provider.scratch(&provider)))
+        let scratch = self.provider.scratch(&provider, self.chat());
+        (std::iter::once(self.spill_dir.clone()).chain(scratch))
             .map(|dir| {
                 rule(
                     keys::EXTERNAL_DIRECTORY,
@@ -3008,6 +3027,11 @@ impl Engine {
             floor.0.extend(rules.0.iter().cloned());
         }
         floor
+    }
+
+    /// The chat this engine works for: a subagent's is its caller's.
+    fn chat(&self) -> &str {
+        self.parent_session.as_deref().unwrap_or(&self.session.id)
     }
 
     fn effective_model(&self) -> String {
@@ -3870,6 +3894,7 @@ impl Engine {
                 if let Some(team) = &self.team {
                     team.session_ended_after(&self.session.id, self.kc.clone());
                 }
+                self.provider.chat_ended(&self.session.id);
             }
             Op::TeamSync {} => match self.team.clone() {
                 Some(team) => {
@@ -4612,6 +4637,7 @@ impl Engine {
                     told_plan: self.told_plan.clone(),
                     planning: self.planning.clone(),
                     events: self.events.clone(),
+                    alone: !self.questions,
                 }));
             }
             // Wherever a person can answer: the TUI in every mode, any front end in plan mode
@@ -4799,6 +4825,7 @@ impl Engine {
             });
         }
         let mut request = ChatRequest {
+            chat: self.chat().to_owned(),
             max_tokens: Some(self.limits(&reference).1),
             messages,
             // A profile that says the model takes no tools (models.dev, discovery) sends none.
@@ -4966,6 +4993,7 @@ impl Engine {
         live_text: bool,
         out: &mut StepOutput,
     ) -> Result<(), Option<(ProviderError, bool)>> {
+        let reference = self.config.model_ref(&request.provider, &request.model);
         // `biased`: a turn cancelled before it starts must not stream anything.
         let mut stream = tokio::select! {
             biased;
@@ -5000,6 +5028,13 @@ impl Engine {
                     }
                 }
                 E::ToolCall(call) => out.calls.push(call),
+                E::ContextWindow(window) => {
+                    lock(&self.knowledge.discovered)
+                        .entry(reference.clone())
+                        .or_default()
+                        .get_or_insert_default()
+                        .context_window = Some(window);
+                }
                 E::Usage(usage) => out.usage = Some(usage),
                 E::Finish(reason) => out.finish = Some(reason),
             }
@@ -5652,10 +5687,10 @@ impl Engine {
                 _ => None,
             });
         if let Some(content) = newest {
-            let reminder = if plan {
-                PLAN_ON_REMINDER
-            } else {
-                PLAN_OFF_REMINDER
+            let reminder = &match plan {
+                true if self.questions => PLAN_ON_REMINDER.to_owned(),
+                true => format!("{PLAN_ON_REMINDER}{PLAN_ALONE}"),
+                false => PLAN_OFF_REMINDER.to_owned(),
             };
             // A retried request (overflow, thinking off) is not reminded twice.
             if content.ends_with(reminder) {
@@ -5686,6 +5721,7 @@ impl Engine {
         let reference = self.effective_model();
         let (provider, model) = self.config.parse_model_ref(&reference);
         let request = ChatRequest {
+            chat: self.chat().to_owned(),
             max_tokens: Some(self.limits(&reference).1),
             // Thinking off, in the model's own way; an unknown model gets no field (PV0).
             reasoning: self.reasoning(&self.profile(&reference), &reference, true),

@@ -425,7 +425,7 @@ mod permission_mode {
     use serde_json::json;
 
     const PLAN: &str = "1. Edit `a.txt`: add THREE.\n2. Run the tests.";
-    const FEEDBACK: &str = "not available in a headless plan run; use read, grep, glob, list";
+    const FEEDBACK: &str = "refused: this needs a person's yes, and nobody is at the keyboard";
 
     /// Outside a git repository `--yolo` exits 2 before anything starts, also with
     /// `IS_SANDBOX=1` (which only lifts the root refusal) and without asking the API.

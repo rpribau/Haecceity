@@ -122,6 +122,7 @@ impl Machine {
                 path: "crates/billing/src/timeout.rs".into(),
                 change: Change::Edited,
                 symbols: vec!["retry_after".into()],
+                more_symbols: 0,
             }],
             commits: vec!["3f9c00000000000000000000000000000000abcd".into()],
             cards: vec![PacketCard {

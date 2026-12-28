@@ -1257,9 +1257,33 @@ async fn what_one_person_publishes_serves_the_other() {
     // ---- alice has the code and the record
     let from = bob.p.dir.display().to_string();
     git(&alice.p.dir, &["fetch", "-q", &from, "9-count-stock"]);
-    git(&alice.p.dir, &["reset", "-q", "--hard", "FETCH_HEAD"]);
-    assert_eq!(reasons(&alice.sync().await), vec![]);
     let cfg = alice.config(true);
+    assert_eq!(reasons(&alice.sync().await), vec![]);
+
+    // ---- T107-002: in a clone with no map built and a branch without the file, by any name
+    for (verb, name) in [
+        ("open", "stock.rs"),
+        ("open", "src/stock.rs"),
+        ("open", "add_product"),
+        ("open", "sym:src/stock.rs::StockStore::add_product"),
+        ("made", "add_product"),
+        ("find", "add_product"),
+        ("open", "9-count-stock"),
+    ] {
+        let run = alice.cli(&cfg, &["knowledge", verb, name]).await;
+        assert!(
+            run.success && (verb == "find" || run.stdout.contains("Count the stock")),
+            "{verb} {name}: {run:?}"
+        );
+        assert!(
+            run.stdout.contains("localhost/acme/billing"),
+            "{verb} {name}: {run:?}"
+        );
+    }
+    let run = alice.cli(&cfg, &["knowledge", "open", "bob"]).await;
+    assert!(run.stdout.contains("person:localhost/bob"), "{run:?}");
+
+    git(&alice.p.dir, &["reset", "-q", "--hard", "FETCH_HEAD"]);
     assert!(alice.cli(&cfg, &["knowledge", "build"]).await.success);
     let idle = MockNvidia::start(vec![]).await;
     let ask = async |verb: &str, name: &str| {
@@ -1359,6 +1383,17 @@ async fn what_one_person_publishes_serves_the_other() {
     );
     assert!(got.contains("the forge as of"), "{got}");
     assert!(got.contains("a negative count is refused."), "{got}");
+    // T107-003: what a person asks a card for comes first
+    assert!(
+        got.find("<-links-").unwrap() < got.find("-in_repository->").unwrap(),
+        "{got}"
+    );
+    // T107-015: the pull request by its number is the pull request
+    assert!(
+        ask("open", "#10")
+            .await
+            .contains("pull_request Count the stock")
+    );
 
     // ---- T100-007: what she needs to continue: branch, commit, files and their symbols
     for part in [

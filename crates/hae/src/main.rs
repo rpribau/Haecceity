@@ -1590,11 +1590,30 @@ async fn headless(
     // Printed after the answer's closing newline, not in the middle of its line.
     let mut verdict_line = None;
     let mut check_failed = false;
+    // The answer's last line is still open: the plan or question after it starts on its own (T108-003).
+    let mut mid_line = false;
+    let mut last_error = None;
     while let Some(event) = events.recv().await {
+        match &event {
+            AgentEvent::TextDelta { text } if !text.is_empty() => mid_line = !text.ends_with('\n'),
+            AgentEvent::PermissionRequested { request }
+                if format == Format::Text
+                    && std::mem::take(&mut mid_line)
+                    && [keys::EXIT_PLAN, keys::ASK_USER].contains(&request.permission.as_str()) =>
+            {
+                println!("\n");
+            }
+            _ => {}
+        }
         match format {
             Format::Json => println!("{}", serde_json::to_string(&event)?),
             // The plan or the question is the run's result: its end is not told as an error.
             Format::Text if responder.delivered() && ends_with_result(&event) => {}
+            // A refused command (`/review` with nothing to review) is said once (T108-005).
+            Format::Text if matches!(&event, AgentEvent::TurnFinished { reason: TurnEnd::Failed { message } } if last_error.as_ref() == Some(message)) =>
+            {
+                println!();
+            }
             Format::Text => print_text(&event, auto, plan),
         }
         if let Some(reply) = responder.on_event(&event) {
@@ -1602,6 +1621,9 @@ async fn headless(
                 eprintln!("{notice}");
             }
             let _ = ops.send(reply).await;
+        }
+        if let AgentEvent::Error { message } = &event {
+            last_error = Some(message.clone());
         }
         match event {
             AgentEvent::TurnVerdict { verdict } => {

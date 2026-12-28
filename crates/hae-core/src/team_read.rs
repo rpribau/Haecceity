@@ -5,6 +5,8 @@
 //! [`TeamRead::answer`], which:
 //! - takes a card by the name hae prints (`acme/billing#4`, `billing#4`, `#4`) and a published
 //!   chat by its bare reference;
+//! - takes a teammate's file, symbol or branch, a person, a concept and a repository by its bare
+//!   name where the project has nothing of that name, and lists them in `find` (T107-002);
 //! - joins the two: the reader's own file, symbol, commit, branch or card is found under the team's
 //!   key, and the chats teammates published about it stand beside the reader's own;
 //! - says of every card and pull request where it stands and how old that is
@@ -19,14 +21,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use hae_knowledge::query::{
-    MADE_LIMIT, MADE_MAX, MORE_LIMIT, MORE_MAX, RECORD_FILES, RECORDS_MAX, commit_key, for_model,
-    rows,
+    AMBIGUOUS_MAX, DEFAULT_LIMIT, MADE_LIMIT, MAX_LIMIT, MORE_LIMIT, MORE_MAX, RECENT_CHATS,
+    RECORD_FILES, RECORDS_MAX, commit_key, for_model, label_folders, name_parts, path_keys, rows,
+    terms,
 };
 use hae_knowledge::{
-    Answer, CHANGE_KEY, Edge, Group, How, Made, MadeCommit, MadeIn, Node, NodeKind, NodeRef,
+    Answer, CHANGE_KEY, Edge, Found, Group, How, Made, MadeCommit, MadeIn, Node, NodeKind, NodeRef,
     Opened, Query, Record, RecordFile, Relation, Store, unknown,
 };
-use hae_team::kanban::{neighbours, nodes_of};
+use hae_team::kanban::{closes, neighbours, nodes_of};
 
 use crate::team::{TeamStore, team_answer, to_team};
 
@@ -49,12 +52,14 @@ pub struct Read {
     pub answer: Answer,
     /// The team store answered: the rows' ids and keys are its.
     pub from_team: bool,
+    /// Some rows of a `find` are the team store's.
+    pub joined: bool,
 }
 
 impl Read {
     /// Whether a teammate wrote some of it: a model gets it under the team's frame.
     pub fn holds_team(&self) -> bool {
-        self.from_team || rows(&self.answer).iter().any(|n| n.team.by.is_some())
+        self.from_team || self.joined || rows(&self.answer).iter().any(|n| n.team.by.is_some())
     }
 
     /// The text for a model.
@@ -104,20 +109,43 @@ impl TeamRead {
             Ok(query) => query,
             Err(answer) => return self.finish(answer, true, None, None).map_err(err),
         };
+        if let (
+            Query::Find {
+                text, limit, scope, ..
+            },
+            false,
+        ) = (&query, of_team)
+            && scope.is_project()
+        {
+            let mut answer = own(&query)?;
+            let joined = match &mut answer {
+                Answer::Found(found) => {
+                    let theirs = team_answer(team, &query)?;
+                    let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+                    self.find(found, theirs, text, limit as usize, project)
+                        .map_err(err)?
+                }
+                _ => false,
+            };
+            let mut read = self.finish(answer, false, project, None).map_err(err)?;
+            read.joined = joined;
+            return Ok(read);
+        }
         // A `made` that will be joined needs every chat of this machine, to know which of the
         // team's are the same ones.
         let (asked, limit) = match &query {
             Query::Made { name, limit } => (made_of(name), limit.unwrap_or(MADE_LIMIT)),
-            q => (q.clone(), MADE_LIMIT),
+            q => (q.clone(), RECENT_CHATS),
         };
         let mut from_team = of_team || to_team(&asked, team, project);
         let mut answer = match from_team {
             true => team_answer(team, &asked),
             false => own(&asked),
         };
+        // The project's own first, when it has what the name says and not only like words.
         if !from_team
-            && !matches!(&answer, Ok(a) if !matches!(a, Answer::NotFound { .. }))
-            && let Some(theirs) = self.elsewhere(&asked)
+            && !matches!(&answer, Ok(a) if is_named(a, &asked, own))
+            && let Some(theirs) = self.elsewhere(&asked).map_err(err)?
         {
             (answer, from_team) = (Ok(theirs), true);
         }
@@ -130,9 +158,8 @@ impl TeamRead {
             if let Ok(Answer::Made(mut m)) = made
                 && is_made(m.subject.kind)
             {
-                self.join(&mut m, from_team, project, MADE_LIMIT)
-                    .map_err(err)?;
-                r.chats = m.chats;
+                self.join(&mut m, from_team, project, limit).map_err(err)?;
+                (r.chats, r.chats_more) = (m.chats, m.more);
             }
         }
         if let Answer::Made(m) = &mut answer {
@@ -147,6 +174,7 @@ impl TeamRead {
     /// `query` with a card or a published chat named as hae prints it replaced by its key
     /// (T100-006). `Err`: the name is several cards'.
     fn named(&self, query: &Query) -> hae_team::Result<Result<Query, Answer>> {
+        let opens = matches!(query, Query::Open { .. } | Query::More { .. });
         let mut query = query.clone();
         let names: Vec<&mut String> = match &mut query {
             Query::Find { .. } => Vec::new(),
@@ -169,6 +197,15 @@ impl TeamRead {
             let found = self.cards_named(bare)?;
             match found.as_slice() {
                 [] => {}
+                // T107-015: `#13` of a pull request that closes an issue is the pull request; its
+                // row as a card is no card of the board.
+                [one]
+                    if opens
+                        && !name.starts_with("card:")
+                        && closes(&*self.store, one)?.is_some() =>
+                {
+                    *name = one.key.replacen("card:", "pr:", 1);
+                }
                 [one] => *name = one.key.clone(),
                 many => {
                     return Ok(Err(Answer::Ambiguous {
@@ -223,9 +260,9 @@ impl TeamRead {
         Ok(self.store.node(key)?.filter(Node::live))
     }
 
-    /// What the project does not have and the team does, under the name the reader used: a path or
-    /// a symbol of this repository, a commit by the start of its id.
-    fn elsewhere(&self, query: &Query) -> Option<Answer> {
+    /// What the project does not have and the team does, under the name the reader used: a commit
+    /// by the start of its id, and what [`TeamRead::meant`] finds.
+    fn elsewhere(&self, query: &Query) -> hae_team::Result<Option<Answer>> {
         let name = name_of(query);
         let ask = |name: &str| {
             let mut q = query.clone();
@@ -238,32 +275,163 @@ impl TeamRead {
             }
             team_answer(&*self.store, &q).ok()
         };
-        if let Some(id) = self.repo_id() {
-            let path = name.trim_start_matches("./");
-            let bare = (path.strip_prefix("file:"))
-                .or_else(|| path.strip_prefix("sym:"))
-                .unwrap_or(path);
-            for key in [format!("file:{id}:{bare}"), format!("sym:{id}:{bare}")] {
-                if self.live(&key).ok().flatten().is_some() {
-                    return ask(&key);
+        if commit_key(name).is_some()
+            && let Some(answer) = ask(name)
+            && is_named(&answer, query, &|q| team_answer(&*self.store, q))
+        {
+            return Ok(Some(answer));
+        }
+        let found = self.meant(name, matches!(query, Query::Made { .. }))?;
+        Ok(match found.as_slice() {
+            [] => None,
+            [one] => ask(&one.key),
+            many => {
+                let mut candidates: Vec<NodeRef> = (many.iter().take(AMBIGUOUS_MAX))
+                    .map(|n| NodeRef::of(n, 0.0))
+                    .collect();
+                label_folders(&mut candidates);
+                Some(Answer::Ambiguous {
+                    name: name.to_owned(),
+                    candidates,
+                })
+            }
+        })
+    }
+
+    /// The team's rows that `name` is the name of (T107-002), never the nearest words: a file by
+    /// its path or its last part, a symbol whole (`StockStore::add_product`), by its last part or
+    /// with its path, a branch, a person's login, a concept (an alias too), a repository. The
+    /// best kind of match alone: the same case, then this project's repository, then the whole
+    /// name. `made`: only what a chat makes.
+    fn meant(&self, name: &str, made: bool) -> hae_team::Result<Vec<Node>> {
+        let name = name.trim().trim_start_matches("./");
+        let bare = (name.strip_prefix("file:"))
+            .or_else(|| name.strip_prefix("sym:"))
+            .unwrap_or(name);
+        if bare.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut kinds = vec![NodeKind::Repository, NodeKind::File, NodeKind::Symbol];
+        if !made {
+            kinds.extend([NodeKind::Person, NodeKind::Branch, NodeKind::Concept]);
+        }
+        let nodes = nodes_of(&*self.store, &kinds)?;
+        let repositories: Vec<&str> = (nodes.iter())
+            .filter_map(|n| n.key.strip_prefix("repo:"))
+            .collect();
+        let own = self.repo_id();
+        let mut found: BTreeMap<(bool, bool, bool), Vec<&Node>> = BTreeMap::new();
+        for n in &nodes {
+            let tail = |at: char| n.key.rsplit(at).next().unwrap_or_default();
+            // `<host>/<owner>/<name>:<path>[::<symbol>]`
+            let within = (n.key.split_once(':')).and_then(|(_, rest)| {
+                (repositories.iter())
+                    .find_map(|id| Some((*id, rest.strip_prefix(id)?.strip_prefix(':')?)))
+            });
+            // Each name it goes by, and whether that is the whole of it.
+            let mut names: Vec<(&str, bool)> = vec![(&n.label, true)];
+            match n.kind {
+                NodeKind::File => names = vec![(&n.label, false)],
+                NodeKind::Symbol => names.push((n.label.rsplit("::").next().unwrap_or(""), false)),
+                NodeKind::Person => names.push((tail('/'), true)),
+                NodeKind::Repository if made => continue,
+                NodeKind::Repository => names.push((tail('/'), true)),
+                NodeKind::Concept => {
+                    names.push((tail(':'), true));
+                    let aliases = n.extra["aliases"].as_array().into_iter().flatten();
+                    names.extend(aliases.filter_map(|a| Some((a.as_str()?, true))));
+                }
+                _ => {}
+            }
+            names.extend(within.map(|(_, path)| (path, true)));
+            let elsewhere = within.is_none_or(|(id, _)| own != Some(id));
+            let best = (names.iter())
+                .filter(|(n, _)| n.eq_ignore_ascii_case(bare))
+                .map(|(n, whole)| (*n != bare, elsewhere, !whole))
+                .min();
+            if let Some(best) = best {
+                found.entry(best).or_default().push(n);
+            }
+        }
+        for nodes in found.into_values() {
+            let mut standing = Vec::new();
+            for n in nodes {
+                if self.stands(n)? {
+                    standing.push(n.clone());
                 }
             }
-        }
-        if commit_key(name).is_none() && !name.contains("::") {
-            return None;
-        }
-        // Only what the name says it is, never the nearest words.
-        let is = |k: NodeKind| matches!(k, NodeKind::Commit | NodeKind::Symbol);
-        ask(name).filter(|a| match a {
-            Answer::Opened(o) => is(o.node.kind),
-            Answer::Made(m) => is(m.subject.kind),
-            Answer::More(m) => is(m.node.kind),
-            Answer::Recent(_) => {
-                matches!(ask_open(&*self.store, name), Some(n) if is(n))
+            if !standing.is_empty() {
+                return Ok(standing);
             }
-            Answer::Ambiguous { candidates, .. } => candidates.iter().all(|c| is(c.kind)),
-            _ => false,
-        })
+        }
+        Ok(Vec::new())
+    }
+
+    /// Whether `node` may be named: a file and a symbol stay in the store after their record was
+    /// withdrawn, and only one that a standing record holds is found by its name.
+    fn stands(&self, node: &Node) -> hae_team::Result<bool> {
+        if !matches!(node.kind, NodeKind::File | NodeKind::Symbol) {
+            return Ok(true);
+        }
+        let by = neighbours(&*self.store, node, Relation::Touches, false)?;
+        Ok(by.iter().any(|(_, n)| n.kind == NodeKind::Session))
+    }
+
+    /// `theirs`, the team store's answer to the same `find`, into the project's own (T107-002):
+    /// the rows whose name holds every word, that the project does not have itself. They get up
+    /// to a third of the list. Whether there were any.
+    fn find(
+        &self,
+        found: &mut Found,
+        theirs: Answer,
+        text: &str,
+        limit: usize,
+        project: Option<&dyn Store>,
+    ) -> hae_team::Result<bool> {
+        let Answer::Found(theirs) = theirs else {
+            return Ok(false);
+        };
+        let words = terms(text);
+        let own: BTreeSet<String> = (found.hits.iter())
+            .chain(found.chats.iter().map(|c| &c.chat))
+            .filter_map(|n| n.key.strip_prefix("ses:"))
+            .map(|id| format!("ses:{}", hae_team::packet::session_ref(&self.hash, id)))
+            .collect();
+        let mut add = Vec::new();
+        for hit in theirs.hits {
+            let name = terms(&format!("{} {}", hit.label, name_parts(&hit.label)));
+            if !words.iter().all(|w| name.contains(w)) || own.contains(&hit.key) {
+                continue;
+            }
+            let here = match (hit.key.split_once(':'), self.repo_id()) {
+                (Some((kind @ ("file" | "sym"), rest)), Some(id)) => (rest.strip_prefix(id))
+                    .and_then(|r| r.strip_prefix(':'))
+                    .map(|r| format!("{kind}:{r}")),
+                _ => Some(hit.key.clone()),
+            };
+            let have = (project.zip(here))
+                .is_some_and(|(p, key)| matches!(p.node(&key), Ok(Some(n)) if n.live()));
+            if have || !matches!(self.live(&hit.key)?, Some(n) if self.stands(&n)?) {
+                continue;
+            }
+            add.push(hit);
+        }
+        found.searched += theirs.searched;
+        let any = !add.is_empty();
+        if any {
+            add.truncate(
+                (limit / 3)
+                    .max(1)
+                    .max(limit.saturating_sub(found.hits.len())),
+            );
+            found.hits.truncate(limit - add.len());
+            found.hits.extend(add);
+            found.hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+            let hits = &found.hits;
+            (found.chats).retain(|c| hits.iter().any(|n| c.is_of(n)));
+            label_folders(&mut found.hits);
+        }
+        Ok(any)
     }
 
     // ---------------------------------------------------------------- the join
@@ -382,12 +550,16 @@ impl TeamRead {
                         NodeKind::File => change_of(&e).map(str::to_owned),
                         _ => None,
                     },
-                    session: NodeRef::of(&chat, 0.0),
+                    session: {
+                        let mut session = NodeRef::of(&chat, 0.0);
+                        session.team.by = chat.author.clone();
+                        session
+                    },
                 });
             }
             made.chats.sort_by(|a, b| b.day.cmp(&a.day));
         }
-        made.chats.truncate(limit.clamp(1, MADE_MAX) as usize);
+        made.more += cap(&mut made.chats, limit as usize);
         if !made.chats.is_empty() {
             made.unknown = None;
         } else if is_made(made.subject.kind) {
@@ -440,6 +612,9 @@ impl TeamRead {
                                 path: path.to_owned(),
                                 change: change_of(&e).unwrap_or("read").to_owned(),
                                 symbols: Vec::new(),
+                                more_symbols: (e.extra.get("more_symbols"))
+                                    .and_then(serde_json::Value::as_u64)
+                                    .map_or(0, |n| n as u32),
                             },
                         );
                     }
@@ -541,7 +716,11 @@ impl TeamRead {
         for row in answer.rows_mut() {
             self.row(row)?;
         }
-        Ok(Read { answer, from_team })
+        Ok(Read {
+            answer,
+            from_team,
+            joined: false,
+        })
     }
 
     /// The opened node's own part, as [`TeamRead::row`] gives it to every other row.
@@ -665,6 +844,61 @@ fn day_of(chat: &Node) -> String {
         .map_or_else(|| crate::run::date(chat.valid_from), str::to_owned)
 }
 
+/// `chats`, newest first, down to `limit`, and how many went: everyone's newest stays before
+/// anyone's second (T107-001), or on a busy day a teammate is the one cut.
+fn cap(chats: &mut Vec<MadeIn>, limit: usize) -> u32 {
+    let more = chats.len().saturating_sub(limit.max(1));
+    if more > 0 {
+        let mut seen = BTreeSet::new();
+        let mut order: Vec<(bool, usize)> = (chats.iter().enumerate())
+            .map(|(i, c)| (!seen.insert(c.session.team.by.clone()), i))
+            .collect();
+        order.sort_unstable();
+        let keep: BTreeSet<usize> = (order.iter().take(limit.max(1))).map(|(_, i)| *i).collect();
+        let mut i = 0..;
+        chats.retain(|_| i.next().is_some_and(|i| keep.contains(&i)));
+    }
+    more as u32
+}
+
+/// Whether `answer` is of what the query's name says, by its key, its label or the end of its
+/// key, and not of the nodes with the nearest words.
+fn is_named(
+    answer: &Answer,
+    query: &Query,
+    store: &dyn Fn(&Query) -> Result<Answer, String>,
+) -> bool {
+    let name = name_of(query);
+    let made = matches!(query, Query::Made { .. });
+    let is = |n: &NodeRef| {
+        let key = n.key.as_str();
+        let symbol = key.rsplit_once('#').map_or(key, |(k, _)| k);
+        (!made || is_made(n.kind) || key == name)
+            && (key == name
+                || n.label == name
+                || path_keys(name).iter().any(|k| k == key)
+                || (n.kind == NodeKind::Symbol
+                    && (symbol.strip_prefix("sym:") == Some(name)
+                        || symbol.ends_with(&format!("::{name}"))))
+                || commit_key(name).is_some_and(|c| key.starts_with(&c)))
+    };
+    match answer {
+        Answer::Opened(o) => is(&o.this()),
+        Answer::Made(m) => is(&m.subject),
+        Answer::More(m) => is(&m.node),
+        Answer::Ambiguous { candidates, .. } => candidates.iter().all(is),
+        Answer::Recent(_) => {
+            let open = Query::Open {
+                name: name.to_owned(),
+                limit: Some(1),
+            };
+            store(&open).is_ok_and(|a| is_named(&a, &open, store))
+        }
+        Answer::Found(_) | Answer::Path(_) => true,
+        Answer::NotFound { .. } => false,
+    }
+}
+
 /// The kinds `made` answers.
 fn is_made(kind: NodeKind) -> bool {
     matches!(
@@ -676,7 +910,7 @@ fn is_made(kind: NodeKind) -> bool {
 fn made_of(name: &str) -> Query {
     Query::Made {
         name: name.to_owned(),
-        limit: Some(MADE_MAX),
+        limit: Some(u32::MAX),
     }
 }
 
@@ -689,20 +923,6 @@ fn name_of(query: &Query) -> &str {
         | Query::More { name, .. }
         | Query::Made { name, .. } => name,
         Query::Path { from, .. } => from,
-    }
-}
-
-/// The kind of the one node `name` is.
-fn ask_open(store: &dyn Store, name: &str) -> Option<NodeKind> {
-    match team_answer(
-        store,
-        &Query::Open {
-            name: name.to_owned(),
-            limit: Some(1),
-        },
-    ) {
-        Ok(Answer::Opened(o)) => Some(o.node.kind),
-        _ => None,
     }
 }
 
@@ -1152,5 +1372,257 @@ mod tests {
                 read.answer
             );
         }
+    }
+
+    /// Bob's records of `days` chats on `src/money.py` of the project's repository and of another
+    /// one, each with its symbols; one chat's edges are gone (a withdrawn record).
+    fn published(team: &TeamRead, days: u8) {
+        let mut b = Batch::default();
+        let other = "git.lab/shop/contracts";
+        let touches = |b: &mut Batch, n: u8, key: &str| {
+            let extra = json!({"change": "edited"});
+            let link = edge(&ses(n), key, Relation::Touches, Trust::Structural, extra);
+            b.edges.push(link);
+        };
+        let joined = |b: &mut Batch, src: &str, dst: &str, relation| {
+            b.edges
+                .push(edge(src, dst, relation, Trust::Structural, json!({})));
+        };
+        for (repo, path, symbol) in [
+            (&REPO[5..], "src/money.py", "Money::add"),
+            (other, "src/money.py", "Money::add"),
+            (other, "errors/codes.py", "ErrorBody"),
+            (other, "gone/secret_plan.py", "SecretPlan"),
+        ] {
+            let file = format!("file:{repo}:{path}");
+            let name = path.rsplit('/').next().unwrap();
+            let mut f = node(&file, NodeKind::File, name, json!({}));
+            f.evidence.path = Some(path.into());
+            b.nodes.push(f);
+            let symbol_key = format!("sym:{repo}:{path}::{symbol}");
+            b.nodes
+                .push(node(&symbol_key, NodeKind::Symbol, symbol, json!({})));
+            joined(
+                &mut b,
+                &file,
+                &format!("repo:{repo}"),
+                Relation::InRepository,
+            );
+            joined(&mut b, &file, &symbol_key, Relation::Defines);
+            if path.starts_with("gone/") {
+                continue;
+            }
+            for n in 0..days {
+                touches(&mut b, 10 + n, &file);
+                touches(&mut b, 10 + n, &symbol_key);
+            }
+        }
+        for n in 0..days {
+            let title = format!("Round money {n}");
+            b.nodes
+                .push(chat(10 + n, &title, &format!("2026-12-{:02}", 10 + n)));
+        }
+        b.nodes.push(node(
+            &format!("repo:{other}"),
+            NodeKind::Repository,
+            "shop/contracts",
+            json!({}),
+        ));
+        b.nodes.push(node(
+            "person:git.lab/bob",
+            NodeKind::Person,
+            "bob",
+            json!({}),
+        ));
+        b.nodes.push(node(
+            &format!("branch:{}@7-cancel", &REPO[5..]),
+            NodeKind::Branch,
+            "7-cancel",
+            json!({}),
+        ));
+        b.nodes.push(node(
+            "concept:money",
+            NodeKind::Concept,
+            "Money",
+            json!({"status": "active", "aliases": ["Minor units"]}),
+        ));
+        let branch = format!("branch:{}@7-cancel", &REPO[5..]);
+        joined(
+            &mut b,
+            "repo:git.lab/shop/contracts",
+            "team:t",
+            Relation::MemberOf,
+        );
+        joined(&mut b, "person:git.lab/bob", REPO, Relation::WorksOn);
+        joined(&mut b, &branch, REPO, Relation::InRepository);
+        joined(&mut b, &ses(10), "concept:money", Relation::About);
+        team.store.apply(b, 2).unwrap();
+    }
+
+    fn opened(read: &Read) -> &str {
+        match &read.answer {
+            Answer::Opened(o) => &o.node.key,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// T107-001: with more chats than the answer holds, a teammate's is still among them and
+    /// the rest are counted.
+    #[test]
+    fn t107_001_made_keeps_the_teammate_and_counts_the_rest() {
+        let team = team(now_secs());
+        published(&team, 1);
+        // 24 chats of this machine on the file, all newer than bob's.
+        let project = MemStore::new();
+        let mut b = Batch::default();
+        let mut f = node("file:src/money.py", NodeKind::File, "money.py", json!({}));
+        f.evidence.path = Some("src/money.py".into());
+        b.nodes.push(f);
+        for n in 0..24 {
+            let key = format!("ses:mine{n:02}");
+            let mut s = node(&key, NodeKind::Session, &format!("Mine {n}"), json!({}));
+            s.valid_from = 1_797_800_000 + n;
+            b.nodes.push(s);
+            let mut call = node(
+                &format!("call:mine{n:02}/1/a"),
+                NodeKind::Call,
+                "edit",
+                json!({}),
+            );
+            call.evidence.session = Some(format!("mine{n:02}"));
+            b.nodes.push(call);
+            let extra = json!({"change": "edited"});
+            let mut link = edge(
+                &format!("call:mine{n:02}/1/a"),
+                "file:src/money.py",
+                Relation::Touches,
+                Trust::Structural,
+                extra,
+            );
+            link.evidence = Evidence {
+                session: Some(format!("mine{n:02}")),
+                turn: Some(1),
+                ..Evidence::default()
+            };
+            b.edges.push(link);
+        }
+        project.apply(b, 1).unwrap();
+        let read = ask(
+            &team,
+            &project,
+            Query::Made {
+                name: "src/money.py".into(),
+                limit: None,
+            },
+        );
+        let Answer::Made(m) = &read.answer else {
+            panic!("{:?}", read.answer)
+        };
+        assert_eq!((m.chats.len(), m.more), (20, 5), "{m:?}");
+        assert!(m.chats.iter().any(|c| c.session.team.by.is_some()));
+        let text = for_human(&read.answer);
+        assert!(text.contains("25 chats, 20 shown"), "{text}");
+        assert!(read.for_model(6_000).contains("25 chats, 20 shown"));
+    }
+
+    /// T107-002: what a teammate's record names is found by its bare name, its path, its last
+    /// part or its project key, in a clone whose own store has nothing; this project's own
+    /// repository comes before another; what no standing record holds is not found.
+    #[test]
+    fn t107_002_a_teammates_things_go_by_their_names() {
+        let (team, project) = (team(now_secs()), MemStore::new());
+        published(&team, 1);
+        let mine = "file:git.lab/shop/orders:src/money.py";
+        for (name, key) in [
+            ("money.py", mine),
+            ("src/money.py", mine),
+            ("file:src/money.py", mine),
+            ("add", "sym:git.lab/shop/orders:src/money.py::Money::add"),
+            (
+                "Money::add",
+                "sym:git.lab/shop/orders:src/money.py::Money::add",
+            ),
+            (
+                "sym:src/money.py::Money::add",
+                "sym:git.lab/shop/orders:src/money.py::Money::add",
+            ),
+            (
+                "ErrorBody",
+                "sym:git.lab/shop/contracts:errors/codes.py::ErrorBody",
+            ),
+            ("codes.py", "file:git.lab/shop/contracts:errors/codes.py"),
+            ("bob", "person:git.lab/bob"),
+            ("7-cancel", "branch:git.lab/shop/orders@7-cancel"),
+            ("money", "concept:money"),
+            ("minor units", "concept:money"),
+            ("contracts", "repo:git.lab/shop/contracts"),
+        ] {
+            let read = ask(&team, &project, open(name));
+            assert_eq!(opened(&read), key, "{name}");
+            assert!(read.holds_team(), "{name}");
+        }
+        for name in ["SecretPlan", "secret_plan.py", "gone/secret_plan.py"] {
+            let read = ask(&team, &project, open(name));
+            assert!(
+                matches!(read.answer, Answer::NotFound { .. }),
+                "{name}: {:?}",
+                read.answer
+            );
+        }
+        let made = for_human(&ask(&team, &project, made_of("ErrorBody")).answer);
+        assert!(made.contains("Round money 0"), "{made}");
+    }
+
+    /// T107-002: `find` of the project has the team's rows of that name too, and says no
+    /// withdrawn one.
+    #[test]
+    fn t107_002_find_has_the_teams_rows() {
+        let (team, project) = (team(now_secs()), MemStore::new());
+        published(&team, 1);
+        let find = |text: &str| {
+            let q = Query::Find {
+                text: text.into(),
+                kinds: Vec::new(),
+                limit: None,
+                scope: hae_knowledge::Scope::Project,
+            };
+            let read = ask(&team, &project, q);
+            let Answer::Found(f) = &read.answer else {
+                panic!("{:?}", read.answer)
+            };
+            let keys: Vec<String> = f.hits.iter().map(|h| h.key.clone()).collect();
+            (read.joined, keys)
+        };
+        let (joined, keys) = find("ErrorBody");
+        assert!(joined);
+        assert_eq!(
+            keys,
+            ["sym:git.lab/shop/contracts:errors/codes.py::ErrorBody"]
+        );
+        assert!(find("money").1.contains(&"concept:money".to_owned()));
+        assert_eq!(find("SecretPlan"), (false, Vec::new()));
+    }
+
+    /// T107-015: `#<n>` of a pull request that closes an issue opens the pull request, not the
+    /// row it has as a card.
+    #[test]
+    fn t107_015_a_pull_request_on_its_issue_opens_as_one() {
+        let (team, project) = (team(now_secs()), MemStore::new());
+        let mut b = Batch::default();
+        let (card, pr) = ("card:git.lab/shop/orders#8", "pr:git.lab/shop/orders#8");
+        let extra = json!({"state": "merged", "number": 8, "is_pull": true});
+        b.nodes
+            .push(node(card, NodeKind::Card, "Cancel (#7)", extra.clone()));
+        b.nodes
+            .push(node(pr, NodeKind::PullRequest, "Cancel (#7)", extra));
+        for (src, relation) in [(card, Relation::Closes), (pr, Relation::Links)] {
+            b.edges
+                .push(edge(src, CARD, relation, Trust::Structural, json!({})));
+        }
+        team.store.apply(b, 2).unwrap();
+        for name in ["#8", "orders#8", "shop/orders#8"] {
+            assert_eq!(opened(&ask(&team, &project, open(name))), pr, "{name}");
+        }
+        assert_eq!(opened(&ask(&team, &project, open(card))), card);
     }
 }

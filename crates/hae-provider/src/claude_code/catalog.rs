@@ -1,13 +1,18 @@
 //! Pinned native routes (port of `model_catalog.py`): a loopback gateway needs explicit
 //! long-context selection, so a model pinned at 1M is sent as `<id>[1m]`; an unpinned plain id is
-//! sent bare and sized at native's 200K gateway default.
+//! sent bare. Windows here serve until Claude Code reports its own with its first answer
+//! ([`reported_window`], T105-002).
+
+use serde_json::Value;
 
 /// `(canonical id, window)`, in picker order (`model_catalog.py::CONTEXT_WINDOWS`).
 pub const CONTEXT_WINDOWS: &[(&str, u64)] = &[
+    ("claude-sonnet-5-6", 1_000_000),
     ("claude-sonnet-5-5", 1_000_000),
     ("claude-sonnet-5", 1_000_000),
     ("claude-haiku-5-5", 1_000_000),
     ("claude-haiku-4-5-20251001", 200_000),
+    ("claude-opus-5-6", 1_000_000),
     ("claude-opus-5-5", 1_000_000),
     ("claude-opus-5", 1_000_000),
     ("claude-opus-4-8", 1_000_000),
@@ -155,12 +160,48 @@ pub fn native_model(model: &str) -> Result<String, String> {
     }
 }
 
-/// The window Haecceity budgets for `model`: the pinned one, else native's 200K gateway default
-/// for a plain id; `None` for an unknown `[1m]` id (no promise of 1M).
+/// The window Haecceity budgets for `model` before Claude Code reported one: the pinned one, 1M
+/// for a model that runs with it by default, else 200K for a plain id (too small only compacts
+/// early); `None` for any other `[1m]` id (no promise of 1M: it depends on the plan).
 pub fn context_window(model: &str) -> Option<u64> {
     let route = native_model(model).unwrap_or_else(|_| model.to_owned());
     let canonical = route.strip_suffix("[1m]").unwrap_or(&route);
-    window(canonical).or((!route.ends_with("[1m]")).then_some(200_000))
+    window(canonical)
+        .or(long_by_default(canonical).then_some(1_000_000))
+        .or((!route.ends_with("[1m]")).then_some(200_000))
+}
+
+/// "Fable models, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later run with the 1M window by
+/// default", on every plan and with no beta header (code.claude.com model-config, "Extended
+/// context", 2026-12-27; Mythos: platform.claude.com models overview).
+fn long_by_default(canonical: &str) -> bool {
+    match family(canonical) {
+        ("fable" | "mythos", _) => true,
+        ("sonnet", version) => version >= (5, 0),
+        ("opus", version) => version >= (4, 7),
+        ("haiku", version) => version == (5, 5),
+        _ => false,
+    }
+}
+
+/// The window Claude Code itself used for `model`, from the `modelUsage` of its `result` event.
+/// Not for an id it does not recognise: it assumes 1M there (`costBasis: "unknown"`).
+pub(super) fn reported_window(result: &Value, model: &str) -> Option<u64> {
+    let wanted = canonical(model);
+    let (_, row) = result["modelUsage"].as_object()?.iter().find(|(id, row)| {
+        canonical(id) == wanted || row["canonicalModel"].as_str() == Some(wanted.as_str())
+    })?;
+    (row["contextWindow"].as_u64()).filter(|n| *n > 0 && row["costBasis"] != "unknown")
+}
+
+/// `claude-opus-4-8` → `("opus", (4, 8))`; a missing part is 0.
+fn family(canonical: &str) -> (&str, (u32, u32)) {
+    let mut parts = (canonical.strip_prefix("claude-").unwrap_or(canonical)).split('-');
+    let name = parts.next().unwrap_or("");
+    // Three digits or more are a snapshot date, not a version.
+    let mut version = parts.map_while(|p| p.parse::<u32>().ok().filter(|_| p.len() < 3));
+    let mut next = || version.next().unwrap_or(0);
+    (name, (next(), next()))
 }
 
 /// Whether `model` is clearly another vendor's id (`gpt-5.1`, `o3`, `google/gemini-3-pro`).
@@ -191,15 +232,9 @@ pub fn names_foreign_model(model: &str) -> bool {
 /// configuration, 2026-12-27). A rule on the version, not a list: the next model is in it
 /// (T105-001). A model it does not know is told by its own 400 (`ChatRequest::without_param`).
 pub fn always_thinks(model: &str) -> bool {
-    let c = canonical(model);
-    let mut parts = c.strip_prefix("claude-").unwrap_or(&c).split('-');
-    match parts.next() {
-        Some("fable" | "mythos") => true,
-        Some("opus" | "sonnet") => {
-            // Three digits or more are a snapshot date, not a version.
-            let mut version = parts.map_while(|p| p.parse::<u32>().ok().filter(|_| p.len() < 3));
-            (version.next().unwrap_or(0), version.next().unwrap_or(0)) >= (5, 5)
-        }
+    match family(&canonical(model)) {
+        ("fable" | "mythos", _) => true,
+        ("opus" | "sonnet", version) => version >= (5, 5),
         _ => false,
     }
 }
@@ -267,6 +302,7 @@ pub fn is_pinned_route(route: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// UIB1: the levels Claude Code 2.1.332's model table gives each pinned route.
     #[test]
@@ -313,6 +349,24 @@ mod tests {
                 "claude-mythos-5-1[1m]",
                 Some(1_000_000),
             ),
+            (
+                "claude-sonnet-5-6",
+                "claude-sonnet-5-6[1m]",
+                Some(1_000_000),
+            ),
+            ("opus-5.6", "claude-opus-5-6[1m]", Some(1_000_000)),
+            // T105-002: by version where the table has no row; 4.6 has 1M only by its suffix,
+            // and only on some plans.
+            ("claude-opus-4-7", "claude-opus-4-7", Some(1_000_000)),
+            ("claude-sonnet-6", "claude-sonnet-6", Some(1_000_000)),
+            ("claude-opus-4-6", "claude-opus-4-6", Some(200_000)),
+            ("claude-opus-4-6[1m]", "claude-opus-4-6[1m]", None),
+            ("claude-sonnet-4-6", "claude-sonnet-4-6", Some(200_000)),
+            (
+                "claude-sonnet-4-5-20250929",
+                "claude-sonnet-4-5-20250929",
+                Some(200_000),
+            ),
             ("claude-new-9", "claude-new-9", Some(200_000)),
             ("claude-new-9[1m]", "claude-new-9[1m]", None),
         ] {
@@ -320,6 +374,29 @@ mod tests {
             assert_eq!(context_window(asked), window, "{asked}");
         }
         assert!(native_model("claude-haiku-4-5[1m]").is_err());
+    }
+
+    /// T105-002: the window of the CLI's own result, for the model asked and none it guessed.
+    #[test]
+    fn the_reported_window_is_the_asked_models() {
+        let result = |id: &str, row: Value| json!({"type": "result", "modelUsage": {id: row}});
+        let row = json!({"contextWindow": 200_000, "costBasis": "list"});
+        for (id, asked, want) in [
+            ("claude-sonnet-5-6", "claude-sonnet-5-6[1m]", Some(200_000)),
+            ("claude-sonnet-5-6[1m]", "claude-sonnet-5-6", Some(200_000)),
+            ("claude-haiku-5-5", "claude-sonnet-5-6", None),
+        ] {
+            let got = reported_window(&result(id, row.clone()), asked);
+            assert_eq!(got, want, "{id} {asked}");
+        }
+        let guessed = json!({"contextWindow": 1_000_000, "costBasis": "unknown"});
+        assert_eq!(
+            reported_window(&result("claude-new-9", guessed), "claude-new-9"),
+            None
+        );
+        for bare in [json!({}), json!({"modelUsage": {"claude-new-9": {}}})] {
+            assert_eq!(reported_window(&bare, "claude-new-9"), None);
+        }
     }
 
     #[test]
@@ -379,7 +456,7 @@ mod tests {
         assert_eq!(label("claude-opus-4-8"), "Opus 4.8");
         assert_eq!(label("claude-haiku-4-5-20251001"), "Haiku 4.5");
         let routes = picker_routes();
-        assert_eq!(routes.len(), 9, "Mythos is never listed from the table");
+        assert_eq!(routes.len(), 11, "Mythos is never listed from the table");
         assert!(routes.iter().all(|(r, _)| !r.contains("mythos")));
     }
 }

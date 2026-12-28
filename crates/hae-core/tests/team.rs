@@ -1891,8 +1891,11 @@ async fn card_close_and_comment_go_to_the_forge_without_an_ask() {
     let mut h = engine(s, vec![]).await;
     let (text, error, _) = command(&mut h, "card", "close 42 fixed in #88").await;
     assert!(!error, "{text}");
-    let (text, error, _) = command(&mut h, "card", "comment 42 looks good").await;
+    // T107-011: named with its repository
+    let (text, error, _) = command(&mut h, "card", "comment acme/billing#42 looks good").await;
     assert!(!error, "{text}");
+    let (text, error, _) = command(&mut h, "card", "comment nope#42 looks good").await;
+    assert!(error && text.contains("no repository nope"), "{text}");
     for _ in 0..50 {
         if forge.writes().len() == 2 {
             break;
@@ -1996,6 +1999,9 @@ async fn engines_of_one_team_do_not_erase_each_others_state() {
     assert!(!error, "{said}");
     // The first chat ends and its record waits; the second engine started before that.
     old.turn("work").await;
+    // What the second engine says of its own start is over.
+    let quiet = Duration::from_millis(500);
+    while wait_for(&mut new, quiet, |_| true).await.is_some() {}
     old.send(Op::NewSession).await;
     let waits = |e: &AgentEvent| {
         matches!(
@@ -2011,6 +2017,10 @@ async fn engines_of_one_team_do_not_erase_each_others_state() {
             .await
             .is_some()
     );
+    // T106-007: the page on the second engine hears of it, with nothing asked.
+    let updated = |e: &AgentEvent| matches!(e, AgentEvent::TeamUpdated { .. });
+    let heard = wait_for(&mut new, Duration::from_secs(5), updated).await;
+    assert!(heard.is_some());
     // The second saves something of its own.
     let (said, error, _) = command(&mut new, "team", "distrust acct:github.com/eve").await;
     assert!(!error, "{said}");
@@ -2562,6 +2572,34 @@ async fn leaving_the_chat_ends_the_session_for_the_team() {
     h.send(Op::SessionLeft {}).await;
     command(&mut h, "team", "").await;
     assert_eq!(double.built.lock().unwrap().len(), 1);
+}
+
+/// T106-001: a chat published from inside does not wait again when it ends, and goes on ending
+/// after each later turn (its end is not once for all).
+#[tokio::test]
+async fn a_published_chat_does_not_wait_again() {
+    let s = setup();
+    let double = s.double.clone();
+    let mut h = engine(s, vec![text("ok"), text("ok"), text("ok")]).await;
+    h.turn("work").await;
+    let (said, error, _) = command(&mut h, "team", "publish").await;
+    assert!(!error && !said.contains("replaces"), "{said}");
+    for _ in 0..2 {
+        let built = double.built.lock().unwrap().len();
+        h.send(Op::SessionLeft {}).await;
+        for _ in 0..250 {
+            if double.built.lock().unwrap().len() > built {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(double.built.lock().unwrap().len() > built, "it ended");
+        let (said, _, data) = command(&mut h, "team", "").await;
+        assert_eq!(data["pending_publish"], json!([]), "{said}");
+        h.turn("talk").await;
+    }
+    let (said, error, _) = command(&mut h, "team", "publish").await;
+    assert!(!error && said.contains("it replaces the record"), "{said}");
 }
 
 /// T44-013 (retest of T44-008): the web row's Approve sends `/ontology accept <id>`, and `<id>` is
@@ -3185,6 +3223,8 @@ async fn a_linked_chat_moves_the_card_here_until_it_is_forgotten() {
     for name in ["billing", "acme/billing", full, REPO] {
         let (said, error, board) = command(&mut h, "kanban", name).await;
         assert!(!error && lane(&board).is_some(), "{name}: {said}");
+        // T107-016: as a person writes it, not its key
+        assert!(said.starts_with("board of acme/billing · "), "{said}");
     }
     for name in ["acme/nope", "nope", "illing"] {
         let (said, error, _) = command(&mut h, "kanban", name).await;

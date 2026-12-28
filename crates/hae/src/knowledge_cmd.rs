@@ -15,8 +15,8 @@ use clap::Subcommand;
 use hae_config::LoadedConfig;
 use hae_knowledge::query::{counted, for_human};
 use hae_knowledge::{
-    Answer, EXPIRED_KEEP_DAYS, NodeKind, Query, Relation, Scope, Seeds, SqliteStore, Stats, Store,
-    registry, store_dir,
+    Answer, EXPIRED_KEEP_DAYS, Found, NodeKind, Query, Relation, Scope, Seeds, SqliteStore, Stats,
+    Store, registry, store_dir,
 };
 use hae_protocol::visible;
 
@@ -35,7 +35,8 @@ pub enum KnowledgeCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Open a node by label or key: its parents, groups of neighbours and evidence.
+    /// Open a node by label or key: its parents, groups of neighbours and evidence. Exits 1 when
+    /// no node has that name.
     Open {
         /// A label or key (`hae-core`, `file:src/main.rs`).
         #[arg(required = true, num_args = 1..)]
@@ -72,6 +73,9 @@ pub enum KnowledgeCommand {
     Made {
         #[arg(required = true, num_args = 1..)]
         name: Vec<String>,
+        /// How many chats, newest first (20).
+        #[arg(long)]
+        limit: Option<u32>,
         /// Print the answer as JSON (`{"kind": "made", …}`).
         #[arg(long)]
         json: bool,
@@ -229,7 +233,7 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
         return build(loaded, &data_dir, &dir, json);
     }
     let opening = || format!("opening the knowledge store in {}", dir.display());
-    // `open`, `more` and `made` of what only the team store has are the team's (T97-001).
+    // `open`, `more`, `made` and `find` of what only the team store has are the team's (T97-001).
     let asked = asked(&command)?;
     let fill = |made: &mut hae_knowledge::Made| {
         hae_core::chat_read::fill_made(
@@ -250,14 +254,23 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
         let team = hae_core::team_read::TeamRead::new(&team, loaded.config.team.stalled_days, root);
         let own = |q: &Query| match project {
             Some(p) => p.answer(q, &Seeds::default()).map_err(|e| e.to_string()),
-            None => Ok(Answer::NotFound {
-                name: String::new(),
+            None => Ok(match q {
+                Query::Find { text, .. } => Answer::Found(Found {
+                    text: text.clone(),
+                    hits: Vec::new(),
+                    searched: 0,
+                    chats: Vec::new(),
+                }),
+                _ => Answer::NotFound {
+                    name: String::new(),
+                },
             }),
         };
         let mut read = (team.answer(q, project, false, &own)).map_err(|e| anyhow::anyhow!(e))?;
         match &mut read.answer {
             // Said below, with what this project has or lacks.
             Answer::NotFound { .. } if !read.from_team => return Ok(None),
+            Answer::Found(_) if project.is_none() && !read.joined => return Ok(None),
             Answer::Made(made) => fill(made),
             _ => {}
         }
@@ -265,7 +278,11 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
             true => print_team(&read.answer, *json)?,
             false => print_found(&read.answer, *json)?,
         }
-        Ok(Some(ExitCode::SUCCESS))
+        // T108-006, for a name the team's map does not have either.
+        Ok(Some(match (&read.answer, q) {
+            (Answer::NotFound { .. }, Query::Open { .. } | Query::More { .. }) => ExitCode::FAILURE,
+            _ => ExitCode::SUCCESS,
+        }))
     };
     // A read verb creates nothing: the store read-only when it exists (`purge` writes; `build`
     // opened its own above).
@@ -316,9 +333,14 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
                 print_orphans(&data_dir);
             }
         }
-        KnowledgeCommand::Open { .. } | KnowledgeCommand::More { .. } => {
-            if let Some((q, json)) = &asked {
-                print_answer(&store, q, *json)?;
+        KnowledgeCommand::Open { .. }
+        | KnowledgeCommand::More { .. }
+        | KnowledgeCommand::Find { all: false, .. } => {
+            // T108-006: a name that is on no map is said, and is no success.
+            if let Some((q, json)) = &asked
+                && let Answer::NotFound { .. } = print_answer(&store, q, *json)?
+            {
+                return Ok(ExitCode::FAILURE);
             }
         }
         KnowledgeCommand::Purge { yes } => return purge(&store, yes),
@@ -402,20 +424,16 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
                 println!("{n:>5}  {}", hae_core::knowledge::show_line(&line));
             }
         }
-        KnowledgeCommand::Find { text, all, json } => {
+        KnowledgeCommand::Find { text, json, .. } => {
             let q = Query::Find {
                 text: text.join(" "),
                 kinds: Vec::new(),
                 limit: None,
-                scope: if all { Scope::All } else { Scope::Project },
+                scope: Scope::All,
             };
-            if all {
-                let own = Some((root.as_path(), &store as &dyn Store));
-                let answer = registry::find_all(&data_dir, own, &q, &Seeds::default(), now)?;
-                print_found(&answer, json)?;
-            } else {
-                print_answer(&store, &q, json)?;
-            }
+            let own = Some((root.as_path(), &store as &dyn Store));
+            let answer = registry::find_all(&data_dir, own, &q, &Seeds::default(), now)?;
+            print_found(&answer, json)?;
         }
         KnowledgeCommand::Me { .. } | KnowledgeCommand::Forget { .. } => {
             unreachable!("answered before the store opens")
@@ -424,7 +442,7 @@ pub fn run(command: KnowledgeCommand, loaded: &LoadedConfig) -> Result<ExitCode>
     Ok(ExitCode::SUCCESS)
 }
 
-/// The query of `open`, `more` and `made`, and whether its answer is printed as JSON.
+/// The query of `open`, `more`, `made` and `find` in the project, and whether its answer is printed as JSON.
 fn asked(command: &KnowledgeCommand) -> Result<Option<(Query, bool)>> {
     Ok(match command {
         KnowledgeCommand::Open { name, json } => Some((
@@ -434,10 +452,23 @@ fn asked(command: &KnowledgeCommand) -> Result<Option<(Query, bool)>> {
             },
             *json,
         )),
-        KnowledgeCommand::Made { name, json } => Some((
+        KnowledgeCommand::Made { name, limit, json } => Some((
             Query::Made {
                 name: name.join(" "),
+                limit: *limit,
+            },
+            *json,
+        )),
+        KnowledgeCommand::Find {
+            text,
+            all: false,
+            json,
+        } => Some((
+            Query::Find {
+                text: text.join(" "),
+                kinds: Vec::new(),
                 limit: None,
+                scope: Scope::Project,
             },
             *json,
         )),
@@ -518,6 +549,14 @@ fn no_store(command: KnowledgeCommand, data_dir: &Path, root: &Path, now: u64) -
             );
             if matches!(command, KnowledgeCommand::Status { .. }) {
                 print_orphans(data_dir);
+            }
+            if matches!(
+                command,
+                KnowledgeCommand::Open { .. }
+                    | KnowledgeCommand::More { .. }
+                    | KnowledgeCommand::Show { .. }
+            ) {
+                return Ok(ExitCode::FAILURE);
             }
         }
     }
@@ -624,8 +663,10 @@ fn purge(store: &SqliteStore, yes: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_answer(store: &SqliteStore, q: &Query, json: bool) -> Result<()> {
-    print_found(&store.answer(q, &Seeds::default())?, json)
+fn print_answer(store: &SqliteStore, q: &Query, json: bool) -> Result<Answer> {
+    let answer = store.answer(q, &Seeds::default())?;
+    print_found(&answer, json)?;
+    Ok(answer)
 }
 
 /// T61-001: the long form of a past chat is for a person at a terminal with no session mark;

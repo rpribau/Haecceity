@@ -98,8 +98,5 @@ async fn an_auto_slot_in_plan_mode_keeps_planning() {
         } => Some(f.clone()),
         _ => None,
     });
-    assert_eq!(
-        feedback.as_deref(),
-        Some("not available in a headless plan run; use read, grep, glob, list")
-    );
+    assert_eq!(feedback.as_deref(), Some(hae_core::responder::PLAN_REFUSED));
 }

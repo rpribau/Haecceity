@@ -118,6 +118,11 @@ pub enum OntologyVerb {
     Restore {
         slug: String,
     },
+    /// Takes another name (a merge's or a rename's) off a concept (T107-004).
+    Unalias {
+        slug: String,
+        alias: String,
+    },
     Lock {
         slug: String,
     },
@@ -318,6 +323,14 @@ impl Vocabulary {
                 names.extend(c.aliases.iter().cloned());
                 for other in self.concepts.iter_mut().filter(|o| o.slug != *slug) {
                     other.aliases.retain(|a| !names.contains(a));
+                }
+            }
+            OntologyVerb::Unalias { slug, alias } => {
+                let c = self.concept_mut(slug)?;
+                let (before, gone) = (c.aliases.len(), normalise(alias));
+                c.aliases.retain(|a| normalise(a) != gone);
+                if c.aliases.len() == before {
+                    return bad(format!("{slug} has no other name {alias:?}"));
                 }
             }
             OntologyVerb::Lock { slug } | OntologyVerb::Unlock { slug } => {

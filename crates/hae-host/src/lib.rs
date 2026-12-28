@@ -359,14 +359,18 @@ impl Host {
         // T99-011: a provider with no key cannot serve its models; the picker says so.
         if let Some(set) = &self.set {
             let mut no_key = std::collections::BTreeMap::new();
-            for m in models.iter_mut().filter(|m| m.note.is_none()) {
+            for m in &mut models {
                 if *no_key.entry(m.provider.clone()).or_insert_with(|| {
                     matches!(
                         set.get(&m.provider),
                         Err(hae_provider::ProviderError::MissingApiKey { .. })
                     )
                 }) {
-                    m.note = Some("no key".into());
+                    // First: a row that says something else too still says this (T108-007).
+                    m.note = Some(match m.note.take() {
+                        Some(note) => format!("no key, {note}"),
+                        None => "no key".into(),
+                    });
                 }
             }
         }
@@ -796,7 +800,13 @@ mod tests {
             std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let rows = claude_choices(&env(dir.path()), None);
-        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.len(), 11);
+        // T105-002: the 5.6 models are listed, with their 1M window.
+        assert_eq!(rows[0].id, "claude-subscription/claude-sonnet-5-6[1m]");
+        assert_eq!(rows[0].context_window, 1_000_000);
+        let opus = rows.iter().find(|r| r.shown() == "Opus 5.6").unwrap();
+        assert_eq!(opus.context_window, 1_000_000);
+        let rows = &rows[1..];
         assert_eq!(rows[0].id, "claude-subscription/claude-sonnet-5-5[1m]");
         assert_eq!(rows[0].context_window, 1_000_000);
         assert!(rows[0].reasoning);

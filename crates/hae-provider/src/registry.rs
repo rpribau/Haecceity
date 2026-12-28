@@ -123,10 +123,16 @@ impl Provider for ProviderSet {
         async move { self.get("")?.list_models().await }.boxed()
     }
 
-    fn scratch(&self, provider: &str) -> Option<PathBuf> {
+    fn scratch(&self, provider: &str, chat: &str) -> Option<PathBuf> {
         let config = self.config.provider_config(provider)?;
         (config.dialect == Dialect::ClaudeCode)
-            .then(|| self.get(provider).ok()?.scratch(provider))?
+            .then(|| self.get(provider).ok()?.scratch(provider, chat))?
+    }
+
+    fn chat_ended(&self, chat: &str) {
+        // One that was never built gave no folder.
+        let built: Vec<_> = self.built.lock().unwrap().values().cloned().collect();
+        built.iter().for_each(|provider| provider.chat_ended(chat));
     }
 
     fn discover(&self, provider: &str, model: &str) -> BoxFuture<'_, Option<ModelProfile>> {

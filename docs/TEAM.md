@@ -29,7 +29,14 @@ session's repository is in the team's scope. You see it before it leaves: `/team
 it would leave; `/team publish` (or **Publish it** in the web UI's Team place) sends it. In a chat both mean that chat, or,
 when it has nothing to publish, the last finished chat of the same folder that waits; `/team publish <chat id>` names one.
 `/team` lists every chat that waits. One made in another folder is listed with that folder: open `hae` there to publish it. A web chat ends when you start
-a new chat or switch to another one (the last tab on it leaves).
+a new chat or switch to another one (the last tab on it leaves), and about ten seconds after its tab is closed (a reload
+is no end); `hae serve` can stay up. A chat that goes on after it ended builds its record again at its next end.
+
+**One chat, one record.** When you publish a chat again (the usual way after a review fix), the new record replaces the
+one it had: the same write withdraws the old one, so lists, counts and `knowledge open` say the chat once. After you
+published a chat, its end lists it as waiting again only when it did more since: another edited file, commit, branch or
+card. A repository that already holds several records of one chat (0.3.1-prerelease-5 and earlier published them so) needs no
+repair: each member's store shows the newest at its next sync, and after `hae team rebuild`.
 
 **A work record holds exactly this:**
 
@@ -40,8 +47,8 @@ a new chat or switch to another one (the last tab on it leaves).
 | a title | the title of the card the session is linked to (your link, or the branch's), up to 100 characters, scrubbed of secrets; empty without one. Never the chat's own title: that is made of your prompt |
 | a reference | 16 hex characters only you can match to your session; never the session id |
 | the last verdict | `checked`, `verified`, … or nothing |
-| the repository | its remote (`github.com/acme/billing`), the branch, its base and the head commit |
-| touched files | up to 200 repository-relative paths, each with `edited`, `created` or `read`, and the names of the symbols the edits were in. A file a shell command made says `edited`. What the chat touched stays in its record when the file is no longer in the folder (another branch checked out, or deleted later) |
+| the repository | its remote (`github.com/acme/billing`), the branch, its base and the head commit. The base is the name of the branch yours was made from, as your clone's git remembers it (a branch you never pushed too), else the repository's default branch; empty on the default branch itself. Records published by 0.3.1-prerelease-5 or earlier have none |
+| touched files | up to 200 repository-relative paths, each with `edited`, `created` or `read`, and the names of the symbols the edits were in: at most 20 a file, and past those **how many more** there were (a number, no name). A file a shell command made says `edited`. A file named through a link to the project (`/tmp/…` for `/private/tmp/…` on macOS) is listed by its path in the repository. What the chat touched stays in its record when the file is no longer in the folder (another branch checked out, or deleted later) |
 | commits | the ids of the commits this session made, or that hold what it wrote, whoever committed it (up to 50), as of when the record is built |
 | cards | the issue or pull request the session is linked to, and how (branch name, confirmed by you, or proposed) |
 | concepts and labels | the labels the agent named (topics, decisions) and the team's concepts those topics match; empty in a run where no model names topics. What the words of cards and files say is worked out by each reader ([below](#what-a-link-is)), not published |
@@ -92,12 +99,19 @@ title); `--about <path>[:<a>-<b>]` adds a file it is about (none by default). Th
 it, with the hash of what you read: `/team share note <id> --yes <hash>`. If anything changed since, it is refused
 and you look again.
 
-**Refused**, with the reason on one line: sharing off; text shaped like a credential (a token, a key, a password in
-a URL: take it out, nothing is masked and sent); text over its cap; a chat whose repository is not in the team's
-scope; an excerpt that does not start in the turn's prompt or final answer (a tool's output, reasoning, a pasted
-file, a reminder or a hook's text never can); no team or no publishing key. The names of variables and hosts the
-text holds are listed under it and refuse nothing. **Haecceity does not know which words are names. Read a piece
-before you share it.**
+**Refused**, with the reason on one line: sharing off; text shaped like a credential (a token, a key, slashes in it or
+not: take it out, nothing is masked and sent; a path made of words that starts at `/Users/`, `./` or `~/`, or ends in
+a file's extension, is not one); a link with a token in its path (a chat's webhook, a signed address); text over its
+cap; a chat whose repository is not in the team's scope; an excerpt that does not start in the turn's prompt or final
+answer (a tool's output, reasoning, a pasted file, a reminder or a hook's text never can); no team or no publishing
+key. The names of variables and hosts the text holds are listed under it and refuse nothing.
+
+**Links.** A URL loses its user, password, query and fragment before you read the piece. A part of its path with 24 or
+more mixed letters and digits is taken for a token, and **that includes the id of a document and a UUID**
+(`docs.example.com/document/d/<id>`): whoever has the id may be able to open it. Write the document's name instead. A
+link to a commit, a file at a commit or an article is fine.
+
+**Haecceity does not know which words are names. Read a piece before you share it.**
 
 **Who may share:** you, at the terminal or on a paired browser page. Not `hae run`, `--auto`, an automatic slot,
 `hae serve --stdio`, an editor over ACP, a hook, a skill or the model: no tool shares, a model's text is never read
@@ -122,7 +136,9 @@ tools cannot read the pieces in the team clone.
 
 - `/team withdraw <record>` makes every member's Haecceity forget it, but the file stays in the repository's git
   history, as any committed file does. You withdraw your own records and pieces; a lead withdraws any record or
-  piece, a directive included. An id no record has is refused. A withdrawn piece stays in that history and in every teammate's clone already made:
+  piece, a directive included. An id no record has is refused. Withdrawing the record of
+  a chat takes all of that chat's records with it, those it replaced too; an id that was replaced is refused with the id
+  that stands. A withdrawn piece stays in that history and in every teammate's clone already made:
   Haecceity forgets it everywhere, but cannot unsend it. Deleting a file from the repository by hand withdraws nothing: every Haecceity keeps reading its last
   version, and a withdrawn record stays withdrawn even if its old file is committed again.
 - Records published by 0.3.1-prerelease-5 or earlier carry the chat's title, which is the start of its first prompt
@@ -159,8 +175,17 @@ their machine, when they ask.
 |---|---|
 | `made` or `recent` on a file, a symbol (`StockStore::add_product`), a commit or a card | your chats that changed it beside their own: the card's title, the day, your account, what was done to the file, and the commits your record **lists** |
 | `open` on one of those | the same work as a **work record**: repository, branch, the branch it started from, the commit it ended at, its commits, up to 30 files with what was done to each and the symbols, its cards, the last verdict; the newest three |
-| `open` on a card, by the name the board prints (`acme/billing#42`, `billing#42`, or `#42` in its own repository) | its text, **where it stands** (its lane, whether the issue is open, whether its pull request is open, merged or closed) and **how old that is** ("the forge as of 4 minutes ago": the last sync), and who worked on it |
+| `find` with words | what teammates published whose name holds every word, beside this project's own rows, up to a third of the list |
+| `open` on a card, by the name the board prints (`acme/billing#42`, `billing#42`, or `#42` in its own repository) | its text, **where it stands** (its lane, whether the issue is open, whether its pull request is open, merged or closed) and **how old that is** ("the forge as of 4 minutes ago": the last sync), and who worked on it. Its chats, its pull request and its people come first; what does not fit is named, with the `more` that shows it |
 
+- **By which name:** a teammate's file by its path or its last part (`stock.rs`), a symbol whole, by its last part or
+  with its path (`StockStore::add_product`, `add_product`, `sym:src/stock.rs::StockStore::add_product`), a person by
+  login, a branch, a concept (its other names too) and a repository. This works in a clone whose map was never built
+  and on a branch that does not have the file. Your project's own thing of that name comes first, then the team's in
+  this repository, then the team's in another. What only a withdrawn record named is not found by name.
+- **`made` counts every chat** and shows the newest 20 (`26 chats, 20 shown`; `--limit <n>` in the shell). The newest of
+  each teammate is among them.
+- `#13` of a pull request that closes an issue opens the pull request; the card is the issue.
 - **To continue someone's work**, that is the branch to check out, the commit to start from, the files and symbols that
   changed, and the card. What was assumed and what is left are words, and a record at the default level carries none:
   write them on the card (an issue comment, or `/card comment`), share a note, or set `team.level: "notes"`.
@@ -460,8 +485,10 @@ shows what it has at once, and the Team place follows when something moved; `hae
 `/team sync` reads every repository of the scope.
 
 **A `/card close` or `/card comment` that was not sent.** When the forge does not answer, the write is kept on this
-machine and the next sync sends it. When the forge refuses it for good (no such issue, not allowed) it is not kept, and
-you read why; `hae team sync` then ends with a failing exit. A number this machine has not seen on the board is never
+machine and the next sync sends it. When the forge refuses it for good (no such issue, not allowed) it is not sent again, and
+you read why, with its text, once: from the `hae` that asked, or, when that one had nobody at it, from the next `hae` you open or the next
+`hae team sync`, which then ends with a failing exit. Until then `/team` and `hae team status` say it as "not sent", and
+`/team outbox` keeps the text until you drop it. A number this machine has not seen on the board is never
 kept: a later issue could get it. `/team outbox` lists what is kept, records included; `/team outbox drop <id>` (or
 `drop all`) drops it unsent.
 
@@ -487,12 +514,12 @@ editor is empty (a letter always goes into the editor); in the web UI it is a ca
 leaves the proposal a "maybe". Send another message instead and the question goes, leaving the line `On card #42 …?
 /card 42 links this session`. `/card 42` links the current session at any time, and
 `/card unlink 42` takes the link back, here and on your own board (`/card unlink`: every link of the session; neither
-the branch nor a proposal brings it back, `/card 42` does). A work record already published names the card until you withdraw it
-(`/team withdraw <packet>`, then publish again). A proposal nobody confirms stays a
+the branch nor a proposal brings it back, `/card 42` does). A work record already published names the card until you publish the
+chat again (`/team publish`, which replaces it) or withdraw it (`/team withdraw <packet>`). A proposal nobody confirms stays a
 dashed **maybe**
 chip; it never moves a card and never becomes confirmed by time. Sessions with no card are listed under
 **Unplanned** for their repository. A lead's **Triage** shows the open proposals grouped by repository and branch:
-**Confirm** links every session of that branch published until then (and that day's), **Another card…** picks a
+**Confirm** links the sessions of that branch published until then, those Triage shows and no later one, **Another card…** picks a
 different one, **No card** marks them. Work done on the branch later comes to Triage again. The answer is a signed line
 in the repository, so everyone who syncs, joins later or rebuilds has it. A proposal marked "proposed on the author's
 machine" is the one the record itself carries.
@@ -536,7 +563,9 @@ those cards.
 **A concept** is joined to every thing whose own words name it, by its label or an alias: a card (title or text), a
 directive, a file and a symbol that a standing record names, and a session (its title, the card it is linked to, or a
 file it changed). Words are compared whole, without case and in the singular, and `ErrorCode`, `error_codes` and "Error
-code" are the same words. The link says which words (`its title says "Money"`), and a retired concept has none. A
+code" are the same words. The link says which words (`its title says "Money"`), and of which concept when the word is
+another name of it (`its title says "Order", another name of Price`). A repository's name (`hae-lab/orders`) and a
+card's reference (`orders#11`) are not words of a concept; `orders` alone is. A retired concept has no links. A
 repository meets the concepts of its cards and sessions, and a person those of their sessions. **A directive
 references** the cards it names (`hae-lab/contracts#5`, `contracts#5`) and the repositories it names (`hae-lab/orders`,
 or `orders` as a word by itself), besides the repositories it applies to.
@@ -579,7 +608,10 @@ Five views:
 - **Triage**: the proposals with their reasons and the proposer's accuracy line.
 - **Directives**: open one as text, mute it, allow a held one; a lead's **New directive** form.
 - **Ontology**: the concepts with their status, lock and how many sessions name them; a lead approves proposals and
-  topics, renames, merges, retires, restores (the undo of a retire and of a merge) and locks; anyone proposes. A lock
+  topics, renames, merges, retires, restores (the undo of a retire and of a merge) and locks; anyone proposes. A rename
+  or a merge leaves the old word as **another name** of the concept, and what says that word is linked to it: the list
+  shows them (`also Order, Hold`), and a lead takes one away with **Other names** (`/ontology unalias <concept> <name>`,
+  `hae team ontology unalias`). A lock
   is a mark that says a concept is settled; it stops nobody. The agent cannot edit any concept, locked or not.
 
 A person's name anywhere opens their page in place (Esc goes back): their repositories, cards, files and decisions, up

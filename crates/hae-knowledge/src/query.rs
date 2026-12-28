@@ -63,7 +63,7 @@ pub enum Query {
         limit: Option<u32>,
     },
     /// CHATS-IN-ONTOLOGY.md §4.3 (CH1): which chats made a file, a symbol, a commit or a card,
-    /// newest first, at most `limit` (5 by default, 20 at most). A person's question: the
+    /// newest first, at most `limit` ([`MADE_LIMIT`] by default) and how many more there are. A person's question: the
     /// `knowledge` tool does not take it (the model asks `recent`).
     Made {
         name: String,
@@ -72,9 +72,10 @@ pub enum Query {
     },
 }
 
-/// `Query::Made`: chats by default and at most.
-pub const MADE_LIMIT: u32 = 5;
-pub const MADE_MAX: u32 = 20;
+/// `Query::Made`: chats by default. T107-001: at 5 the answer to "who changed this" lost a teammate.
+pub const MADE_LIMIT: u32 = 20;
+/// The chats `recent` puts first.
+pub const RECENT_CHATS: u32 = 5;
 
 fn yes() -> bool {
     true
@@ -99,10 +100,10 @@ impl Scope {
 /// `find --all` (KNOWLEDGE-CORE-2.md §4 point 2, TK1): the `Found` answers of several projects
 /// merged by score, each hit's label (and `display`) prefixed `<project>: `, the top `limit`
 /// kept; `searched` is the sum. Other answers are ignored.
-pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, Answer)>) -> Answer {
-    let mut hits = Vec::new();
+pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, String, Answer)>) -> Answer {
+    let mut hits: Vec<(String, NodeRef)> = Vec::new();
     let mut searched = 0;
-    for (project, answer) in parts {
+    for (project, repository, answer) in parts {
         let Answer::Found(found) = answer else {
             continue;
         };
@@ -110,10 +111,13 @@ pub fn merge_found(text: &str, limit: Option<u32>, parts: Vec<(String, Answer)>)
         hits.extend(found.hits.into_iter().map(|mut h| {
             h.label = format!("{project}: {}", h.label);
             h.display = h.display.map(|d| format!("{project}: {d}"));
-            h
+            (repository.clone(), h)
         }));
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    let mut seen = BTreeSet::new();
+    hits.retain(|(repository, h)| seen.insert((repository.clone(), h.key.clone())));
+    let mut hits: Vec<NodeRef> = hits.into_iter().map(|(_, h)| h).collect();
     hits.truncate(limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize);
     Answer::Found(Found {
         text: text.to_owned(),
@@ -214,7 +218,13 @@ pub fn me_view(
             from: units[from].id.clone(),
             to: units[to].id.clone(),
             why: why.to_owned(),
-            label: names.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+            label: {
+                // `$` and `A` of a minified file say nothing of what is shared.
+                let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+                names.sort_by_key(|n| n.chars().count() < 3);
+                names.truncate(3);
+                names.join(", ")
+            },
             count: names.len() as u64,
         })
     };
@@ -588,14 +598,25 @@ pub fn group_of(
     (relation, outgoing, split.then_some(NodeKind::Dependency))
 }
 
-/// `open`'s group order: what the node contains, then its dependencies, then what contains it,
-/// then the rest by `total` descending, relation, outgoing first.
-pub fn sort_groups(groups: &mut [Group]) {
+/// What a person opens a card for (T107-003): its chats and pull request, and who works on it.
+/// They stand before its work records too ([`for_model`], [`for_human`]).
+fn asked_first(node: NodeKind, g: &Group) -> bool {
+    node == NodeKind::Card
+        && !g.outgoing
+        && matches!(g.relation, Relation::Links | Relation::WorksOn)
+}
+
+/// The group order of `open` of a `node`: what a card is opened for, what the node contains, then
+/// its dependencies, then what contains it, then the rest by `total` descending, relation,
+/// outgoing first.
+pub fn sort_groups(node: NodeKind, groups: &mut [Group]) {
     let rank = |g: &Group| match (g.relation, g.outgoing, g.kind) {
-        (Relation::Contains, true, None) => 0,
-        (Relation::Contains, true, Some(_)) => 1,
-        (Relation::Contains, false, _) => 2,
-        _ => 3,
+        (Relation::Links, ..) if asked_first(node, g) => 0,
+        _ if asked_first(node, g) => 1,
+        (Relation::Contains, true, None) => 2,
+        (Relation::Contains, true, Some(_)) => 3,
+        (Relation::Contains, false, _) => 4,
+        _ => 5,
     };
     groups.sort_by(|a, b| {
         rank(a)
@@ -719,9 +740,12 @@ pub struct RecordFile {
     pub change: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<String>,
+    /// Symbols the record counts and does not name.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_symbols: u32,
 }
 
-fn is_zero(n: &u32) -> bool {
+pub(crate) fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
@@ -753,6 +777,18 @@ pub struct ChatHit {
     pub changed: Vec<ChatChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<crate::types::MadeCommit>,
+}
+
+impl ChatHit {
+    /// Whether this is the shape of the row `n`: a row of the team's store in the same list may
+    /// have the same id (T107-002).
+    pub fn is_of(&self, n: &NodeRef) -> bool {
+        self.hit == n.id
+            && match n.kind {
+                NodeKind::Session => n.key == self.chat.key,
+                kind => kind == NodeKind::Turn,
+            }
+    }
 }
 
 /// A file a chat changed, with the lines of one change when known.
@@ -804,6 +840,9 @@ pub struct Recent {
     /// none did or the name is not a file, symbol, commit or card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<crate::types::MadeIn>,
+    /// Chats past [`RECENT_CHATS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chats_more: u32,
 }
 
 /// The query terms of `Find.text` and of an `Open.name` that is neither a key nor a label (§5.3,
@@ -812,8 +851,8 @@ pub struct Recent {
 /// joined by implicit AND, so no input is FTS5 syntax.
 /// The keys a path-shaped name may stand for, tried after the name itself as a key (KC6: a user or
 /// the model names `src/net` or `docs/guide.md`, not `mod:src/net`): `pkg:`, `mod:`, `file:`,
-/// `doc:`, `docarea:` + the name with a leading `./` and a trailing `/` removed. Empty for a name
-/// with a key prefix or with whitespace.
+/// `doc:`, `docarea:`, `ses:` + the name with a leading `./` and a trailing `/` removed. Empty for a name
+/// with a key prefix or with whitespace. And `ses:`: hae prints a chat's id alone (T107-002).
 pub fn path_keys(name: &str) -> Vec<String> {
     let path = name.trim().trim_start_matches("./").trim_end_matches('/');
     let path = if path.is_empty() && !name.trim().is_empty() {
@@ -824,7 +863,7 @@ pub fn path_keys(name: &str) -> Vec<String> {
     if path.is_empty() || path.contains(char::is_whitespace) || path.contains(':') {
         return Vec::new();
     }
-    ["pkg:", "mod:", "file:", "doc:", "docarea:"]
+    ["pkg:", "mod:", "file:", "doc:", "docarea:", "ses:"]
         .iter()
         .map(|p| format!("{p}{path}"))
         .collect()
@@ -1077,9 +1116,9 @@ fn hunk_said(h: &crate::types::MadeHunk) -> String {
 /// Text for the model: [`frame`], then the sanitized answer (every label and text checked by
 /// `suspicious`: a failing label becomes its key, a failing text is dropped; F6) as lines whose
 /// every stored string is JSON-quoted, so no node can end its entry or forge a header. An
-/// `opened` answer puts its work records and groups last and drops whole ones from the end, saying
-/// `… N groups omitted`, until it fits (§6); anything still over `max_chars` characters is cut
-/// with `… (cut)`.
+/// `opened` answer puts its work records and groups last and leaves out whole ones, the last
+/// first, until it fits (§6), then says which and how each is read (T107-003); a `made` answer
+/// does so with its chats. Anything still over `max_chars` characters is cut with `… (cut)`.
 pub fn for_model(answer: &Answer, max_chars: usize) -> String {
     let mut clean = answer.clone();
     sanitize(&mut clean);
@@ -1088,35 +1127,102 @@ pub fn for_model(answer: &Answer, max_chars: usize) -> String {
         out.push_str(SAID);
         out.push('\n');
     }
-    let (head, groups) = model_lines(&clean);
+    let (head, parts) = model_lines(&clean);
     out.push_str(&head);
     let fits = |s: &str| s.chars().count() <= max_chars;
-    let mut kept = groups.len();
-    loop {
+    let with = |kept: &[bool], said: Said| {
         let mut text = out.clone();
-        groups[..kept].iter().for_each(|g| text.push_str(g));
-        let records = match &clean {
-            Answer::Opened(o) => o.records.len(),
-            _ => 0,
-        };
-        for (n, what) in [
-            (records.saturating_sub(kept), "work records"),
-            (groups.len() - kept.max(records), "groups"),
-        ] {
-            if n > 0 {
-                text.push_str(&format!("… {n} {what} omitted\n"));
-            }
-        }
-        if fits(&text) || kept == 0 {
-            out = text;
-            break;
-        }
-        kept -= 1;
+        (parts.iter().zip(kept))
+            .filter(|(_, k)| **k)
+            .for_each(|(p, _)| text.push_str(&p.text));
+        text + &left_out(&clean, &parts, kept, said)
+    };
+    let mut kept = vec![true; parts.len()];
+    while !fits(&with(&kept, Said::Command))
+        && let Some(last) = kept.iter().rposition(|k| *k)
+    {
+        kept[last] = false;
     }
+    // One long record does not take the short groups after it along.
+    for i in 0..kept.len() {
+        if !kept[i] {
+            kept[i] = true;
+            kept[i] = fits(&with(&kept, Said::Command));
+        }
+    }
+    out = ([Said::Command, Said::Names].into_iter())
+        .map(|said| with(&kept, said))
+        .find(|text| fits(text))
+        .unwrap_or_else(|| with(&kept, Said::Count));
     if !fits(&out) {
         let marker = "… (cut)";
         let keep = max_chars.saturating_sub(marker.chars().count());
         out = out.chars().take(keep).collect::<String>() + marker;
+    }
+    out
+}
+
+/// A part of an answer that may be left out whole.
+struct Part {
+    text: String,
+    is: Is,
+}
+
+enum Is {
+    Record,
+    /// The arguments of `more` that read it, after the node's key.
+    Group(String),
+    Chat,
+}
+
+/// What is said of the groups an answer left out, as far as there is room for it.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    Count,
+    Names,
+    Command,
+}
+
+/// The lines after an answer that left parts out: how many, and of the groups which and how each
+/// is read.
+fn left_out(a: &Answer, parts: &[Part], kept: &[bool], said: Said) -> String {
+    let gone: Vec<&Is> = (parts.iter().zip(kept))
+        .filter_map(|(p, k)| (!k).then_some(&p.is))
+        .collect();
+    let mut out = String::new();
+    for (word, n) in [
+        (
+            "work records",
+            gone.iter().filter(|i| matches!(i, Is::Record)).count(),
+        ),
+        (
+            crate::words::CHATS,
+            gone.iter().filter(|i| matches!(i, Is::Chat)).count(),
+        ),
+    ] {
+        if n > 0 {
+            out.push_str(&format!("… {n} {word} omitted\n"));
+        }
+    }
+    let groups: Vec<&str> = (gone.iter())
+        .filter_map(|i| match i {
+            Is::Group(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let (false, Answer::Opened(o)) = (groups.is_empty(), a) {
+        out.push_str(&format!("… {} groups omitted", groups.len()));
+        if said != Said::Count {
+            out.push_str(&format!(": {}", groups.join(", ")));
+        }
+        if said == Said::Command {
+            out.push_str(&format!(
+                ". Read one with `more`: hae knowledge more {} {}",
+                json(&o.node.key),
+                groups[0].split(" (").next().unwrap_or_default(),
+            ));
+        }
+        out.push('\n');
     }
     out
 }
@@ -1223,10 +1329,11 @@ fn rel(relation: Relation, outgoing: bool) -> String {
     }
 }
 
-/// The head lines and (for `opened`) one line per group, each ending in `\n`.
-fn model_lines(a: &Answer) -> (String, Vec<String>) {
+/// The head lines, and the parts that may be left out: the records and groups of `opened`, the
+/// chats of `made`. Each ends in `\n`.
+fn model_lines(a: &Answer) -> (String, Vec<Part>) {
     let mut head = String::new();
-    let mut groups = Vec::new();
+    let mut groups: Vec<Part> = Vec::new();
     let list = |items: &[NodeRef], scored: bool| -> String {
         items
             .iter()
@@ -1245,8 +1352,6 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                 };
                 head.push_str(&format!("text {}\n", json(&text)));
             }
-            // Before the groups, so they go last when the answer must shrink.
-            groups.extend(o.records.iter().map(record_for_model));
             if !o.commits.is_empty() {
                 head.push_str("commits\n");
                 for c in &o.commits {
@@ -1270,16 +1375,32 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                     list(&o.notes, false)
                 ));
             }
-            for g in &o.groups {
-                groups.push(format!(
+            let part = |g: &Group| Part {
+                text: format!(
                     "{} {} of {}{}\n{}",
                     group_name(g),
                     g.nodes.len(),
                     g.total,
                     not_links(g),
                     list(&g.nodes, false)
-                ));
-            }
+                ),
+                is: Is::Group(format!(
+                    "{}{}{} ({})",
+                    g.relation.as_str(),
+                    if g.outgoing { "" } else { " --in" },
+                    (g.kind).map_or_else(String::new, |k| format!(" --kind {}", k.as_str())),
+                    g.total
+                )),
+            };
+            // The records before the groups, so they go last when the answer must shrink.
+            let (first, rest): (Vec<_>, Vec<_>) =
+                (o.groups.iter()).partition(|g| asked_first(o.node.kind, g));
+            groups.extend(first.into_iter().map(part));
+            groups.extend(o.records.iter().map(|r| Part {
+                text: record_for_model(r),
+                is: Is::Record,
+            }));
+            groups.extend(rest.into_iter().map(part));
         }
         Answer::More(m) => {
             let g = &m.group;
@@ -1302,7 +1423,7 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                 f.searched,
             ));
             for n in &f.hits {
-                match f.chats.iter().find(|c| c.hit == n.id) {
+                match f.chats.iter().find(|c| c.is_of(n)) {
                     Some(c) => head.push_str(&chat_hit(n, c)),
                     None => head.push_str(&format!("  {}\n", item(n, true))),
                 }
@@ -1318,9 +1439,13 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
         Answer::Recent(r) => {
             if !r.chats.is_empty() {
                 head.push_str(&format!(
-                    "{} that changed {} (newest first)\n",
+                    "{} that changed {} (newest first{})\n",
                     crate::words::CHATS,
-                    json(&r.name)
+                    json(&r.name),
+                    match r.chats_more {
+                        0 => String::new(),
+                        n => format!("; {n} more, see `made`"),
+                    }
                 ));
                 for c in &r.chats {
                     head.push_str(&format!(
@@ -1354,10 +1479,16 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                 "{} {} in {}\n",
                 crate::words::MADE,
                 item(&m.subject, false),
-                crate::words::chats(m.chats.len())
+                chats_shown(m.chats.len(), m.more)
             ));
+            if let Some(now) = &m.now {
+                head.push_str(&format!("now {}\n", json(now)));
+            }
+            if let Some(why) = &m.unknown {
+                head.push_str(&format!("{} {}\n", crate::words::UNKNOWN, json(why)));
+            }
             for c in &m.chats {
-                head.push_str(&format!("  {} {}\n", json(&c.day), item(&c.session, false)));
+                let mut head = format!("  {} {}\n", json(&c.day), item(&c.session, false));
                 if let Some(change) = &c.change {
                     head.push_str(&format!("    {} the file\n", json(change)));
                 }
@@ -1383,16 +1514,22 @@ fn model_lines(a: &Answer) -> (String, Vec<String>) {
                         json(why)
                     ));
                 }
-            }
-            if let Some(now) = &m.now {
-                head.push_str(&format!("now {}\n", json(now)));
-            }
-            if let Some(why) = &m.unknown {
-                head.push_str(&format!("{} {}\n", crate::words::UNKNOWN, json(why)));
+                groups.push(Part {
+                    text: head,
+                    is: Is::Chat,
+                });
             }
         }
     }
     (head, groups)
+}
+
+/// `6 chats`, `26 chats, 20 shown`.
+fn chats_shown(shown: usize, more: u32) -> String {
+    match more {
+        0 => crate::words::chats(shown),
+        n => format!("{}, {shown} shown", crate::words::chats(shown + n as usize)),
+    }
 }
 
 /// `; turns 3, 5; commits made, carried` of a chat line (`recent`), or the reason it names no
@@ -1508,30 +1645,43 @@ pub fn for_human(answer: &Answer) -> String {
     let mut out = String::new();
     match answer {
         Answer::Opened(o) => {
-            out.push_str(&format!("{}  #{}\n", line(&o.this()), o.node.id));
-            if !o.node.text.is_empty() {
-                out.push_str(&format!("  {}\n", v(&o.node.text)));
+            // The id only where `/knowledge reject` takes it: `#642` reads as an issue (T107-007).
+            let id = match o.node.origin {
+                Origin::Model => format!("  id {}", o.node.id),
+                _ => String::new(),
+            };
+            out.push_str(&format!("{}{id}\n", line(&o.this())));
+            let text = o.node.text.trim_end();
+            // `|` before each line of several: none can pass for a line of the answer.
+            let bar = if text.contains('\n') { "| " } else { "" };
+            for l in text.lines() {
+                out.push_str(&format!("  {bar}{}\n", v(l)));
             }
             for p in &o.parents {
                 out.push_str(&format!("  in {}\n", line(p)));
             }
+            let group = |g: &Group| {
+                let shown = if g.total as usize > g.nodes.len() {
+                    format!("{} of {}", g.nodes.len(), g.total)
+                } else {
+                    g.total.to_string()
+                };
+                let mut out = format!("  {} ({shown}{})\n", group_name(g), not_links(g));
+                for n in &g.nodes {
+                    out.push_str(&format!("  · {}\n", line(n)));
+                }
+                out
+            };
+            let (first, rest): (Vec<_>, Vec<_>) =
+                (o.groups.iter()).partition(|g| asked_first(o.node.kind, g));
+            out.extend(first.into_iter().map(group));
             for r in &o.records {
                 out.push_str(&format!("  worked on  {}  {}\n", v(&r.day), line(&r.chat)));
                 for l in record_lines(r) {
                     out.push_str(&format!("  · {}\n", v(&l)));
                 }
             }
-            for g in &o.groups {
-                let shown = if g.total as usize > g.nodes.len() {
-                    format!("{} of {}", g.nodes.len(), g.total)
-                } else {
-                    g.total.to_string()
-                };
-                out.push_str(&format!("  {} ({shown}{})\n", group_name(g), not_links(g)));
-                for n in &g.nodes {
-                    out.push_str(&format!("  · {}\n", line(n)));
-                }
-            }
+            out.extend(rest.into_iter().map(group));
             if !o.evidence.is_empty() {
                 out.push_str("  evidence\n");
                 for e in &o.evidence {
@@ -1547,7 +1697,7 @@ pub fn for_human(answer: &Answer) -> String {
             if !o.notes.is_empty() {
                 out.push_str("  notes (model-made)\n");
                 for n in &o.notes {
-                    out.push_str(&format!("  · {}  #{}\n", line(n), n.id));
+                    out.push_str(&format!("  · {}  id {}\n", line(n), n.id));
                 }
             }
         }
@@ -1560,7 +1710,7 @@ pub fn for_human(answer: &Answer) -> String {
             ));
             for n in &f.hits {
                 out.push_str(&format!("  {:.2}  {}\n", n.score, line(n)));
-                if let Some(c) = f.chats.iter().find(|c| c.hit == n.id) {
+                if let Some(c) = f.chats.iter().find(|c| c.is_of(n)) {
                     let turn = c.turn.map_or(String::new(), |t| format!(", turn {t}"));
                     out.push_str(&format!(
                         "  · in {} \"{}\" ({}{turn})\n",
@@ -1618,7 +1768,7 @@ pub fn for_human(answer: &Answer) -> String {
             if !r.chats.is_empty() {
                 out.push_str(&format!(
                     "  changed in {}\n",
-                    crate::words::chats(r.chats.len())
+                    chats_shown(r.chats.len(), r.chats_more)
                 ));
                 for c in &r.chats {
                     let turns: Vec<String> = c.turns.iter().map(|t| t.turn.to_string()).collect();
@@ -1660,7 +1810,7 @@ pub fn for_human(answer: &Answer) -> String {
             out.push_str(&format!(
                 "  {} in {}\n",
                 words::MADE,
-                words::chats(m.chats.len())
+                chats_shown(m.chats.len(), m.more)
             ));
             for c in &m.chats {
                 let by = (c.session.team.by.iter())
@@ -1760,6 +1910,9 @@ fn record_lines(r: &Record) -> Vec<String> {
     for f in &r.files {
         let symbols = match f.symbols.is_empty() {
             true => String::new(),
+            false if f.more_symbols > 0 => {
+                format!(": {} and {} more", f.symbols.join(", "), f.more_symbols)
+            }
             false => format!(": {}", f.symbols.join(", ")),
         };
         out.push(format!("{} {}{symbols}", f.change, f.path));

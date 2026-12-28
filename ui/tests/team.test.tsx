@@ -458,13 +458,17 @@ describe("the Team place against the mock wire", () => {
   });
 
   it("the head says the state; the tabs move with the arrow keys; hostile titles are text", async () => {
-    const mock = await connect({ team: teamFixture() });
+    const data = teamFixture();
+    Object.assign(data.status, { refused: ['comment acme/billing#9: "hello": the forge refused it (not found); not kept'] });
+    const mock = await connect({ team: data });
     act(() => showTeam("directives"));
     const root = await mount(<Team />);
     await settle(10);
     expect(root.querySelector(".team-name")!.textContent).toBe("billing");
     expect(root.textContent).toContain("1 session waits for your answer");
     expect(root.textContent).toContain("1 file withheld");
+    // T106-002: what the forge refused is said with its text
+    expect(root.textContent).toContain('Not sent: comment acme/billing#9: "hello"');
     // `/team` first (the sidebar may ask it too), then the three views.
     expect(mock.team!.sent.filter((c) => c !== "/team")).toEqual(["/kanban --all", "/team triage", "/ontology"]);
     const tabs = [...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent);

@@ -128,8 +128,10 @@ pub enum TeamCommand {
 #[derive(Subcommand)]
 pub enum OntologyCommand {
     /// A concept from a topic some work record carries (`topic:<slug>` or its label); `new` makes
-    /// any other.
+    /// any other. Or a proposal, by the id `/ontology` prints.
+    #[command(alias = "accept")]
     Approve {
+        #[arg(value_name = "TOPIC|PROPOSAL")]
         topic: String,
     },
     New {
@@ -152,6 +154,12 @@ pub enum OntologyCommand {
     /// Undo `retire` or `merge`: the concept is active again, with its own names.
     Restore {
         slug: String,
+    },
+    /// Take another name off a concept (a merge and a rename leave one; `/ontology` lists them
+    /// after "also"): what says it is no longer joined to the concept.
+    Unalias {
+        slug: String,
+        alias: String,
     },
     /// Mark the concept as settled (a mark the lists show; a lead's verbs still work on it).
     Lock {
@@ -478,7 +486,9 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                         let r = hae_core::team::TeamStore::sync(&real, now)?;
                         // T99-001: the closes and comments kept for "the next sync": this one.
                         let writes = hae_core::team::send_waiting(&real);
-                        let writes = tokio::runtime::Handle::current().block_on(writes);
+                        let mut writes = tokio::runtime::Handle::current().block_on(writes);
+                        // T106-002: those another process dropped too, if nobody was told.
+                        writes.refused = hae_core::team::tell_refused(&team);
                         Ok::<_, hae_team::TeamError>((r, writes))
                     })?;
                     return Ok(report(&r, &writes, json));
@@ -530,6 +540,7 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 OntologyCommand::Merge { from, into } => OntologyVerb::Merge { from, into },
                 OntologyCommand::Retire { slug } => OntologyVerb::Retire { slug },
                 OntologyCommand::Restore { slug } => OntologyVerb::Restore { slug },
+                OntologyCommand::Unalias { slug, alias } => OntologyVerb::Unalias { slug, alias },
                 OntologyCommand::Lock { slug } => OntologyVerb::Lock { slug },
                 OntologyCommand::Unlock { slug } => OntologyVerb::Unlock { slug },
                 OntologyCommand::Propose { label, definition } => {
@@ -538,11 +549,26 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 OntologyCommand::Reject { proposal } => OntologyVerb::Reject { proposal },
             };
             let team = configured(loaded)?;
+            let mut verb = verb;
+            let mut accepted = None;
             if let OntologyVerb::Approve { topic } = &verb {
-                hae_core::commands::known_topic(&team_store(&team, now)?, topic)
-                    .map_err(anyhow::Error::msg)?;
+                match hae_core::commands::proposal(&team, topic) {
+                    Some(p) => {
+                        verb = hae_core::commands::accepts(&p);
+                        accepted = Some(p.id);
+                    }
+                    None => hae_core::commands::known_topic(&team_store(&team, now)?, topic)
+                        .map_err(anyhow::Error::msg)?,
+                }
             }
-            let o = write(&team, &Verb::Ontology(verb), now)?;
+            let mut o = write(&team, &Verb::Ontology(verb), now)?;
+            if let (Some(proposal), VerbOutcome::Pushed { .. }) = (accepted, &o) {
+                o = write(
+                    &team,
+                    &Verb::Ontology(OntologyVerb::Reject { proposal }),
+                    now,
+                )?;
+            }
             return Ok(outcome(&o, json, "vocabulary updated"));
         }
         TeamCommand::Directive {
@@ -706,6 +732,7 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
         packets_published: 0,
         pending_publish: Vec::new(),
         outbox: 0,
+        refused: Vec::new(),
         withheld: Vec::new(),
         directives: Vec::new(),
         unplanned: Vec::new(),
@@ -743,6 +770,7 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
         pending_publish: hae_core::team::pending(&team),
         packets_published: (state.account.as_deref()).map_or(0, |me| build::published(&team, me)),
         outbox,
+        refused: hae_core::team::untold(&team),
         withheld: state.withheld.clone(),
         people: views::people(roster.as_ref()),
         merged: state.merged,
@@ -785,10 +813,14 @@ fn print_status(s: &TeamStatus) {
         None => println!("last sync   never"),
     }
     println!("published   {} · outbox {}", s.packets_published, s.outbox);
+    for line in &s.refused {
+        println!("not sent    {line}");
+    }
     for p in &s.pending_publish {
         println!(
-            "waits       {} (hae team publish --session {}{})",
+            "waits       {}{} (hae team publish --session {}{})",
             visible(&p.title),
+            p.card_text().map_or(String::new(), |c| format!(", {c}")),
             visible(&p.session),
             (p.folder.as_deref()).map_or(String::new(), |f| format!(", in {}", visible(f)))
         );
@@ -929,15 +961,16 @@ fn publish_session(
     let o = publish(&team, &packet, now)?;
     applied(&team, &o, now);
     // The chat no longer waits for an answer, in the engine's list too (T102-001).
-    hae_core::team::published(&team, session);
+    let again = hae_core::team::published(&team, session, &packet);
     let done = format!(
-        "published {} ({} files{})",
+        "published {} ({} files{}){}",
         packet.id,
         packet.touched.len(),
-        packet
-            .cards
-            .first()
-            .map_or(String::new(), |c| format!(", {}", c.key))
+        packet.main_card().map_or(String::new(), |c| {
+            let proposed = c.trust == hae_knowledge::Trust::Proposed;
+            format!(", {}", views::card_text(&c.key, proposed))
+        }),
+        if again { hae_core::team::REPLACES } else { "" }
     );
     // A packet is kept when the push fails, unlike the other writes (T93-004).
     if let (VerbOutcome::Queued { reason }, false) = (&o, json) {

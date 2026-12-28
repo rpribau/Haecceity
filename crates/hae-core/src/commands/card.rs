@@ -24,7 +24,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "card",
         summary: "this session's card: link or unlink it, pin a lane, close or comment on the forge, or put a new one on the board",
-        args: "[<n|card key> | unlink [<n|card key>] | pin <n|card key> <lane> | unpin <n|card key> | close <n> [text] | comment <n> <text> | new [--from <note>] <title>]",
+        args: "[<n|card key> | unlink [<n|card key>] | pin <n|card key> <lane> | unpin <n|card key> | close <n|card key> [text] | comment <n|card key> <text> | new [--from <note>] <title>]",
         group: Group::Context,
         takes_args: true,
         ..CommandDef::DEFAULT
@@ -32,7 +32,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /card [<n|card key> | unlink [<n|card key>] | pin <n|card key> <backlog|next|doing|review|done> | unpin <n|card key> | close <n> [text] | comment <n> <text> | new [--from <note>] <title>]";
+const USAGE: &str = "usage: /card [<n|card key> | unlink [<n|card key>] | pin <n|card key> <backlog|next|doing|review|done> | unpin <n|card key> | close <n|card key> [text] | comment <n|card key> <text> | new [--from <note>] <title>]";
 const NEW_USAGE: &str = "usage: /card new <title> | /card new --from <note id> [title]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
@@ -87,15 +87,22 @@ pub(super) fn write_of(ctx: &CommandCtx, args: &str) -> Result<ForgeWrite, Strin
     })
 }
 
+/// The card `<n>`, `#<n>`, `[<owner>/]<repository>#<n>` or `card:…#<n>`: its key, its repository
+/// and its number. T107-011: another repository's by its name, as `/kanban <repo>` reads it.
 fn card_of(team: &TeamCore, n: &str) -> Result<(String, String, u64), String> {
-    let n: u64 = n
-        .trim_start_matches('#')
-        .parse()
-        .map_err(|_| USAGE.to_owned())?;
-    let repo = team
-        .repository()
-        .filter(|r| !r.starts_with("repo:local/"))
-        .ok_or("this project has no forge repository (git remote)")?;
+    let n = n.strip_prefix("card:").unwrap_or(n);
+    let (at, n) = n.rsplit_once('#').unwrap_or(("", n));
+    let n: u64 = n.parse().map_err(|_| USAGE.to_owned())?;
+    let here = team.repository().filter(|r| !r.starts_with("repo:local/"));
+    let is_here = here.as_deref().is_some_and(|r| {
+        let full = format!("/{}", r.trim_start_matches("repo:")).to_lowercase();
+        at.is_empty() || full.ends_with(&format!("/{}", at.to_lowercase()))
+    });
+    let repo = match at {
+        _ if is_here => here.unwrap_or_default(),
+        "" => return Err("this project has no forge repository (git remote)".into()),
+        name => super::kanban::named(&*team.store(), name, here.as_deref())?,
+    };
     let id = repo.trim_start_matches("repo:").to_owned();
     Ok((format!("card:{id}#{n}"), repo, n))
 }

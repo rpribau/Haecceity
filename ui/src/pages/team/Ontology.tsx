@@ -148,7 +148,7 @@ export function Ontology({
 }
 
 function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean; others: ConceptRow[]; act: Act; busy: boolean }) {
-  const [doing, setDoing] = useState<null | "rename" | "merge" | "retire">(null);
+  const [doing, setDoing] = useState<null | "rename" | "names" | "merge" | "retire">(null);
   const [label, setLabel] = useState(c.label);
   const [into, setInto] = useState(others[0]?.slug ?? "");
   const done = (ok: boolean) => ok && setDoing(null);
@@ -175,6 +175,16 @@ function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean;
           >
             Rename
           </button>
+          {c.aliases.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-expanded={doing === "names"}
+              onClick={() => setDoing(doing === "names" ? null : "names")}
+            >
+              Other names
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -218,6 +228,22 @@ function Concept({ c, lead, others, act, busy }: { c: ConceptRow; lead: boolean;
             Rename
           </button>
         </form>
+      )}
+      {doing === "names" && (
+        <div className="team-confirm" role="group" aria-label={`Other names of ${visible(c.label)}`}>
+          <span className="row-meta">A session, a card or a file that says one of these is linked to {visible(c.label)}.</span>
+          {c.aliases.map((a) => (
+            <button
+              key={a}
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={(e) => done(act(e.nativeEvent, "ontology", `unalias ${c.slug} ${a}`, "Removed."))}
+            >
+              Remove {visible(a)}
+            </button>
+          ))}
+        </div>
       )}
       {doing === "merge" && (
         <form className="team-confirm" onSubmit={(e) => e.preventDefault()}>

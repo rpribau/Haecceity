@@ -321,7 +321,7 @@ export function MadeBlock({ api, k }: { api: ExplorerApi; k: string }) {
   return (
     <>
       <div className="prov p-conv ch-made">
-        <div className="pv-head">{W.madeIn(made.chats.length)}</div>
+        <div className="pv-head">{W.madeIn(made.chats.length, made.more)}</div>
         {shown.map((c) => (
           <ChatLine
             key={c.session.key}

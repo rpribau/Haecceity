@@ -58,7 +58,8 @@ fn singular(word: &str) -> String {
 
 /// The active concepts by every name they have.
 pub(crate) struct Concepts {
-    /// The words of a name → (concept key, the name as the lead wrote it).
+    /// The words of a name → (concept key, the name as a reason quotes it: `"Money"`, or
+    /// `"Order", another name of Price`, T107-004).
     names: HashMap<Vec<String>, (String, String)>,
     longest: usize,
 }
@@ -66,26 +67,35 @@ pub(crate) struct Concepts {
 impl Concepts {
     pub(crate) fn of<'a>(concepts: impl Iterator<Item = &'a Node>) -> Self {
         let mut names = HashMap::new();
-        for c in concepts.filter(|c| c.extra["status"] != "retired") {
-            let slug = c.key.strip_prefix("concept:").unwrap_or(&c.key);
-            let aliases =
-                (c.extra["aliases"].as_array().into_iter().flatten()).filter_map(Value::as_str);
-            for name in std::iter::once(c.label.as_str())
-                .chain([slug])
-                .chain(aliases)
+        let mut add = |name: &str, key: &str, said: String| {
+            let words = phrases(name).concat();
+            // One letter names nothing.
+            if words.iter().map(|w| w.chars().count()).sum::<usize>() > 1 {
+                (names.entry(words)).or_insert_with(|| (key.to_owned(), said));
+            }
+        };
+        let concepts: Vec<&Node> = concepts
+            .filter(|c| c.extra["status"] != "retired")
+            .collect();
+        for c in &concepts {
+            for name in [&c.label, c.key.strip_prefix("concept:").unwrap_or(&c.key)] {
+                add(name, &c.key, format!("\"{name}\""));
+            }
+        }
+        // After every concept's own name: what a merge or a rename left does not take it.
+        for c in &concepts {
+            for name in
+                (c.extra["aliases"].as_array().into_iter().flatten()).filter_map(Value::as_str)
             {
-                let words = phrases(name).concat();
-                // One letter names nothing.
-                if words.iter().map(|w| w.chars().count()).sum::<usize>() > 1 {
-                    (names.entry(words)).or_insert_with(|| (c.key.clone(), name.to_owned()));
-                }
+                let said = format!("\"{name}\", another name of {}", c.label);
+                add(name, &c.key, said);
             }
         }
         let longest = names.keys().map(Vec::len).max().unwrap_or(0);
         Self { names, longest }
     }
 
-    /// The concepts `text` names → the name it uses.
+    /// The concepts `text` names → the name it uses, quoted.
     pub(crate) fn named_in(&self, text: &str) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         if self.names.is_empty() {
@@ -102,6 +112,11 @@ impl Concepts {
         }
         out
     }
+}
+
+/// What a repository's name, a path and a card's name are made of.
+fn part(c: char) -> bool {
+    c.is_alphanumeric() || "-_./#".contains(c)
 }
 
 /// The team's repositories, by the ways a directive names one.
@@ -135,6 +150,33 @@ impl Repositories {
         out
     }
 
+    /// `text` without the repositories and cards it names (`hae/orders`, `orders#11`, an address):
+    /// a repository's name is not the word it is made of (T107-004). A name written alone
+    /// ("orders refuses it") stays: it is that word too.
+    pub(crate) fn taken_out_of(&self, text: &str) -> String {
+        let refers = |word: &str| {
+            let word = word.trim_matches(['.', '/']).to_ascii_lowercase();
+            if let Some((repo, n)) = word.split_once('#') {
+                return !repo.is_empty() && n.starts_with(|c: char| c.is_ascii_digit());
+            }
+            let parts: Vec<&str> = word.split('/').collect();
+            (parts.windows(2)).any(|w| self.names.contains_key(&w.join("/")))
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut word = String::new();
+        for c in text.chars().chain(['\n']) {
+            if part(c) {
+                word.push(c);
+                continue;
+            }
+            // A comma: no name goes across the gap.
+            out.push_str(if refers(&word) { "," } else { &word });
+            word.clear();
+            out.push(c);
+        }
+        out
+    }
+
     fn key(&self, name: &str) -> Option<&String> {
         self.names.get(&name.to_ascii_lowercase())?.as_ref()
     }
@@ -160,7 +202,6 @@ impl Repositories {
                 out.insert(super::team_links::card_key(&r), name);
             }
         }
-        let part = |c: char| c.is_alphanumeric() || "-_./#".contains(c);
         for word in text.split(|c| !part(c)) {
             let word = word.trim_matches(['.', '/']);
             if let Some((repo, n)) = word.split_once('#') {

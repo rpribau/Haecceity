@@ -135,6 +135,7 @@ fn answer_json_shapes() {
                 name: "x".into(),
                 items: vec![],
                 chats: vec![],
+                chats_more: 0,
             }),
             json!({"kind": "recent", "name": "x", "items": []}),
         ),
@@ -711,6 +712,7 @@ fn made_json_shapes() {
             change: None,
             unknown: None,
         }],
+        more: 0,
         now: None,
         unknown: Some(unknown::BEFORE_031.into()),
     });

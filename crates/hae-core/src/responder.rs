@@ -21,6 +21,10 @@ pub const REFUSED_STOP: u32 = 30;
 /// What the model is told of an ask nobody is there to approve; the turn goes on (T103-002).
 pub const REFUSED: &str = "refused: nobody is at the keyboard in this run, so nobody can approve this. Do not ask for it again: go on with what you can do, and say in your answer what was refused and what it leaves undone.";
 
+/// The same for a tool a plan run has nobody to approve (T108-002: a `bash` command that only reads
+/// does run there, so the text does not send the model away from it).
+pub const PLAN_REFUSED: &str = "refused: this needs a person's yes, and nobody is at the keyboard in this plan run. Plan with read, grep, glob, list, and bash for commands that only read (ls, cat, git log, git show, git diff), and say in the plan what you could not look at.";
+
 /// The same for a place outside the project in a plan run, where `read` itself is available.
 const PLAN_OUTSIDE: &str = "refused: this is outside the project, and nobody is at the keyboard to allow it in this run. Plan from what is inside the project, and say in the plan what you could not read.";
 
@@ -212,12 +216,23 @@ impl Responder {
             PermissionReply::Reject { feedback: None }
         } else if self.plan {
             // Feedback keeps the model planning instead of ending the turn.
+            let because = request.metadata["because"].as_str().unwrap_or_default();
             match request.permission.as_str() {
                 keys::EXTERNAL_DIRECTORY if self.auto => PermissionReply::Once,
                 keys::EXTERNAL_DIRECTORY => refused(PLAN_OUTSIDE),
+                // The engine says why a command that only reads is asked about (T108-002).
+                keys::BASH if !because.is_empty() => refused(&format!(
+                    "refused: {because}. Nobody is at the keyboard in this run to allow it."
+                )),
                 // A guarded file (`.env`): naming these tools as the way out would contradict it.
+                keys::READ | keys::GREP | keys::GLOB | keys::LIST if !because.is_empty() => {
+                    refused(&format!(
+                        "{REFUSED} It was refused for `{}`: {because}.",
+                        request.patterns.join("`, `")
+                    ))
+                }
                 keys::READ | keys::GREP | keys::GLOB | keys::LIST => refused(REFUSED),
-                _ => refused("not available in a headless plan run; use read, grep, glob, list"),
+                _ => refused(PLAN_REFUSED),
             }
         } else if self.auto && row == Unattended::Once {
             PermissionReply::Once
