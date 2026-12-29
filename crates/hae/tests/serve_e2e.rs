@@ -270,6 +270,75 @@ async fn pairing_link(child: &mut Child) -> (u16, String, Vec<String>) {
     }
 }
 
+/// Rule N (T67-002): with no `--port` the server takes a port the agent's commands cannot connect
+/// to, and says nothing; with another it says that they can, as long as the isolation is on.
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_binds_one_of_the_sixteen_and_says_so_when_told_another() {
+    use hae_config::child::{Policy, SERVE_PORTS, encode};
+    const SAID: &str = "is not one the agent's commands are kept from: terminals are off, and a \
+                        command that reads your browser's files can act as the page.";
+    let isolated = mechanism();
+    let server = MockNvidia::start(vec![]).await;
+    for (args, iso) in [
+        (&[][..], ""),
+        (&["--port", "0"], ""),
+        (&["--port", "0"], "off"),
+    ] {
+        let p = Project::new();
+        let env = [("HAE_ISOLATION", iso)];
+        let env = if iso.is_empty() { &[][..] } else { &env };
+        let mut child = serve(&p, &config(&server, json!({})), args, env);
+        let (port, _, seen) = pairing_link(&mut child).await;
+        assert_eq!(SERVE_PORTS.contains(&port), args.is_empty(), "{seen:#?}");
+        let line = format!("port {port} {SAID}");
+        let expected = usize::from(isolated && !args.is_empty() && iso.is_empty());
+        assert_eq!(
+            seen.iter().filter(|l| **l == line).count(),
+            expected,
+            "{seen:#?}"
+        );
+        if isolated {
+            // A child under the policy, on the very server.
+            let iso = format!("--iso={}", encode(&Policy::default()).unwrap());
+            let connect = "import socket, sys; \
+                           print(socket.socket().connect_ex((\"127.0.0.1\", int(sys.argv[1]))))";
+            let out = Command::new(BIN)
+                .args([
+                    "__session",
+                    &iso,
+                    "python3",
+                    "-c",
+                    connect,
+                    &port.to_string(),
+                ])
+                .output()
+                .await
+                .unwrap();
+            let errno = if args.is_empty() { "1\n" } else { "0\n" };
+            assert_eq!(String::from_utf8_lossy(&out.stdout), errno, "{out:?}");
+        }
+        child.kill().await.unwrap();
+    }
+}
+
+/// D2: a paired page is offered terminals where no command of the agent can be that page, or
+/// where the isolation is off. The rest of the table is in `hae-serve` `term::tests`.
+#[tokio::test(flavor = "multi_thread")]
+async fn terminals_are_off_when_the_policy_lacks_either_rule() {
+    let isolated = mechanism();
+    let server = MockNvidia::start(vec![]).await;
+    for args in [&[][..], &["--port", "0"]] {
+        let p = Project::new();
+        let mut child = serve(&p, &config(&server, json!({})), args, &[]);
+        let (port, secret, _) = pairing_link(&mut child).await;
+        let token = pair(port, &secret).await;
+        let (init, _) = initialized(port, &token, None).await;
+        let offered = init["result"]["terminal"].is_object();
+        assert_eq!(offered, args.is_empty() || !isolated, "{args:?} {init}");
+        child.kill().await.unwrap();
+    }
+}
+
 async fn pair(port: u16, secret: &str) -> String {
     let body = json!({ "secret": secret }).to_string();
     let request = format!(

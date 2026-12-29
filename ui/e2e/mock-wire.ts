@@ -5,6 +5,9 @@
 // every connection as a network failure would, `resync(slot)` sends `session/resync`.
 import type { Page } from "@playwright/test";
 import type {
+  AttachLimits,
+  AttachRef,
+  Attached,
   AgentEvent,
   AgentInfo,
   SubagentInfo,
@@ -38,6 +41,36 @@ export interface MockSession {
   history: Message[];
 }
 
+export interface MockSnippet {
+  name: string;
+  description: string;
+  made_by: "person" | "model";
+  text: string;
+  hidden_by?: string;
+}
+
+/** AT5b: the project's files as `/attach find` answers them (a folder has `files`), and each folder's reply. */
+export interface AttachFixture {
+  entries?: { path: string; dir?: true; files?: number; bytes?: number }[];
+  folders?: Record<string, unknown>;
+  /** What `attach/put` answers instead: an error, or a refusal. */
+  put?: (name: string, bytes: Buffer | Uint8Array) => { error: [number, string] } | { refused: string } | null;
+  /** AT7w: the person's snippets; `/snippet` answers from them and changes them (this wire's own copy). */
+  snippets?: MockSnippet[];
+  /** The `steer` op is refused with these words. */
+  refuseSteer?: string;
+  /** A turn runs until it is stopped, steered or `emit` ends it. */
+  hold?: boolean;
+}
+
+export const MOCK_LIMITS: AttachLimits = {
+  max_attachments: 10,
+  max_upload_bytes: 3_000_000,
+  max_text_bytes: 51_200,
+  picture_side: 2576,
+  media_types: ["image/png", "image/jpeg", "image/gif", "image/webp"],
+};
+
 export interface MockWireOptions {
   /** The pairing secret the mock accepts once. */
   secret?: string;
@@ -53,6 +86,8 @@ export interface MockWireOptions {
   sessions?: MockSession[];
   /** AT5c: what `blob/get` answers, by hash; any other hash is a picture this chat does not have. */
   blobs?: Record<string, { media_type: string; data: string }>;
+  /** AT5b: the host takes attachments and steers (`attach/*`, `/attach`, the `steer` op); without it, a 0.3.1 host. */
+  attach?: AttachFixture;
   commands?: CommandInfo[];
   models?: ModelChoice[];
   /** Starred model ids when there is no settings fixture (UIB1). */
@@ -294,6 +329,7 @@ export function createMockWire(options: MockWireOptions = {}) {
     }
     emit(slot, { type: "turn_started" });
     emit(slot, { type: "step_started", step: 1 });
+    if (o.attach?.hold) return;
     later(slot, pace, () => emit(slot, { type: "text_delta", text: "echo: " }));
     later(slot, pace * 2, () => emit(slot, { type: "text_delta", text }));
     later(slot, pace * 3, () => finish(slot, { type: "completed" }, `echo: ${text}`));
@@ -362,6 +398,52 @@ export function createMockWire(options: MockWireOptions = {}) {
     return slot;
   }
 
+  /** AT5b: what `attach/put` took, by id; `drops` the ids the page let go of. */
+  const uploads = new Map<string, Attached>();
+  const drops: string[] = [];
+  const sentWith = (refs: AttachRef[] = []): { attachments?: Attached[] } =>
+    refs.length
+      ? {
+          attachments: refs.map((r): Attached => {
+            if (r.from === "url") return { kind: "url", name: new URL(r.url).hostname, url: r.url };
+            if (r.from === "upload") return uploads.get(r.id) ?? { kind: "file", name: "upload", refused: "it is not here any more" };
+            const e = o.attach?.entries?.find((x) => x.path === r.path);
+            return { kind: e?.dir ? "folder" : "file", name: r.path, path: r.path, ...(e?.bytes ? { bytes: e.bytes } : {}) };
+          }),
+        }
+      : {};
+  function attachReply(args: string): unknown {
+    const [, verb, rest] = /^(\w+)\s*([\s\S]*?)\s*--json$/.exec(args) ?? [];
+    if (verb === "folder") return o.attach!.folders?.[rest!] ?? { path: rest, state: "listed", card: { files: 0, total: 0, entries: [] } };
+    const only = rest!.startsWith("--folders");
+    const q = rest!.replace("--folders", "").trim().toLowerCase();
+    return { entries: (o.attach!.entries ?? []).filter((e) => (!only || e.dir) && e.path.toLowerCase().includes(q)), known: true, more: 0 };
+  }
+
+  const snippets = structuredClone(o.attach?.snippets ?? []);
+  const keep = (s: MockSnippet) => {
+    const at = snippets.findIndex((x) => x.name === s.name);
+    snippets.splice(at < 0 ? snippets.length : at, 1, s);
+  };
+  /** `/snippet … --json` as `hae-core/src/commands/snippet.rs` answers it. */
+  function snippetReply(args: string): { data?: unknown; error?: string } {
+    const [, verb, name, rest] = /^(show|save|delete) (\S+)\s*([\s\S]*)$/.exec(args) ?? [];
+    const had = snippets.find((s) => s.name === name);
+    if (verb === "save") {
+      const [, replace, description, text] = /^--json (--replace )?--description ("(?:[^"\\]|\\.)*") -- ([\s\S]*)$/.exec(rest!)!;
+      if (MOCK_COMMANDS.some((c) => c.name === name)) return { data: { refused: `/${name} is already a command. Choose another name.` } };
+      if (text!.includes("nvapi-")) return { data: { refused: "Not saved: “nvapi-EXA…” looks like a key, and a snippet's text goes to the model each time you use it." } };
+      if (had && !replace) return { data: { refused: `You already have /${name}. /snippet save ${name} --replace <text> replaces it.`, exists: true } };
+      keep({ name: name!, description: (JSON.parse(description!) as string) || text!.split("\n")[0]!, made_by: "person", text: text! });
+      return { data: { saved: name } };
+    }
+    if (!verb) return { data: { snippets: snippets.map(({ text, ...s }) => ({ ...s, bytes: text.length })) } };
+    if (!had) return { error: `there is no snippet /${name}` };
+    if (verb === "show") return { data: { name: had.name, description: had.description, made_by: had.made_by, text: had.text } };
+    snippets.splice(snippets.indexOf(had), 1);
+    return { data: { deleted: name } };
+  }
+
   let refusal = o.trustRefusal;
   const key = (kind: string, id: string) => `${kind}:${id}`;
 
@@ -372,7 +454,12 @@ export function createMockWire(options: MockWireOptions = {}) {
         if (!ask) return { error: [-32014, "this request was already answered", { resolved_by: slot.resolved.get(op.request_id) ?? null }] };
         slot.resolved.set(ask.id, op.reply);
         emit(slot, { type: "permission_resolved", request_id: ask.id, reply: op.reply });
-        if (ask.tool_call_id) {
+        if (ask.permission === "snippet") {
+          const saved = op.reply.type !== "reject";
+          const { name, description, text, old_text } = ask.metadata as { name: string; description: string; text: string; old_text?: string };
+          if (saved) keep({ name, description, text, made_by: "model" });
+          emit(slot, { type: "tool_call_finished", call_id: ask.tool_call_id!, title: `/${name}`, output: saved ? `Saved as /${name}.` : "The person did not save it.", is_error: false, metadata: { snippet: name, saved, replaced: saved && old_text !== undefined } });
+        } else if (ask.tool_call_id) {
           const allowed = op.reply.type !== "reject";
           const output = allowed ? "ran" : `rejected${op.reply.type === "reject" && op.reply.feedback ? `: ${op.reply.feedback}` : ""}`;
           emit(slot, { type: "tool_call_finished", call_id: ask.tool_call_id, title: ask.patterns[0] ?? ask.permission, output, is_error: !allowed });
@@ -397,13 +484,23 @@ export function createMockWire(options: MockWireOptions = {}) {
       case "mcp_restart":
         emit(slot, { type: "mcp_status_changed", server: op.server, status: op.enabled === false ? { type: "disabled" } : { type: "connected", tool_count: 3 } });
         return {};
+      case "steer":
+        if (o.attach?.refuseSteer) return { error: [-32010, o.attach.refuseSteer] };
+        if (slot.busy) {
+          slot.seq += 1;
+          notify([...live].filter((c) => c.slots.has(slot.id)), "session/prompt", { slot: slot.id, seq: slot.seq, text: op.text, steer: true, ...sentWith(op.attachments) });
+          emit(slot, { type: "steered", text: op.text, cancelled: 1 });
+          if (op.attachments?.length) emit(slot, { type: "attached", attachments: sentWith(op.attachments).attachments! });
+          return {};
+        }
+      // falls through: with no turn it is a message
       case "user_input":
         // UI3: the host numbers the prompt in the slot's `seq` and tells every subscriber before the engine sees it.
         slot.seq += 1;
         notify(
           [...live].filter((c) => c.slots.has(slot.id)),
           "session/prompt",
-          { slot: slot.id, seq: slot.seq, text: op.text, ...(slot.busy ? { queued: true } : {}) },
+          { slot: slot.id, seq: slot.seq, text: op.text, ...sentWith(op.attachments), ...(slot.busy ? { queued: true } : {}) },
         );
         slot.prompts.push({ seq: slot.seq, text: op.text });
         slot.queue.push(op.text);
@@ -414,6 +511,15 @@ export function createMockWire(options: MockWireOptions = {}) {
         if (!slot.busy) startTurn(slot);
         return {};
       case "command":
+        if (op.name === "attach" && o.attach) {
+          emit(slot, { type: "command_reply", name: "attach", format: "plain", text: "", is_error: false, data: attachReply(op.args) as never });
+          return {};
+        }
+        if (op.name === "snippet" && o.attach) {
+          const { data, error } = snippetReply(op.args);
+          emit(slot, { type: "command_reply", name: "snippet", format: "plain", text: error ?? "", is_error: !!error, data: data as never });
+          return {};
+        }
         if (op.name === "mcp" && !op.args) {
           emit(slot, { type: "command_reply", name: "mcp", format: "plain", text: "mcp servers", is_error: false, data: (o.mcpServers ?? []) as never });
           return {};
@@ -763,6 +869,7 @@ export function createMockWire(options: MockWireOptions = {}) {
           limits: { max_message_bytes: 4194304, max_live_sessions: 4, ring_bytes: 33554432 },
           ...(shost ? { setup_needed: shost.needed() } : {}),
           ...(settingsHost ? { settings: true } : {}),
+          ...(o.attach ? { attach: MOCK_LIMITS } : {}),
         });
       }
       if (!initialized) return error(m.id, -32001, "not initialized");
@@ -840,6 +947,26 @@ export function createMockWire(options: MockWireOptions = {}) {
           if (result.error) return error(m.id, ...result.error);
           return respond(m.id, { accepted: true });
         }
+        case "attach/put": {
+          const bytes = Uint8Array.from(atob(String(p.data)), (c) => c.charCodeAt(0));
+          const name = String(p.name);
+          const forced = o.attach?.put?.(name, bytes);
+          if (forced && "error" in forced) return error(m.id, ...forced.error);
+          const attached: Attached = { kind: "file", name, bytes: bytes.length };
+          if (forced) return respond(m.id, { attached: { ...attached, refused: forced.refused } });
+          // A PNG says its size in its first bytes; the mock takes any other kind as text.
+          const view = new DataView(bytes.buffer);
+          if (bytes[0] === 0x89) {
+            attached.kind = "image";
+            attached.picture = { media_type: "image/png", width: view.getUint32(16), height: view.getUint32(20), bytes: bytes.length, sha256: `up${uploads.size}` };
+          }
+          const id = `up_${uploads.size + 1}`;
+          uploads.set(id, attached);
+          return respond(m.id, { id, attached });
+        }
+        case "attach/drop":
+          drops.push(String(p.id));
+          return respond(m.id, {});
         case "blob/get": {
           const blob = o.blobs?.[String(p.sha256)];
           return blob ? respond(m.id, blob) : error(m.id, -32602, "no such picture in this chat", { field: "sha256" });
@@ -852,7 +979,7 @@ export function createMockWire(options: MockWireOptions = {}) {
         }
         case "commands/list":
           return respond(m.id, {
-            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.team || o.teamStart ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.chats ? [command("note", "keep an idea or decision of this chat as a note (yours, never in a prompt)", "engine", { takes_args: true, args: "[<text> | turn <n> <text> | keep <key> [<hash>] | drop <id> | show <id>]", group: "context", busy: "now" })] : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
+            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.attach?.snippets ? [command("snippet", "list, show, save or delete your prompt snippets", "engine", { takes_args: true, args: "[show <name> | save <name> <text> | delete <name>]", group: "extensions", busy: "now" }), ...snippets.filter((s) => !s.hidden_by).map((s) => command(s.name, s.description, "turn", { source: "custom", snippet: true, takes_args: /\$(ARGUMENTS|[1-9])/.test(s.text) }))] : []), ...(o.team || o.teamStart ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.chats ? [command("note", "keep an idea or decision of this chat as a note (yours, never in a prompt)", "engine", { takes_args: true, args: "[<text> | turn <n> <text> | keep <key> [<hash>] | drop <id> | show <id>]", group: "context", busy: "now" })] : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
           });
         case "models/list": {
           // The stars live in the fixture's config file, as `ui.favorite_models` (UIB1).
@@ -909,6 +1036,9 @@ export function createMockWire(options: MockWireOptions = {}) {
     /** The pretend settings host (its `writes`, `log`, `handEdit`), when `settingsHost` is set. */
     settingsHost,
     cardLinks,
+    /** AT5b: uploads taken, ids dropped. */
+    uploads,
+    drops,
     pair,
     connection,
     slots,

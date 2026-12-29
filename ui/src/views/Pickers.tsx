@@ -18,7 +18,7 @@ import { MODE_NAMES } from "./Composer";
 /** Room between the top of the window and the box the popover stands on (it is placed `bottom: 100%` of it), less
  * a margin: a popover above the composer never runs off the top (T46-003: the empty chat's composer sits mid-page).
  * Set through the CSSOM, which the CSP allows. */
-function fitAbove(box: HTMLElement | null) {
+export function fitAbove(box: HTMLElement | null) {
   const top = (box?.offsetParent as HTMLElement | null)?.getBoundingClientRect().top;
   if (box && top !== undefined && top > 0) box.style.setProperty("--room", `${Math.max(160, Math.floor(top - 16))}px`);
 }
@@ -156,7 +156,7 @@ export function ModelPicker({ models, settings }: { models: ModelChoice[]; setti
                 const starred = isFavorite(favorites, m);
                 const meta = missing
                   ? "No key yet: Settings › Providers and keys adds one"
-                  : [head(s) ? providerName(m.provider) : "", windowText(m.context_window), m.reasoning ? "thinks" : "", m.note ? visible(m.note) : ""]
+                  : [head(s) ? providerName(m.provider) : "", windowText(m.context_window), m.reasoning ? "thinks" : "", m.images == null ? "" : m.images ? "sees pictures" : "cannot see pictures", m.note ? visible(m.note) : ""]
                       .filter(Boolean)
                       .join(" · ");
                 return (

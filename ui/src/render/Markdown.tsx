@@ -1,10 +1,14 @@
 // Markdown for assistant text, `CommandReply { markdown }` and the plan (UI.md §4.4): raw HTML is skipped, links show
 // their destination and open only http, https and mailto in a new tab, images are never fetched (a link to them
 // instead), code is highlighted as a tree by rehype-highlight. Hidden characters are escaped before parsing.
-import { memo, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { createElement, Fragment, memo, type ReactNode, useRef } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+import { type Components, toJsxRuntime } from "hast-util-to-jsx-runtime";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified } from "unified";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
 import cpp from "highlight.js/lib/languages/cpp";
@@ -30,8 +34,9 @@ import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
-import { revealHidden, visible } from "../text/visible";
+import { visible } from "../text/visible";
 import { Code } from "./Code";
+import { type Read, type Reader, readOn } from "./stream";
 
 const languages = {
   bash, c, cpp, csharp, css, diff, dockerfile, go, ini, java, javascript, json, kotlin, makefile, markdown, php,
@@ -110,27 +115,33 @@ const components: Components = {
   },
 };
 
-const remarkPlugins = [remarkGfm];
-const rehypePlugins: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
-  [rehypeHighlight, { languages, aliases, detect: false, plainText: ["text", "txt", "plaintext"] }],
-];
+// Built once for the page's life: a new one registers the 25 languages again.
+const pipeline = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  // Raw HTML stays a `raw` node, which `toJsxRuntime` draws as nothing.
+  .use(remarkRehype, { allowDangerousHtml: true })
+  .use(rehypeHighlight, { languages, aliases, detect: false, plainText: ["text", "txt", "plaintext"] })
+  .freeze();
 
-const keepUrl = (url: string) => url;
-
-/** Markdown of untrusted text. Re-renders only when `text` changes. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return (
-    <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        components={components}
-        // The real destination reaches `Link`/`img`, which show it and allow only http, https and mailto.
-        urlTransform={keepUrl}
-        skipHtml
-      >
-        {revealHidden(text)}
-      </ReactMarkdown>
-    </div>
+const read: Reader = (source, key) => {
+  const tree = pipeline.parse(source);
+  const parts = pipeline.runSync(tree).children.map((node, i) =>
+    node.type === "text"
+      ? node.value
+      : // The real destination reaches `Link`/`img`, which show it and allow only http, https and mailto.
+        createElement(
+          Fragment,
+          { key: key + i },
+          toJsxRuntime(node, { Fragment, components, ignoreInvalidStyle: true, jsx, jsxs, passKeys: true, passNode: true }),
+        ),
   );
+  return { tree, parts };
+};
+
+/** Markdown of untrusted text. Re-renders only when `text` changes; text added at the end reads only the open block. */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const last = useRef<Read>(null);
+  last.current = readOn(last.current, text, read);
+  return <div className="markdown">{last.current.parts}</div>;
 });

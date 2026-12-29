@@ -1,0 +1,61 @@
+//! The desktop app's engine (`hae serve --app`, DESKTOP-APP.md §3, S1, S2): the wire on one socket
+//! pair the window program made and gave this process as its input and output. Nothing listens and
+//! there is no token. The other end is a person's front end because of how the engine is started, so
+//! the connection decides trust as a paired browser does; it ends when the socket closes.
+
+use std::sync::Arc;
+
+use hae_protocol::wire::Transport;
+
+use crate::Server;
+use crate::stdio::serve_lines;
+
+/// This end of the socket pair. No other descriptor of this process is the socket any more.
+#[cfg(unix)]
+pub struct Channel(std::os::unix::net::UnixStream);
+
+#[cfg(unix)]
+impl Channel {
+    /// Takes the socket off this process's input and output, and leaves `/dev/null` there: a child
+    /// started without an input or output of its own then gets nothing (the copy kept here is
+    /// close-on-exec), and nothing printed reaches the window. Call it before any child starts.
+    /// An error when the two are not a connected Unix socket.
+    pub fn take() -> std::io::Result<Self> {
+        use std::os::fd::AsFd;
+        use std::os::unix::net::UnixStream;
+        let out = UnixStream::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+        let channel = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+        out.peer_addr()?;
+        channel.peer_addr()?;
+        let null = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/null")?;
+        nix::unistd::dup2_stdin(&null)?;
+        nix::unistd::dup2_stdout(&null)?;
+        Ok(Self(channel))
+    }
+
+    /// Serves the one connection until the window closes it, or dies.
+    pub(crate) async fn serve(self, server: Arc<Server>) -> std::io::Result<()> {
+        self.0.set_nonblocking(true)?;
+        let (reader, writer) = tokio::net::UnixStream::from_std(self.0)?.into_split();
+        let reader = tokio::io::BufReader::new(reader);
+        serve_lines(server, Transport::App, reader, writer).await
+    }
+}
+
+/// There is no desktop app here.
+#[cfg(not(unix))]
+pub enum Channel {}
+
+#[cfg(not(unix))]
+impl Channel {
+    pub fn take() -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) async fn serve(self, _: Arc<Server>) -> std::io::Result<()> {
+        match self {}
+    }
+}

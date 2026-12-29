@@ -3,7 +3,9 @@
 // streaming). The ask sits at its waiting work line (`AskSlot`, W3 fills it).
 import { createContext, memo, useContext, useMemo, type ReactNode } from "react";
 import type { Todo } from "../gen";
+import { app } from "../state/app";
 import type { Block, Echo, ToolBlock } from "../state/slot";
+import { useStore } from "../state/store";
 import { TurnError } from "../dialogs/FirstRun";
 import { Icon } from "../icons/Icon";
 import { visible, visibleLines } from "../text/visible";
@@ -168,10 +170,21 @@ const Request = memo(function Request({ block }: { block: Extract<Block, { kind:
       <div className="msg-actions">
         <CopyButton text={block.text} label="Copy your message" />
         <SaveNote id={block.id} />
+        <SaveSnippet text={block.text} />
       </div>
     </div>
   );
 });
+
+/** Only where the host has the + (0.3.2). */
+function SaveSnippet({ text }: { text: string }) {
+  if (!useStore(app, (s) => s.attach) || !text.trim()) return null;
+  return (
+    <button type="button" className="icon-btn icon-btn-sm" aria-label="Save as snippet" title="Save as snippet" onClick={() => openSheet({ kind: "snippet", text })}>
+      <Icon name="bookmark" className="icon-sm" />
+    </button>
+  );
+}
 
 function SaveNote({ id }: { id: string }) {
   const n = useContext(TurnNumbers).get(id);

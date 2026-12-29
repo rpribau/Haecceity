@@ -71,6 +71,9 @@ pub enum ExtractError {
     Pdf(#[from] PdfError),
     #[error("document nested deeper than {MAX_XML_DEPTH} levels")]
     TooDeep,
+    /// The extraction panicked on this page: contained, nothing of the page is used.
+    #[error("the page could not be extracted")]
+    Crashed,
 }
 
 /// The media type, lower-case, without parameters.
@@ -83,16 +86,34 @@ fn mime(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Extracts any accepted type. PDFs go through `pdf` (a child process); everything else is synchronous.
+/// Extracts any accepted type. PDFs go through `pdf` (a child process); everything else runs on the blocking pool,
+/// so a large page does not hold the engine's task. A caller that stops waiting leaves the page to finish there.
 pub async fn extract(input: &Input<'_>, pdf: &PdfRunner) -> Result<Extracted, ExtractError> {
     if mime(input.content_type) == "application/pdf" {
         let pages = pdf.pages(input.body).await?;
         return Ok(from_pdf(input, &pages));
     }
-    extract_sync(input)
+    let (url, body) = (input.url.clone(), input.body.to_vec());
+    let (content_type, source) = (input.content_type.to_owned(), input.source.to_owned());
+    let last_modified = input.last_modified.map(str::to_owned);
+    let (signals, role, fetched) = (input.signals, input.role, input.fetched);
+    tokio::task::spawn_blocking(move || {
+        extract_sync(&Input {
+            url: &url,
+            content_type: &content_type,
+            body: &body,
+            signals,
+            last_modified: last_modified.as_deref(),
+            role,
+            source: &source,
+            fetched,
+        })
+    })
+    .await
+    .unwrap_or(Err(ExtractError::Crashed))
 }
 
-/// Everything but PDF.
+/// Everything but PDF, on the caller's thread.
 pub fn extract_sync(input: &Input<'_>) -> Result<Extracted, ExtractError> {
     match mime(input.content_type).as_str() {
         "text/html" | "application/xhtml+xml" | "" => Ok(html(input)),

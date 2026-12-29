@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod commands;
 mod event;
 mod message;
+pub mod page;
 mod permission;
 pub mod text;
 mod trust;

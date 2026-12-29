@@ -183,6 +183,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the engine's catalog provenance file",
     ),
     (
+        "crates/hae-serve/src/term/env.rs",
+        1,
+        "`/etc/shells`, the system's list of shells: decides which shell a terminal of the page starts, never sent (TM2)",
+    ),
+    (
         "crates/hae-serve/src/run.rs",
         2,
         "no read: the page `hae serve --open` hands to the browser, written new (0600) in the pairing folder, a credential row (T113-002; `OpenOptions` counts twice, with its `OpenOptionsExt`)",

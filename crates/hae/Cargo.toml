@@ -58,6 +58,11 @@ sha2.workspace = true
 hae-fixture-forge.workspace = true
 # FIND: a store left at the 0.3.0 format (3) for `knowledge build` to update
 rusqlite = { workspace = true, features = ["bundled"] }
+# WF1: `hae web search --json` and a real `hae-search` against the one `/v1/search` schema
+axum.workspace = true
+hae-index.workspace = true
+hae-search = { path = "../hae-search" }
+jsonschema.workspace = true
 
 [lints]
 workspace = true

@@ -83,7 +83,16 @@ function licences(): Plugin {
       const rows = [...found.values(), ...assets].sort((a, b) => (a.name < b.name ? -1 : 1));
       const json = rows.map(({ name, version, license }) => ({ name, version, license }));
       this.emitFile({ type: "asset", fileName: "THIRD-PARTY.json", source: `${JSON.stringify(json, null, 2)}\n` });
-      const notices = rows.map((r) => `${r.name} ${r.version} (${r.license})\n\n${r.text.trim()}\n`).join("\n----\n\n");
+      // One block for each package, in THIRD-PARTY.json's order; a text already printed to the letter is pointed to.
+      const first = new Map<string, string>();
+      const notices = rows
+        .map((r) => {
+          const text = r.text.trim();
+          const same = first.get(text);
+          if (!same) first.set(text, `${r.name} ${r.version}`);
+          return `${r.name} ${r.version} (${r.license})\n\n${same ? `The licence text is the same, to the letter, as the one of ${same} above.` : text}\n`;
+        })
+        .join("\n----\n\n");
       this.emitFile({ type: "asset", fileName: "THIRD-PARTY-NOTICES.txt", source: notices });
     },
   };

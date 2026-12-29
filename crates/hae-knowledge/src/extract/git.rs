@@ -499,13 +499,24 @@ pub(crate) fn output(
     args: &[&str],
     deadline: Duration,
 ) -> Option<String> {
+    output_to(program, root, args, deadline, STDOUT_CAP)
+}
+
+/// [`output`] with another cap.
+fn output_to(
+    program: &str,
+    root: &Path,
+    args: &[&str],
+    deadline: Duration,
+    cap: u64,
+) -> Option<String> {
     let mut child = command(program, root, args)?.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         // Past the cap the rest is drained so git does not block on a full pipe.
-        let mut limited = stdout.take(STDOUT_CAP);
+        let mut limited = stdout.take(cap);
         let _ = limited.read_to_end(&mut buf);
         let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
         let _ = tx.send(buf);
@@ -757,6 +768,75 @@ pub fn made_between(
         .filter(|(sha, t)| is_id(sha) && t.trim().parse::<u64>().is_ok_and(|t| t >= since))
         .map(|(sha, _)| sha.to_owned())
         .collect()
+}
+
+/// A larger diff of one path is not read for the chat's lines (AR1).
+pub const ADDED_CAP: u64 = 256 * 1024;
+
+/// AR1 (V0.3.2-PART-B.md §7.3): the runs of lines commit `sha` added to `path` (as its history
+/// names it), and nothing of what was there before. `None`: git gave no answer (refused, past
+/// `deadline`, no such commit). Past [`ADDED_CAP`]: no run at all, a part would say too little.
+pub fn added_runs(
+    root: &Path,
+    sha: &str,
+    path: &str,
+    deadline: Duration,
+) -> Option<Vec<Vec<String>>> {
+    if !is_id(sha) || path.is_empty() || path.contains('\0') {
+        return None;
+    }
+    // A path is a name, never a pattern (`:(glob)…`, `*`).
+    let spec = format!(":(top,literal){path}");
+    let args = [
+        "show",
+        "--no-show-signature",
+        "--format=",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        sha,
+        "--",
+        &spec,
+    ];
+    let out = output_to("git", root, &args, deadline, ADDED_CAP + 1)?;
+    if out.len() as u64 > ADDED_CAP {
+        return Some(Vec::new());
+    }
+    Some(added(&out))
+}
+
+/// The `+` lines of each hunk of a `--unified=0` diff. The header's counts say which lines are the
+/// hunk's: a file's own text can look like a header.
+fn added(diff: &str) -> Vec<Vec<String>> {
+    let count = |side: &str| -> Option<u64> {
+        side.split_once(',')
+            .map_or(Some(1), |(_, n)| n.parse().ok())
+    };
+    let mut runs: Vec<Vec<String>> = Vec::new();
+    let (mut old, mut new) = (0u64, 0u64);
+    for line in diff.lines() {
+        if old == 0 && new == 0 {
+            let mut words = line.split(' ');
+            if words.next() == Some("@@")
+                && let (Some(a), Some(b)) = (words.next(), words.next())
+                && let (Some(a), Some(b)) = (count(a), count(b))
+            {
+                (old, new) = (a, b);
+                runs.push(Vec::new());
+            }
+        } else if let Some(text) = line.strip_prefix('+') {
+            new = new.saturating_sub(1);
+            runs.last_mut()
+                .expect("a hunk is open")
+                .push(text.to_owned());
+        } else if line.starts_with('-') {
+            old = old.saturating_sub(1);
+        }
+    }
+    runs.retain(|r| !r.is_empty());
+    runs
 }
 
 fn is_id(s: &str) -> bool {

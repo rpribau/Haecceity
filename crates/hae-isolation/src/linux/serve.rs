@@ -1,6 +1,7 @@
 //! The answer to each call the filter sends here. The supervisor does the work itself on the file
-//! it judged; only a change of mode, owner, times or attributes, a `connect` and an attach go
-//! back to the kernel after the check, since none of these can show a file's content.
+//! it judged, and connects the program's own socket to the address it judged; only a change of
+//! mode, owner, times or attributes and an attach go back to the kernel after the check, since none
+//! of these can show a file's content.
 #![forbid(unsafe_code)]
 
 use std::ffi::CString;
@@ -202,7 +203,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
             let file = sys::openat(server.numbers.as_raw_fd(), &name, flags, 0)?;
             sys::ftruncate(file.as_raw_fd(), args[1] as i64).map(done)
         }
-        Call::Connect => connect(server, caller, args[1], args[2]),
+        Call::Connect => connect(server, caller, args),
         Call::Attach => allowed(server.is_ours(args[1] as i32)).map(|()| Answer::GoOn),
         Call::Memory => allowed(server.is_ours(args[0] as i32)).map(|()| Answer::GoOn),
         Call::Change {
@@ -374,43 +375,56 @@ fn open_node(
     sys::openat(server.numbers.as_raw_fd(), &path, flags, bits).map(Answer::Open)
 }
 
-/// Opens a named pipe, which waits for its other end: in a thread of its own, so that the program
-/// at the other end can be answered meanwhile. Gives up when the caller does.
+/// Opens a named pipe, which waits for its other end.
 fn pipe(server: &Arc<Server>, caller: Caller, flags: i32, node: &Node) -> Res<Answer> {
     // `node` closes with this call.
     let held = node.fd.try_clone().map_err(|_| libc::EMFILE)?;
     let path = number(held.as_raw_fd())?;
     let cloexec = flags & libc::O_CLOEXEC != 0;
+    let one = server.clone();
+    let open = move || {
+        let _held = &held;
+        sys::openat(one.numbers.as_raw_fd(), &path, flags | libc::O_CLOEXEC, 0)
+    };
+    later(server, caller, open, move |listener, opened| match opened {
+        Ok(fd) => hand_over(listener, caller.id, &fd, cloexec),
+        Err(e) => sys::reply(listener, caller.id, Err(e), false),
+    })
+}
+
+/// Does `work`, which waits for another program, in a thread of its own, so that the program at the
+/// other end can be answered meanwhile, and gives what came of it to `answer`. Gives up when the
+/// caller does.
+fn later<T>(
+    server: &Arc<Server>,
+    caller: Caller,
+    work: impl Fn() -> Res<T> + Send + 'static,
+    answer: impl FnOnce(i32, Res<T>) -> Res<i32> + Send + 'static,
+) -> Res<Answer> {
     let (one, two) = (server.clone(), server.clone());
-    let opener = move || {
+    let worker = move || {
         sys::interruptible();
-        let listener = one.listener.as_raw_fd();
-        loop {
-            match sys::openat(one.numbers.as_raw_fd(), &path, flags | libc::O_CLOEXEC, 0) {
-                Ok(fd) => {
-                    let _ = hand_over(listener, caller.id, &fd, cloexec);
-                    break;
-                }
+        let done = loop {
+            match work() {
                 Err(libc::EINTR) if one.still(caller).is_ok() => {}
-                Err(e) => {
-                    let _ = sys::reply(listener, caller.id, Err(e), false);
-                    break;
-                }
+                done => break done,
             }
-        }
-        drop(held);
+        };
+        // What it held is closed before the caller goes on: a socket the caller closes next is.
+        drop(work);
+        let _ = answer(one.listener.as_raw_fd(), done);
     };
     let spawn = || std::thread::Builder::new().stack_size(STACK);
-    let opener = spawn().spawn(opener).map_err(|_| libc::EAGAIN)?;
+    let worker = spawn().spawn(worker).map_err(|_| libc::EAGAIN)?;
     let watcher = move || {
-        while !opener.is_finished() {
+        while !worker.is_finished() {
             std::thread::sleep(Duration::from_millis(50));
             if two.still(caller).is_err() {
-                sys::interrupt(&opener);
+                sys::interrupt(&worker);
             }
         }
     };
-    // Without the watcher the opener waits on, also for a caller that is gone.
+    // Without the watcher the worker waits on, also for a caller that is gone.
     let _ = spawn().spawn(watcher);
     Ok(Answer::Later)
 }
@@ -418,26 +432,61 @@ fn pipe(server: &Arc<Server>, caller: Caller, flags: i32, node: &Node) -> Res<An
 /// The stack of a thread here: paths are on the heap.
 pub const STACK: usize = 256 * 1024;
 
-/// A socket of the brokers' folders is refused; every other address goes on.
-// shortcut: another thread of the program can change the address after the check. A program that
-// aims at the person's `tmux` that way can as well use `systemd-run --user` (docs/PROVIDERS.md);
-// connecting for the caller, when that is closed too.
-fn connect(server: &Server, caller: Caller, at: u64, len: u64) -> Res<Answer> {
-    let mut address = [0u8; 110];
-    let len = (len as usize).min(address.len());
-    let Ok(n) = sys::read_memory(caller.tid, at, &mut address[..len]) else {
+/// The longest address the kernel takes (`sockaddr_storage`).
+const ADDRESS: usize = 128;
+
+/// Refuses a socket of the brokers' folders and the ports of `hae serve` (rule N, T67-002), and
+/// connects the caller's own socket to every other address: to the copy that was judged, since
+/// another thread of the caller can change the address, or what its descriptor is, after the check.
+/// So every kind of address goes this way, not only those with a port.
+// shortcut: where the system lends no socket (Docker's default profile) the kernel does it after
+// the check, and such a thread can win; asking for `pidfd_getfd` as for `process_vm_readv` closes
+// that, and turns the whole isolation off there.
+fn connect(server: &Arc<Server>, caller: Caller, args: [u64; 6]) -> Res<Answer> {
+    let mut room = [0u8; ADDRESS];
+    let len = usize::try_from(args[2] as i32).map_err(|_| libc::EINVAL)?;
+    let address = room.get_mut(..len).ok_or(libc::EINVAL)?;
+    server.bytes(caller, args[1], address)?;
+    let family = address
+        .first_chunk()
+        .map(|f| i32::from(u16::from_ne_bytes(*f)));
+    let rest = address.get(2..).unwrap_or_default();
+    let mut file = None;
+    match (family, rest) {
+        (Some(libc::AF_INET | libc::AF_INET6), [high, low, ..]) => {
+            allowed(server.judge.connect_port(u16::from_be_bytes([*high, *low])))?;
+        }
+        // An abstract name (its first byte is 0) is no file.
+        (Some(libc::AF_UNIX), [first, ..]) if *first != 0 => {
+            let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+            let node = server.find(caller, libc::AT_FDCWD, &rest[..end], true)?;
+            allowed(server.judge.connect(&node.path))?;
+            file = Some(node);
+        }
+        _ => {}
+    }
+    if !server.copies {
         return Ok(Answer::GoOn);
+    }
+    let address = match &file {
+        // The socket that was judged, not its name, which may be another's by now.
+        Some(node) => {
+            let name = format!("/proc/self/fd/{}\0", node.fd.as_raw_fd());
+            [&address[..2], name.as_bytes()].concat()
+        }
+        None => address.to_vec(),
     };
-    let address = &address[..n];
-    let unix = (libc::AF_UNIX as u16).to_ne_bytes();
-    // An abstract name (its first byte is 0) is no file.
-    if n < 3 || address[..2] != unix || address[2] == 0 {
-        return Ok(Answer::GoOn);
+    let socket = server.copy(caller, args[0] as i32)?;
+    server.still(caller)?;
+    let waits = sys::blocks(socket.as_raw_fd());
+    let connect = move || {
+        let _file = &file;
+        sys::connect(socket.as_raw_fd(), &address).map(i64::from)
+    };
+    if !waits {
+        return connect().map(Answer::Value);
     }
-    let path = &address[2..];
-    let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
-    if let Ok(node) = server.find(caller, libc::AT_FDCWD, &path[..end], true) {
-        allowed(server.judge.connect(&node.path))?;
-    }
-    Ok(Answer::GoOn)
+    later(server, caller, connect, move |listener, done| {
+        sys::reply(listener, caller.id, done, false)
+    })
 }

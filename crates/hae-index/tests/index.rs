@@ -275,6 +275,61 @@ fn eviction_under_a_5_mb_cap() {
     assert_eq!(s.newest, Some(at(159)));
 }
 
+/// WE14 row 9: the cap at 64 MiB, passed three times. The arithmetic is the cap's; the real cap is 2 GB.
+#[test]
+fn eviction_in_three_rounds_under_a_64_mib_cap() {
+    /// Letters that do not compress, in words too long for the tokenizer: a page fills the files with its stored text,
+    /// so the test takes seconds (real words are in the 5 MB test).
+    fn dense(seed: u64) -> String {
+        let mut x = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut s = String::with_capacity(200_000);
+        while s.len() < 199_000 {
+            for _ in 0..400 {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                s.push((b'a' + ((x >> 40) % 26) as u8) as char);
+            }
+            s.push(' ');
+        }
+        s
+    }
+    const BATCH: u64 = 40;
+    let url = |i: u64| Url::parse(&format!("https://e.test/p{i}")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let cap = 64 * 1024 * 1024;
+    let limits = IndexLimits {
+        max_bytes: cap,
+        ..IndexLimits::default()
+    };
+    let ix = LocalIndex::open(tmp.path(), limits).unwrap();
+    let (mut sent, mut rounds, mut before) = (0, 0, 0);
+    while rounds < 3 {
+        assert!(sent < 2000, "{rounds} rounds after {sent} pages");
+        for i in sent..sent + BATCH {
+            ix.record(&page(
+                url(i).as_str(),
+                &format!("Page {i}"),
+                &dense(i + 1),
+                at(i as i64),
+            ));
+        }
+        sent += BATCH;
+        ix.flush();
+        let s = ix.stats();
+        assert!(s.bytes <= cap, "{} bytes over the {cap} cap", s.bytes);
+        rounds += u32::from(s.pages < before + BATCH);
+        before = s.pages;
+    }
+    // What stays is the newest pages, all of them, and most of the cap is used.
+    assert!(before > BATCH, "{before} pages");
+    for i in 0..sent {
+        assert_eq!(ix.get(&url(i)).is_some(), i >= sent - before, "page {i}");
+    }
+    drop(ix);
+    assert_eq!(open(tmp.path()).stats().pages, before);
+}
+
 #[test]
 fn code_tokenizer_cases() {
     let t = |s: &str| -> Vec<(String, usize, usize)> {
@@ -563,6 +618,141 @@ fn second_process_reads_only() {
         1,
         "only the index folder"
     );
+}
+
+/// The child of `a_second_process_reads_while_the_first_writes`.
+#[test]
+fn reader_child_entry() {
+    let Some(dir) = std::env::var_os("HAE_INDEX_READER_CHILD") else {
+        return;
+    };
+    for i in 0..15 {
+        let ix = open(Path::new(&dir));
+        assert_eq!(ix.search(&q(&["base"])).len(), 10);
+        ix.record(&page(
+            &format!("https://child.test/{i}"),
+            "Child",
+            &format!("child {}", words(i + 90_000, 60)),
+            at(2),
+        ));
+        ix.flush();
+        let mut out = Vec::new();
+        ix.export(&mut out);
+        assert!(out.iter().filter(|b| **b == b'\n').count() > 50);
+        assert!(
+            ix.remove(&Url::parse("https://k.test/base7").unwrap())
+                .is_err(),
+            "only the writer deletes"
+        );
+    }
+    println!("child done");
+}
+
+/// WE14 row 9: two real processes on one index.
+#[test]
+fn a_second_process_reads_while_the_first_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("index");
+    let ix = open(&dir);
+    for i in 0..50 {
+        ix.record(&page(
+            &format!("https://k.test/base{i}"),
+            "Base",
+            &format!("base {}", words(i, 60)),
+            at(0),
+        ));
+    }
+    ix.flush();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "reader_child_entry",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("HAE_INDEX_READER_CHILD", &dir)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut n = 0;
+    while child.try_wait().unwrap().is_none() {
+        ix.record(&page(
+            &format!("https://k.test/more{n}"),
+            "More",
+            &format!("more {}", words(n + 500, 400)),
+            at(1),
+        ));
+        n += 1;
+        if n % 5 == 0 {
+            ix.flush();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("child done"),
+        "{text}"
+    );
+    drop(ix);
+    let ix = open(&dir);
+    assert_eq!(
+        ix.stats().pages,
+        50 + n,
+        "every page of the writer, no other"
+    );
+    assert!(ix.search(&q(&["child"])).is_empty());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+/// Several first opens at once: the one creating the index is not taken for a broken one.
+#[test]
+fn first_opens_at_once_share_one_index() {
+    for round in 0..40u64 {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("index");
+        let gate = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for n in 0..4 {
+                let (gate, dir) = (&gate, &dir);
+                s.spawn(move || {
+                    gate.wait();
+                    // Into every part of the first one's creation, which takes a few ms.
+                    std::thread::sleep(Duration::from_micros(n * round * 100));
+                    let ix = LocalIndex::open(dir, IndexLimits::default());
+                    // All are open at once; an error is told after it, so no thread waits for one that panicked.
+                    gate.wait();
+                    ix.unwrap();
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+}
+
+/// The reader becomes the writer when the first one ends: what it records is kept, a purge it owed is done.
+#[test]
+fn a_reader_takes_over_from_a_writer_that_ended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("index");
+    let text = |seed| format!("lock {}", words(seed, 60));
+    let first = open(&dir);
+    first.record(&page("https://bad.test/one", "One", &text(14), at(0)));
+    first.flush();
+    let second = open(&dir);
+    assert_eq!(second.purge_or_later(|h| h == "bad.test"), 0);
+    // After the second one's last look at the index.
+    first.record(&page("https://bad.test/two", "Two", &text(15), at(0)));
+    first.record(&page("https://a.test/three", "Three", &text(16), at(0)));
+    drop(first);
+    let start = Instant::now();
+    while urls(&second, &q(&["lock"])) != ["https://a.test/three"] {
+        assert!(start.elapsed() < Duration::from_secs(60), "never purged");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    second.record(&page("https://a.test/four", "Four", &text(17), at(0)));
+    second.flush();
+    assert_eq!(second.stats().pages, 2);
+    assert_eq!(second.purge_or_later(|h| h == "a.test"), 2, "now at once");
 }
 
 #[test]

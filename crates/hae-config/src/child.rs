@@ -84,6 +84,12 @@ pub enum EnvReads {
     All,
 }
 
+/// Rule N (T67-002): the ports `hae serve` takes, which no child under a policy may connect to, on
+/// any host, whichever `hae` started it: the token of a paired page is in a file of the browser's,
+/// and with it a program is the page. IANA has assigned none of them (list of 2026-12-28), and they
+/// are below the ports a system gives out by itself. The same for every policy, so no field of it.
+pub const SERVE_PORTS: std::ops::RangeInclusive<u16> = 29760..=29775;
+
 /// What a child may not touch. Built once per process by `hae_core::isolation::policies`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Policy {

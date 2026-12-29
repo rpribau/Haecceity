@@ -1,0 +1,32 @@
+---
+source: crates/hae-knowledge/tests/lang2.rs
+expression: "symbols(&batch).join(\"\\n\")"
+---
+sym:app/src/main/java/org/hearth/app/Main.java::org.hearth.app  namespace
+sym:app/src/main/java/org/hearth/app/Main.java::org.hearth.app::Main  class
+sym:app/src/main/java/org/hearth/app/Main.java::org.hearth.app::Main::main  method
+sym:app/src/main/java/org/hearth/app/Main.java::org.hearth.app::Main::run  method
+sym:core/src/main/java/org/hearth/core/Broken.java::org.hearth.core  namespace
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core  namespace
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Burnable  interface
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Burnable::burn  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame  class
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::Flame  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::Hue  enum
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::Hue::next  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::Spark  record
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::Spark::Spark  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::Spark::check  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::avivarÑ  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Flame::burn  method
+sym:core/src/main/java/org/hearth/core/Flame.java::org.hearth.core::Hot  annotation
+sym:core/src/main/java/org/hearth/core/Source.java::org.hearth.core  namespace
+sym:core/src/main/java/org/hearth/core/Source.java::org.hearth.core::Source  class
+sym:core/src/main/java/org/hearth/core/fuel/Kindling.java::org.hearth.core.fuel  namespace
+sym:core/src/main/java/org/hearth/core/fuel/Kindling.java::org.hearth.core.fuel::Kindling  class
+sym:core/src/main/java/org/hearth/core/fuel/Kindling.java::org.hearth.core.fuel::Kindling::Kindling  method
+sym:core/src/main/java/org/hearth/core/fuel/Kindling.java::org.hearth.core.fuel::Kindling::light  method
+sym:core/src/test/java/org/hearth/core/FlameTest.java::org.hearth.core  namespace
+sym:core/src/test/java/org/hearth/core/FlameTest.java::org.hearth.core::FlameTest  class
+sym:core/src/test/java/org/hearth/core/FlameTest.java::org.hearth.core::FlameTest::burnsHot  test
+sym:core/src/test/java/org/hearth/core/FlameTest.java::org.hearth.core::FlameTest::helper  method

@@ -635,6 +635,62 @@ pub fn repository_runs_program(dir: &Path, allowed: &[(&str, &str)]) -> Option<S
     }
 }
 
+/// The git settings of the project at `dir` that would make the **person's** own git start a
+/// program, by name, for the question before a terminal opens there (TERMINAL-PANE.md D7): the
+/// check above, every key of it and not the first, less what only switches on something of git's
+/// own or the person's (signing, `log.*`, a yes or no). `.git`: a repository, or a config file,
+/// hae does not read, so nobody can say.
+pub fn programs_named(dir: &Path) -> Vec<String> {
+    let found = match locate(dir, true) {
+        Err(_) => return vec![".git".into()],
+        Ok(None) => return Vec::new(),
+        Ok(Some(found)) => found,
+    };
+    let mut names = Vec::new();
+    for path in config_files(&found.git_dir) {
+        if !path.exists() {
+            continue;
+        }
+        let Ok(entries) = listed(&path, None, Class::Model) else {
+            names.push(".git".to_owned());
+            continue;
+        };
+        names.extend(
+            entries
+                .iter()
+                .filter(|e| starts_program(e))
+                .map(Entry::name),
+        );
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Whether the person's git may start a program for this key of a repository's config.
+fn starts_program(e: &Entry) -> bool {
+    let yes_or_no = matches!(
+        e.value.to_ascii_lowercase().as_str(),
+        "" | "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+    );
+    match (e.section.as_str(), e.key.as_str()) {
+        // An empty value names nothing; `core.fsmonitor = true` is git's own watcher.
+        ("core", "fsmonitor" | "pager" | "hookspath") | ("pager", _) => !yes_or_no,
+        ("core", "worktree") | ("log", _) | ("gpg", "format" | "mintrustlevel") => false,
+        ("commit" | "tag", "gpgsign") | ("merge", "verifysignatures") => false,
+        ("filter", "required") | ("diff", "cachetextconv") => false,
+        ("filter", "clean" | "smudge" | "process") => !e.value.is_empty(),
+        ("alias", _) => e.value.trim_start().starts_with('!'),
+        _ => {
+            e.sub.is_some()
+                && NAMED_PROGRAMS
+                    .iter()
+                    .any(|(s, k, _)| *s == e.section && *k == e.key)
+                || classify(std::slice::from_ref(e), &[]).is_err()
+        }
+    }
+}
+
 fn config_runs_program(found: &Repository, allowed: &[(&str, &str)]) -> Option<String> {
     config_check(found, allowed, Class::Model).err()
 }
@@ -653,16 +709,8 @@ fn config_check(
         .chain([("core", "worktree")])
         .collect();
     let git_dir = &found.git_dir;
-    let common = std::fs::read_to_string(git_dir.join("commondir"))
-        .ok()
-        .map(|c| git_dir.join(c.trim()));
-    let mut configs = Vec::new();
-    for dir in std::iter::once(git_dir).chain(common.as_ref()) {
-        configs.extend(["config", "config.worktree"].map(|name| dir.join(name)));
-        // T49-013: a submodule is read through its own config, checked like this one; its
-        // `core.worktree` must be a folder of the project.
-        configs.extend(module_configs(&dir.join("modules")));
-    }
+    let common = common_dir(git_dir);
+    let configs = config_files(git_dir);
     let mut overrides = Vec::new();
     for path in configs {
         if !path.exists() {
@@ -688,6 +736,25 @@ fn config_check(
         }
     }
     Ok(overrides)
+}
+
+/// A linked worktree's main repository.
+fn common_dir(git_dir: &Path) -> Option<PathBuf> {
+    std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|c| git_dir.join(c.trim()))
+}
+
+/// Every config file git reads in the repository `git_dir`, its main repository's too.
+fn config_files(git_dir: &Path) -> Vec<PathBuf> {
+    let mut configs = Vec::new();
+    for dir in std::iter::once(git_dir.to_path_buf()).chain(common_dir(git_dir)) {
+        configs.extend(["config", "config.worktree"].map(|name| dir.join(name)));
+        // T49-013: a submodule is read through its own config, checked like this one; its
+        // `core.worktree` must be a folder of the project.
+        configs.extend(module_configs(&dir.join("modules")));
+    }
+    configs
 }
 
 /// Every submodule's `config` and `config.worktree` under a `modules` folder, nested ones too.
@@ -913,6 +980,45 @@ mod tests {
                 .unwrap()
                 .contains("git does not read")
         );
+    }
+
+    #[test]
+    fn a_projects_settings_that_start_a_program_are_all_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(programs_named(tmp.path()).is_empty(), "no repository");
+        let git = tmp.path().join(".git");
+        std::fs::create_dir_all(git.join("modules/lib")).unwrap();
+        std::fs::write(git.join("modules/lib/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let named = |text: &str| {
+            std::fs::write(git.join("config"), text).unwrap();
+            programs_named(tmp.path())
+        };
+        let ordinary = "[core]\n\tbare = false\n\tfsmonitor = true\n[remote \"origin\"]\n\turl = x\n\
+            [commit]\n\tgpgsign = true\n[alias]\n\tst = status\n[log]\n\tdate = iso\n\
+            [filter \"lfs\"]\n\trequired = true\n[pager]\n\tlog = false\n";
+        assert!(named(ordinary).is_empty(), "{:?}", named(ordinary));
+        let planted = "[core]\n\tfsmonitor = ./x\n\thooksPath = y\n[filter \"q\"]\n\tclean = z\n\
+            [diff \"d\"]\n\ttextconv = t\n[include]\n\tpath = more\n[alias]\n\tst = !w\n\
+            [core]\n\tfsmonitor = true\n";
+        assert_eq!(
+            named(planted),
+            [
+                "alias.st",
+                "core.fsmonitor",
+                "core.hookspath",
+                "diff.d.textconv",
+                "filter.q.clean",
+                "include.path"
+            ]
+        );
+        std::fs::write(
+            git.join("modules/lib/config"),
+            "[core]\n\tfsmonitor = ./x\n",
+        )
+        .unwrap();
+        assert_eq!(named(ordinary), ["core.fsmonitor"], "a submodule's");
+        std::fs::remove_file(git.join("modules/lib/config")).unwrap();
+        assert_eq!(named("[core\n"), [".git"], "git cannot read it");
     }
 
     /// T54-021: every key that makes git run a program is either overridden at command scope or

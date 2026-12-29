@@ -1,0 +1,148 @@
+/* Prompt snippets (the approved mock ui-mock-3/attach.css): the rows of the + menu, the list, the form, the agent's ask. */
+.att-item > b,
+.att-item > code {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-item > code {
+  padding: 0;
+  background: none;
+  font-size: var(--t-mono);
+}
+
+.att-snips {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.att-snip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.att-snip:first-child {
+  border-top: 0;
+}
+
+.att-snip-name {
+  font: var(--weight-medium) var(--t-mono) / 1.5 var(--font-mono);
+}
+
+.att-snip p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.att-snip .att-by {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.att-snip-acts {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.att-old {
+  color: var(--ink-2);
+}
+
+.att-form {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+
+.att-form label {
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-medium);
+}
+
+.att-form label:not(:first-child) {
+  margin-top: var(--space-2);
+}
+
+.att-form .fine {
+  margin: 0;
+}
+
+.att-slash-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.att-slash-field .field {
+  max-width: 260px;
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+}
+
+.att-slash-field > code {
+  background: none;
+  color: var(--ink-3);
+}
+
+.att-form textarea {
+  min-height: 168px;
+  font-size: var(--t-body);
+  line-height: 1.5;
+}
+
+.att-bad {
+  margin: var(--space-1) 0 0;
+  color: var(--fail);
+  font-size: var(--t-ui);
+  overflow-wrap: anywhere;
+}
+
+/* The agent's ask. A snippet is prose the person will send: drawn as text, whole, in the box an ask uses for what runs. */
+.ask .att-snip-name {
+  margin: var(--space-2) 0 0;
+}
+
+.ask .att-snip-name + p {
+  margin: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ask-cmd.att-prose {
+  font: var(--t-ui) / 1.6 var(--font-sans);
+}
+
+.att-edit {
+  margin: 0;
+  padding-left: 22px;
+}
+
+/* Between the compact width and a wide window the gutter is off the screen, and a third button makes that worse: the
+   marks of a message stand above its right end instead (AT0's P15). */
+@media (min-width: 861px) and (max-width: 1200px) {
+  .request-wrap .msg-actions {
+    top: auto;
+    right: 0;
+    bottom: 100%;
+    left: auto;
+  }
+}
+
+@media (max-width: 860px) {
+  .att-snip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .att-snip-acts {
+    margin-left: calc(-1 * var(--space-2-5));
+  }
+}

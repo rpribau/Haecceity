@@ -771,6 +771,11 @@ pub const ROWS: &[Row] = &[
         .d(Dir::Remove)
         .start()
         .page(),
+    row("terminal.enabled", Kind::Bool)
+        .c("Anyone who can use this page will be able to run commands as you.")
+        .d(Dir::Off)
+        .now()
+        .page(),
     row("verify.command", Kind::Text(1000))
         .p(Trust)
         .c("This command runs after the agent's turns, with no question.")

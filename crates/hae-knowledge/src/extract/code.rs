@@ -25,12 +25,22 @@ pub(crate) fn parse(l: Language, src: &str, deadline: Duration) -> Option<Tree> 
             ControlFlow::Continue(())
         }
     };
-    let bytes = src.as_bytes();
-    parser.parse_with_options(
-        &mut |i, _| if i < bytes.len() { &bytes[i..] } else { &[] },
-        None,
-        Some(ParseOptions::new().progress_callback(&mut progress)),
-    )
+    let mut read = |src: &str| {
+        let bytes = src.as_bytes();
+        parser.parse_with_options(
+            &mut |i, _| if i < bytes.len() { &bytes[i..] } else { &[] },
+            None,
+            Some(ParseOptions::new().progress_callback(&mut progress)),
+        )
+    };
+    let tree = read(src)?;
+    if l == Language::Kotlin && tree.root_node().has_error() {
+        let ended = lang::kotlin_ended(src);
+        if let Some(t) = read(&ended).filter(|t| !t.root_node().has_error()) {
+            return Some(t);
+        }
+    }
+    Some(tree)
 }
 
 struct Scope {
@@ -130,13 +140,21 @@ fn walk_tree(
     let mut scopes: Vec<Scope> = Vec::new();
     let mut taken: HashMap<String, u32> = HashMap::new();
     let mut imports: Vec<(Import, u32)> = Vec::new();
-    let mut stack = vec![(tree.root_node(), None::<usize>)];
+    // Each node with its scope and its parent (`Node::parent` searches from the root every time).
+    let mut stack = vec![(tree.root_node(), None::<usize>, None)];
     let mut cursor = tree.walk();
-    while let Some((node, scope)) = stack.pop() {
+    while let Some((node, mut scope, parent)) = stack.pop() {
+        // A `package a.b;` is no parent of what it names: it starts afresh and the file's other
+        // top-level nodes, all that is on the stack, go under it.
+        let names_the_file = lang::names_the_file(l, node);
+        if names_the_file {
+            scope = None;
+        }
         let sc = scope.map(|i| &scopes[i]);
         let at = At {
             class: sc.is_some_and(|s| s.class),
             top: sc.is_none(),
+            parent,
         };
         let line = node.start_position().row as u32 + 1;
         let mut inner = scope;
@@ -228,8 +246,11 @@ fn walk_tree(
                 imports.extend(list.into_iter().map(|i| (i, line)));
             }
         }
+        if names_the_file {
+            stack.iter_mut().for_each(|(_, s, _)| *s = inner);
+        }
         let children: Vec<_> = node.named_children(&mut cursor).collect();
-        stack.extend(children.into_iter().rev().map(|c| (c, inner)));
+        stack.extend(children.into_iter().rev().map(|c| (c, inner, Some(node))));
     }
     for (import, line) in imports {
         if let Some(dst) = resolve_import(cfg, ctx, &out.path, &import) {
@@ -260,6 +281,15 @@ fn walk_tree(
         }
     }
     defs
+}
+
+/// `dir` and every folder above it, nearest first, the root (`.`) last.
+fn ancestors(dir: &str) -> Vec<String> {
+    let mut out = vec![dir.to_owned()];
+    while out.last().is_some_and(|d| d != ".") {
+        out.push(parent(&out[out.len() - 1]));
+    }
+    out
 }
 
 /// The key an import points at: a project `File` or a declared `Dependency`; `None` otherwise.
@@ -408,6 +438,56 @@ fn resolve_import(
                 .find(|c| ctx.exists(cfg, c))?;
             (found != path).then(|| format!("file:{found}"))
         }
+        Import::Jvm(name) => {
+            // `a.b.C`, `a.b.C.Inner` and `a.b.C.member` are the file `a/b/C`: packages and members
+            // start in lower case, types do not. `a.b.*` names no file.
+            let parts: Vec<&str> = name.split('.').collect();
+            let at = (parts.iter()).position(|p| !p.starts_with(|c: char| c.is_lowercase()))?;
+            let found = ctx.jvm_file(cfg, path, &parts[..=at])?;
+            (found != path).then(|| format!("file:{found}"))
+        }
+        Import::Ruby { path: p, relative } => {
+            let p = format!("{}.rb", p.strip_suffix(".rb").unwrap_or(p));
+            if *relative {
+                return file(&resolve_rel(&dir, &p)?);
+            }
+            // `require "hearth/flame"`: under the nearest `lib/`; the rest are gems. `./x` is
+            // relative to where the program was started.
+            if p.starts_with('.') {
+                return None;
+            }
+            first_of(
+                (ancestors(&dir).iter())
+                    .filter_map(|d| resolve_rel(&join(d, "lib"), &format!("./{p}")))
+                    .collect(),
+            )
+        }
+        Import::PhpUse(name) => {
+            // The PSR-4 folders of the `composer.json` files above, the longest prefix first, then
+            // the namespace as folders.
+            let mut candidates: Vec<(usize, String)> = Vec::new();
+            for d in ancestors(&dir) {
+                if let Some(m) = (ctx.manifests.get(&d)).filter(|m| m.ecosystem == "composer") {
+                    for (prefix, folder) in &m.products {
+                        if let Some(rest) = name.strip_prefix(prefix.as_str()) {
+                            let rel = format!("./{folder}/{}.php", rest.replace('\\', "/"));
+                            candidates.extend(resolve_rel(&d, &rel).map(|c| (prefix.len(), c)));
+                        }
+                    }
+                }
+                let rel = format!("./{}.php", name.replace('\\', "/"));
+                candidates.extend(resolve_rel(&d, &rel).map(|c| (0, c)));
+            }
+            candidates.sort_by_key(|(len, _)| std::cmp::Reverse(*len));
+            first_of(candidates.into_iter().map(|(_, c)| c).collect())
+        }
+        // `./x` and `__DIR__ . '/x'` are beside the file; `x` may start at any folder above it too.
+        Import::PhpFile(p) if p.starts_with('.') => file(&resolve_rel(&dir, p)?),
+        Import::PhpFile(p) => first_of(
+            (ancestors(&dir).iter())
+                .filter_map(|d| resolve_rel(d, p))
+                .collect(),
+        ),
         Import::CSharp(name) => {
             // The project (`.csproj`) whose root namespace is the namespace or holds it, then a
             // NuGet package of the file's own projects named so (`Newtonsoft.Json`).

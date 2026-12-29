@@ -86,6 +86,22 @@ pub struct Config {
     /// Subagents (docs/design/SUBAGENTS.md §9.4). Read from the person's layers only: a project
     /// layer's is dropped with a warning (§5.1).
     pub subagents: SubagentsConfig,
+    /// Terminals in the web page (docs/design/TERMINAL-PANE.md §10.4). Never read from a project
+    /// layer or a plugin; only the person's own file can turn them on.
+    pub terminal: TerminalConfig,
+}
+
+/// `terminal`: whether a paired page may open a shell of the person's account.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub enabled: bool,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// `subagents` (SUBAGENTS SA0): what the harness decides about children. `load` clamps

@@ -902,6 +902,8 @@ fn publish_session(
     {
         (packet.cards).retain(|c| c.trust != hae_knowledge::Trust::Proposed);
     }
+    let partly = (built.as_ref().ok())
+        .and_then(|packet| hae_core::team::partly_said(&project, session, packet));
     drop(project);
     let packet = match built {
         Ok(p) => p,
@@ -940,6 +942,12 @@ fn publish_session(
     };
     if !json || view {
         print!("{}", packet::view(&packet));
+        match partly {
+            // `--json`: stdout is the file alone.
+            Some(partly) if json => eprintln!("{partly}"),
+            Some(partly) => println!("{partly}"),
+            None => {}
+        }
     }
     if view {
         return Ok(ExitCode::SUCCESS);

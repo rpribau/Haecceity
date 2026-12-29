@@ -305,6 +305,95 @@ pub fn stop_all() {
     stop_every(trees);
 }
 
+/// How long the end of a terminal takes at most.
+pub const TERMINAL_WITHIN: Duration = Duration::from_millis(1800);
+
+/// Ends a terminal of the page as a closed terminal window does, then by force (TERMINAL-PANE.md
+/// §11.4): SIGHUP, SIGTERM after [`GRACE`], SIGKILL after twice that. `shell` leads the terminal's
+/// session and nobody has reaped it; `foreground` is the terminal's foreground group. Each process
+/// is signalled by its pid: the two groups, and what the foreground program started that is still
+/// in the session. A background job is the shell's to hang up, as in any terminal, so
+/// `nohup job &` lives on, and so does what left the session. Returns the pids still there after
+/// [`TERMINAL_WITHIN`]; blocks for at most that.
+pub fn end_terminal(shell: i32, foreground: Option<i32>) -> Vec<i32> {
+    STOPPING.fetch_add(1, Ordering::SeqCst);
+    let start = Instant::now();
+    let mut seen = BTreeMap::new();
+    let mut told = BTreeMap::new();
+    let left = loop {
+        let past = start.elapsed();
+        let signal = match past {
+            p if p < GRACE => Signal::SIGHUP,
+            p if p < GRACE * 2 => Signal::SIGTERM,
+            _ => Signal::SIGKILL,
+        };
+        let table = table();
+        if table.is_empty() {
+            // No list of processes: the two groups are all there is to name.
+            for group in [Some(shell), foreground].into_iter().flatten() {
+                let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+            }
+            break Vec::new();
+        }
+        let alive = in_terminal(&table, shell, foreground, &mut seen);
+        if alive.is_empty() || past > TERMINAL_WITHIN {
+            break alive;
+        }
+        for pid in alive {
+            if signal == Signal::SIGKILL || told.insert(pid, signal) != Some(signal) {
+                let _ = kill(Pid::from_raw(pid), signal);
+                // A stopped process takes its signal only when it goes on.
+                let _ = kill(Pid::from_raw(pid), Signal::SIGCONT);
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    STOPPING.fetch_sub(1, Ordering::SeqCst);
+    left
+}
+
+/// The live processes [`end_terminal`] signals, remembered in `seen` with their start times.
+fn in_terminal(
+    table: &[Proc],
+    shell: i32,
+    foreground: Option<i32>,
+    seen: &mut BTreeMap<i32, String>,
+) -> Vec<i32> {
+    let known = |p: &Proc| seen.get(&p.pid) == Some(&p.start);
+    // macOS lists no session: the kernel is asked for the one process.
+    let sid = |p: &Proc| match p.sid {
+        0 => nix::unistd::getsid(Some(Pid::from_raw(p.pid))).map_or(0, Pid::as_raw),
+        sid => sid,
+    };
+    let in_group = |p: &Proc| p.pgid == shell || Some(p.pgid) == foreground;
+    // The first look needs the shell itself, our own child; later ones a process already seen.
+    let me = std::process::id() as i32;
+    let ours = if seen.is_empty() {
+        table.iter().any(|p| p.pid == shell && p.ppid == me)
+    } else {
+        table.iter().any(known)
+    };
+    let mut found: BTreeMap<i32, &Proc> = (table.iter())
+        .filter(|p| known(p) || (ours && (p.pid == shell || (in_group(p) && sid(p) == shell))))
+        .map(|p| (p.pid, p))
+        .collect();
+    loop {
+        let more: Vec<&Proc> = (table.iter())
+            .filter(|p| !found.contains_key(&p.pid) && p.ppid != shell)
+            .filter(|p| found.contains_key(&p.ppid) && sid(p) == shell)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        found.extend(more.into_iter().map(|p| (p.pid, p)));
+    }
+    found.retain(|pid, _| *pid > 1 && *pid != me);
+    seen.extend(found.iter().map(|(pid, p)| (*pid, p.start.clone())));
+    (found.values().filter(|p| !p.zombie))
+        .map(|p| p.pid)
+        .collect()
+}
+
 /// Every live process descended from `root`, not `root` itself.
 pub fn descendants(root: i32) -> Vec<i32> {
     let table = table();
@@ -354,6 +443,44 @@ mod tests {
         // While a remembered member holds the group, its new members are ours.
         let still = [p(101, 1, 100, "a"), p(104, 1, 100, "c")];
         assert_eq!(tree.members(&still), [101, 104]);
+    }
+
+    #[test]
+    fn a_terminals_end_leaves_background_jobs_and_strangers() {
+        let me = std::process::id() as i32;
+        let q = |pid, ppid, pgid, sid, start| Proc {
+            sid,
+            ..p(pid, ppid, pgid, start)
+        };
+        let table = [
+            q(100, me, 100, 100, "a"),  // the shell
+            q(101, 100, 100, 100, "b"), // its helper
+            q(110, 100, 110, 100, "c"), // the foreground program
+            q(111, 110, 111, 100, "d"), // its child, in a group of its own
+            q(112, 110, 112, 112, "e"), // its child, in a session of its own
+            q(120, 100, 120, 100, "f"), // a background job
+            q(121, 120, 120, 100, "g"),
+            q(130, 1, 110, 130, "h"), // a stranger
+        ];
+        let mut seen = BTreeMap::new();
+        assert_eq!(
+            in_terminal(&table, 100, Some(110), &mut seen),
+            [100, 101, 110, 111]
+        );
+        // The shell went first; what was seen is still ours, a reused number is not.
+        let later = [
+            q(110, 1, 110, 100, "c"),
+            q(111, 110, 111, 100, "z"),
+            q(100, 1, 100, 100, "z"),
+        ];
+        assert_eq!(
+            in_terminal(&later[..1], 100, Some(110), &mut seen.clone()),
+            [110]
+        );
+        assert!(in_terminal(&later[2..], 100, Some(110), &mut seen).is_empty());
+        // A shell that is not this process's child is never touched.
+        let foreign = [q(100, 1, 100, 100, "a")];
+        assert!(in_terminal(&foreign, 100, None, &mut BTreeMap::new()).is_empty());
     }
 
     #[test]

@@ -1115,9 +1115,18 @@ pub fn said_quote(text: &str, words: &[String], max: usize) -> String {
 }
 
 /// A person's gloss of a commit's word (§4.3).
-fn how_said(h: crate::How) -> String {
+fn how_said(m: &crate::types::MadeCommit) -> String {
     use crate::words;
-    match h {
+    if let Some(p) = &m.partly {
+        return format!(
+            "{} from this {}: {} {} in this commit",
+            words::PARTLY,
+            words::CHAT,
+            words::runs(p),
+            if p.runs == 1 { "is" } else { "are" }
+        );
+    }
+    match m.how {
         crate::How::Made => format!("{} in the {}", words::MADE, words::CHAT),
         crate::How::Carried => format!("{} (committed later)", words::CARRIED),
         crate::How::Probable => format!("{} (a guess)", words::PROBABLE),
@@ -1410,11 +1419,7 @@ fn model_lines(a: &Answer) -> (String, Vec<Part>) {
             if !o.commits.is_empty() {
                 head.push_str("commits\n");
                 for c in &o.commits {
-                    head.push_str(&format!(
-                        "  {} {}\n",
-                        crate::words::how(c.how),
-                        item(&c.commit, false)
-                    ));
+                    head.push_str(&format!("  {} {}\n", crate::words::of(c), commit_item(c)));
                 }
             }
             if !o.parents.is_empty() {
@@ -1556,11 +1561,7 @@ fn model_lines(a: &Answer) -> (String, Vec<Part>) {
                     ));
                 }
                 for c in &c.commits {
-                    head.push_str(&format!(
-                        "    {} {}\n",
-                        crate::words::how(c.how),
-                        item(&c.commit, false)
-                    ));
+                    head.push_str(&format!("    {} {}\n", crate::words::of(c), commit_item(c)));
                 }
                 if let Some(why) = &c.unknown {
                     head.push_str(&format!(
@@ -1577,6 +1578,14 @@ fn model_lines(a: &Answer) -> (String, Vec<Part>) {
         }
     }
     (head, groups)
+}
+
+/// A commit's row for the model, with the counts of a `partly` one.
+fn commit_item(m: &crate::types::MadeCommit) -> String {
+    let runs = (m.partly.iter())
+        .map(|p| format!(" {}", crate::words::runs(p)))
+        .collect::<String>();
+    format!("{}{runs}", item(&m.commit, false))
 }
 
 /// `6 chats`, `26 chats, 20 shown`.
@@ -1598,7 +1607,7 @@ fn chat_tail(c: &crate::types::MadeIn) -> String {
     if let Some(change) = &c.change {
         out.push_str(&format!(" {}", json(change)));
     }
-    let mut words: Vec<&str> = c.commits.iter().map(|m| crate::words::how(m.how)).collect();
+    let mut words: Vec<&str> = c.commits.iter().map(|m| crate::words::of(m)).collect();
     words.dedup();
     if !words.is_empty() {
         out.push_str(&format!("; commits {}", words.join(", ")));
@@ -1650,7 +1659,7 @@ fn chat_hit(n: &NodeRef, c: &ChatHit) -> String {
     what.extend(
         c.commits
             .iter()
-            .map(|m| format!("commit {} {}", json(&m.commit.label), words::how(m.how))),
+            .map(|m| format!("commit {} {}", json(&m.commit.label), words::of(m))),
     );
     if !what.is_empty() {
         out.push_str(&format!("    {}\n", what.join(" · ")));
@@ -1746,7 +1755,7 @@ pub fn for_human(answer: &Answer) -> String {
             if !o.commits.is_empty() {
                 out.push_str("  commits\n");
                 for c in &o.commits {
-                    out.push_str(&format!("  · {} {}\n", how_said(c.how), line(&c.commit)));
+                    out.push_str(&format!("  · {} {}\n", how_said(c), line(&c.commit)));
                 }
             }
             if !o.notes.is_empty() {
@@ -1788,7 +1797,7 @@ pub fn for_human(answer: &Answer) -> String {
                         out.push_str(&format!(
                             "  · commit {} {}\n",
                             v(&m.commit.label),
-                            crate::words::how(m.how)
+                            crate::words::of(m)
                         ));
                     }
                 }
@@ -1828,7 +1837,7 @@ pub fn for_human(answer: &Answer) -> String {
                 for c in &r.chats {
                     let turns: Vec<String> = c.turns.iter().map(|t| t.turn.to_string()).collect();
                     let mut words: Vec<&str> =
-                        c.commits.iter().map(|m| crate::words::how(m.how)).collect();
+                        c.commits.iter().map(|m| crate::words::of(m)).collect();
                     words.dedup();
                     let change = (c.change.iter())
                         .map(|k| format!(" · {}", v(k)))
@@ -1891,7 +1900,7 @@ pub fn for_human(answer: &Answer) -> String {
                     out.push_str(&format!("  · turn {} {what}\n", t.turn));
                 }
                 let commits: Vec<String> = (c.commits.iter())
-                    .map(|m| format!("{} {}", v(&m.commit.label), how_said(m.how)))
+                    .map(|m| format!("{} {}", v(&m.commit.label), how_said(m)))
                     .collect();
                 match (commits.is_empty(), &c.unknown) {
                     (false, _) => out.push_str(&format!("  · commits {}\n", commits.join(" · "))),

@@ -13,7 +13,7 @@ import { emptyChat, trustWaiting } from "../state/slot";
 import { connection, slot, useStore, type ConnectionState } from "../state/store";
 import { visible } from "../text/visible";
 import { controller } from "../start";
-import { Composer } from "./Composer";
+import { Composer, KeyHints } from "./Composer";
 import { Connection } from "./Connection";
 import { Header, PlaceHeader } from "./Header";
 import { CardHost } from "../dialogs/Cards";
@@ -235,26 +235,7 @@ export function App() {
               {ui.panel === "mode" && <ModeMenu mode={view.mode} yolo={ui.yoloAllowed} />}
               <Composer slot={view} ready={ready} />
             </div>
-            <p className="key-hints">
-              <span>
-                <kbd>↵</kbd> send
-              </span>
-              <span>
-                <kbd>⇧↵</kbd> new line
-              </span>
-              <span>
-                <kbd>/</kbd> commands
-              </span>
-              <span>
-                <kbd>@</kbd> files and subagents
-              </span>
-              <span>
-                <kbd>⇧⇥</kbd> next mode
-              </span>
-              <span>
-                <kbd>Esc</kbd> stop
-              </span>
-            </p>
+            <KeyHints busy={view.busy} />
           </div>
         </div>
       </div>

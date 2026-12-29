@@ -1,0 +1,5 @@
+require_relative "lib/ember"
+
+def stoke
+  Ember::Flame.new(1).burn(2)
+end

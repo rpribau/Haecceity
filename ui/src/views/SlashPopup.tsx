@@ -9,7 +9,7 @@ export const POPUP_ID = "slash-popup";
 export const rowId = (name: string) => `slash-${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
 /** The caption of a row's group, in the order `slashRows` sorts them. */
-const groupOf = (c: CommandInfo) => (c.project ? "This project" : c.source === "builtin" ? "Built-in" : "Yours");
+const groupOf = (c: CommandInfo) => (c.project ? "This project" : c.snippet ? "Prompt snippets" : c.source === "builtin" ? "Built-in" : "Yours");
 
 /** The typed prefix in the accent ink when the name starts with it (an alias match shows the name plain). */
 export function Name({ name, typed, sigil = "/" }: { name: string; typed: string; sigil?: string }) {

@@ -42,7 +42,8 @@ impl Default for IndexLimits {
 
 impl LocalIndex {
     /// Opens or creates the index. A directory that holds something unusable is moved to `index.broken-<time>`
-    /// with one warning and a new index is created; when another process holds the writer, this one reads only.
+    /// with one warning and a new index is created; when another process holds the writer, this one reads only
+    /// until that one ends, then it becomes the writer (within 5 s).
     pub fn open(dir: &Path, limits: IndexLimits) -> anyhow::Result<LocalIndex> {
         Ok(LocalIndex {
             store: store::Store::open(dir, limits)?,
@@ -64,6 +65,11 @@ impl LocalIndex {
     /// Removes the pages of every host `drop` names (the deny list at config load, WE9); returns the count.
     pub fn purge(&self, drop: &dyn Fn(&str) -> bool) -> usize {
         self.store.purge(drop)
+    }
+
+    /// [`LocalIndex::purge`], or, when another process holds the writer (0 is returned), once this one gets it.
+    pub fn purge_or_later(&self, drop: impl Fn(&str) -> bool + Send + 'static) -> usize {
+        self.store.purge_or_later(Box::new(drop))
     }
 
     /// Deletes the stored copy of `url` (`hae-search remove`, WE11); `Ok(false)` when it was not stored, `Err`

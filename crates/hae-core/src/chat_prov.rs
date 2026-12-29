@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use hae_knowledge::Hunk;
 use hae_knowledge::journal::{JOURNAL_MAX_BYTES, JOURNAL_VERSION, Line};
-use sha2::{Digest, Sha256};
+pub use hae_knowledge::prov::fingerprint;
 
 /// Changes kept per chat; past it a change keeps its path and kind only (§9.6).
 pub const CHANGES_MAX: usize = 400;
@@ -90,16 +90,6 @@ fn new_start(header: &str) -> Option<u32> {
     let plus = header.split_whitespace().find(|w| w.starts_with('+'))?;
     let start: u32 = plus[1..].split(',').next()?.parse().ok()?;
     Some(start.max(1))
-}
-
-/// The first 16 hex digits of the SHA-256 of `lines`, each with trailing white space removed,
-/// joined by `\n` (§3.3).
-pub fn fingerprint(lines: &[&str]) -> String {
-    let joined = (lines.iter())
-        .map(|l| l.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("{:x}", Sha256::digest(joined.as_bytes()))[..16].to_owned()
 }
 
 /// `[A8]` The paths worth a blob: a regular file (not a link) inside `root`, at most `max_bytes`;

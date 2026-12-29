@@ -282,3 +282,27 @@ async fn check_skips_a_listed_source_for_the_list() {
         other => panic!("{other:?}"),
     }
 }
+
+/// WE14 row 29: arxiv.org asks 15 s between requests, more than a read may wait, so one abstract page is read and the
+/// coverage says why the others were not, once.
+#[tokio::test]
+async fn a_crawl_delay_that_leaves_one_page_is_said() {
+    let fixture = FixtureWeb::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = web(&fixture, dir.path(), WebConfig::default());
+    let plan = web
+        .plan(&args("transformer attention", &["arxiv"]))
+        .unwrap();
+    let r = web.search(plan, &ctx("delay")).await;
+    let read = fixture
+        .requests_to("arxiv.org")
+        .iter()
+        .filter(|r| r.path().starts_with("/abs/"))
+        .count();
+    assert_eq!(read, 1);
+    let out = r.render();
+    let line =
+        "arxiv.org asks for 15 s between requests (Crawl-delay); only one page of it was read";
+    assert_eq!(out.matches(line).count(), 1, "{out}");
+    assert!(out.contains(&format!("Skipped: page ({line}).")), "{out}");
+}

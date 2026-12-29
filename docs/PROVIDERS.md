@@ -165,6 +165,8 @@ spelling of the folder):
 - **cannot open a terminal it did not make**: not the one `hae` runs in, nor any other window of yours, for writing
   (a false question on your screen) or for reading (what you type). `script`, `expect`, a build or a test that makes a
   pseudo-terminal of its own works as before;
+- **cannot connect to the page of `hae serve`** (ports 29760 to 29775, on any host): with the sign-in your browser keeps in a
+  file, a command could act as you there. A `hae serve --port` outside them says that this does not hold;
 - **can** do everything else as before: read your whole home folder (`hae.jsonc` included), write the project and
   the rest of the home folder, use the network.
 
@@ -366,6 +368,12 @@ file made after the program started too.
   Docker, `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed;
   zellij, abduco, dtach, kitty's and WezTerm's remote control are not).
   It can also leave a file you run later (a shell profile, a git setting, a program on your `PATH`).
+- The ports of `hae serve` are closed to commands, not to what connects for them: a proxy or a port forward you run on
+  this computer, a browser started with a debugging port. A `hae` older than 0.3.2 running beside does not close them.
+- On Linux Haecceity's small process makes each connection for the program. So a local service that asks who connected
+  (D-Bus) is told that process's number, with your account as before; a program closed to its own user cannot connect;
+  and one that catches a signal while it waits to connect goes on waiting. In Docker with its default profile the
+  kernel connects instead, after the check: there a program written for it can change the address in between.
 - On Linux a terminal is known as yours by the program that controls it (your shell): one that nobody controls yet, for
   the instant a window needs to start its shell, is open. A pseudo-terminal made by another command of the agent is
   closed. On macOS `ls -l /dev` in a command says "Operation not permitted" for the terminals it did not make.

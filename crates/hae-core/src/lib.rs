@@ -21,6 +21,7 @@ mod hooks;
 pub mod isolation;
 // KC0b: the knowledge core's engine glue (KC4) and model tier adapter (KC3).
 pub mod chat_forget;
+pub mod chat_partly;
 pub mod chat_prov;
 pub mod chat_read;
 pub mod knowledge;

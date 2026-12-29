@@ -730,24 +730,35 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         // CLI and a plugin are what a script, a hook or a model's `bash` can hand a child `hae`;
         // under a session even the file does not count. A project layer loses all of `team`
         // below.
-        if origin != ConfigOrigin::Project
-            && let Some(chats) = value
-                .pointer_mut("/team/chats")
-                .and_then(|c| c.as_object_mut())
-        {
-            let own_file = origin == ConfigOrigin::Global
-                && plugin.is_none()
-                && path
-                    .as_deref()
-                    .and_then(Path::extension)
-                    .is_some_and(|e| e == "json" || e == "jsonc");
-            let under_session = options.env.contains_key(crate::UNDER_SESSION);
-            if (!own_file || under_session) && chats.remove("share").is_some() {
-                let source = match (&path, plugin) {
-                    (_, Some(p)) => format!("plugin '{}'", p.info.name),
-                    (Some(p), None) => shown(p),
-                    (None, None) => format!("{origin:?}"),
-                };
+        let own_file = origin == ConfigOrigin::Global
+            && plugin.is_none()
+            && path
+                .as_deref()
+                .and_then(Path::extension)
+                .is_some_and(|e| e == "json" || e == "jsonc");
+        let layer_name = || match (&path, plugin) {
+            (_, Some(p)) => format!("plugin '{}'", p.info.name),
+            (Some(p), None) => shown(p),
+            (None, None) => format!("{origin:?}"),
+        };
+        let under_session = options.env.contains_key(crate::UNDER_SESSION);
+        if origin != ConfigOrigin::Project && (!own_file || under_session) {
+            // T116-001: serde reads a struct from a list too (`"chats": ["excerpts"]`), so what is
+            // not an object goes whole.
+            let not_object = |v: Option<&serde_json::Value>| v.is_some_and(|v| !v.is_object());
+            let dropped = if not_object(value.get("team")) {
+                value.as_object_mut().and_then(|o| o.remove("team"))
+            } else if not_object(value.pointer("/team/chats")) {
+                (value.get_mut("team").and_then(|t| t.as_object_mut()))
+                    .and_then(|t| t.remove("chats"))
+            } else {
+                (value
+                    .pointer_mut("/team/chats")
+                    .and_then(|c| c.as_object_mut()))
+                .and_then(|c| c.remove("share"))
+            };
+            if dropped.is_some() {
+                let source = layer_name();
                 warnings.push(if own_file {
                     format!(
                         "{source}: team.chats.share is ignored under a session (only you, at a \
@@ -757,6 +768,22 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     format!("{source}: team.chats.share counts only in your own config file")
                 });
             }
+        }
+        // TERMINAL-PANE.md D14: the same sources may only switch terminals off. The whole section
+        // goes unless it says exactly that: serde also reads a struct from a list, and a missing
+        // field as the default, which is on.
+        if origin != ConfigOrigin::Project
+            && !own_file
+            && let Some(terminal) = value.get("terminal")
+            && terminal.get("enabled") != Some(&serde_json::Value::Bool(false))
+            && let Some(object) = value.as_object_mut()
+        {
+            object.remove("terminal");
+            warnings.push(format!(
+                "{}: terminal.enabled can only be switched off here; it is on or off in your own \
+                 config file",
+                layer_name()
+            ));
         }
         if origin == ConfigOrigin::Project {
             let source = path
@@ -981,8 +1008,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             }
             // TK0 (KNOWLEDGE-CORE-2.md §13.2): a repository cannot make a person publish, join a
             // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere; SB0: nor
-            // weaken the isolation of the commands the agent runs.
-            for section in ["team", "forge", "mcp_catalog", "isolation"] {
+            // weaken the isolation of the commands the agent runs; TM1: nor open or close a shell.
+            for section in ["team", "forge", "mcp_catalog", "isolation", "terminal"] {
                 match object.remove(section) {
                     Some(serde_json::Value::Object(keys)) => {
                         for key in keys.keys() {

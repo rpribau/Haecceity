@@ -33,7 +33,7 @@ Options (`hae serve --help`):
 
 | Flag | What it does |
 |---|---|
-| `--port <PORT>` | Port on 127.0.0.1 (0: a free one) [default: 0] |
+| `--port <PORT>` | Port on 127.0.0.1 (0: any free one). By default the first free of 29760 to 29775, which the commands the agent runs cannot connect to (below) |
 | `--open` | Open the pairing link in the default browser |
 | `--stdio` | Speak the wire on stdin/stdout: no web UI, no pairing (see "Scripts and editors") |
 | `--yolo` | Allow yolo mode, with the TUI's refusals (root, a git repository) |
@@ -43,8 +43,14 @@ Options (`hae serve --help`):
 **Stop** with Ctrl+C: it prints `Stopping: closing every session…`, saves every session and exits 0. Open pages show
 the reconnecting banner until you start it again.
 
+**The port.** Your browser keeps the page's sign-in in a file of yours, which a command of the agent can read. So with
+[the isolation](PROVIDERS.md#the-isolation-of-the-agents-commands) on, no command of any `hae` can connect to the ports 29760
+to 29775, and `hae serve` takes one of them. With another `--port` it works, and says at start: `port N is not one the
+agent's commands are kept from: terminals are off, and a command that reads your browser's files can act as the page.`
+A program of yours that connects for whoever asks (a proxy, a port forward, a browser with a debugging port) still leads there.
+
 **On another machine**: the server listens on 127.0.0.1 only. Start it with a fixed port there
-(`hae serve --port 53817`), forward the port from your machine (`ssh -L 53817:127.0.0.1:53817 host`), then open
+(`hae serve --port 29765`), forward the port from your machine (`ssh -L 29765:127.0.0.1:29765 host`), then open
 the printed link on your machine.
 
 ## Pairing: what the link is
@@ -574,7 +580,7 @@ or remote script (CSP). No TLS: loopback only, by design.
 | You see | Meaning and fix |
 |---|---|
 | `hae: no API key found: set NVIDIA_API_KEY (tried: NVIDIA_API_KEY)` (exit 1) | The main model's provider has no key: save one (`hae key set <provider>`, or export the variable), or pick another model (docs/PROVIDERS.md) |
-| `hae: cannot listen on 127.0.0.1:N: Address already in use (os error 48)` (exit 2) | Another program uses that port: pick another `--port`, or omit it |
+| `hae: cannot listen on 127.0.0.1:N: Address already in use (os error 48)` (exit 2) | Another program uses that port: pick another `--port`, or omit it. `29760 to 29775`: all sixteen are taken, so stop a `hae serve` or name a port |
 | `hae: --yolo needs a git repository, so its changes can be reviewed and undone` (exit 2) | `--yolo` outside a git repository (or as root): drop `--yolo` or use a repository |
 | "That pairing link was already used or has expired. …" | Press p then Enter in the terminal and open the new link |
 | "This browser's pairing ended (hae serve restarted?). Open a new link." | The server restarted: open the link it printed |

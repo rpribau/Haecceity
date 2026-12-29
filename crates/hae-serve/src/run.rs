@@ -1,5 +1,5 @@
 //! `hae serve` (UI.md §3.1): the slots on a host, then either the wire on stdin/stdout
-//! (`--stdio`) or the web UI and the WebSocket on `127.0.0.1` with the pairing link printed once,
+//! (`--stdio`; `--app`, the desktop app's own channel) or the web UI and the WebSocket on `127.0.0.1` with the pairing link printed once,
 //! `p` + Enter for a new link (only when stdin is a terminal), `--open` to open the link in the
 //! default browser, and Ctrl+C to stop: every slot closes and its session is saved.
 
@@ -8,18 +8,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hae_config::child::{Mode, SERVE_PORTS};
 use hae_host::{Host, Slots, SlotsConfig};
 use hae_protocol::wire::ProjectInfo;
 use tokio::io::AsyncBufReadExt;
 
-use crate::{Options, Server, bind, serve, stdio::serve_stdio};
+use crate::app::Channel;
+use crate::term::{self, Terminals};
+use crate::{Options, Server, bind, bind_first, serve, stdio::serve_stdio};
 
 /// What `hae serve` was given (the host is built by the binary).
-#[derive(Debug, Clone)]
 pub struct RunOptions {
-    pub port: u16,
+    /// `--port` (0: any free one); `None`: the first free of `SERVE_PORTS`.
+    pub port: Option<u16>,
     pub open: bool,
     pub stdio: bool,
+    /// `--app`: the desktop app's engine, on this channel.
+    pub app: Option<Channel>,
     /// `--yolo` passed the binary's checks.
     pub yolo_allowed: bool,
     /// `--max-sessions`, 1-16.
@@ -38,9 +43,9 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
     let root = host.project_root().to_path_buf();
     let data = host.data_dir().to_path_buf();
     // ST3a (§6.5, Q6): a weakening since the last start, said once in the banner (web only: a
-    // stdio client is a program, not the person).
+    // stdio client is a program, not the person, and the app's page says it itself).
     let weakenings = match host.state_dir() {
-        Some(state) if !opts.stdio => {
+        Some(state) if !opts.stdio && opts.app.is_none() => {
             hae_host::start_notice::say_once(state, hae_config::settings_log::Viewer::Serve)
         }
         _ => Vec::new(),
@@ -69,8 +74,9 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         max_sessions: opts.max_sessions,
         version: opts.version.clone(),
     };
+    let mode = hae_config::child::isolation();
     // SB0 (SANDBOX-CHILDREN.md §4.5): never silent; the isolation's line when it is not full.
-    let isolation = hae_config::child::isolation().and_then(hae_config::child::Mode::start_line);
+    let isolation = mode.and_then(Mode::start_line);
     if opts.stdio {
         if let Some(line) = &isolation {
             eprintln!("{line}");
@@ -82,15 +88,39 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         idle.abort();
         return u8::from(result.is_err());
     }
-    let listener = match bind(opts.port).await {
-        Ok(l) => l,
+    if let Some(channel) = opts.app {
+        if let Some(line) = &isolation {
+            eprintln!("{line}");
+        }
+        let terminals = terminals_for(&root, None);
+        let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
+        // The window closed or died, or Ctrl+C: the same end, every chat saved.
+        let result = tokio::select! {
+            served = channel.serve(server) => served,
+            _ = tokio::signal::ctrl_c() => Ok(()),
+        };
+        stop(&slots, terminals.as_deref()).await;
+        idle.abort();
+        return u8::from(result.is_err());
+    }
+    let (bound, wanted) = match opts.port {
+        Some(port) => (bind(port).await, port.to_string()),
+        None => {
+            let (first, last) = (SERVE_PORTS.start(), SERVE_PORTS.end());
+            (bind_first(SERVE_PORTS).await, format!("{first} to {last}"))
+        }
+    };
+    let bound = bound.and_then(|l| Ok((l.local_addr()?.port(), l)));
+    let (port, listener) = match bound {
+        Ok(bound) => bound,
         Err(e) => {
-            eprintln!("hae: cannot listen on 127.0.0.1:{}: {e}", opts.port);
+            eprintln!("hae: cannot listen on 127.0.0.1:{wanted}: {e}");
             return 2;
         }
     };
-    options.port = listener.local_addr().map_or(opts.port, |a| a.port());
-    let server = Server::with_slots(options, notice, slots.clone());
+    options.port = port;
+    let terminals = terminals_for(&root, Some(port));
+    let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
     let yolo = if opts.yolo_allowed {
         " · YOLO allowed"
     } else {
@@ -102,6 +132,12 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         hae_protocol::visible(&project.name)
     );
     eprintln!("Serving on {} (this machine only)", server.origin());
+    if mode == Some(&Mode::Full) && !SERVE_PORTS.contains(&port) {
+        eprintln!(
+            "port {port} is not one the agent's commands are kept from: terminals are off, and a \
+             command that reads your browser's files can act as the page."
+        );
+    }
     if let Some(line) = hae_host::home_warning(&root) {
         eprintln!("{line}");
     }
@@ -150,9 +186,33 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         let _ = forward.await;
     }
     eprintln!("Stopping: closing every session…");
-    slots.shutdown().await;
+    stop(&slots, terminals.as_deref()).await;
     idle.abort();
     code
+}
+
+/// The terminals of a person's page on this server, `port` being where it listens (`None`: the desktop
+/// app's private channel); `None` where the agent's commands are not kept from them
+/// (TERMINAL-PANE.md D2).
+fn terminals_for(root: &Path, port: Option<u16>) -> Option<Arc<Terminals>> {
+    let kept = term::kept_from_the_agent(hae_config::child::isolation(), port);
+    kept.then(|| {
+        let hidden = hae_tools::hidden_from_children();
+        Terminals::new(term::Settings::new(
+            root.to_owned(),
+            std::env::vars_os(),
+            &hidden,
+        ))
+    })
+}
+
+/// Every chat is saved while the page's shells end.
+async fn stop(slots: &Slots, terminals: Option<&Terminals>) {
+    tokio::join!(slots.shutdown(), async {
+        if let Some(terminals) = terminals {
+            terminals.shutdown().await;
+        }
+    });
 }
 
 /// T113-002: a page that only takes the browser on to the pairing link, in a file for this account

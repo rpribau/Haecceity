@@ -395,12 +395,17 @@ pub fn build(
             commits.push((n.valid_from, sha.to_owned()));
         }
     };
-    // Those it made, and those that hold what it wrote whoever committed it (CH2); a `probable`
-    // one is a guess and stays here.
+    // Those it made, and those that hold what it wrote whoever committed it (CH2). A `probable` one
+    // is a guess and stays here, unless some of the chat's lines are proven in it (AR1): then its id
+    // goes, and only that. One guessed from a file kept out of the record (`team.redact`) stays.
     for (e, n, o) in &near {
         if *o && e.relation == Relation::Produced && n.kind == NodeKind::Commit {
             facts = true;
-            if e.trust != hae_knowledge::Trust::Proposed {
+            let partly = hae_knowledge::prov::partly(&e.extra).is_some() && {
+                let paths = hae_knowledge::prov::guessed_paths(&e.extra);
+                !paths.is_empty() && paths.iter().all(|p| path_ok(p))
+            };
+            if e.trust != hae_knowledge::Trust::Proposed || partly {
                 commit(n);
             }
         }

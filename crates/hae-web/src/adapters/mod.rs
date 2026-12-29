@@ -345,18 +345,11 @@ impl Registry {
         };
         url.set_fragment(None);
         let host = url.host_str().unwrap_or_default().to_string();
-        let rate = s.rate.clone().unwrap_or_else(|| Rate {
-            host: Template::parse(&host).unwrap_or_default(),
-            rps: 1.0,
-            burst: 1,
-            concurrency: 1,
-            daily: 0,
-            timeout: Duration::from_secs(6),
-        });
+        let rate = s.rate.clone().unwrap_or_else(|| Rate::unstated(&host));
         let gate_host = rate.host.render(vars, None).unwrap_or_else(|| host.clone());
         let deadline = Instant::now() + rate.timeout;
         let _slot = self
-            .gate(&gate_host, &rate)
+            .gate(&gate_host, &rate, vars)
             .acquire(deadline)
             .await
             .map_err(SourceError::Skipped)?;

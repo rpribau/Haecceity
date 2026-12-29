@@ -508,7 +508,7 @@ fn batch_sort_is_canonical() {
 /// Every grammar the workspace declares loads into the locked tree-sitter (KC2 starts from here).
 #[test]
 fn grammars_load() {
-    let languages: [(&str, tree_sitter::Language, &str); 11] = [
+    let languages: [(&str, tree_sitter::Language, &str); 15] = [
         ("rust", tree_sitter_rust::LANGUAGE.into(), "fn main() {}"),
         (
             "typescript",
@@ -555,6 +555,26 @@ fn grammars_load() {
             "csharp",
             tree_sitter_c_sharp::LANGUAGE.into(),
             "namespace N; class C { void F() {} }\n",
+        ),
+        (
+            "java",
+            tree_sitter_java::LANGUAGE.into(),
+            "package a.b; class C { void f() {} }\n",
+        ),
+        (
+            "kotlin",
+            tree_sitter_kotlin_ng::LANGUAGE.into(),
+            "package a.b\nclass C {\n    fun f() {}\n}\n",
+        ),
+        (
+            "ruby",
+            tree_sitter_ruby::LANGUAGE.into(),
+            "class C; def f; end; end\n",
+        ),
+        (
+            "php",
+            tree_sitter_php::LANGUAGE_PHP.into(),
+            "<?php namespace A; class C { function f() {} }\n",
         ),
     ];
     for (name, language, source) in languages {
@@ -708,6 +728,7 @@ fn made_json_shapes() {
             commits: vec![MadeCommit {
                 commit,
                 how: How::Carried,
+                partly: None,
             }],
             change: None,
             unknown: None,

@@ -61,6 +61,7 @@ export const ALLOWED: Allowed[] = [
         "sentinel.json(c) is read under the old name for this release",
         "team.chats.share is ignored under a session",
         "team.chats.share counts only in your own config file",
+        "terminal.enabled can only be switched off here",
         "ignored (defined by your config)",
         "skills.paths from a project config is ignored",
         "lsp.enabled from a project config is ignored",

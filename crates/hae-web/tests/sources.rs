@@ -213,6 +213,7 @@ async fn every_source_fixture_answer_to_normalised_results() {
         Some(body.len().to_string().as_str())
     );
     assert_eq!(osv.header("content-type"), Some("application/json"));
+    assert_eq!(String::from_utf8_lossy(&osv.body), body);
     // NVD asked by CVE id, not by keyword; PyPI looked up each name, `missing` (404) is no result, not a failure.
     let nvd = web.requests_to("services.nvd.nist.gov");
     assert!(nvd.iter().any(|r| r.target.contains("cveId=CVE-2024-3094")));
@@ -563,6 +564,41 @@ async fn arxiv_requests_three_seconds_apart() {
     assert_eq!(at.len(), 2);
     assert!(
         at[1] - at[0] >= Duration::from_millis(2_950),
+        "{:?}",
+        at[1] - at[0]
+    );
+}
+
+/// WE14 row 3: two sources on one host share a gate at the slower `rate`, whichever is asked first.
+#[tokio::test]
+async fn sources_on_one_host_share_the_slowest_rate() {
+    let web = FixtureWeb::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let net = net(&web, dir.path());
+    let user = dir.path().join("web-sources");
+    write(&user, "fast.toml", &user_source("fast", "/api/search", ""));
+    write(
+        &user,
+        "slow.toml",
+        &user_source("slow", "/api/search", "")
+            .replace("rps = 50.0, burst = 10", "rps = 0.4, burst = 1"),
+    );
+    let reg = Registry::load(&RegistryOptions {
+        user_dir: Some(user),
+        ..Default::default()
+    });
+    assert!(reg.warnings().is_empty(), "{:?}", reg.warnings());
+    reg.query(&net, "fast", &q("one")).await.unwrap();
+    reg.query(&net, "fast", &q("two")).await.unwrap();
+    let at: Vec<_> = web
+        .requests_to("search.fixture.test")
+        .into_iter()
+        .filter(|r| r.path() == "/api/search")
+        .map(|r| r.at)
+        .collect();
+    assert_eq!(at.len(), 2);
+    assert!(
+        at[1] - at[0] >= Duration::from_millis(2_450),
         "{:?}",
         at[1] - at[0]
     );

@@ -91,10 +91,15 @@ impl Pairing {
 
     /// `token` was given by this server run and is live.
     pub fn token_live(&self, token: &str) -> bool {
+        self.pairing_of(token).is_some()
+    }
+
+    /// The place of a live `token` among this run's: which browser it is, for what belongs to one
+    /// (its terminals). Tokens are only added, so the place stays.
+    pub(crate) fn pairing_of(&self, token: &str) -> Option<usize> {
         // Every entry is compared, so the time does not tell which one matched.
-        self.tokens
-            .iter()
-            .fold(false, |found, t| same(t, token) | found)
+        (self.tokens.iter().enumerate())
+            .fold(None, |found, (i, t)| same(t, token).then_some(i).or(found))
     }
 
     pub fn tokens(&self) -> usize {

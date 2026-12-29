@@ -965,6 +965,18 @@ pub struct MadeHunk {
 pub struct MadeCommit {
     pub commit: crate::query::NodeRef,
     pub how: How,
+    /// AR1: a `probable` commit that holds some of the chat's lines, proven by their fingerprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly: Option<Partly>,
+}
+
+/// AR1 (V0.3.2-PART-B.md §7.3): `runs` of the chat's `of` runs of lines are among the lines the
+/// commit added, `lines` in all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partly {
+    pub runs: u32,
+    pub of: u32,
+    pub lines: u32,
 }
 
 /// What [`crate::Store::forget_session`] deleted (§9.4 step 2).

@@ -58,6 +58,14 @@ const METHODS: &[&str] = &[
     "attach/put",
     "attach/drop",
     "blob/get",
+    "terminal/list",
+    "terminal/open",
+    "terminal/attach",
+    "terminal/write",
+    "terminal/resize",
+    "terminal/ack",
+    "terminal/rename",
+    "terminal/close",
 ];
 
 /// Longest `session/list` query.
@@ -75,6 +83,10 @@ pub(crate) async fn call(
     method: &str,
     params: Value,
 ) {
+    // 0.3.2 TM2: a terminal belongs to no chat; `term/` gates, runs and answers its own methods.
+    if method.starts_with("terminal/") {
+        return crate::term::call(shared, slots, id, method, params).await;
+    }
     let conn = shared.connection_id();
     let answer: Result<Value, RpcError> = match method {
         "session/list" => (|| {
@@ -278,11 +290,11 @@ fn stop_forwarding(shared: &Shared, slot: &str) {
     }
 }
 
-async fn send(shared: &Shared, line: String) {
+pub(crate) async fn send(shared: &Shared, line: String) {
     let _ = shared.out.send(line).await;
 }
 
-fn notification(method: &str, params: Value) -> String {
+pub(crate) fn notification(method: &str, params: Value) -> String {
     serde_json::to_string(&Notification {
         jsonrpc: hae_protocol::wire::JsonRpc::V2,
         method: method.to_owned(),
@@ -291,15 +303,15 @@ fn notification(method: &str, params: Value) -> String {
     .unwrap_or_default()
 }
 
-fn to_json<T: serde::Serialize>(value: &T) -> Value {
+pub(crate) fn to_json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or_default()
 }
 
-fn to_value<T: serde::Serialize>(value: T) -> Result<Value, RpcError> {
+pub(crate) fn to_value<T: serde::Serialize>(value: T) -> Result<Value, RpcError> {
     Ok(to_json(&value))
 }
 
-fn invalid(field: &str) -> RpcError {
+pub(crate) fn invalid(field: &str) -> RpcError {
     RpcError {
         code: codes::INVALID_PARAMS,
         message: format!("invalid params: {field}"),
@@ -307,7 +319,7 @@ fn invalid(field: &str) -> RpcError {
     }
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+pub(crate) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params).map_err(|_| invalid("params"))
 }
 

@@ -79,13 +79,14 @@ const VERBS: Record<string, [string, string, string]> = {
   skill: ["Loaded the skill", "Loading the skill", "Did not load the skill"],
   memory: ["Asked to remember", "Asking to remember", "Did not remember"],
   ask_user: ["Asked you", "Asking you", "Asked you"],
+  snippet: ["Saved a snippet", "Proposing a snippet", "Did not save"],
   exit_plan: ["Proposed a plan", "Proposing a plan", "Proposed a plan"],
 };
 
 /** The verb of a work line, and whether the tool's own name must follow it (a tool the table does not know). */
 export function verb(t: ToolBlock): { word: string; named: boolean } {
   const known = VERBS[isTask(t.name) ? "task" : t.name];
-  const i = refused(t) || notRun(t) || blindRead(t) ? 2 : t.status === "running" ? 1 : 0;
+  const i = refused(t) || notRun(t) || blindRead(t) || unsaved(t) ? 2 : t.status === "running" ? 1 : 0;
   if (known) return { word: known[i]!, named: false };
   return { word: ["Used", "Using", "Did not use"][i]!, named: true };
 }
@@ -100,6 +101,13 @@ const notRun = (t: ToolBlock): boolean => t.status === "error" && (t.output === 
 
 /** A `read` of a picture by a model that takes none (`hae-tools/src/builtin/read.rs`, `NotRead::NoImages`). */
 const blindRead = (t: ToolBlock): boolean => t.name === "read" && t.status === "error" && (t.output?.includes("(an image, and this session's model cannot read images)") ?? false);
+
+/** A `snippet` call's result (hae-core/src/snippets.rs): the snippet it saved, and whether one was replaced. */
+export function savedSnippet(t: ToolBlock): { name: string; replaced: boolean } | null {
+  const m = t.metadata as { snippet?: unknown; saved?: unknown; replaced?: unknown } | null | undefined;
+  return t.name === "snippet" && t.status === "done" && m?.saved === true && typeof m.snippet === "string" ? { name: m.snippet, replaced: m.replaced === true } : null;
+}
+const unsaved = (t: ToolBlock): boolean => t.name === "snippet" && t.status !== "running" && !savedSnippet(t);
 
 /** How a call the person's Steer or Stop ended says so (none of these failed): its word, and what its row opens to. In
  * a subagent the cut may be the subagent's own limit, so the row does not say who. */
@@ -117,6 +125,8 @@ export const failedWord = (t: ToolBlock): string => (blindRead(t) ? "this model 
 export function whoDecided(t: ToolBlock, byYou: boolean): string | null {
   const d = t.decision;
   if (!d) return null;
+  const kept = d === "allowed once" ? savedSnippet(t) : null;
+  if (kept) return `${kept.replaced ? "replaced" : "saved"}${byYou ? " by you" : ""}`;
   if (d === "allowed once") return byYou ? "allowed once by you" : "allowed once";
   if (d === "allowed for this session") return byYou ? "allowed for this chat by you" : "allowed for this chat";
   if (d.startsWith("rejected")) {

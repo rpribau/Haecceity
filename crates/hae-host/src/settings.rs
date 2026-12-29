@@ -722,6 +722,7 @@ fn label(path: &[String]) -> String {
         "team.redact" => "Files never published",
         "team.redact_labels" => "Words never published",
         "extensions.project" => "Read this project's agents, commands and hooks",
+        "terminal.enabled" => "Terminals in the page",
         "verify.report" => "Say what was proved after each turn",
         "verify.trace" => "Keep a record of each chat's work",
         "verify.strict" => "Fail a run without a person when nothing was checked",

@@ -5,6 +5,146 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added (DA2a, the desktop app's window on macOS)
+
+- The window itself: `hae app` opens the project in a window of its own, with the system's menu, zoom, and light or dark
+  as the system says. The page inside does not work with it yet; a later package connects them, and the install line does
+  not bring the app yet.
+- The window shows Haecceity's own page and nothing else. A link of an answer opens in your browser, and only web and mail
+  links do. It keeps nothing on disk but the theme you chose.
+- Closing the window, or loading the page again, while a turn runs or a terminal is open asks first; Enter keeps the
+  window. When the window closes the engine saves every chat and ends.
+### Triage (triage-G4, documents only)
+
+- The round-4 findings and the known limits of 0.3.1 are sorted in `docs/design/notes/triage-G4.md`. Twelve had no
+  owner and are filed as `docs/bugs/T119-001.md` to `T119-012.md`, none fixed. The first: `hae serve --permission-mode`
+  is ignored.
+
+### Added (AT7w, prompt snippets in the page)
+
+- The **+** menu lists your prompt snippets. Choosing one puts its text in the message box, after what you had written,
+  with the caret where `$ARGUMENTS` was: nothing is sent until you send it. In the `/` list Enter completes its name.
+- **New snippet…**, **All snippets…** (also `/snippet`) and the mark **Save as snippet** beside a message you sent: make,
+  change, rename and delete them. What cannot be saved is said at its field, and one you have is replaced only when you say so.
+- The agent can now propose a snippet in the page. You see the whole text, and the old one when it replaces it, and the
+  answers are to save it or not, never "always". Afterwards its row says "saved by you", with **Edit it**.
+- Known limits: the message you sent with `/name` does not show the snippet's text under it; the menu shows the first five.
+### Security (TM3b, the port of the web page)
+
+- **A command of the agent can no longer act as your browser** (T67-002): the page's sign-in is in a file of your browser's
+  that a command can read, and with it a command could answer questions and change settings as you. With the isolation on, no
+  command of any `hae` can now connect to the ports `hae serve` takes, on macOS and Linux.
+- **`hae serve` now takes a fixed port**, the first free of 29760 to 29775, instead of any free one. `--port N` works as
+  before, `--port 0` is any free one, and a port outside those sixteen says at start that commands can reach it.
+- On Linux a program can no longer change the address of a connection after it was checked; this holds for the sockets of
+  `tmux` and `screen` too.
+- Known limits: a proxy, a port forward or a browser with a debugging port that you run still leads to the page. On Linux a
+  local service sees Haecceity's process as the one that connected, and in Docker with its default profile a program made
+  for it can still change the address in time.
+
+### Added (LG1, Java, Kotlin, Ruby and PHP on the map: the first half)
+
+- The map can read Java, Kotlin, Ruby and PHP: packages and namespaces, classes, methods, functions, tests, calls, and which
+  file of the project imports which. **Not switched on yet:** `knowledge.languages` takes the four names with a later package.
+- Already on: `pom.xml`, `build.gradle` and `settings.gradle` (`.kts` too), `*.gemspec`, `Gemfile` and `composer.json` are
+  packages on the map, with their name and, for Maven and Gradle, their modules. Nothing in them is run, and their
+  dependencies are not read.
+- A very wide source file (100,000 names side by side) no longer holds up the building of the map, in any language.
+- Known limits: calls are linked by name; a Kotlin import of a function, or of a type kept in a file of another name, is not
+  linked; Scala and Groovy are not read.
+
+### Changed (DA4 step 1, a streamed answer in the page)
+
+- An answer being written no longer gets slower as it grows: the page reads again only the block being written, not the
+  whole answer. On a 30,000-character answer, 0.2 ms a piece instead of 14.5. What is drawn is the same.
+
+### Added (AT5b, the + menu and Steer in the page)
+
+- A **+** beside the message box attaches files, folders, pictures and web pages. Files and folders of the project are
+  found as you type; a folder shows what the agent starts with. You can also paste or drop files and pictures on the
+  chat, and a web address pasted alone can be attached as a page. `/attach` opens the same finder.
+- What is attached shows above your text with its size, and stays with the draft when you change chats or reload the
+  page. A picture that is too large is made smaller first. What cannot be attached is said with its reason.
+- While the agent works, **Queue** (Enter) sends your message after the turn, and **Steer** (⌘ Enter, or Ctrl+Enter)
+  stops what is running and makes the agent follow your message now. `/steer <text>` does the same.
+- A line says when the model in use cannot see the picture you attached, and the model list says which ones can.
+- Known limits: a folder from your computer cannot be dropped, because a browser does not say where it is: find it, or
+  type its path. A picture made smaller loses its metadata; one sent as it is keeps it.
+
+### Added (TM2, the host of terminals in the page)
+
+- `hae serve` can run a real shell of your account for a page you paired: your login shell, in the project's folder, up to 8
+  at a time. The page itself comes with a later package, so there is nothing to see yet. While the isolation is on, terminals
+  are there only on the ports the agent's commands cannot reach, which `hae serve` takes unless you name another.
+- The agent has no way to one: no tool, command or event of it exists. The shell gets none of the model keys and no `HAE_*`
+  variable. Its output is kept in memory only, the last megabyte, and written nowhere by Haecceity.
+- A terminal lives 15 minutes with no page showing it, and ends with the server. A program in it is hung up, then
+  stopped; a job you started with `nohup … &` lives on, as from any terminal.
+- When the project's git settings would start a program, the server names them and asks before a terminal opens there.
+- Known limit, by the owner's decision: nothing asks at the server before the first terminal. A program that holds a paired
+  page's sign-in and can reach the server's port can open a shell as you. The server says on its own terminal when a page
+  opens its first one.
+
+### Fixed (T116-001, sharing a chat)
+
+- `team.chats` written as a list (`["excerpts"]`) in `HAE_CONFIG`, `HAE_CONFIG_CONTENT` or the command line turned the
+  sharing of chats on without a warning. It is dropped with the warning the usual form has: only your own settings file
+  counts.
+
+### Fixed (WF2, the web index and the crawler with two processes)
+
+- Two Haecceity processes started for the first time at the same moment no longer take each other's new web index for a
+  broken one and move it aside.
+- A process that found the web index in use by another one now takes it over when that one ends (within 5 s): it keeps the
+  pages it reads again, and removes the pages of sites you denied, which it could not do at its start.
+- Two crawlers on one list of pages no longer ask for the same page or sitemap twice, and links found while the other one
+  writes are no longer lost.
+- Making room in a full index, and removing a denied site's pages, can no longer hit another page when the index changes at
+  that moment.
+- Known limit: two crawling processes each keep their own waits, so one site can get up to twice the rate.
+
+### Added (DA1, the desktop app's engine)
+
+- `hae app` opens this folder in the desktop app and gives the prompt back. The app itself comes with a later package:
+  until then the command says it is not installed and names `hae serve --open`.
+- The app talks to its engine over a private channel: no port, no pairing link, no token. It can do what a browser you
+  paired can do, and it does not start from a command of the agent's session. When the window closes, or dies, every
+  chat is saved and every running command is stopped.
+
+### Added (TM1, the base of terminals in the page)
+
+- Nothing to use yet: the wire's types and methods for a terminal in the page, all of which answer "off".
+- A setting, `terminal.enabled` (Settings › Permissions › Terminals in the page), on by default. Only your own settings
+  file turns it on; a project and a plugin cannot set it, and `HAE_CONFIG`, `HAE_CONFIG_CONTENT` and the command line can
+  only switch it off. Turning it on from the page asks first. Until the terminal itself is there it changes nothing.
+
+### Design (TM0, the terminal under the chat: a mock to approve)
+
+- A working mock of the terminal in the page: a dock under the chat with tabs, selected text sent to the chat, a command
+  of an answer put at the prompt, every way a terminal ends, Settings, and the narrow screen. Nothing of it is in the
+  product yet.
+- The emulator, xterm.js 6.0.0, was measured in a frame of its own under the server's exact content policy, in Chrome: no
+  violation, true colours, and 20 MB of output in about a second. Safari and Firefox were not tried.
+
+### Fixed (WF1, the web engine's small rows)
+
+- A search says when a site's own `Crawl-delay` let it read one page only: `arxiv.org asks for 15 s between requests
+  (Crawl-delay); only one page of it was read`. Before, the other pages were missing without a word.
+- A search server address (`web.server.url`) that is neither `https` nor on this machine is now said at the start and by
+  `/web`; before, it was dropped in silence.
+- Two sources on one site now share the slower of their two rates. Before, the one asked first decided.
+- Reading a large page no longer holds up the other chats and timers of the process.
+- The answer of `hae web search --json` and of a `hae-search` server has a schema file:
+  `crates/hae-search/schema/search-v1.schema.json`.
+- Known limit: how a source is doing (failures, waits, quota) is known to one running Haecceity, not shared by two.
+
+### Added (DA0, the mock of the desktop app)
+
+- The working mock of the desktop app (DA0 of `docs/design/DESKTOP-APP.md`), for the owner to approve before the page's
+  part is built: `docs/design/ui-mock-3/desktop.html` opens from disk on an index of its 22 states (light, dark, 390 px):
+  the page when the engine stopped, when the app was updated in part and when the shell's settings could not be read, the
+  menu, and the question on closing the window. No product code. Proposals and words: `docs/design/notes/DA0.md`.
+
 ### Security (TM3a and TM3c, the terminal and the pairing link)
 
 - **A command of the agent can no longer write on, or read, a terminal it did not make** (T113-001): with the isolation
@@ -16,6 +156,23 @@ All notable changes to Haecceity are recorded here. The format follows
   kind of visit that starts elsewhere, a tab going to the bare page; every other cross-site request is refused as before.
 - Known limits: on Linux a terminal no program controls yet is open for that instant; with the isolation off nothing of
   the first point holds; a browser that may not read hidden folders (a snap) does not open the file: use the printed link.
+
+### Added (AR1, a commit that is partly a chat's)
+
+- When you, or a formatter, changed a file between a chat and its commit, the map used to say `probable` and no more. It now
+  looks inside that commit for the lines the chat wrote and says how much it found: `partly from this chat: 3 of 5 runs of
+  its lines (41 lines) are in this commit`. Lines that were in the file before the commit do not count, nor does a run of
+  fewer than 3 lines or 40 characters. Where none is found the word stays `probable`.
+- **Such a commit now counts as the chat's commit in a team work record**, by its id only: no author, no file, no line, and
+  not how much of it is whose. `/team publish --view` and `hae team publish` say so under the record before it leaves. A file
+  kept out of your records (`team.redact`) keeps its partly commit out too.
+- A chat you already published can wait to be published once more, because its record gained such a commit. Nothing is sent
+  until you publish, unless you chose to publish without being asked.
+- Known limits: a formatter that touches every line still gives `probable`; lines moved to another file in the same commit
+  are not followed; only the last 500 commits are read, at most 30 files of them each time the map is built, the newest
+  first, and a file whose changes in one commit are over 256 KB is not read; a chat of before 0.3.1 kept nothing to compare;
+  a commit made since the last build of the map is looked into at the next one. The chats' list still counts it as
+  `probable`, and the page and the terminal's map show the new word with a later package.
 
 ### Added (AT8, a picture from an MCP tool)
 

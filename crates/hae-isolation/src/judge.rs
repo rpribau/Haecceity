@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hae_config::child::{EnvFiles, EnvRule, Place, Policy};
+use hae_config::child::{EnvFiles, EnvRule, Place, Policy, SERVE_PORTS};
 
 /// What is at a path now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,11 @@ impl Judge {
     /// Whether the socket at `path` may be connected to.
     pub fn connect(&self, path: &Path) -> bool {
         !self.0.brokers.iter().any(|row| under(path, row))
+    }
+
+    /// Rule N (T67-002): whether `port` may be connected to, on any host.
+    pub fn connect_port(&self, port: u16) -> bool {
+        !SERVE_PORTS.contains(&port)
     }
 
     fn closed(&self, path: &Path) -> bool {
@@ -302,5 +307,7 @@ mod tests {
         assert!(!j.remove(p("/home"), Kind::Folder) && !j.create(p("/home")));
         assert!(j.remove(p("/home/x"), Kind::Folder));
         assert!(!j.connect(p("/tmp/tmux-1/default")) && j.connect(p("/run/x")));
+        assert!(SERVE_PORTS.len() == 16 && SERVE_PORTS.into_iter().all(|n| !j.connect_port(n)));
+        assert!(j.connect_port(SERVE_PORTS.start() - 1) && j.connect_port(SERVE_PORTS.end() + 1));
     }
 }

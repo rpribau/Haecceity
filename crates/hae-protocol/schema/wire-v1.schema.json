@@ -148,6 +148,38 @@
     "blob/get": {
       "params": "#/$defs/BlobGetParams",
       "result": "#/$defs/BlobGetResult"
+    },
+    "terminal/list": {
+      "params": "#/$defs/Empty",
+      "result": "#/$defs/TerminalListResult"
+    },
+    "terminal/open": {
+      "params": "#/$defs/TerminalOpenParams",
+      "result": "#/$defs/TerminalResult"
+    },
+    "terminal/attach": {
+      "params": "#/$defs/TerminalAttachParams",
+      "result": "#/$defs/TerminalAttachResult"
+    },
+    "terminal/write": {
+      "params": "#/$defs/TerminalWriteParams",
+      "result": "#/$defs/Empty"
+    },
+    "terminal/resize": {
+      "params": "#/$defs/TerminalResizeParams",
+      "result": "#/$defs/Empty"
+    },
+    "terminal/ack": {
+      "params": "#/$defs/TerminalAckParams",
+      "result": "#/$defs/Empty"
+    },
+    "terminal/rename": {
+      "params": "#/$defs/TerminalRenameParams",
+      "result": "#/$defs/TerminalResult"
+    },
+    "terminal/close": {
+      "params": "#/$defs/TerminalIdParams",
+      "result": "#/$defs/Empty"
     }
   },
   "x-notifications": {
@@ -168,6 +200,15 @@
     },
     "settings/changed": {
       "params": "#/$defs/SettingsChangedParams"
+    },
+    "terminal/output": {
+      "params": "#/$defs/TerminalOutputParams"
+    },
+    "terminal/exit": {
+      "params": "#/$defs/TerminalExitParams"
+    },
+    "terminal/detached": {
+      "params": "#/$defs/TerminalIdParams"
     }
   },
   "oneOf": [
@@ -2420,7 +2461,7 @@
         },
         "paired": {
           "type": "boolean",
-          "description": "The token was accepted; always false on stdio."
+          "description": "The token was accepted, or this is the desktop app; always false on stdio."
         },
         "project": {
           "$ref": "#/$defs/ProjectInfo"
@@ -2466,6 +2507,17 @@
             }
           ],
           "description": "0.3.2: the host takes attachments. Absent: an older host, or one whose methods are still\nstubs; the page hides the + button."
+        },
+        "terminal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "0.3.2: this connection may open terminals. Absent: an older host, `terminal.enabled: false`,\na connection that is not a page a person drives, or a host that cannot keep the agent's\ncommands away from a terminal. The page then shows no terminal anywhere."
         }
       },
       "required": [
@@ -6304,6 +6356,447 @@
       ],
       "description": "A subagent the person can start with `/task @name` or `@name` (SA7c, the `@` list)."
     },
+    "TerminalAckParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "bytes"
+      ],
+      "description": "`terminal/ack`: the page has drawn this many more bytes of output (before base64)."
+    },
+    "TerminalAttachParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "required": [
+        "id",
+        "cols",
+        "rows"
+      ],
+      "description": "`terminal/attach`: the terminal shows here; another connection showing it gets\n`terminal/detached`."
+    },
+    "TerminalAttachResult": {
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "$ref": "#/$defs/TerminalRow"
+        },
+        "replay": {
+          "type": "string",
+          "description": "Base64 of the output kept."
+        },
+        "cut": {
+          "type": "boolean",
+          "description": "Older output was dropped."
+        }
+      },
+      "required": [
+        "terminal",
+        "replay",
+        "cut"
+      ],
+      "description": "A terminal's bytes are never logged (R10): the `Debug` of the three types that carry them says\ntheir length only."
+    },
+    "TerminalEnd": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "exited",
+          "description": "The shell ended by itself or by a signal."
+        },
+        {
+          "type": "string",
+          "const": "closed",
+          "description": "The person closed it."
+        },
+        {
+          "type": "string",
+          "const": "expired",
+          "description": "No page showed it for `keep_secs`."
+        },
+        {
+          "type": "string",
+          "const": "stopping",
+          "description": "The server is stopping."
+        }
+      ]
+    },
+    "TerminalExit": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/TerminalEnd"
+        },
+        "code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "How a terminal ended."
+    },
+    "TerminalExitParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "exit": {
+          "$ref": "#/$defs/TerminalExit"
+        }
+      },
+      "required": [
+        "id",
+        "exit"
+      ],
+      "description": "`terminal/exit`."
+    },
+    "TerminalFolder": {
+      "type": "string",
+      "enum": [
+        "project",
+        "home"
+      ]
+    },
+    "TerminalIdParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "`terminal/close` (closing one that is gone succeeds) and the notification `terminal/detached`."
+    },
+    "TerminalInfo": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/TerminalScope"
+        },
+        "max": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Terminals open at once in this server."
+        },
+        "max_write_bytes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The longest `terminal/write`, in bytes."
+        },
+        "window_bytes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Output sent and not yet acknowledged (`terminal/ack`) before the host waits."
+        },
+        "keep_secs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How long a terminal lives with no page showing it."
+        },
+        "folder": {
+          "type": "string",
+          "description": "The start folder as shown to the person, through `visible()`."
+        }
+      },
+      "required": [
+        "scope",
+        "max",
+        "max_write_bytes",
+        "window_bytes",
+        "keep_secs",
+        "folder"
+      ],
+      "description": "What the page needs to draw terminals (TERMINAL-PANE.md §10.1)."
+    },
+    "TerminalListResult": {
+      "type": "object",
+      "properties": {
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TerminalRow"
+          }
+        }
+      },
+      "required": [
+        "terminals"
+      ],
+      "description": "`terminal/list`: this pairing's terminals, oldest first."
+    },
+    "TerminalOpenParams": {
+      "type": "object",
+      "properties": {
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalFolder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's answer to `ask_folder`; absent: the project's folder, or that refusal."
+        }
+      },
+      "required": [
+        "cols",
+        "rows"
+      ],
+      "description": "`terminal/open`: starts the person's login shell and attaches the caller to it."
+    },
+    "TerminalOutputParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64 of at most 32,768 bytes."
+        }
+      },
+      "required": [
+        "id",
+        "data"
+      ],
+      "description": "`terminal/output`."
+    },
+    "TerminalRefusal": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "limit",
+            "too_big"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "off",
+          "description": "`terminal.enabled: false`, or the agent's commands cannot be kept away from a terminal."
+        },
+        {
+          "type": "string",
+          "const": "ask_folder",
+          "description": "The project's git settings would run a program: `data.names` (strings) says which. Ask the\nperson, then `terminal/open` again with `folder`."
+        },
+        {
+          "type": "string",
+          "const": "not_a_person",
+          "description": "Not a page a person drives."
+        },
+        {
+          "type": "string",
+          "const": "gone",
+          "description": "No such terminal in this pairing (the same answer for another pairing's)."
+        },
+        {
+          "type": "string",
+          "const": "busy",
+          "description": "The terminal's input queue is full."
+        },
+        {
+          "type": "string",
+          "const": "not_started",
+          "description": "The shell did not start; `message` is one of the host's fixed sentences."
+        }
+      ],
+      "description": "`data.reason` of the -32009 error a `terminal/*` call is refused with."
+    },
+    "TerminalRenameParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "`terminal/rename`: the host cleans the name and cuts it at 40 characters."
+    },
+    "TerminalResizeParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "required": [
+        "id",
+        "cols",
+        "rows"
+      ],
+      "description": "`terminal/resize`: the host clamps to 2..=500 columns and 2..=300 rows."
+    },
+    "TerminalResult": {
+      "type": "object",
+      "properties": {
+        "terminal": {
+          "$ref": "#/$defs/TerminalRow"
+        }
+      },
+      "required": [
+        "terminal"
+      ],
+      "description": "The answer of `terminal/open` and `terminal/rename`."
+    },
+    "TerminalRow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Random, and not a credential: every call is gated."
+        },
+        "name": {
+          "type": "string",
+          "description": "\"Terminal 1\", or the person's own name for it."
+        },
+        "shell": {
+          "type": "string",
+          "description": "The shell's file name: \"zsh\"."
+        },
+        "cols": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "created_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "elsewhere": {
+          "type": "boolean",
+          "description": "Showing in another connection of this pairing."
+        },
+        "busy": {
+          "type": "boolean",
+          "description": "A program other than the shell is in the foreground."
+        },
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalExit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "shell",
+        "cols",
+        "rows",
+        "created_ms"
+      ],
+      "description": "One terminal of this pairing."
+    },
+    "TerminalScope": {
+      "type": "string",
+      "enum": [
+        "host",
+        "sandbox"
+      ],
+      "description": "Whose shell it is: the person's, on this computer, or one inside the sandbox (0.4.0)."
+    },
+    "TerminalWriteParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "data"
+      ],
+      "description": "`terminal/write`: what the person typed or pasted, at most `max_write_bytes`."
+    },
     "Todo": {
       "type": "object",
       "properties": {
@@ -6392,10 +6885,19 @@
       "description": "Tool definition advertised to the model (`tools[].function`)."
     },
     "Transport": {
-      "type": "string",
-      "enum": [
-        "websocket",
-        "stdio"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "websocket",
+            "stdio"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "app",
+          "description": "0.3.2: the desktop app's window, over the socket pair it made (`hae serve --app`): a\nperson's front end, without a token."
+        }
       ]
     },
     "TrustDecision": {

@@ -30,6 +30,9 @@ pub(crate) const ROOT_PEM: &[u8] = include_bytes!("../../hae-tools/tests/fixture
 /// The host that has no TLS: a handshake naming it fails, so only plain `http` reaches it.
 pub(crate) const PLAIN_ONLY: &str = "plain.fixture.test";
 
+/// What the recorder keeps of a request body.
+const MAX_BODY: usize = 4096;
+
 /// One request as received.
 #[derive(Debug, Clone)]
 pub struct Recorded {
@@ -41,6 +44,8 @@ pub struct Recorded {
     /// Path and query as sent.
     pub target: String,
     pub headers: Vec<(String, String)>,
+    /// The first [`MAX_BODY`] bytes of the body.
+    pub body: Vec<u8>,
     /// On the tokio clock, so paused-clock tests can measure intervals.
     pub at: tokio::time::Instant,
 }
@@ -144,7 +149,7 @@ async fn serve<S>(
 }
 
 async fn answer(
-    req: hyper::Request<Incoming>,
+    mut req: hyper::Request<Incoming>,
     https: bool,
     sni: Option<String>,
     log: &Log,
@@ -175,6 +180,14 @@ async fn answer(
         .path_and_query()
         .map_or("/", |p| p.as_str())
         .to_string();
+    let at = tokio::time::Instant::now();
+    let mut body = Vec::new();
+    while body.len() < MAX_BODY
+        && let Some(Ok(frame)) = req.body_mut().frame().await
+    {
+        body.extend_from_slice(frame.data_ref().map_or(&[], |d| d));
+    }
+    body.truncate(MAX_BODY);
     log.lock().unwrap().push(Recorded {
         host: host.clone(),
         https,
@@ -182,7 +195,8 @@ async fn answer(
         method: req.method().as_str().to_string(),
         target: target.clone(),
         headers: headers.clone(),
-        at: tokio::time::Instant::now(),
+        body,
+        at,
     });
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), Some(q.to_string())),

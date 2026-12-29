@@ -73,6 +73,7 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
         }
         Err(e) => failed("fork", e),
     };
+    let held = its.as_raw_fd();
     drop(its);
     let listener = sys::receive_fd(ours.as_raw_fd());
     // The program is a copy of this process and waits: it has the same byte at the same address. A
@@ -82,6 +83,10 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
     if let (Some(_), Err(e)) = (&listener, read) {
         failed("seccomp user notification needs process_vm_readv", e);
     }
+    // Docker's default profile allows all of the above and refuses this one: `serve.rs`, `connect`.
+    let copy = sys::pidfd(program, 0).and_then(|program| sys::copy_fd(&program, held));
+    let copies = !matches!(copy, Err(libc::EPERM | libc::ENOSYS));
+    drop(copy);
     sys::setsid();
     sys::drop_stdio();
     sys::umask_none();
@@ -89,7 +94,7 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
     // thread that ended alone would leave its caller waiting for ever.
     std::panic::set_hook(Box::new(|_| sys::exit(NOT_DECIDED.into())));
     let _ = std::env::set_current_dir("/");
-    let server = listener.and_then(|listener| Server::new(policy, listener).ok());
+    let server = listener.and_then(|listener| Server::new(policy, listener, copies).ok());
     let Some(server) = server.map(Arc::new) else {
         // The program did not get its filter and said why; nothing was started.
         drop(ours);

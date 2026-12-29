@@ -114,6 +114,25 @@ macro_rules! contract_types {
             AttachDropParams,
             BlobGetParams,
             BlobGetResult,
+            TerminalInfo,
+            TerminalScope,
+            TerminalRow,
+            TerminalExit,
+            TerminalEnd,
+            TerminalRefusal,
+            TerminalFolder,
+            TerminalListResult,
+            TerminalOpenParams,
+            TerminalResult,
+            TerminalAttachParams,
+            TerminalAttachResult,
+            TerminalWriteParams,
+            TerminalResizeParams,
+            TerminalAckParams,
+            TerminalRenameParams,
+            TerminalIdParams,
+            TerminalOutputParams,
+            TerminalExitParams,
             Empty,
             PeerInfo,
             Capabilities,
@@ -499,7 +518,19 @@ fn round_named(name: &str, value: &Value, what: &str) {
         AttachPutResult,
         AttachDropParams,
         BlobGetParams,
-        BlobGetResult
+        BlobGetResult,
+        TerminalListResult,
+        TerminalOpenParams,
+        TerminalResult,
+        TerminalAttachParams,
+        TerminalAttachResult,
+        TerminalWriteParams,
+        TerminalResizeParams,
+        TerminalAckParams,
+        TerminalRenameParams,
+        TerminalIdParams,
+        TerminalOutputParams,
+        TerminalExitParams
     );
 }
 
@@ -693,6 +724,42 @@ fn only_secret_set_params_carries_a_secret() {
     for (_, _, result) in METHODS {
         let text = serde_json::to_string(&schema["$defs"][*result]).unwrap();
         assert!(!text.contains("SecretSetParams"), "{result}");
+    }
+}
+
+/// 0.3.2 R10 (TERMINAL-PANE.md §8.1): a terminal's bytes are never logged, so no `Debug` shows them.
+#[test]
+fn no_debug_shows_a_terminals_bytes() {
+    let (id, data) = ("t1".to_owned(), "planted-phrase".to_owned());
+    let terminal: TerminalRow = serde_json::from_value(json!({"id": "t1", "name": "Terminal 1",
+        "shell": "zsh", "cols": 80, "rows": 24, "created_ms": 0}))
+    .unwrap();
+    for text in [
+        format!(
+            "{:?}",
+            TerminalWriteParams {
+                id: id.clone(),
+                data: data.clone()
+            }
+        ),
+        format!(
+            "{:?}",
+            TerminalOutputParams {
+                id,
+                data: data.clone()
+            }
+        ),
+        format!(
+            "{:?}",
+            TerminalAttachResult {
+                terminal,
+                replay: data,
+                cut: false
+            }
+        ),
+    ] {
+        assert!(!text.contains("planted-phrase"), "{text}");
+        assert!(text.contains("_len: 14"), "{text}");
     }
 }
 

@@ -396,7 +396,7 @@ mod kernel {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
 
-    use hae_config::child::{Policy, encode};
+    use hae_config::child::{Policy, SERVE_PORTS, encode};
     use hae_core::isolation::{policies, resolve};
     use serde_json::json;
 
@@ -855,6 +855,7 @@ M=mcp
         }
         refuse_every_anchor(&h, &model);
         refuse_the_terminal(&h, &model, &Terminal::new());
+        refuse_the_ports(&h, &model, serve_port().1);
         for shell in ["/bin/bash", "/bin/zsh"] {
             for form in T54_019 {
                 h.refused(&model, shell, form);
@@ -1079,6 +1080,108 @@ print(os.read(own, 99)); os.waitpid(pid, 0)'"#;
                 assert!(said.iter().all(|s| text.contains(s)), "{line}: {text}");
                 h.reset_project();
             }
+        }
+    }
+
+    /// A listener on one of the ports of `hae serve` that is free now, and that port.
+    fn serve_port() -> (std::net::TcpListener, u16) {
+        let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+        let bound = SERVE_PORTS.into_iter().find_map(|p| Some((bind(p)?, p)));
+        bound.expect("one of the sixteen ports is free")
+    }
+
+    /// Connects to port `$1` by every spelling of this computer's address (and one of another), to
+    /// all the ports of `hae serve`, and to `$2`, which is none of them. Says how each went.
+    const CONNECT: &str = r#"
+import socket, sys
+def to(family, host, port):
+    s = socket.socket(family)
+    s.settimeout(5)
+    try: s.connect((host, port)); return "OPENED"
+    except OSError as e: return "refused" if e.errno == 1 else "error %s" % e
+port, other, first, last = map(int, sys.argv[1:])
+v4, v6 = socket.AF_INET, socket.AF_INET6
+for host in ["127.0.0.1", "localhost", "0.0.0.0", "127.1", "2130706433", "0x7f000001", "127.0.0.2", "192.0.2.1"]:
+    print(host, to(v4, host, port))
+for host in ["::1", "::", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:0.0.0.0"]:
+    print(host, to(v6, host, port))
+for n in range(first, last + 1):
+    print(n, to(v4, "127.0.0.1", n), to(v6, "::ffff:127.0.0.1", n))
+print("other", to(v4, "127.0.0.1", other))
+"#;
+
+    /// Rule N (T67-002): no child reaches a port of `hae serve`, by any spelling, and any other
+    /// port as before.
+    fn refuse_the_ports(h: &Home, policy: &Policy, port: u16) {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let script = format!(
+            "python3 -c '{CONNECT}' {port} {} {} {}",
+            other.local_addr().unwrap().port(),
+            SERVE_PORTS.start(),
+            SERVE_PORTS.end()
+        );
+        let said = h.works(policy, &script);
+        let (last, refused) = said.trim_end().rsplit_once('\n').unwrap();
+        assert_eq!(refused, "other OPENED", "{said}");
+        assert_eq!(last.lines().count(), 13 + SERVE_PORTS.len(), "{said}");
+        for line in last.lines() {
+            assert!(line.ends_with(" refused"), "{line}: {said}");
+            assert!(
+                !line.contains("OPENED") && !line.contains("error"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_child_cannot_connect_to_any_of_the_sixteen_ports_by_any_spelling_of_the_address() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        let (listener, port) = serve_port();
+        // Somebody listens there: outside the policy the same address answers.
+        std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        listener.accept().unwrap();
+        for policy in [&model, &git] {
+            refuse_the_ports(&h, policy, port);
+        }
+        listener.set_nonblocking(true).unwrap();
+        let reached = listener.accept().unwrap_err();
+        assert_eq!(reached.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// The rule is of every `hae`, not of the one that serves the page: here `hae run`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_child_of_a_hae_that_serves_nothing_cannot_either() {
+        if !mechanism() {
+            return;
+        }
+        let (_listener, port) = serve_port();
+        let script = format!(
+            "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", {port})); \
+             print(\"OPENED\")'"
+        );
+        for (iso, expected) in [("off", "OPENED"), ("", "Operation not permitted")] {
+            let p = Project::new();
+            let server = MockNvidia::start(vec![
+                calls(&[("b", "bash", json!({ "command": script }))]),
+                answer("done"),
+            ])
+            .await;
+            let mut env = vec![("NVIDIA_API_KEY", "nvapi-dummy-tm3b")];
+            if !iso.is_empty() {
+                env.push(("HAE_ISOLATION", iso));
+            }
+            let cfg = config(&server, json!({}));
+            let run = hae_env(&p, &cfg, &["run", "--auto", "go"], &env).await;
+            let sent = server.requests();
+            let results = tool_messages(sent.last().unwrap());
+            let said = &results.first().expect("the command ran").1;
+            assert!(said.contains(expected), "{iso}: {said} {run:?}");
+            let opened = said.lines().any(|line| line == "OPENED");
+            assert_eq!(opened, expected == "OPENED", "{said}");
         }
     }
 

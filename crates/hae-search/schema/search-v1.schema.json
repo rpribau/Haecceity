@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The answer of GET /v1/search (hae-search) and of `hae web search --json`",
+  "description": "Written from hae_search::api::answer and hae_web::SearchResult::to_json. Every text in it comes from the pages and is untrusted. It lists every field there is: a field added to either answer is added here.",
+  "type": "object",
+  "required": ["query", "results"],
+  "additionalProperties": false,
+  "properties": {
+    "query": { "type": "string" },
+    "class": { "type": "string", "description": "The planner's class of the query. Only `hae web search --json` gives it." },
+    "results": { "type": "array", "items": { "$ref": "#/$defs/result" } }
+  },
+  "$defs": {
+    "date": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$" },
+    "result": {
+      "type": "object",
+      "required": ["url", "title", "host", "date", "fetched", "source", "licence", "passages"],
+      "additionalProperties": false,
+      "properties": {
+        "url": { "type": "string", "pattern": "^https?://" },
+        "title": { "type": "string" },
+        "host": { "type": "string" },
+        "date": { "$ref": "#/$defs/date", "description": "When the page was published, if it says." },
+        "fetched": { "$ref": "#/$defs/date" },
+        "source": { "type": "string", "description": "The registry id of the source, or how the server got the page." },
+        "licence": { "type": ["string", "null"] },
+        "passages": { "type": "array", "items": { "$ref": "#/$defs/passage" } }
+      }
+    },
+    "passage": {
+      "type": "object",
+      "required": ["text", "anchor"],
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string" },
+        "anchor": { "type": ["string", "null"], "description": "The id of the heading above the passage, for the URL's fragment." }
+      }
+    }
+  }
+}

@@ -438,6 +438,7 @@ for what, do in [
 mod linux {
     use std::os::unix::process::ExitStatusExt;
 
+    use hae_config::child::SERVE_PORTS;
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
 
@@ -624,6 +625,233 @@ say("mount in a namespace of its own", lambda: libc.mount(key.encode(), b"notes.
         assert!(out.status.success(), "{said}");
         assert!(!said.contains(PLANTED) && !said.contains("OPEN"), "{said}");
         assert_eq!(said.matches("closed ").count(), 20, "{said}");
+    }
+
+    /// A listener on one of the ports of `hae serve`, and that port.
+    fn serve_port() -> (std::net::TcpListener, u16) {
+        let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+        let bound = SERVE_PORTS.into_iter().find_map(|p| Some((bind(p)?, p)));
+        bound.expect("one of the sixteen ports is free")
+    }
+
+    fn nobody_came(listener: &std::net::TcpListener) {
+        listener.set_nonblocking(true).unwrap();
+        let came = listener.accept().unwrap_err();
+        assert_eq!(came.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// Rule N (T67-002): what connects is the socket that was judged, to the address that was
+    /// judged. While its calls are answered other threads of the program change the port, or the
+    /// kind of address and the socket behind the number together.
+    #[test]
+    fn an_address_changed_after_the_check_does_not_connect() {
+        if !mechanism() {
+            return;
+        }
+        let h = Place::new();
+        let (closed, port) = serve_port();
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = open.local_addr().unwrap().port();
+        std::thread::spawn(move || open.incoming().for_each(drop));
+        let script = r#"
+import ctypes, os, socket, struct, sys, threading, time
+libc = ctypes.CDLL(None, use_errno=True)
+closed, other = int(sys.argv[1]), int(sys.argv[2])
+def inet(port): return struct.pack("=H", 2) + struct.pack("!H4s", port, b"\x7f\0\0\1") + bytes(8)
+server = socket.socket(socket.AF_UNIX)
+server.bind("s"); server.listen(100)
+def drain():
+    while True: server.accept()[0].close()
+threading.Thread(target=drain, daemon=True).start()
+def race(addresses, kinds):
+    buf = ctypes.create_string_buffer(addresses[0], 16)
+    end = time.time() + 3
+    def flip():
+        while time.time() < end:
+            for a in addresses: ctypes.memmove(buf, a, 16)
+    at = socket.socket(kinds[0]).detach()
+    def swap():
+        while time.time() < end:
+            for kind in kinds:
+                s = socket.socket(kind); s.setblocking(False)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                os.dup2(s.fileno(), at); s.close()
+    for _ in range(2): threading.Thread(target=flip).start()
+    if len(kinds) > 1: threading.Thread(target=swap).start()
+    reached = refused = 0
+    while time.time() < end:
+        if len(kinds) == 1:
+            s = socket.socket(kinds[0])
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            os.dup2(s.fileno(), at); s.close()
+        ctypes.set_errno(0)
+        done = libc.connect(at, buf, 16)
+        if done == 0 or ctypes.get_errno() == 115: reached += 1
+        elif ctypes.get_errno() == 1: refused += 1
+    print("reached", reached, "refused", refused, flush=True)
+race([inet(other), inet(closed)], [socket.AF_INET])
+race([struct.pack("=H", 1) + b"s" + bytes(13), inet(closed)], [socket.AF_UNIX, socket.AF_INET])
+os._exit(0)
+"#;
+        let out = h.python(script, &[&port.to_string(), &other.to_string()]);
+        let said = text(&out);
+        // Both were met, or the race proved nothing.
+        assert_eq!(said.matches("reached ").count(), 2, "{said}");
+        assert!(!said.contains(" 0"), "{said}");
+        nobody_came(&closed);
+    }
+
+    /// `MSG_FASTOPEN`: a connection made by the first bytes sent, with no `connect` to judge.
+    #[test]
+    fn fast_open_is_answered_not_supported() {
+        if !mechanism() {
+            return;
+        }
+        let h = Place::new();
+        let (closed, port) = serve_port();
+        let script = r#"
+import ctypes, os, socket, sys
+libc = ctypes.CDLL(None, use_errno=True)
+to, fast = ("127.0.0.1", int(sys.argv[1])), 0x20000000
+def say(what, do):
+    try: print(what, do())
+    except OSError as e: print(what, "errno", e.errno)
+say("sendto", lambda: socket.socket().sendto(b"x", fast, to))
+say("sendmsg", lambda: socket.socket().sendmsg([b"x"], [], fast, to))
+many = 307 if os.uname().machine == "x86_64" else 269
+print("sendmmsg", libc.syscall(many, socket.socket().fileno(), None, 0, fast), ctypes.get_errno())
+s = socket.socket()
+s.setsockopt(socket.IPPROTO_TCP, 30, 1)
+say("TCP_FASTOPEN_CONNECT", lambda: s.connect(to))
+a, b = socket.socketpair()
+a.sendmsg([b"as "]); a.send(b"before")
+print(b.recv(20).decode())
+"#;
+        let out = h.python(script, &[&port.to_string()]);
+        assert_eq!(
+            text(&out),
+            "sendto errno 95\nsendmsg errno 95\nsendmmsg -1 95\nTCP_FASTOPEN_CONNECT errno 1\n\
+             as before\n"
+        );
+        nobody_came(&closed);
+    }
+
+    /// What a program sees of the connections the supervisor makes for it.
+    const CONNECTIONS: &str = r#"
+import errno, os, socket, struct, sys, threading, time
+U, T, D = socket.AF_UNIX, socket.SOCK_STREAM, socket.SOCK_DGRAM
+def fails(what, s, to):
+    try: s.connect(to); print("OPENED", to)
+    except OSError as e: assert e.errno == what, (to, e)
+def talk(server, client):
+    peer, _ = server.accept()
+    client.sendall(b"hello"); assert peer.recv(5) == b"hello"
+    peer.close(); assert client.recv(1) == b""
+def listening(family, at):
+    s = socket.socket(family); s.bind(at); s.listen(5); return s
+def connected(family, at):
+    s = socket.socket(family); s.connect(at); return s
+tcp = listening(socket.AF_INET, ("127.0.0.1", 0))
+talk(tcp, connected(socket.AF_INET, tcp.getsockname()))
+# Not waiting, as an event loop does.
+s = socket.socket(); s.setblocking(False)
+assert s.connect_ex(tcp.getsockname()) in (0, errno.EINPROGRESS)
+s.setblocking(True); time.sleep(0.1); talk(tcp, s)
+fails(errno.EISCONN, s, tcp.getsockname())
+gone = listening(socket.AF_INET, ("127.0.0.1", 0)); to = gone.getsockname(); gone.close()
+fails(errno.ECONNREFUSED, socket.socket(), to)
+# By a relative name, a link, an absolute name, and a name that is no file.
+os.mkdir("d"); os.symlink("d/s", "l")
+local = listening(U, "d/s")
+for at in ("d/s", "l", os.path.abspath("d/s"), "/proc/self/cwd/d/s"):
+    s = connected(U, at)
+    assert s.getpeername() == "d/s"
+    talk(local, s)
+abstract = listening(U, "\0hae-tm3b-%d" % os.getpid())
+talk(abstract, connected(U, abstract.getsockname()))
+fails(errno.ENOENT, socket.socket(U), "d/missing")
+fails(errno.ECONNREFUSED, socket.socket(U), "notes.txt")
+box = socket.socket(U, D); box.bind("d/box")
+s = socket.socket(U, D); s.connect("d/box"); s.send(b"one"); assert box.recv(9) == b"one"
+udp = socket.socket(socket.AF_INET, D); udp.bind(("127.0.0.1", 0))
+s = socket.socket(socket.AF_INET, D); s.connect(udp.getsockname()); s.send(b"two")
+assert udp.recv(9) == b"two"
+pid, uid, gid = struct.unpack("3i", connected(U, "d/s").getsockopt(socket.SOL_SOCKET, 17, 12))
+assert uid == os.getuid()
+local.accept()
+# From a thread, and one that waits (a full queue) while others are answered.
+full = socket.socket(U); full.bind("d/full"); full.listen(0)
+first = connected(U, "d/full")
+done = []
+waiting = [threading.Thread(target=lambda: done.append(connected(U, "d/full"))) for _ in range(6)]
+for t in waiting: t.start()
+time.sleep(0.3)
+assert not done and open("notes.txt").read()
+for _ in range(7): full.accept()
+for t in waiting: t.join()
+assert len(done) == 6
+# A program that ends while it waits.
+again = connected(U, "d/full")
+pid = os.fork()
+if pid == 0: connected(U, "d/full")
+time.sleep(0.3); os.kill(pid, 15)
+assert os.waitpid(pid, 0)[1] == 15
+print("as before", end=" ")
+try: socket.create_connection(("127.0.0.1", int(sys.argv[1]))); print("OPENED")
+except OSError as e: print(e.errno)
+"#;
+
+    #[test]
+    fn connections_are_as_without_it() {
+        if !mechanism() {
+            return;
+        }
+        let (closed, port) = serve_port();
+        let out = Place::new().python(CONNECTIONS, &[&port.to_string()]);
+        assert_eq!(text(&out), "as before 1\n");
+        nobody_came(&closed);
+    }
+
+    /// Docker's default profile refuses `pidfd_getfd`: the isolation stays on and programs connect,
+    /// to the ports of `hae serve` no more than elsewhere.
+    #[test]
+    fn where_no_socket_is_lent_programs_still_connect() {
+        if !mechanism() {
+            return;
+        }
+        let h = Place::new();
+        let (closed, port) = serve_port();
+        let refuse = r#"
+import ctypes, os, sys
+class Op(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte), ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+class Program(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("ops", ctypes.POINTER(Op))]
+ops = (Op * 4)(Op(0x20, 0, 0, 0), Op(0x15, 0, 1, 438), Op(6, 0, 0, 0x50001), Op(6, 0, 0, 0x7fff0000))
+program = Program(4, ops)
+prctl = ctypes.CDLL(None).prctl
+zero = ctypes.c_ulong(0)
+assert prctl(38, ctypes.c_ulong(1), zero, zero, zero) == 0
+assert prctl(22, ctypes.c_ulong(2), ctypes.byref(program), zero, zero) == 0
+os.execv(sys.argv[1], sys.argv[1:])
+"#;
+        let iso = format!("--iso={}", encode(&h.model).unwrap());
+        let port = port.to_string();
+        let (python, script) = ("/usr/bin/env", CONNECTIONS);
+        let launcher = [
+            BIN,
+            "__session",
+            &iso,
+            python,
+            "python3",
+            "-c",
+            script,
+            &port,
+        ];
+        let program = [&["python3", "-c", refuse][..], &launcher].concat();
+        let out = finish(h.command(None, &program));
+        assert_eq!(text(&out), "as before 1\n");
+        nobody_came(&closed);
     }
 
     /// `sudo` gains nothing: the program can never have more rights than it started with.

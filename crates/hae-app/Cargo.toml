@@ -1,0 +1,30 @@
+[package]
+name = "hae-app"
+description = "The desktop app's window: the system's webview, the page's files and the engine's life."
+version.workspace = true
+edition.workspace = true
+# The four window crates need 1.92 (DESKTOP-APP.md [D7]); `hae` itself stays at the workspace's version.
+rust-version = "1.92"
+license.workspace = true
+publish.workspace = true
+# The page's files are embedded from `crates/hae-serve/web/` by the same script, never copied.
+build = "../hae-serve/build.rs"
+
+[dependencies]
+hae-config.workspace = true
+hae-protocol.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+url.workspace = true
+
+# On macOS the window is always built, so the gate sees it; Linux gets it behind a feature (DA2c).
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = "=0.38.0"
+wry = "=0.58.2"
+muda = "=0.22.3"
+rfd = "=0.18.0"
+# waits for the dialog's answer; already in the lock through rfd
+pollster = "1"
+
+[lints]
+workspace = true

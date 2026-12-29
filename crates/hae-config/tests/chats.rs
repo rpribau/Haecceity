@@ -286,3 +286,45 @@ fn under_a_session_no_layer_counts() {
         loaded.warnings
     );
 }
+
+/// T116-001: a list is read as the struct's fields in order, so it is no way round the rule: not at
+/// `team.chats`, not at `team`, from no source that may not share, and not under a session.
+#[test]
+fn a_list_does_not_turn_sharing_on() {
+    let whole = json!({"team": [null, "ask", "work", [], [], 15, 30, 600, false, 3, 90, 200, 50,
+                                false, {"share": "excerpts"}]});
+    let chats = json!({"team": {"chats": ["excerpts"], "stalled_days": 9}});
+    for attempt in [&chats, &whole] {
+        for source in ["HAE_CONFIG", "HAE_CONFIG_CONTENT", "cli", "session"] {
+            let fx = Fixture::new();
+            let mut options = fx.options.clone();
+            match source {
+                "HAE_CONFIG" => {
+                    fx.write("elsewhere/x.jsonc", &attempt.to_string());
+                    let file = fx.path("elsewhere/x.jsonc").display().to_string();
+                    options.env.insert(source.into(), file);
+                }
+                "HAE_CONFIG_CONTENT" => {
+                    options.env.insert(source.into(), attempt.to_string());
+                }
+                "cli" => options.cli_overrides = Some(attempt.clone()),
+                _ => {
+                    fx.write("global/hae.jsonc", &attempt.to_string());
+                    let mark = hae_config::UNDER_SESSION.into();
+                    options.env.insert(mark, "1".into());
+                }
+            }
+            let loaded = load(&options).unwrap();
+            assert_eq!(
+                loaded.config.team.chats.level(),
+                "off",
+                "{source} {attempt}"
+            );
+            assert!(warned(&loaded, "team.chats.share"), "{source} {attempt}");
+            // What the person may set there still counts.
+            if attempt == &chats {
+                assert_eq!(loaded.config.team.stalled_days, 9, "{source}");
+            }
+        }
+    }
+}

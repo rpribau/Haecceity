@@ -366,6 +366,46 @@ pub fn read_memory(tid: pid_t, at: u64, buf: &mut [u8]) -> Res<usize> {
     if n < 0 { Err(errno()) } else { Ok(n as usize) }
 }
 
+// ---- a program's own socket ----
+
+/// `pidfd_open`'s flag for one thread (Linux 6.9), newer than `libc`.
+pub const PIDFD_THREAD: u32 = libc::O_EXCL as u32;
+
+/// A descriptor of process `pid`; with [`PIDFD_THREAD`] of the thread `pid`.
+pub fn pidfd(pid: pid_t, flags: u32) -> Res<OwnedFd> {
+    // SAFETY: numbers only.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, c_long::from(pid), c_long::from(flags)) };
+    owned(fd as c_int)
+}
+
+/// A copy of the descriptor `fd` of `process` (a [`pidfd`]): the same open file or socket.
+pub fn copy_fd(process: &OwnedFd, fd: RawFd) -> Res<OwnedFd> {
+    let process = c_long::from(process.as_raw_fd());
+    // SAFETY: numbers only.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_getfd,
+            process,
+            c_long::from(fd),
+            0 as c_long,
+        )
+    };
+    owned(fd as c_int)
+}
+
+/// Whether a call on `fd` waits (no `O_NONBLOCK`).
+pub fn blocks(fd: RawFd) -> bool {
+    // SAFETY: numbers only.
+    unsafe { libc::fcntl(fd, libc::F_GETFL) & libc::O_NONBLOCK == 0 }
+}
+
+/// `connect`, with the bytes of a `sockaddr`.
+pub fn connect(socket: RawFd, address: &[u8]) -> Res<c_int> {
+    let len = address.len() as libc::socklen_t;
+    // SAFETY: the kernel reads `len` bytes, which live through the call, at any alignment.
+    check(unsafe { libc::connect(socket, address.as_ptr().cast(), len) })
+}
+
 // ---- a socket pair that carries the listener ----
 
 pub fn socket_pair() -> Res<(OwnedFd, OwnedFd)> {

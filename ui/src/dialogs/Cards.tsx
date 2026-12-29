@@ -197,6 +197,7 @@ const TITLE: Record<string, string> = {
   project_code: "Run project code?",
   mcp_project_server: "Start this project MCP server?",
   external_directory: "Work outside the project?",
+  snippet: "Save this as a prompt snippet?",
 };
 
 /** The consequence of the primary action, in the person's words (Design §10). */
@@ -369,6 +370,67 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
           send={(text) => send({ reply: { type: "reject", feedback: text || null } })}
         />
       )}
+    </Frame>
+  );
+}
+
+/** AT7w (ATTACH-STEER-IMAGES.md §8.3, R7): the snippet the agent proposes, whole and as text, beside the one it would
+ * replace. Two answers: it is never "always", and no reason is asked for. Save opens once every line was on screen. */
+function SnippetAsk({ request, text, total, offline }: { request: PermissionRequest; text: string; total: number; offline: boolean }) {
+  const { send, busy, error } = useAnswer(request);
+  const name = visible(metaText(request, "name") ?? request.patterns[0] ?? "");
+  const old = metaText(request, "old_text");
+  const oldDescription = metaText(request, "old_description");
+  const because = metaText(request, "because");
+  const id = `ask-${request.id}`;
+  const whole = useWhole(old === null ? ["new"] : ["old", "new"]);
+  const oldBox = useBox("old", whole.mark, "The text it has now", old ?? "");
+  const newBox = useBox("new", whole.mark, "The snippet’s text", text);
+  const [yes, then] = old === null ? ["Save snippet", "save it"] : ["Replace it", "replace it"];
+  const box = (key: string, b: ReturnType<typeof useBox>, value: string) => (
+    <>
+      <pre className="ask-cmd att-prose" {...b.props}>
+        <span>{visibleLines(value)}</span>
+        {b.endMark}
+      </pre>
+      {b.over && !whole.seen(key) && <More id={`${id}-more-${key}`} lines={b.lines} wide={b.wide} then={then} />}
+    </>
+  );
+  const held = [["old", oldBox], ["new", newBox]] as const;
+  return (
+    <Frame request={request}>
+      <Head id={id} title={old === null ? TITLE.snippet : `Replace the snippet /${name}?`} note={waitingNote(0, total)} />
+      <p className="att-snip-name">/{name}</p>
+      <p>{visible(metaText(request, "description") ?? "")}</p>
+      {old !== null && (
+        <>
+          <p className="ask-meta">Now{oldDescription !== null && `: ${visible(oldDescription)}`}</p>
+          {box("old", oldBox, old)}
+          <p className="ask-meta">New</p>
+        </>
+      )}
+      {box("new", newBox, text)}
+      {because && <p className="ask-meta ask-because">{visibleLines(because)}</p>}
+      {error && (
+        <p className="ask-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="ask-actions">
+        <Act
+          className="btn ask-btn primary"
+          disabled={busy || !whole.whole}
+          offline={offline}
+          aria-busy={busy}
+          aria-describedby={held.filter(([k, b]) => b.over && !whole.seen(k)).map(([k]) => `${id}-more-${k}`).join(" ") || undefined}
+          onAct={() => send({ reply: { type: "once" } })}
+        >
+          {yes}
+        </Act>
+        <Act className="btn ask-btn secondary" disabled={busy} offline={offline} onAct={() => send({ reply: { type: "reject", feedback: null } })}>
+          Don't save
+        </Act>
+      </div>
     </Frame>
   );
 }
@@ -588,6 +650,8 @@ export function AskSlot({ request, index, total, before, offline }: AskSlotProps
   const kind = askKind(request);
   if (kind === "plan") return <PlanAsk key={request.id} request={request} total={total} offline={offline} />;
   if (kind === "question") return <Question key={request.id} request={request} total={total} offline={offline} />;
+  const text = request.permission === "snippet" ? metaText(request, "text") : null;
+  if (text !== null) return <SnippetAsk key={request.id} request={request} text={text} total={total} offline={offline} />;
   return <PermissionAsk key={request.id} request={request} total={total} reason={lastSentence(before)} offline={offline} />;
 }
 

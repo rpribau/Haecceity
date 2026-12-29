@@ -342,7 +342,9 @@ subagent has to end with its `task` call.
 person's folder only, loaded last into `config.command` with `CommandConfig.snippet` (no config key). `Op::RunCommand` of
 one reads the file as it is now and starts a turn with its text as if typed: `@path` passes the message's own gate and no
 `` !`cmd` `` is run. A built-in or a command of the same name wins. The model writes one only through the tool `snippet`:
-a forced ask with the whole text in every mode, no "always", refused unattended, in plan mode and to subagents.
+a forced ask with the whole text in every mode, no "always", refused unattended, in plan mode and to subagents. The page
+(`views/Snippets.tsx`, `SnippetAsk` in `dialogs/Cards.tsx`) uses `/snippet … --json`; the host offers the tool in a
+person's slot only (`slots.rs`, `snippet_ask: person`).
 
 **Knowledge core** (KC4, `knowledge.rs`). `Engine::start` opens the project's store (`EngineDeps.knowledge`, a
 test's `MemStore`, else `SqliteStore` at `store_dir(<data_dir>, root)`, which writes on one connection and answers
@@ -1095,6 +1097,7 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `verify.ignore` | `[]` | `run.rs::run_tool` → `trace.rs::scan_tree` (directory names the scan after each `bash` call skips, besides `.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.cache`, `dist`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `build/CMakeFiles`); a project layer cannot set it: dropped with a warning in `load.rs`, since it would hide directories from the scan (T38-004) |
 | `lsp.enabled` (false), `wait_ms` (5 000), `servers.<id>.{enabled, command, extensions, env, initialization}` | built-in table in `hae-lsp/src/servers.rs` | `hae-core/src/lsp.rs::Lsp::new`, `hae-lsp` |
 | `hooks.<id>` (`event`: `session_start`/`pre_tool`/`post_tool`/`turn_end`, `command`, `tools` (wildcards, tool events only; else a warning), `timeout_ms`, `enabled`) | `tools` every tool, 60 s, `enabled: true` | `hae-core/src/hooks.rs::Hooks`, `run.rs` (hook `impl Engine` block); project ids in `LoadedConfig::project_hooks` |
+| `terminal.enabled` | true | whether a paired page may open a shell of the person's account (TERMINAL-PANE.md §10.4; nothing reads it before TM2). `load.rs`: dropped from a project layer and a plugin; `HAE_CONFIG`, `HAE_CONFIG_CONTENT` and the CLI may only say `false` |
 | `extensions.project` | true | `hae-config/src/load.rs::load` (false: no project markdown agents/commands, skill roots or plugins; project `hooks`, `skills.paths`, `plugins.paths` and project LSP `command`/`env` dropped; ignored in project layers) |
 | `skills.paths` | `[]` | `hae-config/src/load.rs::load` → `skills.rs::discover_skills` (extra skill roots after the built-in ones) |
 | `plugins.paths`, `plugins.disabled` | `[]`, `[]` | `hae-config/src/load.rs::ordered` → `plugins.rs::read_plugin` (each layer's own `paths`, applied before it; `disabled` from every layer) |
@@ -1456,7 +1459,9 @@ go through `external_directory` as usual.
   the ones that may not, reads aliases from git's config, and asks for any other (T95-011). The engine's own readers of
   project files refuse one under any name (`opened::read_in`). The
   lexical gates (`run.rs::credentials`, `guarded_edit`, `PERSON_VERBS`) are kept and still apply under a full
-  policy. User guide: `docs/PROVIDERS.md` §3, "The isolation of the agent's commands".
+  policy. Rule N (T67-002): `child::SERVE_PORTS`, the sixteen ports `hae serve` takes by default, may be connected to by no
+  child of any `hae` under a policy; fixed, since a policy is decided before a server binds. User guide: `docs/PROVIDERS.md`
+  §3, "The isolation of the agent's commands".
 
 - **The isolation on Linux (T104, `crates/hae-isolation`, `docs/bugs/T104-001.md`):** the launcher becomes three processes.
   The one the engine started waits and ends as the program does; the supervisor, in a session of its own, starts the
@@ -1464,7 +1469,8 @@ go through `external_directory` as usual.
   supervisor its listener (`run.rs`). The kernel then sends every call that turns a path into content, a second name or a
   connection to the supervisor (`filter.rs::CALLS`), which holds the file open, reads its real name from the kernel, asks
   `Judge`, and does the call itself on that file, handing the descriptor over (`serve.rs`, `walk.rs`): what the program's
-  memory or the folder says a moment later changes nothing. Calls that would go round it (`io_uring`, mounts, handles,
+  memory or the folder says a moment later changes nothing. A `connect` is done the same way, on a copy of the program's
+  socket (`pidfd_getfd`) and of the address. Calls that would go round it (`io_uring`, mounts, handles,
   numbers newer than the list) are refused. Needs Linux 5.14; `isolation::system` names what is missing and the start-up
   probe tries the rest. One policy, two backends: `crates/hae/tests/t104.rs` compares both systems with `Judge`.
 

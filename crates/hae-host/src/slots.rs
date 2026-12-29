@@ -605,7 +605,8 @@ impl Slots {
                 headless: auto,
                 person,
                 questions: !auto,
-                snippet_ask: false,
+                // AT7w: the page draws the snippet whole (ui/src/dialogs/Cards.tsx `SnippetAsk`)
+                snippet_ask: person,
                 uploads: uploads.clone(),
             },
         );

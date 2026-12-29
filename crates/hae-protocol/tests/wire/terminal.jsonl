@@ -1,0 +1,43 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,"token":"t0k","client":{"name":"hae-web","version":"0.3.2"},"capabilities":{"interactive":true,"trust_screen":true}}}
+{"jsonrpc":"2.0","id":1,"result":{"wire":1,"protocol":5,"server":{"name":"hae","version":"0.3.2"},"connection_id":"c1","transport":"websocket","paired":true,"project":{"root":"/home/alice/billing","name":"billing"},"yolo_allowed":false,"limits":{"max_message_bytes":4194304,"max_live_sessions":8,"ring_bytes":4194304},"settings":true,"terminal":{"scope":"host","max":8,"max_write_bytes":65536,"window_bytes":1048576,"keep_secs":900,"folder":"/home/alice/billing"}}}
+{"jsonrpc":"2.0","id":2,"method":"terminal/list","params":{}}
+{"jsonrpc":"2.0","id":2,"result":{"terminals":[]}}
+{"jsonrpc":"2.0","id":3,"method":"terminal/open","params":{"cols":120,"rows":30}}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32009,"message":"this project's git settings start a program","data":{"reason":"ask_folder","names":["core.fsmonitor"]}}}
+{"jsonrpc":"2.0","id":4,"method":"terminal/open","params":{"cols":120,"rows":30,"folder":"home"}}
+{"jsonrpc":"2.0","id":4,"result":{"terminal":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","name":"Terminal 1","shell":"zsh","cols":120,"rows":30,"created_ms":1798460000000}}}
+{"jsonrpc":"2.0","method":"terminal/output","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","data":"YWxpY2VAbWFjIH4gJSA="}}
+{"jsonrpc":"2.0","id":5,"method":"terminal/write","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","data":"echo hola\r"}}
+{"jsonrpc":"2.0","id":5,"result":{}}
+{"jsonrpc":"2.0","method":"terminal/output","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","data":"ZWNobyBob2xhDQpob2xhDQo="}}
+{"jsonrpc":"2.0","id":6,"method":"terminal/ack","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","bytes":31}}
+{"jsonrpc":"2.0","id":6,"result":{}}
+{"jsonrpc":"2.0","id":7,"method":"terminal/resize","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","cols":100,"rows":24}}
+{"jsonrpc":"2.0","id":7,"result":{}}
+{"jsonrpc":"2.0","id":8,"method":"terminal/rename","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","name":"build"}}
+{"jsonrpc":"2.0","id":8,"result":{"terminal":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","name":"build","shell":"zsh","cols":100,"rows":24,"created_ms":1798460000000,"busy":true}}}
+{"jsonrpc":"2.0","method":"terminal/detached","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ"}}
+{"jsonrpc":"2.0","id":9,"method":"terminal/list","params":{}}
+{"jsonrpc":"2.0","id":9,"result":{"terminals":[{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","name":"build","shell":"zsh","cols":120,"rows":30,"created_ms":1798460000000,"elsewhere":true},{"id":"Qm9yZGVyIHRlcm1pbmFsMg","name":"Terminal 2","shell":"zsh","cols":120,"rows":30,"created_ms":1798460000000,"exit":{"reason":"exited","signal":"SIGKILL"}}]}}
+{"jsonrpc":"2.0","id":10,"method":"terminal/attach","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","cols":120,"rows":30}}
+{"jsonrpc":"2.0","id":10,"result":{"terminal":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","name":"build","shell":"zsh","cols":120,"rows":30,"created_ms":1798460000000},"replay":"aG9sYQ0K","cut":true}}
+{"jsonrpc":"2.0","method":"terminal/exit","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","exit":{"reason":"exited","code":0}}}
+{"jsonrpc":"2.0","id":11,"method":"terminal/close","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ"}}
+{"jsonrpc":"2.0","id":11,"result":{}}
+{"jsonrpc":"2.0","id":12,"method":"terminal/write","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMQ","data":"x"}}
+{"jsonrpc":"2.0","id":12,"error":{"code":-32009,"message":"no such terminal","data":{"reason":"gone"}}}
+{"jsonrpc":"2.0","id":13,"method":"terminal/write","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMg","data":"x"}}
+{"jsonrpc":"2.0","id":13,"error":{"code":-32009,"message":"that is too long","data":{"reason":"too_big"}}}
+{"jsonrpc":"2.0","id":14,"method":"terminal/write","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMg","data":"x"}}
+{"jsonrpc":"2.0","id":14,"error":{"code":-32009,"message":"the terminal is busy","data":{"reason":"busy"}}}
+{"jsonrpc":"2.0","id":15,"method":"terminal/open","params":{"cols":80,"rows":24,"folder":"project"}}
+{"jsonrpc":"2.0","id":15,"error":{"code":-32009,"message":"8 terminals are open","data":{"reason":"limit"}}}
+{"jsonrpc":"2.0","id":16,"method":"terminal/open","params":{"cols":80,"rows":24,"folder":"project"}}
+{"jsonrpc":"2.0","id":16,"error":{"code":-32009,"message":"no shell found","data":{"reason":"not_started"}}}
+{"jsonrpc":"2.0","id":17,"method":"terminal/list","params":{}}
+{"jsonrpc":"2.0","id":17,"error":{"code":-32009,"message":"terminals are a person's","data":{"reason":"not_a_person"}}}
+{"jsonrpc":"2.0","id":18,"method":"terminal/list","params":{}}
+{"jsonrpc":"2.0","id":18,"error":{"code":-32009,"message":"terminals are off","data":{"reason":"off"}}}
+{"jsonrpc":"2.0","method":"terminal/exit","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMg","exit":{"reason":"closed"}}}
+{"jsonrpc":"2.0","method":"terminal/exit","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMg","exit":{"reason":"expired"}}}
+{"jsonrpc":"2.0","method":"terminal/exit","params":{"id":"Qm9yZGVyIHRlcm1pbmFsMg","exit":{"reason":"stopping"}}}

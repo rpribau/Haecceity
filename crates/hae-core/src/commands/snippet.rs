@@ -22,7 +22,6 @@ pub(super) const COMMAND: Builtin = Builtin {
         group: Group::Extensions,
         // The person's own files: nothing of a running turn reads them.
         busy: Busy::Now,
-        hidden: true,
         ..CommandDef::DEFAULT
     },
     run: Some(run),

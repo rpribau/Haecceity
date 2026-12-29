@@ -32,6 +32,9 @@ macro_rules! chat_word {
     (probable) => {
         "probable"
     };
+    (partly) => {
+        "partly"
+    };
     (listed) => {
         "listed"
     };
@@ -48,6 +51,7 @@ pub const PIECE: &str = chat_word!(piece);
 pub const MADE: &str = chat_word!(made);
 pub const CARRIED: &str = chat_word!(carried);
 pub const PROBABLE: &str = chat_word!(probable);
+pub const PARTLY: &str = chat_word!(partly);
 pub const LISTED: &str = chat_word!(listed);
 pub const UNKNOWN: &str = chat_word!(unknown);
 
@@ -59,6 +63,26 @@ pub fn how(h: crate::How) -> &'static str {
         crate::How::Probable => PROBABLE,
         crate::How::Listed => LISTED,
     }
+}
+
+/// The word for a commit of an answer: [`how`], or `partly` when some of the chat's lines are
+/// proven in it.
+pub fn of(m: &crate::MadeCommit) -> &'static str {
+    match m.partly {
+        Some(_) => PARTLY,
+        None => how(m.how),
+    }
+}
+
+/// `3 of 5 runs of its lines (41 lines)`.
+pub fn runs(p: &crate::Partly) -> String {
+    format!(
+        "{} of {} {} of its lines ({} lines)",
+        p.runs,
+        p.of,
+        if p.of == 1 { "run" } else { "runs" },
+        p.lines
+    )
 }
 
 /// `1 chat`, `2 chats`.

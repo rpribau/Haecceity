@@ -555,7 +555,7 @@ impl Inner {
                 .filter(|(s, _)| *s == session)
                 .map(|(_, c)| c.clone())
                 .collect();
-            let old: Vec<(i64, String, Option<How>)> = (self.live_edges())
+            let old: Vec<(i64, String, Option<How>, serde_json::Value)> = (self.live_edges())
                 .filter(|e| e.src == ses.id && e.relation == Relation::Produced)
                 .filter_map(|e| {
                     let dst = self.nodes.get(&e.dst)?;
@@ -563,17 +563,18 @@ impl Inner {
                         e.id,
                         dst.key.clone(),
                         e.extra["how"].as_str().and_then(How::parse),
+                        e.extra.clone(),
                     ))
                 })
                 .collect();
             let made: BTreeSet<String> = (old.iter())
-                .filter(|(_, _, how)| *how == Some(How::Made))
-                .filter_map(|(_, key, _)| key.strip_prefix("commit:").map(str::to_owned))
+                .filter(|(_, _, how, _)| *how == Some(How::Made))
+                .filter_map(|(_, key, _, _)| key.strip_prefix("commit:").map(str::to_owned))
                 .collect();
             let want = crate::prov::produced(&changes, &commits, &made);
-            for (id, key, how) in &old {
+            for (id, key, how, _) in &old {
                 let sha = key.strip_prefix("commit:").unwrap_or_default();
-                if how.is_some_and(|h| h != How::Made && want.get(sha) != Some(&h)) {
+                if how.is_some_and(|h| h != How::Made && want.get(sha).map(|w| w.0) != Some(h)) {
                     self.expire_edge(*id, now);
                 }
             }
@@ -581,16 +582,12 @@ impl Inner {
                 session: Some(session.clone()),
                 ..Evidence::default()
             };
-            for (sha, how) in want.into_iter().take(crate::observe::COMMITS_MAX) {
-                let mut edge = det_edge(
-                    &ses.key,
-                    &format!("commit:{sha}"),
-                    Relation::Produced,
-                    evidence.clone(),
-                    now,
-                );
+            for (sha, (how, paths)) in want.into_iter().take(crate::observe::COMMITS_MAX) {
+                let key = format!("commit:{sha}");
+                let was = (old.iter().find(|o| o.1 == key)).map(|o| &o.3);
+                let mut edge = det_edge(&ses.key, &key, Relation::Produced, evidence.clone(), now);
                 edge.trust = how.trust();
-                edge.extra = serde_json::json!({ "how": how.as_str() });
+                edge.extra = crate::prov::edge_extra(how, &paths, was);
                 self.upsert_edge(&edge, &mut sink);
             }
         }
@@ -793,6 +790,7 @@ impl Inner {
                     (chats.entry(session.to_owned()).or_default().1).push(MadeCommit {
                         commit: NodeRef::of(subject, 0.0),
                         how,
+                        partly: crate::prov::partly(&e.extra),
                     });
                 }
                 (NodeKind::Card, NodeKind::Session, Relation::Links) if e.counts() => {
@@ -837,6 +835,7 @@ impl Inner {
                         commits.push(MadeCommit {
                             commit: NodeRef::of(commit, 0.0),
                             how,
+                            partly: crate::prov::partly(&e.extra),
                         });
                     }
                 }
@@ -1763,6 +1762,20 @@ impl Store for MemStore {
             .filter(|e| e.dst == card && e.relation == Relation::Links)
             .cloned()
             .collect())
+    }
+
+    fn guessed(&self) -> Result<Vec<crate::prov::Guess>> {
+        let s = self.lock();
+        let mut out: Vec<crate::prov::Guess> = (s.live_edges())
+            .filter(|e| e.relation == Relation::Produced && e.trust == crate::Trust::Proposed)
+            .filter_map(|e| {
+                let ses = s.nodes.get(&e.src).filter(|n| n.live())?;
+                let commit = s.nodes.get(&e.dst).filter(|n| n.live())?;
+                crate::prov::Guess::of(&ses.key, &commit.key, commit.valid_from, &e.extra)
+            })
+            .collect();
+        crate::prov::Guess::sort(&mut out);
+        Ok(out)
     }
 
     fn made(&self, name: &str, limit: u32) -> Result<Made> {

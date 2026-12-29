@@ -36,15 +36,6 @@ pub fn embedded(path: &str) -> bool {
 /// (T44-006).
 pub const PAIR_PER_SECOND: u32 = 10;
 
-/// The Content-Security-Policy for `port` (UI.md §3.3): no inline script, no remote origin.
-pub fn csp(port: u16) -> String {
-    format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-         font-src 'self'; connect-src 'self' ws://127.0.0.1:{port}; base-uri 'none'; \
-         form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'"
-    )
-}
-
 struct App {
     server: Arc<Server>,
     /// `(window start, failures in it)` for [`PAIR_PER_SECOND`].
@@ -171,17 +162,14 @@ fn secure(headers: &mut HeaderMap, port: u16) {
             headers.insert(name, value);
         }
     };
-    set(headers, "content-security-policy", &csp(port));
-    set(headers, "x-frame-options", "DENY");
-    set(headers, "x-content-type-options", "nosniff");
-    set(headers, "referrer-policy", "no-referrer");
-    set(headers, "cross-origin-opener-policy", "same-origin");
-    set(headers, "cross-origin-resource-policy", "same-origin");
     set(
         headers,
-        "permissions-policy",
-        "camera=(), microphone=(), geolocation=()",
+        "content-security-policy",
+        &hae_protocol::page::policy(Some(port)),
     );
+    for (name, value) in hae_protocol::page::HEADERS {
+        set(headers, name, value);
+    }
     // Defence in depth: nothing this server sends grants another origin anything.
     let cors: Vec<_> = (headers.keys())
         .filter(|k| k.as_str().starts_with("access-control-"))

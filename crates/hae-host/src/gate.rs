@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use hae_protocol::wire::{CatalogRefusal, RpcError, TrustRefusal, codes};
+use hae_protocol::wire::{CatalogRefusal, RpcError, TerminalRefusal, TrustRefusal, codes};
 use hae_protocol::{PermissionReply, TrustKind, keys};
 use serde_json::json;
 use tokio::time::Instant;
@@ -135,6 +135,16 @@ pub fn config_write(conn: &ConnectionInfo, slot_auto: bool) -> bool {
 /// so only from where the config is written.
 pub fn attach_put(conn: &ConnectionInfo, slot_auto: bool) -> bool {
     config_write(conn, slot_auto)
+}
+
+/// 0.3.2 R1 (TERMINAL-PANE.md §8.1): every `terminal/*` method is for a page a person drives: where
+/// the config is written, and for no slot, since a terminal belongs to no chat.
+pub fn terminal(conn: &ConnectionInfo) -> Result<(), TerminalRefusal> {
+    if config_write(conn, false) {
+        Ok(())
+    } else {
+        Err(TerminalRefusal::NotAPerson)
+    }
 }
 
 /// 0.3.2 R10 (§9.6): a steer is a person's act: a connection that could answer the chat's asks, in
@@ -468,6 +478,7 @@ mod tests {
     #[test]
     fn config_write_only_from_a_paired_person() {
         assert!(config_write(&browser(), false));
+        assert_eq!(terminal(&browser()), Ok(()));
         assert!(!config_write(&browser(), true), "an auto slot");
         let acp = ConnectionInfo {
             interactive: true,
@@ -483,6 +494,11 @@ mod tests {
             let mut conn = browser();
             change(&mut conn);
             assert!(!config_write(&conn, false), "{conn:?}");
+            assert_eq!(
+                terminal(&conn),
+                Err(TerminalRefusal::NotAPerson),
+                "{conn:?}"
+            );
         }
     }
 

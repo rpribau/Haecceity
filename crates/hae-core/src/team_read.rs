@@ -543,6 +543,7 @@ impl TeamRead {
                                     0.0,
                                 ),
                                 how: How::Listed,
+                                partly: None,
                             }
                         })
                         .collect(),

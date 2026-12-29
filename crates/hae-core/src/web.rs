@@ -38,6 +38,10 @@ const CRAWL_IDLE: Duration = Duration::from_secs(600);
 /// §1.5: the first-use notice.
 pub const FIRST_USE: &str = "Web tools are on. A search sends your query to the public sites chosen for it (each result lists them) and keeps the pages it reads in a local index (<data_dir>/web/index). Nothing goes to Haecceity's authors or to a search company. /web says how it is set · Settings › Web in the web page stops the recording or turns it off.";
 
+/// `web.server.url` is set and the engine does not use it (\[A18\]). The address is not repeated: it may hold a password.
+pub const SERVER_NOT_USED: &str =
+    "the search server's address is not https and not this machine: it is not used";
+
 impl WebStack {
     /// The engine over a given fetcher (tests: `Net::for_tests` on the fixture web) with no index.
     pub fn given(net: Net, cfg: WebConfig) -> anyhow::Result<WebStack> {
@@ -235,7 +239,8 @@ fn system_lang() -> Option<String> {
 
 /// Builds the process's engine: `<state_dir>/web/` (cache, `log.jsonl`) and `<data_dir>/web/` (index, the
 /// notice marker), both `0700`. The index opens when `web.index.record` is on; pages of a host now on the
-/// deny list are purged from it (WE8 deviation 5) and never come back from a query (`Web::search`).
+/// deny list are purged from it (WE8 deviation 5; when another process holds the index, once that one ends) and never
+/// come back from a query (`Web::search`).
 pub fn build(
     loaded: &LoadedConfig,
     data_dir: &Path,
@@ -257,6 +262,9 @@ pub fn build(
         global_inflight: 16,
     })?;
     let mut warnings = Vec::new();
+    if w.server.url.is_some() && cfg.server.is_none() {
+        warnings.push(format!("web: {SERVER_NOT_USED}"));
+    }
     let index = if w.index.record {
         let limits = IndexLimits {
             max_bytes: (w.index.max_gb.max(0.0) * (1u64 << 30) as f64) as u64,
@@ -265,7 +273,7 @@ pub fn build(
         match LocalIndex::open(&data.join("index"), limits) {
             Ok(i) => {
                 let deny = cfg.deny.clone();
-                let n = i.purge(&|host| deny.matches(host, None));
+                let n = i.purge_or_later(move |host| deny.matches(host, None));
                 if n > 0 {
                     warnings.push(format!(
                         "web: removed {n} pages of hosts on your deny list from the local index"
@@ -313,6 +321,87 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WE14 row 22: a server address the engine does not use is said at start and by `/web`, without the address.
+    #[test]
+    fn a_server_that_is_not_https_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loaded = LoadedConfig::default();
+        loaded.config.web.index.record = false;
+        let mut stack = |url: Option<&str>| {
+            loaded.config.web.server.url = url.map(str::to_owned);
+            build(&loaded, dir.path(), None, None).unwrap()
+        };
+        let said = format!("web: {SERVER_NOT_USED}");
+        for bad in ["http://me:pw@search.example.org", "search.example.org"] {
+            let s = stack(Some(bad));
+            assert!(s.take_startup().contains(&said), "{bad}: {:?}", s.warnings);
+            let (text, data) = crate::commands::web::status(&s, None);
+            assert!(
+                text.contains(&format!("server: none ({SERVER_NOT_USED})\n")),
+                "{text}"
+            );
+            assert!(!text.contains("example.org"), "{text}");
+            assert!(data["server"].is_null());
+        }
+        for good in [
+            None,
+            Some("https://search.example.org"),
+            Some("http://127.0.0.1:7878"),
+        ] {
+            let s = stack(good);
+            assert!(!s.warnings.contains(&said), "{good:?}");
+            let (text, _) = crate::commands::web::status(&s, None);
+            assert!(!text.contains(SERVER_NOT_USED), "{text}");
+        }
+    }
+
+    /// WE14 row 12: the deny-list purge another process's writer kept out is done when that one ends.
+    #[test]
+    fn a_purge_kept_out_by_another_writer_is_done_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = |host: &str, words: &str| hae_web::Page {
+            url: hae_web::Url::parse(&format!("https://{host}/a")).unwrap(),
+            canonical: hae_web::Url::parse(&format!("https://{host}/a")).unwrap(),
+            title: host.into(),
+            lang: None,
+            kind: hae_web::Kind::Docs,
+            published: None,
+            fetched: chrono::Utc::now(),
+            headings: Vec::new(),
+            markdown: words.repeat(20),
+            links: Vec::new(),
+            signals: Default::default(),
+            source: "webfetch".into(),
+            simhash: 0,
+        };
+        let (bad, good) = (
+            page("bad.example", "text of the denied host. "),
+            page("good.example", "text of the other host. "),
+        );
+        let data = dir.path().join("web");
+        create_private_dir(&data).unwrap();
+        let other = LocalIndex::open(&data.join("index"), IndexLimits::default()).unwrap();
+        other.record(&bad);
+        other.record(&good);
+        other.flush();
+
+        let mut loaded = LoadedConfig::default();
+        loaded.config.web.deny_domains = vec!["bad.example".into()];
+        let stack = build(&loaded, dir.path(), None, None).unwrap();
+        let index = stack.index.as_ref().unwrap();
+        assert!(
+            index.get(&bad.url).is_some(),
+            "the other one has the writer"
+        );
+        drop(other);
+        let start = std::time::Instant::now();
+        while index.get(&bad.url).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(60), "never purged");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(index.get(&good.url).is_some());
+    }
 
     /// §1.5: the notice once per data directory; the folders are private.
     #[test]

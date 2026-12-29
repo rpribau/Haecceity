@@ -12,7 +12,8 @@ import { Lines } from "./Lines";
 import { ChildLine, childAsk, QueuedLine, TaskBody, taskLabel, taskState } from "./Subagent";
 import { asksHere } from "./batch";
 import { factWords, pictureOf } from "./Picture";
-import { cutWords, failedWord, refused, verb, whoDecided, isTask } from "./turns";
+import { openSheet } from "../dialogs/ChatSheets";
+import { cutWords, failedWord, refused, savedSnippet, verb, whoDecided, isTask } from "./turns";
 
 /** What the transcript knows beyond the blocks: the open asks, whether the connection is down, and which calls this
  * window answered (`pages.mine` through the ask ids). */
@@ -30,6 +31,7 @@ export function toolTitle(block: ToolBlock): string {
   if (block.title && block.output !== NOT_RUN) return block.title;
   try {
     const args = JSON.parse(block.args) as Record<string, unknown>;
+    if (block.name === "snippet" && typeof args.name === "string") return `/${args.name.replace(/^\//, "")}`;
     for (const key of ["command", "description", "filePath", "file_path", "path", "pattern", "query", "url", "name"]) {
       if (typeof args[key] === "string") return args[key] as string;
     }
@@ -69,6 +71,7 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
   const no = refused(block);
   const cut = cutWords(block, child);
   const picture = pictureOf(block);
+  const kept = savedSnippet(block);
   const { word, named } = verb(block);
   const diff = diffOf(block);
   const counts = diff ? diffCounts(diff) : null;
@@ -124,6 +127,13 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
         </div>
         )}
       </details>
+      {kept && !child && (
+        <p className="att-was att-edit">
+          <button type="button" className="link" onClick={() => openSheet({ kind: "snippet", name: kept.name })}>
+            Edit it
+          </button>
+        </p>
+      )}
       {block.subagents?.map((c, i) => <ChildLine key={c.sessionId} c={c} ask={asks[i]} />)}
       {queued && !childAsking && !block.subagents?.length && <QueuedLine block={block} first={queued === "first"} />}
     </div>

@@ -75,6 +75,7 @@ fn fields(section: &str) -> Vec<&'static str> {
         "mcp_catalog" => fields_of::<McpCatalogConfig>(),
         "isolation" => fields_of::<IsolationConfig>(),
         "subagents" => fields_of::<SubagentsConfig>(),
+        "terminal" => fields_of::<TerminalConfig>(),
         _ => &[],
     };
     list.to_vec()
@@ -493,6 +494,15 @@ fn the_direction_is_computed_from_the_values() {
     assert_eq!(
         class(&["team", "chats", "share"], json!("off"), json!("notes")),
         Confirmed
+    );
+    // TERMINAL-PANE.md §10.4: turning terminals on is confirmed, turning them off is not.
+    assert_eq!(
+        class(&["terminal", "enabled"], json!(false), json!(true)),
+        Confirmed
+    );
+    assert_eq!(
+        class(&["terminal", "enabled"], json!(true), json!(false)),
+        Direct
     );
     // [A11]: a forge's certificate and private network only where nobody signed in.
     assert_eq!(

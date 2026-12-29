@@ -187,6 +187,10 @@ pub(crate) mod macos {
         p += "(deny file-read* file-write* (require-all \
               (require-any (regex #\"^/dev/ttys[0-9]+$\") (regex #\"^/dev/tty[p-w][0-9a-f]$\")) \
               (require-not (extension \"com.apple.sandbox.pty\"))))\n";
+        // Rule N (T67-002). `*`, not `localhost`, which lets `::ffff:127.0.0.1` through (measured).
+        for port in hae_config::child::SERVE_PORTS {
+            p += &format!("(deny network-outbound (remote tcp \"*:{port}\"))\n");
+        }
         // `ps` is setuid, which no sandboxed process may exec (M10); it can only list processes.
         p += "(allow process-exec (literal \"/bin/ps\") (with no-sandbox))\n";
         (p, params)

@@ -515,6 +515,9 @@ pub fn build_standalone(
         let mut more = store.apply(memory, now)?;
         // CH2 (CHATS-IN-ONTOLOGY.md §4.1): the chats' `carried`/`probable` against this history.
         let produced = store.apply(produced_all(), now)?;
+        if cfg.git {
+            crate::chat_partly::read(&store, data_dir, &cfg.root, now, &|| false);
+        }
         more.updated += produced.updated;
         more.inserted += produced.inserted;
         more.expired += produced.expired;
@@ -998,6 +1001,11 @@ impl KnowledgeCore {
         changed |= self.backfill(store, now);
         // CH2 (§4.1): every chat's `carried` and `probable` commits against the history read now.
         changed |= apply(store, produced_all(), now);
+        // AR1: which of the `probable` ones hold the chat's own lines.
+        if git && let Some(data) = &self.opts.data_dir {
+            let stop = || self.stop.load(Ordering::SeqCst);
+            changed |= crate::chat_partly::read(store, data, &self.extract.root, now, &stop);
+        }
         // CH4: the notes file of record, after the chats so a note's turn is there to point at.
         changed |= self.notes_now(store, now);
         progress.finish();

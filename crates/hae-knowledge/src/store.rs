@@ -100,6 +100,12 @@ pub trait Store: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// AR1 (V0.3.2-PART-B.md §7.3): the live `probable` commits whose diff was not read yet, the
+    /// newest commit first.
+    fn guessed(&self) -> Result<Vec<crate::prov::Guess>> {
+        Ok(Vec::new())
+    }
+
     /// §4.3: which chats made `name` (a file, a symbol, a commit or a card), newest first, at
     /// most `limit`. `Invalid` when the name does not resolve.
     fn made(&self, name: &str, limit: u32) -> Result<Made> {

@@ -5,7 +5,7 @@ hand, run the script again after changing `Cargo.lock` (`--check` fails when thi
 itself is MIT licensed (see `LICENSE`). This file lists facts taken from each crate's declared SPDX licence
 and its published licence files; it is not legal advice.
 
-675 third-party packages are in `Cargo.lock`. **Use** says how each reaches the build: `linked`
+679 third-party packages are in `Cargo.lock`. **Use** says how each reaches the build: `linked`
 means a normal (non-dev, non-build) dependency path from the `hae` binary on some target (`cargo tree
 -e normal --target all`, so a superset of what one platform links); `proc-macro` crates are on that path
 but only run inside the compiler; `build/dev only` crates are reached only through build scripts or tests;
@@ -13,13 +13,13 @@ but only run inside the compiler; `build/dev only` crates are reached only throu
 
 ## Licence check of the linked crates
 
-490 crates are linked into `hae`. Each must be usable under one of: MIT, MIT-0, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, 0BSD, ISC, Zlib, zlib-acknowledgement, Unicode-3.0, Unicode-DFS-2016, Unlicense, CC0-1.0, BSL-1.0, MPL-2.0, CDLA-Permissive-2.0 (the script fails otherwise). Their licence and NOTICE files are
+503 crates are linked into `hae`. Each must be usable under one of: MIT, MIT-0, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, 0BSD, ISC, Zlib, zlib-acknowledgement, Unicode-3.0, Unicode-DFS-2016, Unlicense, CC0-1.0, BSL-1.0, MPL-2.0, CDLA-Permissive-2.0 (the script fails otherwise). Their licence and NOTICE files are
 reproduced at the end of this file, as MIT, BSD, ISC and Apache-2.0 ask for binaries; MPL-2.0 crates
 are used unmodified, and their source is at the repository named in their row.
 
 Linked crates whose expression names a copyleft licence (used under the permissive alternative it offers): `r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later).
 Linked crates that fail the allow-list: none.
-Linked crates that ship no licence file (their declared SPDX licence applies): `adobe-cmap-parser 0.4.1` (MIT), `agent-client-protocol 5.9.0` (Apache-2.0), `agent-client-protocol-schema 1.25.0` (Apache-2.0), `alloc-stdlib 0.3.0` (BSD-3-Clause), `eventsource-stream 0.2.3` (MIT OR Apache-2.0), `htmlescape 0.3.1` (Apache-2.0 / MIT / MPL-2.0), `http-serde 2.1.1` (Apache-2.0 OR MIT), `jni 0.22.4` (MIT OR Apache-2.0), `jsonschema-regex 0.61.1` (MIT), `jsonschema-value 0.61.1` (MIT), `ownedbytes 0.9.0` (MIT), `pdf-extract 0.12.1` (MIT), `r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `rsqlite-vfs 0.2.0` (MIT), `rustls-platform-verifier-android 0.2.0` (MIT OR Apache-2.0), `selectors 0.41.0` (MPL-2.0), `tantivy-bitpacker 0.27.0` (MIT), `tantivy-columnar 0.27.0` (MIT), `tantivy-common 0.27.0` (MIT), `tantivy-query-grammar 0.27.0` (MIT), `tantivy-sstable 0.27.0` (MIT), `tantivy-stacker 0.27.0` (MIT), `tantivy-tokenizer-api 0.7.0` (MIT), `tree-sitter-cpp 0.23.4` (MIT), `tree-sitter-typescript 0.23.2` (MIT), `type1-encoding-parser 0.1.1` (MIT), `uuid-simd 0.8.0` (MIT), `vsimd 0.8.0` (MIT), `winapi-i686-pc-windows-gnu 0.4.0` (MIT/Apache-2.0), `winapi-x86_64-pc-windows-gnu 0.4.0` (MIT/Apache-2.0).
+Linked crates that ship no licence file (their declared SPDX licence applies): `adobe-cmap-parser 0.4.1` (MIT), `agent-client-protocol 5.9.0` (Apache-2.0), `agent-client-protocol-schema 1.25.0` (Apache-2.0), `alloc-stdlib 0.3.0` (BSD-3-Clause), `eventsource-stream 0.2.3` (MIT OR Apache-2.0), `htmlescape 0.3.1` (Apache-2.0 / MIT / MPL-2.0), `http-serde 2.1.1` (Apache-2.0 OR MIT), `jni 0.22.4` (MIT OR Apache-2.0), `jsonschema-regex 0.61.1` (MIT), `jsonschema-value 0.61.1` (MIT), `ownedbytes 0.9.0` (MIT), `pdf-extract 0.12.1` (MIT), `r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `rsqlite-vfs 0.2.0` (MIT), `rustls-platform-verifier-android 0.2.0` (MIT OR Apache-2.0), `selectors 0.41.0` (MPL-2.0), `tantivy-bitpacker 0.27.0` (MIT), `tantivy-columnar 0.27.0` (MIT), `tantivy-common 0.27.0` (MIT), `tantivy-query-grammar 0.27.0` (MIT), `tantivy-sstable 0.27.0` (MIT), `tantivy-stacker 0.27.0` (MIT), `tantivy-tokenizer-api 0.7.0` (MIT), `tree-sitter-cpp 0.23.4` (MIT), `tree-sitter-java 0.23.5` (MIT), `tree-sitter-kotlin-ng 1.1.0` (MIT), `tree-sitter-ruby 0.23.1` (MIT), `tree-sitter-typescript 0.23.2` (MIT), `type1-encoding-parser 0.1.1` (MIT), `uuid-simd 0.8.0` (MIT), `vsimd 0.8.0` (MIT), `winapi-i686-pc-windows-gnu 0.4.0` (MIT/Apache-2.0), `winapi-x86_64-pc-windows-gnu 0.4.0` (MIT/Apache-2.0).
 
 ## Source ported from other projects
 
@@ -400,7 +400,7 @@ offers a common licence through OR can be used under that one.
 | xml5ever | 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | linked |
 | yansi | 1.0.1 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/yansi | build/dev only |
 
-### MIT (174)
+### MIT (178)
 
 | Crate | Version | Licence | Repository | Use |
 |---|---|---|---|---|
@@ -438,7 +438,7 @@ offers a common licence through OR can be used under that one.
 | fancy-regex | 0.16.2 | MIT | https://github.com/fancy-regex/fancy-regex | linked |
 | fancy-regex | 0.20.2 | MIT | https://github.com/fancy-regex/fancy-regex | linked |
 | feed-rs | 3.1.0 | MIT | https://github.com/feed-rs/feed-rs.git | linked |
-| filedescriptor | 0.8.3 | MIT | https://github.com/wezterm/wezterm | build/dev only |
+| filedescriptor | 0.8.3 | MIT | https://github.com/wezterm/wezterm | linked |
 | fluent-uri | 0.4.1 | MIT | https://github.com/yescallop/fluent-uri-rs | linked |
 | fs_extra | 1.3.0 | MIT | https://github.com/webdesus/fs_extra | build/dev only |
 | generic-array | 0.14.7 | MIT | https://github.com/fizyk20/generic-array.git | linked |
@@ -469,7 +469,7 @@ offers a common licence through OR can be used under that one.
 | mio | 1.2.4 | MIT | https://github.com/tokio-rs/mio | linked |
 | murmurhash32 | 0.4.0 | MIT | https://github.com/quickwit-inc/murmurhash32 | linked |
 | new_debug_unreachable | 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable | linked |
-| nix | 0.28.0 | MIT | https://github.com/nix-rust/nix | build/dev only |
+| nix | 0.28.0 | MIT | https://github.com/nix-rust/nix | linked |
 | nix | 0.29.0 | MIT | https://github.com/nix-rust/nix | not built (in Cargo.lock only) |
 | nix | 0.31.3 | MIT | https://github.com/nix-rust/nix | linked |
 | nom | 7.1.3 | MIT | https://github.com/Geal/nom | linked |
@@ -492,7 +492,7 @@ offers a common licence through OR can be used under that one.
 | phf_shared | 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | linked |
 | plist | 1.10.3 | MIT | https://github.com/ebarnard/rust-plist/ | linked |
 | pom | 1.1.0 | MIT | https://github.com/J-F-Liu/pom.git | linked |
-| portable-pty | 0.9.0 | MIT | https://github.com/wezterm/wezterm | build/dev only |
+| portable-pty | 0.9.0 | MIT | https://github.com/wezterm/wezterm | linked |
 | precomputed-hash | 0.1.1 | MIT | https://github.com/emilio/precomputed-hash | linked |
 | pulldown-cmark | 0.13.6 | MIT | https://github.com/raphlinus/pulldown-cmark | linked |
 | quick-xml | 0.42.0 | MIT | https://github.com/tafia/quick-xml | linked |
@@ -554,9 +554,13 @@ offers a common licence through OR can be used under that one.
 | tree-sitter-c-sharp | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-c-sharp | linked |
 | tree-sitter-cpp | 0.23.4 | MIT | https://github.com/tree-sitter/tree-sitter-cpp | linked |
 | tree-sitter-go | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-go | linked |
+| tree-sitter-java | 0.23.5 | MIT | https://github.com/tree-sitter/tree-sitter-java | linked |
 | tree-sitter-javascript | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-javascript | linked |
+| tree-sitter-kotlin-ng | 1.1.0 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-kotlin | linked |
 | tree-sitter-language | 0.1.9 | MIT | https://github.com/tree-sitter/tree-sitter | linked |
+| tree-sitter-php | 0.25.3 | MIT | https://github.com/tree-sitter/tree-sitter-php | linked |
 | tree-sitter-python | 0.25.0 | MIT | https://github.com/tree-sitter/tree-sitter-python | linked |
+| tree-sitter-ruby | 0.23.1 | MIT | https://github.com/tree-sitter/tree-sitter-ruby | linked |
 | tree-sitter-rust | 0.24.2 | MIT | https://github.com/tree-sitter/tree-sitter-rust | linked |
 | tree-sitter-swift | 0.7.4 | MIT | https://github.com/alex-pinkus/tree-sitter-swift | linked |
 | tree-sitter-typescript | 0.23.2 | MIT | https://github.com/tree-sitter/tree-sitter-typescript | linked |
@@ -576,7 +580,7 @@ offers a common licence through OR can be used under that one.
 | wezterm-dynamic-derive | 0.1.1 | MIT | https://github.com/wezterm/wezterm | not built (in Cargo.lock only) |
 | wezterm-input-types | 0.1.0 | MIT | https://github.com/wez/wezterm | not built (in Cargo.lock only) |
 | winnow | 1.0.5 | MIT | https://github.com/winnow-rs/winnow | linked |
-| winreg | 0.10.1 | MIT | https://github.com/gentoo90/winreg-rs | build/dev only |
+| winreg | 0.10.1 | MIT | https://github.com/gentoo90/winreg-rs | linked |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij | linked |
 
 ### Apache-2.0 OR MIT (55)
@@ -645,11 +649,11 @@ offers a common licence through OR can be used under that one.
 |---|---|---|---|---|
 | bit-set | 0.5.3 | MIT/Apache-2.0 | https://github.com/contain-rs/bit-set | not built (in Cargo.lock only) |
 | bit-vec | 0.6.3 | MIT/Apache-2.0 | https://github.com/contain-rs/bit-vec | not built (in Cargo.lock only) |
-| bitflags | 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags | build/dev only |
+| bitflags | 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags | linked |
 | bs58 | 0.5.1 | MIT/Apache-2.0 | https://github.com/Nullus157/bs58-rs | not built (in Cargo.lock only) |
 | core_detect | 1.0.0 | MIT/Apache-2.0 | https://github.com/thomcc/core_detect | linked |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | https://github.com/dalek-cryptography/curve25519-dalek | proc-macro (runs at compile time, not linked) |
-| downcast-rs | 1.2.1 | MIT/Apache-2.0 | https://github.com/marcianx/downcast-rs | build/dev only |
+| downcast-rs | 1.2.1 | MIT/Apache-2.0 | https://github.com/marcianx/downcast-rs | linked |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator | linked |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | https://github.com/sfackler/fallible-streaming-iterator | linked |
 | ff | 0.13.1 | MIT/Apache-2.0 | https://github.com/zkcrypto/ff | not built (in Cargo.lock only) |
@@ -665,7 +669,7 @@ offers a common licence through OR can be used under that one.
 | psl-types | 2.0.11 | MIT/Apache-2.0 | https://github.com/addr-rs/psl-types | linked |
 | rangemap | 1.9.0 | MIT/Apache-2.0 | https://github.com/jeffparsons/rangemap | linked |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | https://github.com/nox/serde_urlencoded | linked |
-| shell-words | 1.1.1 | MIT/Apache-2.0 | https://github.com/tmiasko/shell-words | build/dev only |
+| shell-words | 1.1.1 | MIT/Apache-2.0 | https://github.com/tmiasko/shell-words | linked |
 | stringprep | 0.1.5 | MIT/Apache-2.0 | https://github.com/sfackler/rust-stringprep | linked |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 | https://github.com/mcgoo/vcpkg-rs | build/dev only |
 | version_check | 0.9.5 | MIT/Apache-2.0 | https://github.com/SergioBenitez/version_check | build/dev only |
@@ -781,7 +785,7 @@ offers a common licence through OR can be used under that one.
 |---|---|---|---|---|
 | bytecount | 0.6.9 | Apache-2.0/MIT | https://github.com/llogiq/bytecount | linked |
 | postscript | 0.14.1 | Apache-2.0/MIT | https://github.com/bodoni/postscript | linked |
-| shared_library | 0.1.9 | Apache-2.0/MIT | https://github.com/tomaka/shared_library/ | build/dev only |
+| shared_library | 0.1.9 | Apache-2.0/MIT | https://github.com/tomaka/shared_library/ | linked |
 | signal-hook | 0.3.18 | Apache-2.0/MIT | https://github.com/vorner/signal-hook | linked |
 
 ### MPL-2.0 (4)
@@ -896,7 +900,7 @@ offers a common licence through OR can be used under that one.
 
 | Crate | Version | Licence | Repository | Use |
 |---|---|---|---|---|
-| serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 | https://github.com/de-vri-es/serial2-rs | build/dev only |
+| serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 | https://github.com/de-vri-es/serial2-rs | linked |
 
 ### BSD-3-Clause AND BSD-2-Clause (1)
 
@@ -1039,7 +1043,6 @@ fails this script and `ui/vite.config.ts`.
 | hast-util-to-text | 4.0.5 | MIT |
 | hast-util-whitespace | 3.0.0 | MIT |
 | highlight.js | 11.11.2 | BSD-3-Clause |
-| html-url-attributes | 3.0.1 | MIT |
 | inline-style-parser | 0.2.9 | MIT |
 | is-plain-obj | 4.1.0 | MIT |
 | longest-streak | 3.1.0 | MIT |
@@ -1085,7 +1088,6 @@ fails this script and `ui/vite.config.ts`.
 | property-information | 7.2.0 | MIT |
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |
-| react-markdown | 10.1.0 | MIT |
 | rehype-highlight | 7.0.2 | MIT |
 | remark-gfm | 4.0.1 | MIT |
 | remark-parse | 11.0.0 | MIT |
@@ -1596,7 +1598,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### ahash 0.8.12 (LICENSE-APACHE), arc-swap 1.9.5 (LICENSE-APACHE), atomic-waker 1.1.2 (LICENSE-APACHE), base64 0.22.1 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), bstr 0.2.17 (LICENSE-APACHE), bstr 1.13.1 (LICENSE-APACHE), bumpalo 3.20.3 (LICENSE-APACHE), cff-parser 0.2.0 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), core-foundation 0.10.1 (LICENSE-APACHE), core-foundation-sys 0.8.7 (LICENSE-APACHE), core_detect 1.0.0 (LICENSE-APACHE), critical-section 1.2.0 (LICENSE-APACHE), crossbeam-channel 0.5.17 (LICENSE-APACHE), crossbeam-deque 0.8.8 (LICENSE-APACHE), crossbeam-epoch 0.9.21 (LICENSE-APACHE), crossbeam-utils 0.8.23 (LICENSE-APACHE), either 1.19.0 (LICENSE-APACHE), encoding_rs_io 0.1.8 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), errno 0.3.14 (LICENSE-APACHE), euclid 0.20.14 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), fixedbitset 0.5.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), fnv 1.0.7 (LICENSE-APACHE), form_urlencoded 1.2.2 (LICENSE-APACHE), fraction 0.17.0 (LICENSE-APACHE), fs4 0.13.1 (LICENSE-APACHE), futures-lite 2.7.0 (LICENSE-APACHE), hashbrown 0.15.5 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), heck 0.5.0 (LICENSE-APACHE), html5ever 0.40.1 (LICENSE-APACHE), httparse 1.10.1 (LICENSE-APACHE), hyper-rustls 0.27.10 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), itertools 0.14.0 (LICENSE-APACHE), js-sys 0.3.107 (LICENSE-APACHE), lazy_static 1.5.1 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), markup5ever 0.40.0 (LICENSE-APACHE), markup5ever_rcdom 0.40.1+unofficial (LICENSE-APACHE), mime 0.3.18 (LICENSE-APACHE), num 0.4.3 (LICENSE-APACHE), num-bigint 0.4.8 (LICENSE-APACHE), num-complex 0.4.6 (LICENSE-APACHE), num-integer 0.1.47 (LICENSE-APACHE), num-iter 0.1.46 (LICENSE-APACHE), num-rational 0.4.2 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), openssl-probe 0.2.2 (LICENSE-APACHE), parking 2.2.1 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), petgraph 0.8.3 (LICENSE-APACHE), psl-types 2.0.11 (LICENSE-APACHE), rayon 1.12.0 (LICENSE-APACHE), rayon-core 1.13.0 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), rustls 0.23.46 (LICENSE-APACHE), rustls-native-certs 0.8.5 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), security-framework 3.7.0 (LICENSE-APACHE), security-framework-sys 2.17.0 (LICENSE-APACHE), serde_with 3.25.0 (LICENSE-APACHE), servo_arc 0.5.0 (LICENSE-APACHE), signal-hook 0.3.18 (LICENSE-APACHE), signal-hook-mio 0.2.5 (LICENSE-APACHE), signal-hook-registry 1.4.8 (LICENSE-APACHE), simd_cesu8 1.2.0 (LICENSE-APACHE), similar 3.2.1 (LICENSE), smallvec 1.16.5 (LICENSE-APACHE), socket2 0.6.5 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), string_cache 0.11.0 (LICENSE-APACHE), tempfile 3.27.0 (LICENSE-APACHE), tendril 0.5.1 (LICENSE-APACHE), thread_local 1.1.10 (LICENSE-APACHE), ttf-parser 0.25.1 (LICENSE-APACHE), tungstenite 0.29.0 (LICENSE-APACHE), unicase 2.10.0 (LICENSE-APACHE), unicode-bidi 0.3.18 (LICENSE-APACHE), unicode-normalization 0.1.26 (LICENSE-APACHE), unicode-properties 0.1.5 (LICENSE-APACHE), unicode-segmentation 1.13.3 (LICENSE-APACHE), unicode-truncate 2.0.1 (LICENSE-APACHE), unicode-width 0.2.3 (LICENSE-APACHE), unicode-xid 0.2.6 (LICENSE-APACHE), unwrap-infallible 1.0.0 (LICENSE-APACHE), url 2.5.8 (LICENSE-APACHE), uuid 1.29.3 (LICENSE-APACHE), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE), wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE), wasm-bindgen 0.2.130 (LICENSE-APACHE), wasm-bindgen-futures 0.4.80 (LICENSE-APACHE), wasm-bindgen-macro-support 0.2.130 (LICENSE-APACHE), wasm-bindgen-shared 0.2.130 (LICENSE-APACHE), web-sys 0.3.107 (LICENSE-APACHE), web_atoms 0.3.0 (LICENSE-APACHE), weezl 0.1.12 (LICENSE-APACHE), wit-bindgen 0.57.1 (LICENSE-APACHE), xml5ever 0.40.0 (LICENSE-APACHE), yaml-rust 0.4.5 (LICENSE-APACHE)
+### ahash 0.8.12 (LICENSE-APACHE), arc-swap 1.9.5 (LICENSE-APACHE), atomic-waker 1.1.2 (LICENSE-APACHE), base64 0.22.1 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 1.3.2 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), bstr 0.2.17 (LICENSE-APACHE), bstr 1.13.1 (LICENSE-APACHE), bumpalo 3.20.3 (LICENSE-APACHE), cff-parser 0.2.0 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), core-foundation 0.10.1 (LICENSE-APACHE), core-foundation-sys 0.8.7 (LICENSE-APACHE), core_detect 1.0.0 (LICENSE-APACHE), critical-section 1.2.0 (LICENSE-APACHE), crossbeam-channel 0.5.17 (LICENSE-APACHE), crossbeam-deque 0.8.8 (LICENSE-APACHE), crossbeam-epoch 0.9.21 (LICENSE-APACHE), crossbeam-utils 0.8.23 (LICENSE-APACHE), either 1.19.0 (LICENSE-APACHE), encoding_rs_io 0.1.8 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), errno 0.3.14 (LICENSE-APACHE), euclid 0.20.14 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), fixedbitset 0.5.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), fnv 1.0.7 (LICENSE-APACHE), form_urlencoded 1.2.2 (LICENSE-APACHE), fraction 0.17.0 (LICENSE-APACHE), fs4 0.13.1 (LICENSE-APACHE), futures-lite 2.7.0 (LICENSE-APACHE), hashbrown 0.15.5 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), heck 0.5.0 (LICENSE-APACHE), html5ever 0.40.1 (LICENSE-APACHE), httparse 1.10.1 (LICENSE-APACHE), hyper-rustls 0.27.10 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), itertools 0.14.0 (LICENSE-APACHE), js-sys 0.3.107 (LICENSE-APACHE), lazy_static 1.5.1 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), markup5ever 0.40.0 (LICENSE-APACHE), markup5ever_rcdom 0.40.1+unofficial (LICENSE-APACHE), mime 0.3.18 (LICENSE-APACHE), num 0.4.3 (LICENSE-APACHE), num-bigint 0.4.8 (LICENSE-APACHE), num-complex 0.4.6 (LICENSE-APACHE), num-integer 0.1.47 (LICENSE-APACHE), num-iter 0.1.46 (LICENSE-APACHE), num-rational 0.4.2 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), openssl-probe 0.2.2 (LICENSE-APACHE), parking 2.2.1 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), petgraph 0.8.3 (LICENSE-APACHE), psl-types 2.0.11 (LICENSE-APACHE), rayon 1.12.0 (LICENSE-APACHE), rayon-core 1.13.0 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), rustls 0.23.46 (LICENSE-APACHE), rustls-native-certs 0.8.5 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), security-framework 3.7.0 (LICENSE-APACHE), security-framework-sys 2.17.0 (LICENSE-APACHE), serde_with 3.25.0 (LICENSE-APACHE), servo_arc 0.5.0 (LICENSE-APACHE), signal-hook 0.3.18 (LICENSE-APACHE), signal-hook-mio 0.2.5 (LICENSE-APACHE), signal-hook-registry 1.4.8 (LICENSE-APACHE), simd_cesu8 1.2.0 (LICENSE-APACHE), similar 3.2.1 (LICENSE), smallvec 1.16.5 (LICENSE-APACHE), socket2 0.6.5 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), string_cache 0.11.0 (LICENSE-APACHE), tempfile 3.27.0 (LICENSE-APACHE), tendril 0.5.1 (LICENSE-APACHE), thread_local 1.1.10 (LICENSE-APACHE), ttf-parser 0.25.1 (LICENSE-APACHE), tungstenite 0.29.0 (LICENSE-APACHE), unicase 2.10.0 (LICENSE-APACHE), unicode-bidi 0.3.18 (LICENSE-APACHE), unicode-normalization 0.1.26 (LICENSE-APACHE), unicode-properties 0.1.5 (LICENSE-APACHE), unicode-segmentation 1.13.3 (LICENSE-APACHE), unicode-truncate 2.0.1 (LICENSE-APACHE), unicode-width 0.2.3 (LICENSE-APACHE), unicode-xid 0.2.6 (LICENSE-APACHE), unwrap-infallible 1.0.0 (LICENSE-APACHE), url 2.5.8 (LICENSE-APACHE), uuid 1.29.3 (LICENSE-APACHE), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE), wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE), wasm-bindgen 0.2.130 (LICENSE-APACHE), wasm-bindgen-futures 0.4.80 (LICENSE-APACHE), wasm-bindgen-macro-support 0.2.130 (LICENSE-APACHE), wasm-bindgen-shared 0.2.130 (LICENSE-APACHE), web-sys 0.3.107 (LICENSE-APACHE), web_atoms 0.3.0 (LICENSE-APACHE), weezl 0.1.12 (LICENSE-APACHE), wit-bindgen 0.57.1 (LICENSE-APACHE), xml5ever 0.40.0 (LICENSE-APACHE), yaml-rust 0.4.5 (LICENSE-APACHE)
 
 ```text
 Apache License
@@ -3145,7 +3147,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### bit-set 0.11.1 (LICENSE-APACHE), bit-set 0.8.0 (LICENSE-APACHE), bit-vec 0.10.2 (LICENSE-APACHE), bit-vec 0.8.0 (LICENSE-APACHE), downcast-rs 2.0.2 (LICENSE-APACHE), hashlink 0.12.3 (LICENSE-APACHE), linked-hash-map 0.5.6 (LICENSE-APACHE), minimal-lexical 0.2.1 (LICENSE-APACHE)
+### bit-set 0.11.1 (LICENSE-APACHE), bit-set 0.8.0 (LICENSE-APACHE), bit-vec 0.10.2 (LICENSE-APACHE), bit-vec 0.8.0 (LICENSE-APACHE), downcast-rs 1.2.1 (LICENSE-APACHE), downcast-rs 2.0.2 (LICENSE-APACHE), hashlink 0.12.3 (LICENSE-APACHE), linked-hash-map 0.5.6 (LICENSE-APACHE), minimal-lexical 0.2.1 (LICENSE-APACHE), shared_library 0.1.9 (LICENSE-APACHE)
 
 ```text
 Apache License
@@ -3381,7 +3383,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### bitflags 2.13.2 (LICENSE-MIT), fraction 0.17.0 (LICENSE-MIT), log 0.4.35 (LICENSE-MIT), num 0.4.3 (LICENSE-MIT), num-bigint 0.4.8 (LICENSE-MIT), num-complex 0.4.6 (LICENSE-MIT), num-integer 0.1.47 (LICENSE-MIT), num-iter 0.1.46 (LICENSE-MIT), num-rational 0.4.2 (LICENSE-MIT), num-traits 0.2.19 (LICENSE-MIT), regex 1.13.2 (LICENSE-MIT), regex-automata 0.4.19 (LICENSE-MIT), regex-syntax 0.8.12 (LICENSE-MIT)
+### bitflags 1.3.2 (LICENSE-MIT), bitflags 2.13.2 (LICENSE-MIT), fraction 0.17.0 (LICENSE-MIT), log 0.4.35 (LICENSE-MIT), num 0.4.3 (LICENSE-MIT), num-bigint 0.4.8 (LICENSE-MIT), num-complex 0.4.6 (LICENSE-MIT), num-integer 0.1.47 (LICENSE-MIT), num-iter 0.1.46 (LICENSE-MIT), num-rational 0.4.2 (LICENSE-MIT), num-traits 0.2.19 (LICENSE-MIT), regex 1.13.2 (LICENSE-MIT), regex-automata 0.4.19 (LICENSE-MIT), regex-syntax 0.8.12 (LICENSE-MIT)
 
 ```text
 Copyright (c) 2014 The Rust Project Developers
@@ -6684,7 +6686,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### downcast-rs 2.0.2 (LICENSE-MIT)
+### downcast-rs 1.2.1 (LICENSE-MIT), downcast-rs 2.0.2 (LICENSE-MIT)
 
 ```text
 Copyright (c) 2020 Ashish Myles and contributors
@@ -7742,6 +7744,32 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The MIT License (MIT)
 
 Copyright (c) 2015-2020 the fiat-crypto authors (see the AUTHORS file).
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### filedescriptor 0.8.3 (LICENSE.md), portable-pty 0.9.0 (LICENSE.md)
+
+```text
+MIT License
+
+Copyright (c) 2018 Wez Furlong
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -12076,7 +12104,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### nix 0.31.3 (LICENSE)
+### nix 0.28.0 (LICENSE), nix 0.31.3 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -15388,6 +15416,53 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+### serial2 0.2.39 (LICENSE-APACHE)
+
+```text
+Copyright 2021, Maarten de Vries <maarten@de-vri.es>
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+### serial2 0.2.39 (LICENSE-BSD)
+
+```text
+BSD 2-Clause License
+
+Copyright (c) 2021, Maarten de Vries <maarten@de-vri.es>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ### sha2 0.11.1 (LICENSE-MIT)
 
 ```text
@@ -15443,6 +15518,272 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+### shared_library 0.1.9 (LICENSE-MIT)
+
+```text
+Copyright (c) 2017 Pierre Krieger
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### shell-words 1.1.1 (LICENSE-APACHE)
+
+```text
+Apache License
+                         Version 2.0, January 2004
+                      http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+  "License" shall mean the terms and conditions for use, reproduction,
+  and distribution as defined by Sections 1 through 9 of this document.
+
+  "Licensor" shall mean the copyright owner or entity authorized by
+  the copyright owner that is granting the License.
+
+  "Legal Entity" shall mean the union of the acting entity and all
+  other entities that control, are controlled by, or are under common
+  control with that entity. For the purposes of this definition,
+  "control" means (i) the power, direct or indirect, to cause the
+  direction or management of such entity, whether by contract or
+  otherwise, or (ii) ownership of fifty percent (50%) or more of the
+  outstanding shares, or (iii) beneficial ownership of such entity.
+
+  "You" (or "Your") shall mean an individual or Legal Entity
+  exercising permissions granted by this License.
+
+  "Source" form shall mean the preferred form for making modifications,
+  including but not limited to software source code, documentation
+  source, and configuration files.
+
+  "Object" form shall mean any form resulting from mechanical
+  transformation or translation of a Source form, including but
+  not limited to compiled object code, generated documentation,
+  and conversions to other media types.
+
+  "Work" shall mean the work of authorship, whether in Source or
+  Object form, made available under the License, as indicated by a
+  copyright notice that is included in or attached to the work
+  (an example is provided in the Appendix below).
+
+  "Derivative Works" shall mean any work, whether in Source or Object
+  form, that is based on (or derived from) the Work and for which the
+  editorial revisions, annotations, elaborations, or other modifications
+  represent, as a whole, an original work of authorship. For the purposes
+  of this License, Derivative Works shall not include works that remain
+  separable from, or merely link (or bind by name) to the interfaces of,
+  the Work and Derivative Works thereof.
+
+  "Contribution" shall mean any work of authorship, including
+  the original version of the Work and any modifications or additions
+  to that Work or Derivative Works thereof, that is intentionally
+  submitted to Licensor for inclusion in the Work by the copyright owner
+  or by an individual or Legal Entity authorized to submit on behalf of
+  the copyright owner. For the purposes of this definition, "submitted"
+  means any form of electronic, verbal, or written communication sent
+  to the Licensor or its representatives, including but not limited to
+  communication on electronic mailing lists, source code control systems,
+  and issue tracking systems that are managed by, or on behalf of, the
+  Licensor for the purpose of discussing and improving the Work, but
+  excluding communication that is conspicuously marked or otherwise
+  designated in writing by the copyright owner as "Not a Contribution."
+
+  "Contributor" shall mean Licensor and any individual or Legal Entity
+  on behalf of whom a Contribution has been received by Licensor and
+  subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+  this License, each Contributor hereby grants to You a perpetual,
+  worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+  copyright license to reproduce, prepare Derivative Works of,
+  publicly display, publicly perform, sublicense, and distribute the
+  Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+  this License, each Contributor hereby grants to You a perpetual,
+  worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+  (except as stated in this section) patent license to make, have made,
+  use, offer to sell, sell, import, and otherwise transfer the Work,
+  where such license applies only to those patent claims licensable
+  by such Contributor that are necessarily infringed by their
+  Contribution(s) alone or by combination of their Contribution(s)
+  with the Work to which such Contribution(s) was submitted. If You
+  institute patent litigation against any entity (including a
+  cross-claim or counterclaim in a lawsuit) alleging that the Work
+  or a Contribution incorporated within the Work constitutes direct
+  or contributory patent infringement, then any patent licenses
+  granted to You under this License for that Work shall terminate
+  as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+  Work or Derivative Works thereof in any medium, with or without
+  modifications, and in Source or Object form, provided that You
+  meet the following conditions:
+
+  (a) You must give any other recipients of the Work or
+      Derivative Works a copy of this License; and
+
+  (b) You must cause any modified files to carry prominent notices
+      stating that You changed the files; and
+
+  (c) You must retain, in the Source form of any Derivative Works
+      that You distribute, all copyright, patent, trademark, and
+      attribution notices from the Source form of the Work,
+      excluding those notices that do not pertain to any part of
+      the Derivative Works; and
+
+  (d) If the Work includes a "NOTICE" text file as part of its
+      distribution, then any Derivative Works that You distribute must
+      include a readable copy of the attribution notices contained
+      within such NOTICE file, excluding those notices that do not
+      pertain to any part of the Derivative Works, in at least one
+      of the following places: within a NOTICE text file distributed
+      as part of the Derivative Works; within the Source form or
+      documentation, if provided along with the Derivative Works; or,
+      within a display generated by the Derivative Works, if and
+      wherever such third-party notices normally appear. The contents
+      of the NOTICE file are for informational purposes only and
+      do not modify the License. You may add Your own attribution
+      notices within Derivative Works that You distribute, alongside
+      or as an addendum to the NOTICE text from the Work, provided
+      that such additional attribution notices cannot be construed
+      as modifying the License.
+
+  You may add Your own copyright statement to Your modifications and
+  may provide additional or different license terms and conditions
+  for use, reproduction, or distribution of Your modifications, or
+  for any such Derivative Works as a whole, provided Your use,
+  reproduction, and distribution of the Work otherwise complies with
+  the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+  any Contribution intentionally submitted for inclusion in the Work
+  by You to the Licensor shall be under the terms and conditions of
+  this License, without any additional terms or conditions.
+  Notwithstanding the above, nothing herein shall supersede or modify
+  the terms of any separate license agreement you may have executed
+  with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+  names, trademarks, service marks, or product names of the Licensor,
+  except as required for reasonable and customary use in describing the
+  origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+  agreed to in writing, Licensor provides the Work (and each
+  Contributor provides its Contributions) on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+  implied, including, without limitation, any warranties or conditions
+  of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+  PARTICULAR PURPOSE. You are solely responsible for determining the
+  appropriateness of using or redistributing the Work and assume any
+  risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+  whether in tort (including negligence), contract, or otherwise,
+  unless required by applicable law (such as deliberate and grossly
+  negligent acts) or agreed to in writing, shall any Contributor be
+  liable to You for damages, including any direct, indirect, special,
+  incidental, or consequential damages of any character arising as a
+  result of this License or out of the use or inability to use the
+  Work (including but not limited to damages for loss of goodwill,
+  work stoppage, computer failure or malfunction, or any and all
+  other commercial damages or losses), even if such Contributor
+  has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+  the Work or Derivative Works thereof, You may choose to offer,
+  and charge a fee for, acceptance of support, warranty, indemnity,
+  or other liability obligations and/or rights consistent with this
+  License. However, in accepting such obligations, You may act only
+  on Your own behalf and on Your sole responsibility, not on behalf
+  of any other Contributor, and only if You agree to indemnify,
+  defend, and hold each Contributor harmless for any liability
+  incurred by, or claims asserted against, such Contributor by reason
+  of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+  To apply the Apache License to your work, attach the following
+  boilerplate notice, with the fields enclosed by brackets "[]"
+  replaced with your own identifying information. (Don't include
+  the brackets!)  The text should be enclosed in the appropriate
+  comment syntax for the file format. We also recommend that a
+  file or class name and description of purpose be included on the
+  same "printed page" as the copyright notice for easier
+  identification within third-party archives.
+
+Copyright [yyyy] [name of copyright owner]
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+### shell-words 1.1.1 (LICENSE-MIT)
+
+```text
+Copyright (c) 2016 Tomasz Miąsko
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 ### signal-hook 0.3.18 (LICENSE-MIT), signal-hook-mio 0.2.5 (LICENSE-MIT), signal-hook-registry 1.4.8 (LICENSE-MIT)
@@ -16829,6 +17170,33 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### tree-sitter-php 0.25.3 (LICENSE)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2017 Josh Vera, GitHub
+Copyright (c) 2019 Max Brunsfeld, Amaan Qureshi, Christian Frøystad, Caleb White
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### tree-sitter-python 0.25.0 (LICENSE)
 
 ```text
@@ -18144,6 +18512,30 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### winreg 0.10.1 (LICENSE)
+
+```text
+Copyright (c) 2015 Igor Shaula
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ### yaml-rust 0.4.5 (LICENSE-MIT)

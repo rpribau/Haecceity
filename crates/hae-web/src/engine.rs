@@ -148,6 +148,18 @@ struct Info {
     primary: bool,
 }
 
+/// The live page reads of one search.
+#[derive(Debug, Default)]
+struct Reads {
+    /// Reads tried (S20: at most [`MAX_READS`]).
+    count: usize,
+    /// Pages read, by the host that served them.
+    hosts: HashMap<String, usize>,
+}
+
+/// How the refusal line of [`NetError::RateLimited`] starts.
+const RATE_LIMITED: &str = "rate-limited by ";
+
 /// OSV's ecosystem name for the planner's.
 fn osv_ecosystem(eco: &str) -> Option<&'static str> {
     Some(match eco {
@@ -189,7 +201,7 @@ pub fn refusal_line(e: &NetError) -> String {
             "blocked by the site's bot protection; not retried. Open it in a browser.".into()
         }
         NetError::RateLimited { host, retry_after } => format!(
-            "rate-limited by {}; try again after {} s",
+            "{RATE_LIMITED}{}; try again after {} s",
             c(host),
             retry_after.as_secs().max(1)
         ),
@@ -790,7 +802,7 @@ impl Web {
         let mut candidates: Vec<rank::Candidate> = Vec::new();
         let mut read_pages: Vec<Page> = Vec::new();
         let mut seen_urls: HashSet<Url> = HashSet::new();
-        let mut reads = 0usize;
+        let mut reads = Reads::default();
         // S16 (T45-019): a host the lists refuse never comes back, whichever source named it.
         let listed = |u: &Url| {
             u.host_str()
@@ -815,13 +827,13 @@ impl Web {
             candidates.extend(cand);
         }
         // §3.8 bounded link-following: only links whose anchor text shares query terms, depth 1.
-        if plan.read && reads < MAX_READS {
+        if plan.read && reads.count < MAX_READS {
             let refs: Vec<&Page> = read_pages.iter().collect();
             let links = follow_links(&refs, &plan.query, &seen_urls);
             for c in links
                 .into_iter()
                 .filter(|c| listed(&c.url))
-                .take(MAX_READS - reads)
+                .take(MAX_READS - reads.count)
             {
                 let i = Info {
                     title: c.title.clone(),
@@ -900,7 +912,7 @@ impl Web {
         url: &Url,
         fused: f64,
         info: Option<Info>,
-        reads: &mut usize,
+        reads: &mut Reads,
         now: DateTime,
         coverage: &mut Vec<Coverage>,
     ) -> (Option<rank::Candidate>, Option<Page>) {
@@ -942,10 +954,10 @@ impl Web {
                     }
                     item.fetched = Some(p.fetched);
                 }
-                None if *reads < MAX_READS
+                None if reads.count < MAX_READS
                     && self.requests_of(&call.call).len() < MAX_REQUESTS - 2 =>
                 {
-                    *reads += 1;
+                    reads.count += 1;
                     let named = plan.pages.contains(url);
                     // T45-033: a page read from a URL the model shaped may echo that data in its links.
                     let echo = named && self.model_shaped(&call.session, url);
@@ -971,8 +983,17 @@ impl Web {
                                 outcome: Outcome::Skipped(line),
                             });
                         }
-                        Err(_) => {}
+                        Err(line) => {
+                            if let Some(c) = self.one_page_of(url, &line, reads).await
+                                && !coverage.contains(&c)
+                            {
+                                coverage.push(c);
+                            }
+                        }
                         Ok(x) => {
+                            if let Some(h) = x.page.url.host_str() {
+                                *reads.hosts.entry(h.to_owned()).or_default() += 1;
+                            }
                             // T45-011: the text is cited under the URL of the host that served it.
                             if !crate::index::same_host(&x.page.url, url) {
                                 item.host = x.page.url.host_str().unwrap_or("").to_owned();
@@ -1019,6 +1040,26 @@ impl Web {
             }),
             live,
         )
+    }
+
+    /// §3.4 \[A2\]: the coverage line of a host whose `Crawl-delay` left it at the one page this call has read of it:
+    /// `line` is the refusal of a second one.
+    async fn one_page_of(&self, url: &Url, line: &str, reads: &Reads) -> Option<Coverage> {
+        let host = url.host_str()?;
+        if !line.starts_with(RATE_LIMITED) || reads.hosts.get(host) != Some(&1) {
+            return None;
+        }
+        // Read a moment ago for that page: the copy in memory, no request.
+        let robots = self.net.robots(&url.origin(), Role::Fetch).await;
+        let secs = robots.crawl_delay()?.as_secs_f64().ceil();
+        Some(Coverage {
+            source: "page".into(),
+            // The host is cut so that the coverage's own cut leaves the sentence whole.
+            outcome: Outcome::Skipped(format!(
+                "{} asks for {secs} s between requests (Crawl-delay); only one page of it was read",
+                clean_line(&hae_protocol::visible(host), 40)
+            )),
+        })
     }
 
     /// One page `GET` and its extraction; a page the record policy allows goes into the local index. A JavaScript

@@ -202,6 +202,15 @@ const ABSENT: &[c_long] = &[
     libc::SYS_landlock_restrict_self,
 ];
 
+/// The calls that can open a TCP connection with their first bytes (`MSG_FASTOPEN`), past the
+/// check of [`Call::Connect`], and the argument that holds their flags: with that flag "not
+/// supported", as a kernel with it turned off says, and programs fall back to `connect`.
+const SENDS: &[(c_long, usize)] = &[
+    (libc::SYS_sendto, 3),
+    (libc::SYS_sendmsg, 2),
+    (libc::SYS_sendmmsg, 3),
+];
+
 /// `AUDIT_ARCH_*` of this build (`linux/audit.h`; `libc` has none): the ELF machine, 64 bits,
 /// little endian. A 32-bit program's calls have other numbers and are all refused.
 #[cfg(target_arch = "x86_64")]
@@ -256,6 +265,15 @@ pub fn program() -> Vec<sock_filter> {
         for nr in list {
             out.extend([jump(eq, *nr as u32, 0, 1), errno(error)]);
         }
+    }
+    for (nr, flags) in SENDS {
+        out.extend([
+            jump(eq, *nr as u32, 0, 4),
+            load(argument(*flags)),
+            jump(set, libc::MSG_FASTOPEN as u32, 0, 1),
+            errno(libc::EOPNOTSUPP),
+            allow(),
+        ]);
     }
     for (nr, call) in CALLS {
         let nr = *nr as u32;
@@ -333,6 +351,13 @@ mod tests {
         }
         for nr in [libc::SYS_read, libc::SYS_execve, libc::SYS_statx] {
             assert_eq!(go(nr, [0; 4]), allow, "{nr}");
+        }
+        let fast = libc::MSG_FASTOPEN as u32;
+        for (nr, flags) in SENDS {
+            let mut args = [fast; 4];
+            assert_eq!(go(*nr, args), errno(libc::EOPNOTSUPP), "{nr}");
+            args[*flags] = !fast;
+            assert_eq!(go(*nr, args), allow, "{nr}");
         }
         let path = libc::O_PATH as u32;
         assert_eq!(go(libc::SYS_openat, [0, 0, path, 0]), allow);

@@ -73,10 +73,13 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
                 let packet = team.build(&session).map_err(|e| e.to_string())?;
                 let data = serde_json::to_value(&packet).unwrap_or_default();
                 // shortcut: the JSON is the view until TK2's `packet::view` lands, then that text.
-                let text = match hae_team::packet::view(&packet) {
+                let mut text = match hae_team::packet::view(&packet) {
                     t if t.is_empty() => serde_json::to_string_pretty(&packet).unwrap_or_default(),
                     t => t,
                 };
+                if let Some(partly) = team.partly_said(&session, &packet) {
+                    text = format!("{}\n{partly}", text.trim_end());
+                }
                 // Its lines stay lines (T98-006).
                 return Ok(Reply::plain(visible_lines(&text)).with_data(data));
             }

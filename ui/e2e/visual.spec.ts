@@ -5,6 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { AgentEvent, Message, Verdict } from "../src/gen";
 import { bashAsk, capabilities, planAsk, questionAsk, waitingOn } from "./ask-fixtures";
+import { attachOptions, give, proposing, shot, snippetAsk, snippetFixture } from "./attach-fixtures";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
 import { settingsOptions } from "./settings-fixtures";
 import { st6rOptions } from "./settings-st6r-fixtures";
@@ -120,6 +121,12 @@ const blurred = async (page: Page) => {
 };
 const editor = (page: Page) => page.getByRole("combobox", { name: "Message" });
 const childLine = (page: Page) => main(page).locator("details.subagent > summary");
+
+/** The + menu, or one of its rows. */
+async function plusRow(page: Page, name?: RegExp) {
+  await page.getByRole("button", { name: "Attach or use a snippet" }).click();
+  if (name) await page.getByRole("menuitem", { name }).click();
+}
 
 const SCENES: Record<string, Scene> = {
   // SA7c: the approved mock's `one-running`, `report`, `ask`, `reloaded`, `task-runs`, `task-help`, `at-agent`, `at-file`.
@@ -471,6 +478,99 @@ const SCENES: Record<string, Scene> = {
     options: { script: [{ type: "turn_started" }, { type: "turn_finished", reason: { type: "failed", message: "no API key found: set NVIDIA_API_KEY (tried: NVIDIA_API_KEY)" } }], pace: 10 },
     ready: async (page) => expect(page.getByRole("heading", { name: "No key for nvidia" })).toBeVisible(),
   },
+  // AT5b: the states of ATTACH-STEER-IMAGES.md §19 that are the composer's.
+  "attach-menu": {
+    options: attachOptions({ snippets: snippetFixture }),
+    act: async (page) => plusRow(page),
+    ready: async (page) => {
+      await expect(page.getByRole("menuitem", { name: /^All snippets/ })).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: /^Files/ })).toBeFocused();
+    },
+  },
+  // AT7w: the list, the sheet with a refusal, and the agent's proposal that replaces one.
+  "attach-snippets": {
+    options: attachOptions({ snippets: snippetFixture }),
+    act: async (page) => {
+      await plusRow(page, /^All snippets/);
+      await page.getByRole("button", { name: "Delete /check-widths" }).click();
+    },
+    ready: async (page) => expect(page.getByRole("button", { name: "Keep it" })).toBeVisible(),
+  },
+  "attach-snippet-sheet": {
+    options: attachOptions({ snippets: snippetFixture }),
+    act: async (page) => {
+      await plusRow(page, /^New snippet/);
+      await page.getByRole("textbox", { name: "Name" }).fill("check-widths");
+      await page.getByRole("textbox", { name: "Text" }).fill("Take screenshots at 390 px too.");
+      await page.getByRole("button", { name: "Save snippet" }).click();
+    },
+    ready: async (page) => expect(page.getByRole("button", { name: "Replace it" })).toBeVisible(),
+  },
+  "attach-snippet-ask": {
+    options: { ...attachOptions({ snippets: snippetFixture }), script: proposing(snippetAsk({ old_text: snippetFixture[1]!.text, old_description: snippetFixture[1]!.description }, "check-widths")), pace: 5 },
+    ready: async (page) => expect(page.getByRole("button", { name: "Replace it" })).toBeEnabled(),
+  },
+  "attach-finder": {
+    options: attachOptions(),
+    act: async (page) => {
+      await plusRow(page, /^Files/);
+      await page.getByRole("combobox", { name: /^Find a file/ }).fill("pan");
+    },
+    ready: async (page) => expect(page.getByRole("option")).toHaveCount(5),
+  },
+  "attach-folder": {
+    options: attachOptions(),
+    act: async (page) => {
+      await plusRow(page, /^Folder/);
+      await page.getByRole("option").first().click();
+    },
+    ready: async (page) => expect(page.locator(".att-card")).toContainText("62 links"),
+  },
+  "attach-url": {
+    options: attachOptions(),
+    act: async (page) => {
+      await plusRow(page, /^URL/);
+      await page.getByRole("textbox", { name: "Address of the page" }).fill("http://10.0.0.4/panel");
+      await page.keyboard.press("Enter");
+    },
+    ready: async (page) => expect(page.getByRole("alert")).toBeVisible(),
+  },
+  "attach-chips": {
+    options: { ...attachOptions(), snapshot: { settings: { agent: "build", model: "nvidia/small", thinking: true, reasoning_budget: null } } },
+    act: async (page) => {
+      await plusRow(page, /^Files/);
+      for (const i of [0, 4]) await page.getByRole("option").nth(i).click();
+      await page.keyboard.press("Escape");
+      await give(page, "paste", [shot(), { name: "plan.pdf", data: Buffer.from("%PDF-1.7"), type: "application/pdf" }]);
+      await page.getByRole("combobox", { name: "Message" }).fill("The message is cut off at phone width.");
+    },
+    ready: async (page) => {
+      await expect(page.locator(".att-chip")).toHaveCount(3);
+      await expect(page.locator(".att-note")).toHaveCount(2);
+      await expect(page.locator(".att-thumb")).toBeVisible();
+    },
+  },
+  "attach-drop": {
+    options: attachOptions(),
+    act: async (page) => give(page, "dragover", [shot()]),
+    ready: async (page) => expect(page.locator(".att-drop")).toBeVisible(),
+  },
+  steer: {
+    options: attachOptions({ hold: true }),
+    act: async (page) => {
+      const editor = page.getByRole("combobox", { name: "Message" });
+      await editor.fill("Fix the retry message");
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+      await editor.fill("Then run the tests");
+      await page.keyboard.press("Enter");
+      await editor.fill("Look at 390 px as well, and leave the buttons alone.");
+    },
+    ready: async (page) => {
+      await expect(page.getByRole("button", { name: "Steer" })).toBeVisible();
+      await expect(page.getByRole("list", { name: "Queued prompts" })).toBeVisible();
+    },
+  },
   unpaired: {
     pair: false,
     ready: async (page) => expect(page.getByRole("heading", { name: "Open the link from your terminal" })).toBeVisible(),
@@ -480,7 +580,7 @@ const SCENES: Record<string, Scene> = {
 const WIDTHS: [number, number, string[]][] = [
   [1440, 900, Object.keys(SCENES).filter((n) => n !== "sheet")],
   [820, 900, ["empty", "done", "permission", "plan", "question", "trust", "evidence", "nokey"]],
-  [390, 844, ["empty", "palette", "sheet", "streaming", "unpaired", "permission", "plan", "question", "trust", "settings-overview", "settings-providers", "settings-model-sheet", "settings-knowledge", "settings-confirm", "settings-web", "settings-memory", "settings-terminal", "settings-knowledge-ask", "settings-connections", "settings-server", "settings-add-program", "evidence", "nokey", "knowledge", "team-board", ...Object.keys(SCENES).filter((n) => n.startsWith("subagent-"))]],
+  [390, 844, ["empty", "palette", "sheet", "streaming", "unpaired", "permission", "plan", "question", "trust", "settings-overview", "settings-providers", "settings-model-sheet", "settings-knowledge", "settings-confirm", "settings-web", "settings-memory", "settings-terminal", "settings-knowledge-ask", "settings-connections", "settings-server", "settings-add-program", "evidence", "nokey", "knowledge", "team-board", ...Object.keys(SCENES).filter((n) => /^(subagent-|attach-|steer$)/.test(n))]],
 ];
 
 for (const scheme of ["dark", "light"] as const) {

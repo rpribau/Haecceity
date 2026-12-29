@@ -4,6 +4,8 @@
 import type {
   AgentEvent,
   AgentInfo,
+  AttachLimits,
+  AttachRef,
   AttachResult,
   ClosedParams,
   CommandInfo,
@@ -23,9 +25,10 @@ import type {
   AgentsListResult,
   SubagentInfo,
 } from "../gen";
-import { allowedWhileBusy, classify, type Action } from "../commands";
+import { allowedWhileBusy, classify, withPageCommands, type Action } from "../commands";
 import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, RpcError, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
 import { clearToken } from "../wire/pair";
+import { slotOpened } from "./attach";
 import { openPage, pages } from "./dialogs";
 import { fromSnapshot, ONE_AT_A_TIME, prompt, reduce, startupLine, userInput } from "./slot";
 import { connection, createStore, slot } from "./store";
@@ -55,6 +58,8 @@ export interface AppState {
   isolationWarning: string | null;
   /** 0.3.2: the host answers `settings/*` (`InitializeResult.settings`); false keeps `/config set`. */
   hostSettings: boolean;
+  /** 0.3.2: what one message may carry; null: a host that takes no attachments and no steer. */
+  attach: AttachLimits | null;
   /** The `rev` of the last `settings/changed` (another window wrote): an open Settings reads again. */
   settingsRev: string | null;
   toasts: Toast[];
@@ -72,6 +77,7 @@ export const app = createStore<AppState>({
   yoloAllowed: false,
   isolationWarning: null,
   hostSettings: false,
+  attach: null,
   settingsRev: null,
   toasts: [],
   panel: null,
@@ -179,7 +185,7 @@ export class Controller {
     const { client, info } = opened;
     this.client = client;
     this.attempt = 0;
-    app.setState({ yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true });
+    app.setState({ yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true, attach: info.attach ?? null });
     client.onNotification((n) => this.notified(n.method, n.params));
     client.onClose((e) => this.closed(e));
     try {
@@ -232,6 +238,9 @@ export class Controller {
         if (p.slot !== state.slot) continue;
         state = method === "session/prompt" ? prompt(state, p as SessionPromptParams) : reduce(state, p as SessionEventParams);
       }
+      forgetWaiters("attach");
+      forgetWaiters("snippet");
+      slotOpened(state.sessionId, state.slot, opened.attached);
       slot.setState(state);
       this.deps.setSession?.(state.sessionId);
     } finally {
@@ -245,8 +254,13 @@ export class Controller {
       client.request<ModelsListResult>("models/list", {}),
       client.request<AgentsListResult>("agents/list", {}),
     ]);
-    app.setState({ commands: commands.commands, models: models.models, favorites: models.favorites ?? [], agents: agents.agents, subagents: agents.subagents ?? [] });
+    this.setCommands(commands.commands);
+    app.setState({ models: models.models, favorites: models.favorites ?? [], agents: agents.agents, subagents: agents.subagents ?? [] });
     await this.refreshSessions();
+  }
+
+  private setCommands(list: CommandInfo[]): void {
+    app.setState({ commands: app.getState().attach ? withPageCommands(list) : list });
   }
 
   /** A chooser opened: a provider's live list can arrive after the connection (T93-001). */
@@ -287,6 +301,8 @@ export class Controller {
           return waiter ? { ...next, blocks: s.blocks } : next;
         });
         if (waiter && e.type === "command_reply") waiter(e);
+        // A prompt snippet was saved or deleted: the `/` list has it, or has it no more.
+        if (snippetsChanged(e)) void this.client?.request<{ commands: CommandInfo[] }>("commands/list", {}).then((r) => this.setCommands(r.commands), () => {});
         if (e.type === "knowledge_updated") {
           knowledgeUpdates.setState({ last: e });
           if (e.capped && !cappedSaid) {
@@ -429,6 +445,11 @@ export class Controller {
     return this.leaving !== null;
   }
 
+  /** Resolves when no chat change is under way. */
+  async settled(): Promise<void> {
+    await this.leaving?.catch(() => {});
+  }
+
   /** One change at a time: a second New chat leaves the slot the first one opened. */
   private leaveFor(params: SessionOpenParams): Promise<void> {
     const done: Promise<void> = (this.leaving ?? Promise.resolve())
@@ -447,12 +468,17 @@ export class Controller {
     return done;
   }
 
-  /** The composer's Enter. Returns true when the editor should clear. */
-  submit(line: string, actions: WebActions): boolean {
+  /** The composer's Enter, or its Steer. Returns true when the editor should clear. `refused`: it had not gone after
+   * all, so what was typed and attached is given back. */
+  submit(line: string, actions: WebActions, { attachments = [], steer = false, refused }: Sending = {}): boolean {
     const { commands } = app.getState();
     const action: Action = classify(line, commands);
     const busy = slot.getState().busy;
-    if (action.kind === "empty") return false;
+    const carried = attachments.length ? { attachments } : {};
+    if ((action.kind === "empty" || (action.kind === "prompt" && !action.text)) && !attachments.length) {
+      if (action.kind === "prompt") toast("Write what to do now after /steer.");
+      return false;
+    }
     // UI.md §11 row 57: over the host's limit (1 KiB kept for the envelope) the draft stays and the page says why.
     if (line.length > (MAX_MESSAGE_BYTES - 1024) / 6 && new TextEncoder().encode(JSON.stringify(line)).length > MAX_MESSAGE_BYTES - 1024) {
       toast(TOO_BIG, "error");
@@ -463,22 +489,35 @@ export class Controller {
       return false;
     }
     switch (action.kind) {
-      case "prompt":
+      case "empty":
+      case "prompt": {
         // The host echoes it to every tab (`session/prompt`); it shows as waiting, then as the turn's user row.
-        void this.op({ type: "user_input", text: action.text });
+        const text = action.kind === "prompt" ? action.text : "";
+        const now = busy && (steer || (action.kind === "prompt" && action.steer));
+        void this.op({ type: now ? "steer" : "user_input", text, ...carried }).then((ok) => ok || refused?.());
         return true;
+      }
       case "op":
         if (action.op.type === "command" && action.op.name === "new" && !action.op.args.trim()) {
           void this.newChat();
           return true;
         }
         if (action.echo && !busy) slot.setState((s) => userInput(s, line.trim()));
-        void this.op(action.op);
+        if (action.op.type === "run_command" && attachments.length) void this.op({ ...action.op, ...carried }).then((ok) => ok || refused?.());
+        else void this.op(action.op);
         return true;
       case "web":
         return actions.run(action.name, action.args, this);
     }
   }
+}
+
+/** What goes with a sent line besides its text. */
+export interface Sending {
+  attachments?: AttachRef[];
+  /** Stop what is running and follow this now; with no turn it is an ordinary message. */
+  steer?: boolean;
+  refused?: () => void;
 }
 
 export type CommandReplyEvent = Extract<AgentEvent, { type: "command_reply" }>;
@@ -509,7 +548,14 @@ export function cardQuestion(card: string, title: string): string {
  * turn (the engine's outbox rule), so it is not part of the transcript. */
 export const teamUpdates = createStore<{ last: TeamUpdatedEvent | null }>({ last: null });
 
-const waiters = new Map<string, ((e: CommandReplyEvent) => void)[]>();
+const snippetsChanged = (e: AgentEvent): boolean => {
+  const data = e.type === "command_reply" && e.name === "snippet" ? e.data : e.type === "tool_call_finished" ? e.metadata : null;
+  const said = data as { saved?: unknown; deleted?: unknown; snippet?: unknown } | null | undefined;
+  return !!(e.type === "tool_call_finished" ? said?.snippet && said.saved : said?.saved || said?.deleted);
+};
+
+type Waiter = ((e: CommandReplyEvent) => void) & { gone?: () => void };
+const waiters = new Map<string, Waiter[]>();
 
 function takeWaiter(name: string): ((e: CommandReplyEvent) => void) | undefined {
   const list = waiters.get(name);
@@ -518,14 +564,22 @@ function takeWaiter(name: string): ((e: CommandReplyEvent) => void) | undefined 
   return first;
 }
 
+/** Another slot is on screen: a reply of the one before never comes, and must not hold up the finder's next question. */
+function forgetWaiters(name: string): void {
+  const list = waiters.get(name) ?? [];
+  waiters.delete(name);
+  for (const w of list) w.gone?.();
+}
+
 /** Run the engine command `/name args` for a page: its reply comes back here and stays out of the transcript. */
 export async function commandFor(controller: Controller, name: string, args = ""): Promise<CommandReplyEvent> {
   return new Promise((resolve, reject) => {
     const list = waiters.get(name) ?? [];
-    list.push(resolve);
+    const waiter: Waiter = Object.assign((e: CommandReplyEvent) => resolve(e), { gone: () => reject(new ClosedError()) });
+    list.push(waiter);
     waiters.set(name, list);
     controller.send({ type: "command", name, args }).catch((error) => {
-      const at = list.indexOf(resolve);
+      const at = list.indexOf(waiter);
       if (at >= 0) list.splice(at, 1);
       reject(error);
     });

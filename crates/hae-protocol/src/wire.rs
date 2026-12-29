@@ -201,6 +201,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("attach/put", "AttachPutParams", "AttachPutResult"),
     ("attach/drop", "AttachDropParams", "Empty"),
     ("blob/get", "BlobGetParams", "BlobGetResult"),
+    // 0.3.2 TM1 (TERMINAL-PANE.md §10.2).
+    ("terminal/list", "Empty", "TerminalListResult"),
+    ("terminal/open", "TerminalOpenParams", "TerminalResult"),
+    (
+        "terminal/attach",
+        "TerminalAttachParams",
+        "TerminalAttachResult",
+    ),
+    ("terminal/write", "TerminalWriteParams", "Empty"),
+    ("terminal/resize", "TerminalResizeParams", "Empty"),
+    ("terminal/ack", "TerminalAckParams", "Empty"),
+    ("terminal/rename", "TerminalRenameParams", "TerminalResult"),
+    ("terminal/close", "TerminalIdParams", "Empty"),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -211,6 +224,10 @@ pub const NOTIFICATIONS: &[(&str, &str)] = &[
     ("host/sessions_changed", "Empty"),
     ("session/prompt", "SessionPromptParams"),
     ("settings/changed", "SettingsChangedParams"),
+    // To the connection the terminal is attached to, no other.
+    ("terminal/output", "TerminalOutputParams"),
+    ("terminal/exit", "TerminalExitParams"),
+    ("terminal/detached", "TerminalIdParams"),
 ];
 
 fn is_false(b: &bool) -> bool {
@@ -260,6 +277,9 @@ pub struct InitializeParams {
 pub enum Transport {
     Websocket,
     Stdio,
+    /// 0.3.2: the desktop app's window, over the socket pair it made (`hae serve --app`): a
+    /// person's front end, without a token.
+    App,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -286,7 +306,7 @@ pub struct InitializeResult {
     pub server: PeerInfo,
     pub connection_id: String,
     pub transport: Transport,
-    /// The token was accepted; always false on stdio.
+    /// The token was accepted, or this is the desktop app; always false on stdio.
     pub paired: bool,
     pub project: ProjectInfo,
     pub yolo_allowed: bool,
@@ -312,6 +332,247 @@ pub struct InitializeResult {
     /// stubs; the page hides the + button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<AttachLimits>,
+    /// 0.3.2: this connection may open terminals. Absent: an older host, `terminal.enabled: false`,
+    /// a connection that is not a page a person drives, or a host that cannot keep the agent's
+    /// commands away from a terminal. The page then shows no terminal anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalInfo>,
+}
+
+/// What the page needs to draw terminals (TERMINAL-PANE.md §10.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalInfo {
+    pub scope: TerminalScope,
+    /// Terminals open at once in this server.
+    pub max: u32,
+    /// The longest `terminal/write`, in bytes.
+    pub max_write_bytes: u32,
+    /// Output sent and not yet acknowledged (`terminal/ack`) before the host waits.
+    pub window_bytes: u32,
+    /// How long a terminal lives with no page showing it.
+    pub keep_secs: u32,
+    /// The start folder as shown to the person, through `visible()`.
+    pub folder: String,
+}
+
+/// Whose shell it is: the person's, on this computer, or one inside the sandbox (0.4.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalScope {
+    Host,
+    Sandbox,
+}
+
+/// One terminal of this pairing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalRow {
+    /// Random, and not a credential: every call is gated.
+    pub id: String,
+    /// "Terminal 1", or the person's own name for it.
+    pub name: String,
+    /// The shell's file name: "zsh".
+    pub shell: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub created_ms: u64,
+    /// Showing in another connection of this pairing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub elsewhere: bool,
+    /// A program other than the shell is in the foreground.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<TerminalExit>,
+}
+
+/// How a terminal ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalExit {
+    pub reason: TerminalEnd,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalEnd {
+    /// The shell ended by itself or by a signal.
+    Exited,
+    /// The person closed it.
+    Closed,
+    /// No page showed it for `keep_secs`.
+    Expired,
+    /// The server is stopping.
+    Stopping,
+}
+
+/// `data.reason` of the -32009 error a `terminal/*` call is refused with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalRefusal {
+    /// `terminal.enabled: false`, or the agent's commands cannot be kept away from a terminal.
+    Off,
+    /// The project's git settings would run a program: `data.names` (strings) says which. Ask the
+    /// person, then `terminal/open` again with `folder`.
+    AskFolder,
+    /// Not a page a person drives.
+    NotAPerson,
+    Limit,
+    /// No such terminal in this pairing (the same answer for another pairing's).
+    Gone,
+    TooBig,
+    /// The terminal's input queue is full.
+    Busy,
+    /// The shell did not start; `message` is one of the host's fixed sentences.
+    NotStarted,
+}
+
+/// `terminal/list`: this pairing's terminals, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalListResult {
+    pub terminals: Vec<TerminalRow>,
+}
+
+/// `terminal/open`: starts the person's login shell and attaches the caller to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalOpenParams {
+    pub cols: u16,
+    pub rows: u16,
+    /// The person's answer to `ask_folder`; absent: the project's folder, or that refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<TerminalFolder>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalFolder {
+    Project,
+    Home,
+}
+
+/// The answer of `terminal/open` and `terminal/rename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalResult {
+    pub terminal: TerminalRow,
+}
+
+/// `terminal/attach`: the terminal shows here; another connection showing it gets
+/// `terminal/detached`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalAttachParams {
+    pub id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// A terminal's bytes are never logged (R10): the `Debug` of the three types that carry them says
+/// their length only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalAttachResult {
+    pub terminal: TerminalRow,
+    /// Base64 of the output kept.
+    pub replay: String,
+    /// Older output was dropped.
+    pub cut: bool,
+}
+
+impl std::fmt::Debug for TerminalAttachResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalAttachResult")
+            .field("terminal", &self.terminal)
+            .field("replay_len", &self.replay.len())
+            .field("cut", &self.cut)
+            .finish()
+    }
+}
+
+/// `terminal/write`: what the person typed or pasted, at most `max_write_bytes`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalWriteParams {
+    pub id: String,
+    pub data: String,
+}
+
+impl std::fmt::Debug for TerminalWriteParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalWriteParams")
+            .field("id", &self.id)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
+}
+
+/// `terminal/resize`: the host clamps to 2..=500 columns and 2..=300 rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalResizeParams {
+    pub id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// `terminal/ack`: the page has drawn this many more bytes of output (before base64).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalAckParams {
+    pub id: String,
+    pub bytes: u64,
+}
+
+/// `terminal/rename`: the host cleans the name and cuts it at 40 characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalRenameParams {
+    pub id: String,
+    pub name: String,
+}
+
+/// `terminal/close` (closing one that is gone succeeds) and the notification `terminal/detached`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalIdParams {
+    pub id: String,
+}
+
+/// `terminal/output`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalOutputParams {
+    pub id: String,
+    /// Base64 of at most 32,768 bytes.
+    pub data: String,
+}
+
+impl std::fmt::Debug for TerminalOutputParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalOutputParams")
+            .field("id", &self.id)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
+}
+
+/// `terminal/exit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TerminalExitParams {
+    pub id: String,
+    pub exit: TerminalExit,
 }
 
 /// What one message may carry (ATTACH-STEER-IMAGES.md §4.1).

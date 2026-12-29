@@ -474,3 +474,244 @@ fn the_older_line_less_edge_of_a_call_goes_and_a_re_extraction_keeps_the_new_one
         );
     }
 }
+
+// ---- AR1 (docs/design/V0.3.2-PART-B.md §7): a `probable` commit that holds a part of a chat. ----
+
+const RETRY: &str = "pub fn retry_export(tries: u32) -> bool {\n    (0..tries).any(|n| {\n        \
+                     wait_before(n);\n        export_once(n).is_ok()\n    })\n}\n";
+const WAIT: &str = "pub fn wait_before(attempt: u32) {\n    let seconds = 1u64 << attempt.min(6);\n    \
+                    std::thread::sleep(std::time::Duration::from_secs(seconds));\n}\n";
+
+/// The run of lines `text`, as a chat's journal keeps it.
+fn run(text: &str) -> Hunk {
+    let lines: Vec<&str> = text.lines().collect();
+    Hunk {
+        start: 1,
+        end: lines.len() as u32,
+        lines: lines.len() as u32,
+        fp: Some(prov::fingerprint(&lines)),
+    }
+}
+
+/// `session`'s one change: the runs it added to `path`.
+type Wrote<'a> = (&'a str, &'a str, Vec<Hunk>);
+
+/// The chats' changes, the project's history and a build's `Derive::Produced`, then every guess
+/// read as a build reads it (`hae_core::chat_partly` adds the budget): per chat, its `probable`
+/// commits and what each holds. The same in both stores, and still there after the next build.
+fn partly(r: &Repo, chats: &[Wrote<'_>]) -> BTreeMap<(String, String), Partly> {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut answers = Vec::new();
+    for (name, store) in stores(tmp.path()) {
+        for (session, path, hunks) in chats {
+            for mut o in chat(path, ChangeKind::Edited, blob(r, "no such file"), 1) {
+                match &mut o {
+                    Observation::SessionStarted { session: s, .. }
+                    | Observation::TurnStarted { session: s, .. }
+                    | Observation::Call { session: s, .. } => *s = (*session).into(),
+                    Observation::Change {
+                        session: s,
+                        hunks: h,
+                        ..
+                    } => {
+                        *s = (*session).into();
+                        *h = hunks.clone();
+                    }
+                    _ => {}
+                }
+                store.apply(observe(&o, &[]), T).unwrap();
+            }
+        }
+        let build = || {
+            let project = extract_project(&config(&r.root, true), &[]).unwrap();
+            store.apply(project, T + 10_000).unwrap();
+            let derive = Batch {
+                derive: vec![Derive::Produced { session: None }],
+                ..Batch::default()
+            };
+            store.apply(derive, T + 10_000).unwrap();
+        };
+        build();
+        let mut read = Batch::default();
+        for guess in store.guessed().unwrap() {
+            let mut sum = Partly::default();
+            for path in &guess.paths {
+                let hunks = &chats
+                    .iter()
+                    .find(|(s, p, _)| *s == guess.session && p == path)
+                    .unwrap()
+                    .2;
+                let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                let runs = kgit::added_runs(
+                    &r.root,
+                    &guess.sha,
+                    path,
+                    std::time::Duration::from_secs(60),
+                )
+                .unwrap();
+                let found = prov::matched(hunks, &runs, later);
+                sum.runs += found.runs;
+                sum.of += found.of;
+                sum.lines += found.lines;
+            }
+            read.edges.push(guess.read(sum, T + 10_000));
+        }
+        store.apply(read, T + 10_000).unwrap();
+        let answer = || {
+            let mut out = BTreeMap::new();
+            for (session, _, _) in chats {
+                let ses = store.node(&format!("ses:{session}")).unwrap().unwrap();
+                for e in store.edges_of(ses.id).unwrap() {
+                    if e.src == ses.id && e.relation == Relation::Produced {
+                        assert_eq!(e.extra["how"], "probable", "{name}");
+                        assert_eq!(e.trust, Trust::Proposed, "{name}: the edge is as it was");
+                        let sha = store.node_by_id(e.dst).unwrap().unwrap().key;
+                        let sha = sha.trim_start_matches("commit:").to_owned();
+                        let of = prov::partly(&e.extra).unwrap_or_default();
+                        out.insert(((*session).to_owned(), sha), of);
+                    }
+                }
+            }
+            out
+        };
+        let first = answer();
+        build();
+        assert_eq!(answer(), first, "{name}: kept by the next build");
+        assert_eq!(store.guessed().unwrap(), [], "{name}: read once");
+        answers.push((name, first));
+    }
+    assert_eq!(answers[0].1, answers[1].1, "the stores disagree");
+    answers.remove(0).1
+}
+
+fn holds(
+    session: &str,
+    sha: &str,
+    (runs, of, lines): (u32, u32, u32),
+) -> ((String, String), Partly) {
+    (
+        (session.to_owned(), sha.to_owned()),
+        Partly { runs, of, lines },
+    )
+}
+
+#[test]
+fn a_hand_edit_before_the_commit_is_partly() {
+    let r = Repo::new();
+    // The chat added two runs; the person changed a line of the second before the commit.
+    let by_hand = WAIT.replace("min(6)", "min(4)");
+    r.write("a.rs", &format!("{RETRY}{}{by_hand}", body("base")));
+    let sha = r.commit("by hand", T + 100);
+    let found = partly(&r, &[("s1", "a.rs", vec![run(RETRY), run(WAIT)])]);
+    assert_eq!(found, [holds("s1", &sha, (1, 2, 6))].into());
+}
+
+#[test]
+fn a_formatter_that_rewrote_every_line_stays_probable() {
+    let r = Repo::new();
+    let formatted = RETRY.replace('(', "( ").replace('}', " }");
+    r.write("a.rs", &format!("{formatted}{}", body("base")));
+    let sha = r.commit("formatted", T + 100);
+    let found = partly(&r, &[("s1", "a.rs", vec![run(RETRY)])]);
+    assert_eq!(found, [holds("s1", &sha, (0, 0, 0))].into());
+}
+
+#[test]
+fn lines_that_were_there_before_the_commit_do_not_count() {
+    let r = Repo::new();
+    r.write("a.rs", &format!("{RETRY}{}", body("base")));
+    r.commit("the lines, before the chat", T - 50);
+    r.write("a.rs", &format!("{RETRY}{}", body("other")));
+    let sha = r.commit("something else", T + 100);
+    let found = partly(&r, &[("s1", "a.rs", vec![run(RETRY)])]);
+    assert_eq!(found, [holds("s1", &sha, (0, 0, 0))].into());
+}
+
+#[test]
+fn a_two_line_hunk_proves_nothing() {
+    let r = Repo::new();
+    let two = "pub const RETRIES_BEFORE_THE_EXPORT_FAILS: u32 = 3;\npub const LONGEST_WAIT_IN_SECONDS: u64 = 64;\n";
+    r.write("a.rs", &format!("{two}{}{RETRY}", body("base")));
+    let sha = r.commit("two lines", T + 100);
+    let found = partly(&r, &[("s1", "a.rs", vec![run(two)])]);
+    assert_eq!(found, [holds("s1", &sha, (0, 0, 0))].into());
+    // Not in the count of runs either.
+    let found = partly(&r, &[("s1", "a.rs", vec![run(two), run(RETRY)])]);
+    assert_eq!(found, [holds("s1", &sha, (1, 1, 6))].into());
+}
+
+#[test]
+fn a_squash_of_two_chats_is_partly_from_each() {
+    let r = Repo::new();
+    r.git(&["checkout", "-q", "-b", "work"], T);
+    r.write("a.rs", &format!("{RETRY}{}", body("base")));
+    r.commit("the first chat's", T + 100);
+    r.write("a.rs", &format!("{RETRY}{}{WAIT}", body("base")));
+    r.commit("the second chat's", T + 150);
+    r.write("a.rs", &format!("{RETRY}{}// mine\n{WAIT}", body("base")));
+    r.commit("by hand", T + 180);
+    r.git(&["checkout", "-q", "main"], T + 200);
+    r.git(&["merge", "-q", "--squash", "work"], T + 200);
+    let sha = r.commit("squashed", T + 200);
+    let found = partly(
+        &r,
+        &[
+            ("s1", "a.rs", vec![run(RETRY)]),
+            ("s2", "a.rs", vec![run(WAIT)]),
+        ],
+    );
+    assert_eq!(
+        found,
+        [holds("s1", &sha, (1, 1, 6)), holds("s2", &sha, (1, 1, 4))].into()
+    );
+}
+
+/// The repository's config names a program: git is not run on it. And a path is a name: one
+/// written as a pattern reads no other file, one like an option is no option.
+#[cfg(unix)]
+#[test]
+fn a_hostile_repository_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let long = std::time::Duration::from_secs(60);
+    let r = Repo::new();
+    let marker = r.home.join("ran");
+    let hook = r.home.join("hook.sh");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.write("a.rs", &format!("{RETRY}{}", body("base")));
+    r.write("*.rs", WAIT);
+    // What a diff could be mistaken for, as text of the file.
+    r.write("x.rs", "++ b/a.rs\n@@ -1 +1,9 @@\n-- a\n");
+    let sha = r.commit("lines", T + 100);
+    let read = |path: &str| kgit::added_runs(&r.root, &sha, path, long);
+    let lines = |t: &str| vec![t.lines().map(str::to_owned).collect::<Vec<_>>()];
+    assert_eq!(read("a.rs"), Some(lines(RETRY)));
+    assert_eq!(read("*.rs"), Some(lines(WAIT)));
+    assert_eq!(read(":(glob)**"), Some(vec![]));
+    assert_eq!(read("--output=x"), Some(vec![]));
+    assert_eq!(
+        read("x.rs"),
+        Some(lines("++ b/a.rs\n@@ -1 +1,9 @@\n-- a\n"))
+    );
+    assert_eq!(kgit::added_runs(&r.root, "HEAD", "a.rs", long), None);
+    assert_eq!(
+        kgit::added_runs(&r.root, "--output=/tmp/x", "a.rs", long),
+        None
+    );
+    // Colours are data: they do not hide the lines.
+    r.git(&["config", "color.ui", "always"], T);
+    assert_eq!(read("a.rs"), Some(lines(RETRY)));
+    r.git(&["config", "diff.external", hook.to_str().unwrap()], T);
+    assert_eq!(read("a.rs"), None);
+    assert!(!marker.exists(), "the repository's program ran");
+}
+
+#[test]
+fn a_diff_over_the_cap_keeps_probable() {
+    let r = Repo::new();
+    let much = "// a generated line of this file\n".repeat(kgit::ADDED_CAP as usize / 32);
+    r.write("a.rs", &format!("{RETRY}{}{much}", body("base")));
+    let sha = r.commit("a large one", T + 100);
+    let found = partly(&r, &[("s1", "a.rs", vec![run(RETRY)])]);
+    assert_eq!(found, [holds("s1", &sha, (0, 0, 0))].into());
+}

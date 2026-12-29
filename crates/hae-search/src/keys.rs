@@ -1,10 +1,13 @@
 //! API keys (§3.13 "Auth", \[A18\]): the server keeps only SHA-256 hashes; a presented key is hashed and compared with
-//! every stored hash in constant time (no early exit, no branch on a byte). Limits, all in memory:
+//! every stored hash without an early exit or a branch on a byte. A unit test counts that every byte of every hash is
+//! visited whatever was presented; the time itself is not measured, and what the compiler and the processor make of the
+//! loop is not proven. What a difference could tell is about a SHA-256 of the guess, not about the key. Limits, all in memory:
 //! per key, `per_minute` requests in a fixed one-minute window (`429` + `Retry-After`); per source address (an IPv6
 //! address counts by its /64), 10 refused requests a minute before any index work; per key, 100 seeds a day.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::ops::BitXor;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -63,10 +66,24 @@ fn digest(presented: &str) -> [u8; 32] {
     Sha256::digest(presented.as_bytes()).into()
 }
 
-/// Constant time over the 32 bytes.
-fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+/// Visits all 32 bytes, whatever they are (`B` is `u8`; the test's one counts).
+fn same<B: Copy + BitXor<Output = u8>>(a: &[B; 32], b: &[B; 32]) -> bool {
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (*x ^ *y));
     std::hint::black_box(diff) == 0
+}
+
+/// The first of `stored` equal to `d`; every one is compared, whatever matched first.
+fn position<'a, B: Copy + BitXor<Output = u8> + 'a>(
+    stored: impl Iterator<Item = &'a [B; 32]>,
+    d: &[B; 32],
+) -> Option<usize> {
+    let mut found = None;
+    for (i, hash) in stored.enumerate() {
+        if same(hash, d) && found.is_none() {
+            found = Some(i);
+        }
+    }
+    found
 }
 
 /// What the client may still do in this window (the `X-RateLimit-*` headers).
@@ -149,14 +166,7 @@ impl Keys {
 
     /// The key whose hash matches `presented`; every stored hash is compared, whatever matched first.
     pub fn find(&self, presented: &str) -> Option<usize> {
-        let d = digest(presented);
-        let mut found = None;
-        for (i, k) in self.keys.iter().enumerate() {
-            if same(&k.hash, &d) && found.is_none() {
-                found = Some(i);
-            }
-        }
-        found
+        position(self.keys.iter().map(|k| &k.hash), &digest(presented))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -256,6 +266,39 @@ mod tests {
             "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
         );
         assert!(!format!("{:?}", k.get(0)).contains(&hex(digest("key-a"))));
+    }
+
+    /// WE14 row 19: the shape of the compare, not its time (a measurement would be flaky and prove little more).
+    #[test]
+    fn every_byte_of_every_hash_is_compared() {
+        use std::cell::Cell;
+        thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+        #[derive(Clone, Copy)]
+        struct Counted(u8);
+        impl BitXor for Counted {
+            type Output = u8;
+            fn bitxor(self, other: Counted) -> u8 {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0 ^ other.0
+            }
+        }
+        let stored = ["a", "b", "c", "b", "e"].map(|k| digest(k).map(Counted));
+        let mut first_byte = digest("a");
+        first_byte[0] ^= 1;
+        let mut last_byte = digest("e");
+        last_byte[31] ^= 0x80;
+        for (what, d, want) in [
+            ("the first", digest("a"), Some(0)),
+            ("twice there", digest("b"), Some(1)),
+            ("the last", digest("e"), Some(4)),
+            ("none", digest("x"), None),
+            ("wrong in the first byte", first_byte, None),
+            ("wrong in the last byte", last_byte, None),
+        ] {
+            COMPARED.set(0);
+            assert_eq!(position(stored.iter(), &d.map(Counted)), want, "{what}");
+            assert_eq!(COMPARED.get(), stored.len() * 32, "{what}");
+        }
     }
 
     #[test]

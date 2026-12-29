@@ -28,6 +28,8 @@ pub struct Server {
     /// `/proc/self/fd`: by [`number`] another way to open what a descriptor here is open on.
     /// Held, because the kernel's way there is most of what such an open costs.
     pub numbers: OwnedFd,
+    /// Whether this system lets [`Server::copy`] work: Docker's default profile does not.
+    pub copies: bool,
 }
 
 /// One waiting call and the thread that made it.
@@ -101,7 +103,7 @@ fn fields(pid: i32) -> Option<Vec<i64>> {
 }
 
 impl Server {
-    pub fn new(policy: Policy, listener: OwnedFd) -> Res<Self> {
+    pub fn new(policy: Policy, listener: OwnedFd, copies: bool) -> Res<Self> {
         let proc = sys::openat(libc::AT_FDCWD, c"/proc", HOLD, 0)?;
         Ok(Self {
             judge: Judge::new(policy),
@@ -110,6 +112,7 @@ impl Server {
             proc_device: sys::fstat(proc.as_raw_fd())?.st_dev,
             numbers: sys::openat(proc.as_raw_fd(), c"self/fd", HOLD, 0)?,
             proc,
+            copies,
         })
     }
 
@@ -154,6 +157,27 @@ impl Server {
             out.extend(&buf[..n]);
         }
         Err(libc::ENAMETOOLONG)
+    }
+
+    /// Fills `out` from `at` in the caller's memory.
+    pub fn bytes(&self, caller: Caller, at: u64, out: &mut [u8]) -> Res<()> {
+        match sys::read_memory(caller.tid, at, out) {
+            Ok(n) if n == out.len() => Ok(()),
+            // As in [`Self::string`].
+            Err(libc::EPERM) => Err(libc::EPERM),
+            _ => Err(libc::EFAULT),
+        }
+    }
+
+    /// A copy of the caller's descriptor `fd`: the same socket.
+    // shortcut: before Linux 6.9 a thread with a table of descriptors of its own (`CLONE_FILES`
+    // undone) gets the one of its process; no way to name a thread there.
+    pub fn copy(&self, caller: Caller, fd: i32) -> Res<OwnedFd> {
+        let process = sys::pidfd(caller.tid, sys::PIDFD_THREAD).or_else(|_| {
+            let process = status(caller.tid, "Tgid:")?;
+            sys::pidfd(process.parse().map_err(|_| libc::ESRCH)?, 0)
+        })?;
+        sys::copy_fd(&process, fd)
     }
 
     /// Whether `pid` runs under this supervisor: every such process descends from it

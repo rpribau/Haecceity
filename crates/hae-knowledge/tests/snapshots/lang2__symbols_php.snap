@@ -1,0 +1,26 @@
+---
+source: crates/hae-knowledge/tests/lang2.rs
+expression: "symbols(&batch).join(\"\\n\")"
+---
+sym:public/index.php::page  function
+sym:src/Flame.php::Acme\Candle  namespace
+sym:src/Flame.php::Acme\Candle::Burnable  interface
+sym:src/Flame.php::Acme\Candle::Burnable::burn  method
+sym:src/Flame.php::Acme\Candle::Flame  class
+sym:src/Flame.php::Acme\Candle::Flame::__construct  method
+sym:src/Flame.php::Acme\Candle::Flame::burn  method
+sym:src/Flame.php::Acme\Candle::Flame::cost  method
+sym:src/Flame.php::Acme\Candle::Glows  trait
+sym:src/Flame.php::Acme\Candle::Glows::glow  method
+sym:src/Flame.php::Acme\Candle::Hue  enum
+sym:src/Flame.php::Acme\Candle::Hue::next  method
+sym:src/Fuel/Kindling.php::Acme\Candle\Fuel  namespace
+sym:src/Fuel/Kindling.php::Acme\Candle\Fuel::Kindling  class
+sym:src/Fuel/Kindling.php::Acme\Candle\Fuel::Kindling::light  method
+sym:src/helpers.php::Acme\Candle  namespace
+sym:src/helpers.php::Acme\Candle::avivar_ñ  function
+sym:tests/FlameTest.php::Acme\Candle\Tests  namespace
+sym:tests/FlameTest.php::Acme\Candle\Tests::FlameTest  class
+sym:tests/FlameTest.php::Acme\Candle\Tests::FlameTest::helper  method
+sym:tests/FlameTest.php::Acme\Candle\Tests::FlameTest::it_is_hot  test
+sym:tests/FlameTest.php::Acme\Candle\Tests::FlameTest::testBurns  test

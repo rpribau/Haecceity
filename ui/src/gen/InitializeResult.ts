@@ -4,6 +4,7 @@ import type { Limits } from "./Limits";
 import type { PeerInfo } from "./PeerInfo";
 import type { ProjectInfo } from "./ProjectInfo";
 import type { SettingsLogEntry } from "./SettingsLogEntry";
+import type { TerminalInfo } from "./TerminalInfo";
 import type { Transport } from "./Transport";
 
 export type InitializeResult = { wire: number, 
@@ -12,7 +13,7 @@ export type InitializeResult = { wire: number,
  */
 protocol: number, server: PeerInfo, connection_id: string, transport: Transport, 
 /**
- * The token was accepted; always false on stdio.
+ * The token was accepted, or this is the desktop app; always false on stdio.
  */
 paired: boolean, project: ProjectInfo, yolo_allowed: boolean, limits: Limits, 
 /**
@@ -40,4 +41,10 @@ weakenings?: Array<SettingsLogEntry>,
  * 0.3.2: the host takes attachments. Absent: an older host, or one whose methods are still
  * stubs; the page hides the + button.
  */
-attach?: AttachLimits | null, };
+attach?: AttachLimits | null, 
+/**
+ * 0.3.2: this connection may open terminals. Absent: an older host, `terminal.enabled: false`,
+ * a connection that is not a page a person drives, or a host that cannot keep the agent's
+ * commands away from a terminal. The page then shows no terminal anywhere.
+ */
+terminal?: TerminalInfo | null, };

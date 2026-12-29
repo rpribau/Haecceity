@@ -31,6 +31,7 @@
 //!   and status, then `learned.md` and the config warnings; needs no API key.
 //! - `hae trust list [--json]` — the remembered trust approvals of this project
 //!   (`<state_dir>/trust/`), read-only: no command approves, forgets or writes one.
+//! - `hae app` — opens this folder in the desktop app (`app_cmd.rs`) and gives the prompt back.
 //! - `hae knowledge build|status|open <name>|find <text> [--json]` — the project's knowledge
 //!   store (`<data_dir>/knowledge/`): build it from the files, git and memory, or read it; needs no
 //!   API key and never calls a model.
@@ -45,6 +46,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+mod app_cmd;
 mod doctor_cmd;
 mod forge_cmd;
 mod key_cmd;
@@ -282,15 +284,20 @@ enum Command {
     /// once (`p` then Enter for a new one); Ctrl+C stops and saves every session. `--stdio`
     /// speaks the wire on stdin/stdout instead (for scripts; never decides trust).
     Serve {
-        /// Port on 127.0.0.1 (0: a free one).
-        #[arg(long, default_value_t = 0)]
-        port: u16,
+        /// Port on 127.0.0.1 (0: any free one). By default the first free of 29760 to 29775,
+        /// which the commands the agent runs cannot connect to.
+        #[arg(long)]
+        port: Option<u16>,
         /// Open the pairing link in the default browser.
         #[arg(long)]
         open: bool,
         /// Speak the wire on stdin/stdout: no web UI, no pairing.
         #[arg(long, conflicts_with_all = ["open", "port"])]
         stdio: bool,
+        /// Internal: the engine of the desktop app, which starts it with one socket pair as its
+        /// input and output (DESKTOP-APP.md §3).
+        #[arg(long, hide = true, conflicts_with_all = ["open", "port", "stdio", "yolo"])]
+        app: bool,
         /// Allow yolo mode, with the TUI's refusals (root, a git repository).
         #[arg(long)]
         yolo: bool,
@@ -298,6 +305,8 @@ enum Command {
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
         max_sessions: u32,
     },
+    /// Open this folder's project in the desktop app, and give the prompt back.
+    App,
     /// Internal: extract a PDF's text from stdin in this child process (web engine [A16]).
     #[command(name = "__pdf-extract", hide = true)]
     PdfExtract,
@@ -490,16 +499,16 @@ async fn start() -> ExitCode {
         return failed(e);
     }
     // T54-014: a front end that makes this process a person's (the terminal UI, the paired page,
-    // the set-up) does not start for a session's child; `hae run`, `hae acp` and `serve --stdio`
+    // the desktop app, the set-up) does not start for a session's child; `hae run`, `hae acp` and `serve --stdio`
     // do, and refuse the engine's person-only commands (`hae_core::commands::PERSON_COMMANDS`).
     let person_front = matches!(
         cli.command,
-        None | Some(Command::Setup) | Some(Command::Serve { stdio: false, .. })
+        None | Some(Command::Setup | Command::App | Command::Serve { stdio: false, .. })
     );
     if person_front && std::env::var_os(hae_config::UNDER_SESSION).is_some() {
         eprintln!(
-            "hae: a Haecceity session started this command; the terminal UI, `hae serve` and \
-             `hae setup` are for you: run them in your own terminal"
+            "hae: a Haecceity session started this command; the terminal UI, `hae serve`, \
+             `hae app` and `hae setup` are for you: run them in your own terminal"
         );
         return ExitCode::from(2);
     }
@@ -689,6 +698,20 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         };
     }
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
+    if let Some(Command::App) = cli.command {
+        return Ok(app_cmd::run(&cwd));
+    }
+    // Before any child starts: the socket is nobody else's.
+    let channel = match cli.command {
+        Some(Command::Serve { app: true, .. }) => match hae_serve::app::Channel::take() {
+            Ok(channel) => Some(channel),
+            Err(_) => {
+                eprintln!("hae: the desktop app starts `hae serve --app` itself: use `hae app`");
+                return Ok(ExitCode::from(2));
+            }
+        },
+        _ => None,
+    };
     if let Some(Command::Doctor) = cli.command {
         // Before loading: an invalid config is one of the things it reports.
         return Ok(doctor_cmd::run(cwd, cli.model.as_deref()).await);
@@ -746,6 +769,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         port,
         open,
         stdio,
+        app: _,
         yolo,
         max_sessions,
     }) = cli.command
@@ -783,6 +807,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             port,
             open,
             stdio,
+            app: channel,
             yolo_allowed: yolo,
             max_sessions,
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -870,6 +895,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             | Command::Trace { .. }
             | Command::Skills { .. }
             | Command::Doctor
+            | Command::App
             | Command::PdfExtract,
         ) => {
             unreachable!("dispatched before loading the config")

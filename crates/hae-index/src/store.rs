@@ -5,7 +5,7 @@ use std::io::Write;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -13,7 +13,9 @@ use hae_web::{DateTime, IndexHit, IndexQuery, IndexStats, Page};
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, BoostQuery, Occur, PhraseQuery, Query, RangeQuery, TermQuery};
 use tantivy::schema::{Field, IndexRecordOption, Schema};
-use tantivy::{DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
+use tantivy::{
+    DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term,
+};
 use url::Url;
 
 use crate::policy::{self, Decision};
@@ -22,6 +24,12 @@ use crate::{IndexLimits, dedup, tokenizer};
 
 /// How often pending records are committed (§3.11: ≤ 1 s debounce).
 const COMMIT_EVERY: Duration = Duration::from_millis(500);
+/// A read-only index asks for the writer once in this many rounds of the committer (5 s).
+const TAKE_OVER_EVERY: u32 = 10;
+/// A folder that does not open is tried again this often, a second in all, before it counts as broken: another process
+/// may be creating the index in it.
+const OPEN_TRIES: u32 = 5;
+const OPEN_AGAIN: Duration = Duration::from_millis(250);
 /// A search hit refreshes `last_hit` only when the stored one is older than this (saves rewrites).
 const TOUCH_AFTER_SECS: i64 = 24 * 3600;
 const WRITER_BUDGET: usize = 50_000_000;
@@ -36,10 +44,15 @@ pub struct Store {
     index: Index,
     f: Fields,
     reader: IndexReader,
-    /// `None` when another process holds the writer lock: then the index is read-only and `record` drops pages.
-    writer: Option<Mutex<Writer>>,
+    /// Empty while another process holds the writer lock: then the index is read-only and `record` drops pages.
+    /// The committer fills it once that process let go.
+    writer: OnceLock<Mutex<Writer>>,
+    /// What `purge_or_later` could not delete without the writer. Locked before `writer` is filled or found empty.
+    owed: Mutex<Option<DropHost>>,
     dirty: AtomicBool,
 }
+
+type DropHost = Box<dyn Fn(&str) -> bool + Send>;
 
 struct Writer {
     w: IndexWriter,
@@ -53,9 +66,20 @@ impl Store {
     pub fn open(dir: &Path, limits: IndexLimits) -> anyhow::Result<Arc<Store>> {
         private_dir(dir)?;
         let (schema, f) = schema::build();
-        let (index, reader) = match open_existing(dir, &schema) {
-            Ok(Some(x)) => x,
-            Ok(None) => create(dir, &schema)?,
+        let load = || match open_existing(dir, &schema)? {
+            Some(x) => Ok(x),
+            None => create(dir, &schema),
+        };
+        let mut opened: anyhow::Result<_> = load();
+        for _ in 1..OPEN_TRIES {
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(OPEN_AGAIN);
+            opened = load();
+        }
+        let (index, reader) = match opened {
+            Ok(x) => x,
             Err(e) => {
                 let broken = broken_name(dir);
                 tracing::warn!(
@@ -68,40 +92,60 @@ impl Store {
                 create(dir, &schema)?
             }
         };
-        let writer = match index.writer_with_num_threads::<TantivyDocument>(1, WRITER_BUDGET) {
-            Ok(w) => Some(Mutex::new(Writer {
-                w,
-                pending: Vec::new(),
-                touched: HashMap::new(),
-            })),
-            Err(tantivy::TantivyError::LockFailure(..)) => {
-                tracing::warn!(
-                    "the local web index at {} is in use by another Haecceity process; this one reads it only",
-                    dir.display()
-                );
-                None
-            }
-            Err(e) => return Err(e).context("opening the web index writer"),
-        };
         let store = Arc::new(Store {
             dir: dir.to_path_buf(),
             limits,
             index,
             f,
             reader,
-            writer,
+            writer: OnceLock::new(),
+            owed: Mutex::default(),
             dirty: AtomicBool::new(false),
         });
-        if store.writer.is_some() {
-            let weak = Arc::downgrade(&store);
-            std::thread::Builder::new()
-                .name("hae-index-commit".into())
-                .spawn(move || committer(weak))
-                .context("starting the web index committer")?;
-            store.drop_cross_host_canonicals();
-            store.private_files();
+        if !store
+            .take_writer()
+            .context("opening the web index writer")?
+        {
+            tracing::warn!(
+                "the local web index at {} is in use by another Haecceity process; this one reads it only until that one ends",
+                dir.display()
+            );
         }
+        let weak = Arc::downgrade(&store);
+        std::thread::Builder::new()
+            .name("hae-index-commit".into())
+            .spawn(move || committer(weak))
+            .context("starting the web index committer")?;
         Ok(store)
+    }
+
+    /// Becomes the index's one writer, with the work only a writer can do; false while another process is it.
+    fn take_writer(&self) -> tantivy::Result<bool> {
+        let mut owed = lock(&self.owed);
+        let w = match self
+            .index
+            .writer_with_num_threads::<TantivyDocument>(1, WRITER_BUDGET)
+        {
+            Ok(w) => w,
+            Err(tantivy::TantivyError::LockFailure(..)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let _ = self.writer.set(Mutex::new(Writer {
+            w,
+            pending: Vec::new(),
+            touched: HashMap::new(),
+        }));
+        // What the last writer committed, before anything is judged by it.
+        let _ = self.reader.reload();
+        self.drop_cross_host_canonicals();
+        if let Some(drop) = owed.take() {
+            let n = self.purge(&*drop);
+            if n > 0 {
+                tracing::info!("web index: {n} pages of denied hosts were removed");
+            }
+        }
+        self.private_files();
+        Ok(true)
     }
 
     pub fn record(&self, page: &Page) {
@@ -113,7 +157,7 @@ impl Store {
             Decision::Full => false,
             Decision::TitleOnly => true,
         };
-        let Some(w) = &self.writer else { return };
+        let Some(w) = self.writer.get() else { return };
         let mut page = page.clone();
         if let Some((cut, _)) = page.markdown.char_indices().nth(self.limits.max_body_chars) {
             page.markdown.truncate(cut);
@@ -172,14 +216,15 @@ impl Store {
             return Vec::new();
         };
         top.into_iter()
-            .filter_map(|(_, a)| self.stored(a))
+            .filter_map(|(_, a)| self.stored(&searcher, a))
             .filter(|s| dedup::near(s.page.simhash, h))
             .map(|s| (s.key, s.page.fetched))
             .collect()
     }
 
-    fn stored(&self, a: DocAddress) -> Option<schema::Stored> {
-        let d: TantivyDocument = self.reader.searcher().doc(a).ok()?;
+    /// `a` is an address of `searcher`: a reload in between may number the segments anew.
+    fn stored(&self, searcher: &Searcher, a: DocAddress) -> Option<schema::Stored> {
+        let d: TantivyDocument = searcher.doc(a).ok()?;
         schema::from_doc(&self.f, &d)
     }
 
@@ -207,7 +252,7 @@ impl Store {
     /// Remembers that pages were used; never blocks a search behind a commit.
     fn touch<'a>(&self, used: impl IntoIterator<Item = (&'a String, DateTime)>) {
         let now = chrono::Utc::now();
-        let Some(Ok(mut w)) = self.writer.as_ref().map(Mutex::try_lock) else {
+        let Some(Ok(mut w)) = self.writer.get().map(Mutex::try_lock) else {
             return;
         };
         let mut any = false;
@@ -373,7 +418,7 @@ impl Store {
 
     /// Commits pending records and `last_hit` updates, then evicts when over the cap.
     pub fn flush(&self) {
-        let Some(w) = &self.writer else { return };
+        let Some(w) = self.writer.get() else { return };
         let mut w = lock(w);
         if self.dirty.swap(false, Ordering::AcqRel) {
             self.commit(&mut w);
@@ -427,7 +472,7 @@ impl Store {
             }
             all.sort_unstable();
             for (_, _, a) in all.into_iter().take(n) {
-                if let Some(s) = self.stored(a) {
+                if let Some(s) = self.stored(&searcher, a) {
                     w.w.delete_term(Term::from_field_text(self.f.key, &s.key));
                 }
             }
@@ -449,7 +494,7 @@ impl Store {
     }
 
     pub fn clear(&self) {
-        let Some(w) = &self.writer else { return };
+        let Some(w) = self.writer.get() else { return };
         let mut w = lock(w);
         w.touched.clear();
         if w.w.delete_all_documents().is_ok() && w.w.commit().is_ok() {
@@ -466,14 +511,24 @@ impl Store {
         self.purge_where(&|p| p.url.host_str().is_some_and(drop))
     }
 
+    /// `purge` now, or once when this process gets the writer (then it returns 0).
+    pub fn purge_or_later(&self, drop: DropHost) -> usize {
+        let mut owed = lock(&self.owed);
+        if self.writer.get().is_none() {
+            *owed = Some(drop);
+            return 0;
+        }
+        self.purge(&*drop)
+    }
+
     fn purge_where(&self, drop: &dyn Fn(&Page) -> bool) -> usize {
-        let Some(w) = &self.writer else { return 0 };
+        let Some(w) = self.writer.get() else { return 0 };
         let mut w = lock(w);
         let searcher = self.reader.searcher();
         let mut n = 0;
         for (ord, seg) in searcher.segment_readers().iter().enumerate() {
             for doc in seg.doc_ids_alive() {
-                if let Some(s) = self.stored(DocAddress::new(ord as u32, doc))
+                if let Some(s) = self.stored(&searcher, DocAddress::new(ord as u32, doc))
                     && drop(&s.page)
                 {
                     w.w.delete_term(Term::from_field_text(self.f.key, &s.key));
@@ -508,7 +563,7 @@ impl Store {
     /// Deletes the page stored under `url`'s key and commits (`hae-search remove`, WE11). `Err` when another
     /// process holds the writer, so a removal never reports success without deleting.
     pub fn remove(&self, url: &Url) -> anyhow::Result<bool> {
-        let Some(w) = &self.writer else {
+        let Some(w) = self.writer.get() else {
             anyhow::bail!("another process holds the index writer");
         };
         let key = dedup::key(url);
@@ -538,7 +593,7 @@ impl Store {
             return;
         };
         for a in docs {
-            if let Some(s) = self.stored(a) {
+            if let Some(s) = self.stored(&searcher, a) {
                 f(s.page);
             }
         }
@@ -552,7 +607,7 @@ impl Store {
         let searcher = self.reader.searcher();
         for (ord, seg) in searcher.segment_readers().iter().enumerate() {
             for doc in seg.doc_ids_alive() {
-                let Some(s) = self.stored(DocAddress::new(ord as u32, doc)) else {
+                let Some(s) = self.stored(&searcher, DocAddress::new(ord as u32, doc)) else {
                     continue;
                 };
                 let p = s.page;
@@ -597,17 +652,23 @@ impl Drop for Store {
 }
 
 fn committer(store: Weak<Store>) {
-    loop {
+    for round in 1u32.. {
         std::thread::sleep(COMMIT_EVERY);
         let Some(s) = store.upgrade() else { return };
         if s.dirty.load(Ordering::Acquire) {
             s.flush();
         }
+        if s.writer.get().is_none()
+            && round.is_multiple_of(TAKE_OVER_EVERY)
+            && let Err(e) = s.take_writer()
+        {
+            tracing::debug!("web index writer: {e}");
+        }
     }
 }
 
-fn lock(w: &Mutex<Writer>) -> std::sync::MutexGuard<'_, Writer> {
-    w.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn term(field: Field, text: &str) -> Box<dyn Query> {
@@ -727,7 +788,7 @@ mod tests {
             for (f, v) in new.field_values() {
                 old.add_field_value(f, v);
             }
-            let mut w = lock(store.writer.as_ref().unwrap());
+            let mut w = lock(store.writer.get().unwrap());
             w.w.add_document(old).unwrap();
             store.commit(&mut w);
             drop(w);

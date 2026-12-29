@@ -57,6 +57,18 @@ import type { SignInStatusResult } from "./SignInStatusResult";
 import type { SkillInstallParams } from "./SkillInstallParams";
 import type { SkillInstallResult } from "./SkillInstallResult";
 import type { SlotParams } from "./SlotParams";
+import type { TerminalAckParams } from "./TerminalAckParams";
+import type { TerminalAttachParams } from "./TerminalAttachParams";
+import type { TerminalAttachResult } from "./TerminalAttachResult";
+import type { TerminalExitParams } from "./TerminalExitParams";
+import type { TerminalIdParams } from "./TerminalIdParams";
+import type { TerminalListResult } from "./TerminalListResult";
+import type { TerminalOpenParams } from "./TerminalOpenParams";
+import type { TerminalOutputParams } from "./TerminalOutputParams";
+import type { TerminalRenameParams } from "./TerminalRenameParams";
+import type { TerminalResizeParams } from "./TerminalResizeParams";
+import type { TerminalResult } from "./TerminalResult";
+import type { TerminalWriteParams } from "./TerminalWriteParams";
 import type { TrustListResult } from "./TrustListResult";
 
 export const WIRE_VERSION = 1;
@@ -100,6 +112,14 @@ export type Methods = {
   "attach/put": { params: AttachPutParams; result: AttachPutResult };
   "attach/drop": { params: AttachDropParams; result: Empty };
   "blob/get": { params: BlobGetParams; result: BlobGetResult };
+  "terminal/list": { params: Empty; result: TerminalListResult };
+  "terminal/open": { params: TerminalOpenParams; result: TerminalResult };
+  "terminal/attach": { params: TerminalAttachParams; result: TerminalAttachResult };
+  "terminal/write": { params: TerminalWriteParams; result: Empty };
+  "terminal/resize": { params: TerminalResizeParams; result: Empty };
+  "terminal/ack": { params: TerminalAckParams; result: Empty };
+  "terminal/rename": { params: TerminalRenameParams; result: TerminalResult };
+  "terminal/close": { params: TerminalIdParams; result: Empty };
 };
 
 /** Server notifications: method → params. */
@@ -110,4 +130,7 @@ export type Notifications = {
   "host/sessions_changed": Empty;
   "session/prompt": SessionPromptParams;
   "settings/changed": SettingsChangedParams;
+  "terminal/output": TerminalOutputParams;
+  "terminal/exit": TerminalExitParams;
+  "terminal/detached": TerminalIdParams;
 };

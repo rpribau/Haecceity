@@ -4,7 +4,8 @@
 use std::path::Path;
 
 fn main() {
-    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    // Also the build script of `hae-app`, which embeds the same files.
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hae-serve/web");
     println!("cargo:rerun-if-changed={}", web.display());
     let mut files = Vec::new();
     collect(&web, &web, &mut files);

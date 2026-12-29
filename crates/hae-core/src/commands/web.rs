@@ -21,7 +21,7 @@ use hae_web::{
 use serde_json::{Value, json};
 
 use super::{Builtin, CommandCtx, Reply};
-use crate::web::WebStack;
+use crate::web::{SERVER_NOT_USED, WebStack};
 
 pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
@@ -392,6 +392,9 @@ pub fn status(stack: &WebStack, session: Option<&str>) -> (String, Value) {
     }
     out.push_str(&match &server {
         Some(u) => format!("server: {} (every query also goes there)\n", visible(u)),
+        None if stack.warnings.iter().any(|w| w.contains(SERVER_NOT_USED)) => {
+            format!("server: none ({SERVER_NOT_USED})\n")
+        }
         None => "server: none\n".into(),
     });
     out.push_str(&format!(

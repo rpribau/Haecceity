@@ -1950,6 +1950,11 @@ impl TeamCore {
         Ok(packet)
     }
 
+    /// [`partly_said`] of `session`'s record.
+    pub fn partly_said(&self, session: &str, packet: &Packet) -> Option<String> {
+        partly_said(&**self.opts.project.as_ref()?, session, packet)
+    }
+
     /// Publish (or keep) `packet`. A kept one waits in the outbox and is counted as published
     /// only once it leaves (T93-004); a push takes every waiting packet with it.
     fn send_packet(&self, packet: &Packet) -> hae_team::Result<VerbOutcome> {
@@ -2929,7 +2934,8 @@ pub fn before_record(
     if let Err(e) = (project.apply(commits, now)).and_then(|_| project.apply(produced, now)) {
         tracing::warn!(error = %e, "team: the record may miss the last commits");
     }
-    // The commits `packet::build` takes: a `probable` one is a guess.
+    // Where the chat's own work ended. Not a `probable` commit, proven in part or not: the record
+    // names a partly one by its id, among its commits, and nowhere else (AR1).
     let mut commits: Vec<(u64, String)> = Vec::new();
     if let Ok(Some(chat)) = project.node(&format!("ses:{session}")) {
         for e in project.edges_of(chat.id).unwrap_or_default() {
@@ -2948,6 +2954,28 @@ pub fn before_record(
     commits.sort();
     let commits: Vec<String> = commits.into_iter().map(|(_, sha)| sha).collect();
     Some(hae_knowledge::extract::git::ended_on(root, &id, &commits))
+}
+
+/// AR1: what the publish view says under the file when the record names commits that hold only a
+/// part of the chat's work; `None` when it names none.
+pub fn partly_said(project: &dyn Store, session: &str, packet: &Packet) -> Option<String> {
+    let chat = project.node(&format!("ses:{session}")).ok().flatten()?;
+    let ids: Vec<String> = (project.edges_of(chat.id).ok()?.into_iter())
+        .filter(|e| e.src == chat.id && hae_knowledge::prov::partly(&e.extra).is_some())
+        .filter_map(|e| project.node_by_id(e.dst).ok().flatten())
+        .filter_map(|n| n.key.strip_prefix("commit:").map(str::to_owned))
+        .filter(|sha| packet.commits.contains(sha))
+        .map(|sha| sha.chars().take(7).collect())
+        .collect();
+    let (commits, them, only) = match ids.len() {
+        0 => return None,
+        1 => ("1 commit is".to_owned(), "it", "its id is"),
+        n => (format!("{n} commits are"), "them", "their ids are"),
+    };
+    Some(format!(
+        "{commits} partly this chat's ({}): your own edits are in {them}; only {only} sent",
+        ids.join(", ")
+    ))
 }
 
 /// The work records that wait for the person on this machine (`hae team status`).

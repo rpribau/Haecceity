@@ -1,0 +1,12 @@
+<project>
+  <parent>
+    <artifactId>hearth</artifactId>
+  </parent>
+  <artifactId>hearth-core</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+    </dependency>
+  </dependencies>
+</project>

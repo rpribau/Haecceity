@@ -11,6 +11,7 @@ import { createStore, useStore } from "../state/store";
 import { toast, type CommandReplyEvent } from "../state/app";
 import { visible, visibleLines } from "../text/visible";
 import { CARD_TITLE_MAX, chatCommand, NOTE_MAX, parseFileView, parseForgetAsk, parseKeep, shareArgs, W, type FileView, type ForgetAsk, type KeepView } from "../pages/knowledge/chats";
+import { SnippetList, SnippetSheet } from "../views/Snippets";
 import { trustedOk } from "./gesture";
 
 export type Sheet =
@@ -18,12 +19,15 @@ export type Sheet =
   | { kind: "keep"; key: string; done?: () => void }
   | { kind: "card"; note: string | null; done?: () => void }
   | { kind: "share"; what: { note: string } | { turn: number }; prefill?: string }
+  // AT7w: the person's prompt snippets, and one of them (`name`) or a new one.
+  | { kind: "snippets" }
+  | { kind: "snippet"; name?: string; text?: string; list?: boolean }
   | { kind: "forget"; session: string; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
 
 export const chatSheet = createStore<{ sheet: Sheet | null }>({ sheet: null });
 export const openSheet = (sheet: Sheet) => chatSheet.setState({ sheet });
 /** Closes the sheet; what the engine said it did is a toast (the shell's one status region). */
-const closeSheet = (said = "") => {
+export const closeSheet = (said = "") => {
   chatSheet.setState({ sheet: null });
   if (said) toast(said);
 };
@@ -37,12 +41,14 @@ export function ChatSheetHost() {
       {sheet?.kind === "keep" && <KeepSheet s={sheet} />}
       {sheet?.kind === "card" && <CardSheet s={sheet} />}
       {sheet?.kind === "share" && <ShareSheet s={sheet} />}
+      {sheet?.kind === "snippets" && <SnippetList />}
+      {sheet?.kind === "snippet" && <SnippetSheet s={sheet} />}
       {sheet?.kind === "forget" && <ForgetSheet s={sheet} />}
     </>
   );
 }
 
-function Frame({ title, danger, children, actions }: { title: ReactNode; danger?: boolean; children: ReactNode; actions: ReactNode }) {
+export function Frame({ title, danger, children, actions }: { title: ReactNode; danger?: boolean; children: ReactNode; actions: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = panel.current;
@@ -67,7 +73,7 @@ const Cancel = ({ label = W.cancel }: { label?: string }) => (
   </button>
 );
 
-function Refusal({ text }: { text: string | null }) {
+export function Refusal({ text }: { text: string | null }) {
   return text ? (
     <p className="page-error ch-refuse" role="alert">
       {visible(text)}

@@ -80,11 +80,6 @@
     "license": "BSD-3-Clause"
   },
   {
-    "name": "html-url-attributes",
-    "version": "3.0.1",
-    "license": "MIT"
-  },
-  {
     "name": "inline-style-parser",
     "version": "0.2.9",
     "license": "MIT"
@@ -307,11 +302,6 @@
   {
     "name": "react-dom",
     "version": "19.3.1",
-    "license": "MIT"
-  },
-  {
-    "name": "react-markdown",
-    "version": "10.1.0",
     "license": "MIT"
   },
   {

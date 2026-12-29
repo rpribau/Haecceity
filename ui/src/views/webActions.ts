@@ -1,8 +1,11 @@
 // The web front end's own commands (UI.md §6.6), carried out in the tab.
 import { app, toast, type WebActions } from "../state/app";
+import { note, openPop } from "../state/attach";
 import { openPage } from "../state/dialogs";
 import { slot } from "../state/store";
 import { visible } from "../text/visible";
+import { openSheet } from "../dialogs/ChatSheets";
+import { addPage } from "./attach";
 import { openPalette } from "./Palette";
 import { showTeam } from "../pages/team/state";
 
@@ -12,6 +15,11 @@ export const webActions: WebActions = {
       case "agent":
         if (args) void controller.op({ type: "set_agent", name: args });
         else app.setState({ panel: "agent" });
+        return true;
+      case "attach":
+        // An address is attached at once; anything else is what to look for.
+        if (/^https?:\/\//.test(args)) void addPage(args).then((why) => why && note({ text: why }));
+        else openPop({ kind: "find", only: "all", q: args });
         return true;
       case "compact":
         void controller.op(args ? { type: "compact_focus", focus: args } : { type: "compact" });
@@ -35,6 +43,9 @@ export const webActions: WebActions = {
       case "resume":
         if (args) void controller.op({ type: "load_session", id: args });
         else openPalette();
+        return true;
+      case "snippet":
+        openSheet({ kind: "snippets" });
         return true;
       case "stop":
         if (slot.getState().busy) void controller.op({ type: "interrupt" });

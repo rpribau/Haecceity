@@ -630,6 +630,8 @@ async fn browser(env: &Env) -> (Socket, common::Running) {
     socket.send(Message::text(init.to_string())).await.unwrap();
     let answer = next_text(&mut socket).await;
     assert_eq!(answer["result"]["paired"], true, "{answer}");
+    // This server has no terminals (`tests/term.rs` has one that does).
+    assert!(answer["result"].get("terminal").is_none(), "{answer}");
     (socket, running)
 }
 
@@ -657,6 +659,25 @@ async fn ws_call(socket: &mut Socket, id: u64, method: &str, params: Value) -> V
         if v["id"] == json!(id) {
             return v;
         }
+    }
+}
+
+/// 0.3.2 TM2: a server with no terminals (D2 not met) offers none, and a page a person drives is told
+/// `off` by every `terminal/*` verb, whatever its params (stdio: `not_a_person`, `tests/term.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_terminal_method_answers_off() {
+    let verbs: Vec<&str> = (hae_protocol::wire::METHODS.iter())
+        .map(|(m, _, _)| *m)
+        .filter(|m| m.starts_with("terminal/"))
+        .collect();
+    assert_eq!(verbs.len(), 8, "{verbs:?}");
+    let env = env(vec![], SlotsConfig::default());
+    let (mut socket, _running) = browser(&env).await;
+    for (i, verb) in verbs.iter().enumerate() {
+        let answer = ws_call(&mut socket, 10 + i as u64, verb, json!({"id": "x"})).await;
+        let error = &answer["error"];
+        assert_eq!(error["code"], -32009, "{verb}: {answer}");
+        assert_eq!(error["data"], json!({"reason": "off"}), "{verb}");
     }
 }
 

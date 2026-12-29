@@ -771,3 +771,338 @@ async fn command(h: &mut Harness, args: &str) -> (String, bool, Value) {
         }
     }
 }
+
+// ---- AR1 (docs/design/V0.3.2-PART-B.md §7): a commit that holds a part of a chat. ----
+
+/// A repository whose chat `s1` added runs of lines at [`AT`], and its data folder.
+struct Part {
+    dir: tempfile::TempDir,
+}
+
+impl Part {
+    fn new() -> Self {
+        let p = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir_all(p.root().join("src")).unwrap();
+        std::fs::create_dir_all(p.dir.path().join("home")).unwrap();
+        git(&p.root(), &p.dir.path().join("home"), &["init", "-q"]);
+        p
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.dir.path().canonicalize().unwrap().join("project")
+    }
+
+    fn store(&self) -> SqliteStore {
+        SqliteStore::open(&store_dir(self.dir.path(), &self.root()), &self.root(), 1).unwrap()
+    }
+
+    fn commit(&self, message: &str, at: u64) -> String {
+        let home = self.dir.path().join("home");
+        let date = format!("--date=@{at} +0000");
+        git(&self.root(), &home, &["add", "-A"]);
+        let name = [
+            "-c",
+            "user.name=alice",
+            "-c",
+            "user.email=a@example.invalid",
+        ];
+        let commit = ["commit", "-qm", message, &date];
+        git(&self.root(), &home, &[&name[..], &commit].concat());
+        git(&self.root(), &home, &["rev-parse", "HEAD"])
+    }
+
+    /// The chat's journal and its rows: turn 1 changed each path, adding the runs.
+    fn chat(&self, changes: &[(String, Vec<String>)]) {
+        let (session, turn) = ("s1".to_owned(), 1);
+        let mut lines = vec![
+            json!({"v": 1}),
+            serde_json::to_value(Line::Turn { turn, message: 0 }).unwrap(),
+        ];
+        let mut rows = vec![
+            Observation::SessionStarted {
+                session: session.clone(),
+                title: Some("Retry the export".into()),
+                project_root: "/p".into(),
+                at: AT,
+            },
+            Observation::TurnStarted {
+                session: session.clone(),
+                turn,
+                prompt: "retry it".into(),
+                at: AT,
+            },
+        ];
+        for (seq, (path, runs)) in (1..).zip(changes) {
+            let mut start = 1;
+            let hunks: Vec<Hunk> = (runs.iter())
+                .map(|r| {
+                    let text: Vec<&str> = r.lines().collect();
+                    let lines = text.len() as u32;
+                    start += lines + 1;
+                    Hunk {
+                        start: start - lines - 1,
+                        end: start - 2,
+                        lines,
+                        fp: Some(hae_core::chat_prov::fingerprint(&text)),
+                    }
+                })
+                .collect();
+            let kind = ChangeKind::Edited;
+            lines.push(
+                serde_json::to_value(Line::Change {
+                    turn,
+                    seq,
+                    path: path.clone(),
+                    kind,
+                    hunks: hunks.clone(),
+                })
+                .unwrap(),
+            );
+            rows.push(Observation::Call {
+                session: session.clone(),
+                turn,
+                step: 1,
+                seq,
+                tool: "edit".into(),
+                class: "change".into(),
+                paths: vec![path.clone()],
+                changed: vec![],
+                refused: vec![],
+                programs: vec![],
+                command: None,
+                exit: String::new(),
+                is_error: false,
+                at: AT,
+                child: None,
+            });
+            rows.push(Observation::Change {
+                session: session.clone(),
+                turn,
+                seq,
+                path: path.clone(),
+                kind,
+                hunks,
+                blob: None,
+                bytes: None,
+                at: AT,
+            });
+        }
+        let journal = self.dir.path().join("chats/s1.jsonl");
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&journal, text).unwrap();
+        let store = self.store();
+        for o in &rows {
+            store.apply(observe(o, &[]), AT).unwrap();
+        }
+    }
+
+    /// The project's files and history, and a build's `Derive::Produced`, without the reading.
+    fn history(&self, store: &SqliteStore) {
+        let config = ExtractConfig {
+            root: self.root(),
+            languages: vec![Language::Rust],
+            exclude: Vec::new(),
+            max_files: 1_000,
+            max_file_bytes: 1 << 20,
+            git: true,
+            secrets: Vec::new(),
+        };
+        let all = extract_project(&config, &store.files().unwrap()).unwrap();
+        store.apply(all, AT + 9_000).unwrap();
+        let derive = vec![Derive::Produced { session: None }];
+        let batch = Batch {
+            derive,
+            ..Batch::default()
+        };
+        store.apply(batch, AT + 9_000).unwrap();
+    }
+
+    fn read(&self, store: &SqliteStore) -> bool {
+        hae_core::chat_partly::read(store, self.dir.path(), &self.root(), AT + 9_000, &|| false)
+    }
+}
+
+/// A run of four lines no other run has.
+fn four(tag: &str) -> String {
+    (0..4)
+        .map(|n| format!("pub const {tag}_{n}: &str = \"the {tag} line {n}\";\n"))
+        .collect()
+}
+
+/// `hae knowledge build` reads the commit; `made` then says the third thing, to a person, to the
+/// model and in the data, and counts the runs.
+#[test]
+fn made_says_partly_with_its_counts() {
+    let p = Part::new();
+    let runs: Vec<String> = ["A", "B", "C", "D", "E"].map(four).into();
+    p.chat(&[("src/run.rs".into(), runs.clone())]);
+    // The person rewrote the second and the fourth before the commit.
+    let mine = "// mine, between\n";
+    let text = [&runs[0], "// mine B\n", &runs[2], mine, "// D\n", &runs[4]].concat();
+    std::fs::write(p.root().join("src/run.rs"), text).unwrap();
+    let sha = p.commit("Retry the export", AT + 600);
+    let loaded = hae_config::LoadedConfig {
+        project_root: p.root(),
+        ..Default::default()
+    };
+    let progress = Default::default();
+    hae_core::knowledge::build_standalone(&loaded, &p.root(), p.dir.path(), progress).unwrap();
+    let store = p.store();
+    let said = "partly from this chat: 3 of 5 runs of its lines (12 lines) are in this commit";
+    for name in ["src/run.rs", &format!("commit:{sha}"), "ses:s1"] {
+        let answer = match name {
+            "ses:s1" => {
+                let q = Query::Open {
+                    name: name.into(),
+                    limit: None,
+                };
+                store.answer(&q, &Seeds::default()).unwrap()
+            }
+            _ => Answer::Made(store.made(name, 5).unwrap()),
+        };
+        let human = for_human(&answer);
+        assert!(human.contains(said), "{name}: {human}");
+        assert!(!human.contains("probable"), "{name}: {human}");
+        let model = hae_knowledge::query::for_model(&answer, 10_000);
+        assert!(
+            model.contains("partly ") && model.contains("3 of 5 runs of its lines (12 lines)"),
+            "{name}: {model}"
+        );
+    }
+    let made = serde_json::to_value(store.made("src/run.rs", 5).unwrap()).unwrap();
+    let commit = &made["chats"][0]["commits"][0];
+    assert_eq!(commit["how"], "probable", "an older reader's word");
+    assert_eq!(commit["partly"], json!({"runs": 3, "of": 5, "lines": 12}));
+}
+
+#[test]
+fn a_pair_is_read_once() {
+    let p = Part::new();
+    p.chat(&[("src/run.rs".into(), vec![four("A"), four("B")])]);
+    std::fs::write(p.root().join("src/run.rs"), four("A")).unwrap();
+    p.commit("a part", AT + 600);
+    let store = p.store();
+    p.history(&store);
+    assert!(p.read(&store));
+    let partly =
+        |store: &SqliteStore| store.made("src/run.rs", 5).unwrap().chats[0].commits[0].partly;
+    let first = partly(&store);
+    assert_eq!(
+        first,
+        Some(Partly {
+            runs: 1,
+            of: 2,
+            lines: 4
+        })
+    );
+    // Read again it would find nothing: the journal is gone. The next build keeps the answer.
+    std::fs::remove_file(p.dir.path().join("chats/s1.jsonl")).unwrap();
+    p.history(&store);
+    assert!(!p.read(&store), "nothing left to read");
+    assert_eq!(partly(&store), first);
+
+    // A commit that holds none is read once as well, and keeps its word.
+    let p = Part::new();
+    p.chat(&[("src/run.rs".into(), vec![four("A")])]);
+    std::fs::write(p.root().join("src/run.rs"), "// all mine\n").unwrap();
+    p.commit("none of it", AT + 600);
+    let store = p.store();
+    p.history(&store);
+    assert!(p.read(&store));
+    assert!(!p.read(&store));
+    let made = Answer::Made(store.made("src/run.rs", 5).unwrap());
+    assert!(for_human(&made).contains("probable (a guess)"));
+}
+
+/// Two commits of 16 files each: more than one build reads, so the older one waits.
+#[test]
+fn the_budget_leaves_the_rest_for_the_next_build() {
+    const { assert!(32 > hae_core::chat_partly::PAIRS_MAX && 16 <= hae_core::chat_partly::PAIRS_MAX) };
+    let p = Part::new();
+    let path = |n: usize| format!("src/f{n:02}.rs");
+    let changes: Vec<(String, Vec<String>)> = (0..32)
+        .map(|n| (path(n), vec![four(&format!("F{n}"))]))
+        .collect();
+    p.chat(&changes);
+    let write = |from: usize| {
+        for (path, runs) in &changes[from..from + 16] {
+            std::fs::write(p.root().join(path), format!("// mine\n{}", runs[0])).unwrap();
+        }
+    };
+    write(0);
+    let older = p.commit("the first half", AT + 600);
+    write(16);
+    let newer = p.commit("the second half", AT + 700);
+    let store = p.store();
+    p.history(&store);
+    let left = || -> Vec<String> {
+        (store.guessed().unwrap().into_iter())
+            .map(|g| g.sha)
+            .collect()
+    };
+    assert_eq!(left(), [newer, older.clone()], "the newest first");
+    // The time limit may leave even the first for later on a busy machine; never the order.
+    let until = |n: usize| {
+        for _ in 0..20 {
+            if left().len() == n {
+                return;
+            }
+            p.read(&store);
+        }
+        panic!("not read in 20 builds: {:?}", left());
+    };
+    until(1);
+    assert_eq!(left(), [older], "the older one waits for the next build");
+    until(0);
+    for n in [0, 31] {
+        let partly = store.made(&path(n), 5).unwrap().chats[0].commits[0].partly;
+        assert_eq!(
+            partly,
+            Some(Partly {
+                runs: 16,
+                of: 16,
+                lines: 64
+            })
+        );
+    }
+}
+
+/// `[B4]` The publish view's line: the commits of the record that are partly the chat's.
+#[test]
+fn the_publish_view_names_the_partly_commits() {
+    use hae_core::team::partly_said;
+    let p = Part::new();
+    p.chat(&[("src/run.rs".into(), vec![four("A"), four("B")])]);
+    std::fs::write(p.root().join("src/run.rs"), four("A")).unwrap();
+    let sha = p.commit("a part", AT + 600);
+    let store = p.store();
+    p.history(&store);
+    let packet = |commits: Vec<String>| -> hae_team::packet::Packet {
+        serde_json::from_value(json!({
+            "v": 1, "id": "i", "author": "acct:github.com/alice", "key": "SHA256:a",
+            "level": "work", "built_at": AT, "touched": [], "commits": commits, "cards": [],
+            "concepts": [], "notes": [],
+            "session": {"ref": "s:1", "title": "", "day": "2025-12-20", "verdict": null},
+            "repository": {"key": "repo:github.com/a/b", "branch": null, "base": null, "head": null},
+        }))
+        .unwrap()
+    };
+    let record = packet(vec![sha.clone()]);
+    assert_eq!(partly_said(&store, "s1", &record), None, "not read yet");
+    p.read(&store);
+    assert_eq!(
+        partly_said(&store, "s1", &record),
+        Some(format!(
+            "1 commit is partly this chat's ({}): your own edits are in it; only its id is sent",
+            &sha[..7]
+        ))
+    );
+    assert_eq!(
+        partly_said(&store, "s1", &packet(vec![])),
+        None,
+        "it stays here"
+    );
+}

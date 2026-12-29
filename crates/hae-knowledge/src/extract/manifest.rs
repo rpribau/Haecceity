@@ -1,21 +1,22 @@
 //! Package manifests (§2.1 `Package`, `Dependency`): `Cargo.toml` with `[package]`,
 //! `package.json`, `pyproject.toml` (`[project]` or `[tool.poetry]`), `go.mod`, `Package.swift`,
-//! and the C, C++ and C# build files of `buildfiles.rs`.
+//! `composer.json`, and the build files of `buildfiles.rs` (C, C++, C#, Java, Kotlin, Ruby).
 //! A manifest that does not define a package (a Cargo workspace root) still declares
 //! dependencies.
 
 use crate::types::Relation;
 use toml_edit::{DocumentMut, Item, TableLike};
 
-pub(crate) const NAMES: [&str; 5] = [
+pub(crate) const NAMES: [&str; 6] = [
     "Cargo.toml",
     "Package.swift",
+    "composer.json",
     "go.mod",
     "package.json",
     "pyproject.toml",
 ];
 
-/// One of [`NAMES`], or a C/C++/C# build file (`buildfiles.rs`).
+/// One of [`NAMES`], or a build file (`buildfiles.rs`).
 pub(crate) fn is_manifest(path: &str) -> bool {
     NAMES.contains(&path.rsplit('/').next().unwrap_or(path))
         || super::buildfiles::is_build_file(path)
@@ -52,7 +53,8 @@ pub(crate) struct Manifest {
     /// Edges from this package to other packages: the root `contains` its Swift targets, a
     /// target `imports` the targets it depends on.
     pub links: Vec<(Relation, String)>,
-    /// SwiftPM product name → the dependency name that provides it (`.product(name:package:)`).
+    /// SwiftPM product name → the dependency name that provides it (`.product(name:package:)`), or
+    /// a `composer.json`'s PSR-4 namespace prefix → its folder.
     pub products: Vec<(String, String)>,
 }
 
@@ -66,8 +68,10 @@ impl Manifest {
         if other.path < self.path {
             std::mem::swap(self, &mut other);
         }
-        if self.package.is_none() {
-            self.package = other.package;
+        // A `Gemfile` or `build.gradle` names no package; the `*.gemspec` or `settings.gradle` does.
+        let unnamed = |p: &(String, String)| p.0.is_empty() && self.ecosystem == other.ecosystem;
+        if self.package.as_ref().is_none_or(unnamed) {
+            self.package = other.package.or(self.package.take());
         }
         self.go_module = self.go_module.take().or(other.go_module);
         self.targets.extend(other.targets);
@@ -99,6 +103,7 @@ pub(crate) fn parse(path: &str, text: &str, mtime: u64) -> Manifest {
     match name {
         "Cargo.toml" => cargo(text, &mut m),
         "package.json" => npm(text, &mut m),
+        "composer.json" => composer(text, &mut m),
         "pyproject.toml" => python(text, &mut m),
         "go.mod" => go(text, &mut m),
         "Package.swift" => super::swiftpm::parse(text, &mut m),
@@ -181,6 +186,31 @@ fn npm(text: &str, m: &mut Manifest) {
         if let Some(deps) = v.get(section).and_then(|d| d.as_object()) {
             for (name, version) in deps {
                 push(m, "npm", name, version.as_str().unwrap_or_default());
+            }
+        }
+    }
+}
+
+/// Most PSR-4 folders one `composer.json` gives (each `use` looks in all of them).
+const MAX_PSR4: usize = 200;
+
+/// `name`, `description` and the PSR-4 folders. Its `require` list is not read.
+fn composer(text: &str, m: &mut Manifest) {
+    m.ecosystem = "composer";
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return;
+    };
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    m.package = Some((s("name"), s("description")));
+    for section in ["autoload", "autoload-dev"] {
+        for (prefix, folders) in v[section]["psr-4"].as_object().into_iter().flatten() {
+            let list = folders
+                .as_array()
+                .map_or(std::slice::from_ref(folders), Vec::as_slice);
+            for f in list.iter().filter_map(|f| f.as_str()) {
+                if m.products.len() < MAX_PSR4 {
+                    m.products.push((prefix.clone(), f.to_owned()));
+                }
             }
         }
     }

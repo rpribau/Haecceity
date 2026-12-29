@@ -1412,7 +1412,9 @@ fn derive_produced(c: &Connection, session: Option<&str>, now: u64) -> Sql<()> {
         let want = crate::prov::produced(&changes, &commits, &made);
         for (id, key, extra) in &old {
             let sha = key.strip_prefix("commit:").unwrap_or_default();
-            if how_of(extra).is_some_and(|h| h != How::Made && want.get(sha) != Some(&h)) {
+            if how_of(extra)
+                .is_some_and(|h| h != How::Made && want.get(sha).map(|w| w.0) != Some(h))
+            {
                 expire_edge(c, *id, now)?;
             }
         }
@@ -1420,16 +1422,12 @@ fn derive_produced(c: &Connection, session: Option<&str>, now: u64) -> Sql<()> {
             session: Some(session.clone()),
             ..Evidence::default()
         };
-        for (sha, how) in want.into_iter().take(crate::observe::COMMITS_MAX) {
-            let mut edge = det_edge(
-                &ses.key,
-                &format!("commit:{sha}"),
-                Relation::Produced,
-                evidence.clone(),
-                now,
-            );
+        for (sha, (how, paths)) in want.into_iter().take(crate::observe::COMMITS_MAX) {
+            let key = format!("commit:{sha}");
+            let was = (old.iter().find(|(_, k, _)| *k == key)).map(|(_, _, extra)| json(extra));
+            let mut edge = det_edge(&ses.key, &key, Relation::Produced, evidence.clone(), now);
             edge.trust = how.trust();
-            edge.extra = serde_json::json!({ "how": how.as_str() });
+            edge.extra = crate::prov::edge_extra(how, &paths, was.as_ref());
             upsert_edge(c, &edge, now, &mut sink)?;
         }
     }
@@ -1970,6 +1968,10 @@ impl Store for SqliteStore {
 
     fn chats(&self, limit: u32) -> Result<Vec<crate::query::ChatRow>> {
         self.read(|c| chat::chats(c, limit))
+    }
+
+    fn guessed(&self) -> Result<Vec<crate::prov::Guess>> {
+        self.read(chat::guessed)
     }
 
     fn made(&self, name: &str, limit: u32) -> Result<crate::types::Made> {
