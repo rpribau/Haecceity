@@ -542,7 +542,11 @@ async fn a_second_tab_takes_the_terminal() {
     let write = json!({"id": id, "data": "touch two-writers\n"});
     assert_eq!(reason(&first.call("terminal/write", write).await), "gone");
     assert_eq!(first.rows().await[0]["elsewhere"], true);
-    second.write(&id, "echo NOW''THERE; stty size\n").await;
+    // The redraw narrows the terminal for a moment, and `dash` runs no trap while it waits for a
+    // line: ask once the size is back. The quotes keep the typed line from matching.
+    let ask =
+        "until [ \"$(stty size)\" = 20' '70 ]; do sleep 0.05; done; echo NOW''THERE; stty size\n";
+    second.write(&id, ask).await;
     let text = second.output(&id, "20 70").await;
     assert!(text.contains("NOWTHERE") || text.contains("SIZE"), "{text}");
     assert!(!env.path("project/two-writers").exists());

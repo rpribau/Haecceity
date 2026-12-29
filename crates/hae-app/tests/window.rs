@@ -168,10 +168,15 @@ const BUSY: &str = r#"(async () => {
   // The page speaks for itself too (DA3): from here on it hears nothing, so only this script does.
   const fetch = window.fetch;
   window.fetch = () => new Promise(() => {});
-  window.ipc.postMessage('w{"id":1,"method":"initialize"}');
+  // Its last answer may still be in work (a slow machine), and it then says that nothing runs: only this script is
+  // heard. `window.ipc` is frozen; what it calls is not.
+  const ipc = window.webkit.messageHandlers.ipc;
+  const say = ipc.postMessage.bind(ipc);
+  ipc.postMessage = () => {};
+  say('w{"id":1,"method":"initialize"}');
   const answer = await fetch('/rx');
-  window.ipc.postMessage('w' + JSON.stringify({ shell: answer.headers.get('x-hae-shell') }));
-  window.ipc.postMessage('s{"turns":1,"terminals":0,"waiting":false}');
+  say('w' + JSON.stringify({ shell: answer.headers.get('x-hae-shell') }));
+  say('s{"turns":1,"terminals":0,"waiting":false}');
 })()"#;
 
 /// Choosing in the folder picker is a person's test: here it is only cancelled.

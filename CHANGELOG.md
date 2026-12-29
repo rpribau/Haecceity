@@ -132,6 +132,7 @@ What you will notice:
 ### Fixed
 
 - Stopping a command stops everything it started: Esc, a time limit, a hook, the end of `hae`, or a signal to it.
+- On Linux a command can start `ssh-agent` (and other programs that close their memory) inside the isolation.
 - `hae serve --permission-mode` and `hae app --permission-mode` are used.
 - The terminal sends `/team status`, `/kanban` and other commands the engine answers while a turn runs.
 - A message sent right after **New chat** reaches the new chat.

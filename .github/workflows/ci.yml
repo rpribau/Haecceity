@@ -127,6 +127,7 @@ jobs:
       - name: Clippy of the window
         run: cargo clippy -p hae-app --all-targets $FEATURES --locked -- -D warnings
       - name: Build the app and its engine
+        id: build
         run: |
           cargo build -p hae -p hae-app $FEATURES --locked
           target/debug/hae-app --version
@@ -134,7 +135,8 @@ jobs:
         # One test at a time: on Linux a program that is still being copied cannot start while another test starts one.
         run: eval "$SCREEN" cargo test -p hae-app $FEATURES --locked --test window -- --ignored --nocapture --test-threads=1
       - name: "The smoke test: opens, paints, streams a chat, opens it again, closes"
-        if: ${{ !cancelled() }}
+        # It starts the `hae` built above; without one it would only say so, beside the real failure.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: eval "$SCREEN" cargo test -p hae-app $FEATURES --locked --test smoke -- --ignored --nocapture
       # The first numbers there are for Linux. Nothing is promised and nothing is judged.
       - name: What it costs on Linux (printed, no limit)

@@ -215,6 +215,11 @@ const SENDS: &[(c_long, usize)] = &[
     (libc::SYS_sendmmsg, 3),
 ];
 
+/// A program that closes its memory to its own user (`ssh-agent` at its start) closes it to the
+/// supervisor too, which then cannot read the paths of its calls. So `prctl(PR_SET_DUMPABLE, 0)`
+/// says it was done and does nothing.
+const STAYS_READABLE: u32 = libc::PR_SET_DUMPABLE as u32;
+
 /// `AUDIT_ARCH_*` of this build (`linux/audit.h`; `libc` has none): the ELF machine, 64 bits,
 /// little endian. A 32-bit program's calls have other numbers and are all refused.
 #[cfg(target_arch = "x86_64")]
@@ -279,6 +284,15 @@ pub fn program() -> Vec<sock_filter> {
             allow(),
         ]);
     }
+    out.extend([
+        jump(eq, libc::SYS_prctl as u32, 0, 6),
+        load(argument(0)),
+        jump(eq, STAYS_READABLE, 0, 3),
+        load(argument(1)),
+        jump(eq, 0, 0, 1),
+        errno(0),
+        allow(),
+    ]);
     for (nr, call) in CALLS {
         let nr = *nr as u32;
         match call {
@@ -371,6 +385,10 @@ mod tests {
             assert_eq!(go(libc::SYS_ptrace, [request, 0, 0, 0]), allow);
         }
         assert_eq!(go(libc::SYS_ptrace, [ATTACHES[0], 0, 0, 0]), ask);
+        // Only closing its memory is skipped, with the answer "done".
+        assert_eq!(go(libc::SYS_prctl, [STAYS_READABLE, 0, 0, 0]), errno(0));
+        assert_eq!(go(libc::SYS_prctl, [STAYS_READABLE, 1, 0, 0]), allow);
+        assert_eq!(go(libc::SYS_prctl, [0; 4]), allow);
         // A 32-bit call, an x32 call and a call of a later kernel.
         let absent = errno(libc::ENOSYS);
         assert_eq!(run(&p, 3 | 0x4000_0000, 5, [0; 4]), absent);

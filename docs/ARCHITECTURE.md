@@ -1517,7 +1517,8 @@ go through `external_directory` as usual.
   memory or the folder says a moment later changes nothing. A `connect` is done the same way, on a copy of the program's
   socket (`pidfd_getfd`) and of the address. Calls that would go round it (`io_uring`, mounts, handles,
   numbers newer than the list) are refused. Needs Linux 5.14; `isolation::system` names what is missing and the start-up
-  probe tries the rest. One policy, two backends: `crates/hae/tests/t104.rs` compares both systems with `Judge`.
+  probe tries the rest. One policy, two backends: `crates/hae/tests/t104.rs` compares both systems with `Judge`. The filter answers `prctl(PR_SET_DUMPABLE, 0)`
+  with "done" and does nothing: a program closed to its own user (`ssh-agent`) is closed to the supervisor too.
 
 - **0.3.2:** what a person attaches (`attach.rs`, `attach_folder.rs`: files, folders, uploads, pages, chats, a server's
   resources; each opened through the one door), the chats' pictures outside the session file (`blobs.rs`) on every dialect;

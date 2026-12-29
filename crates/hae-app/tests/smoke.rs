@@ -55,6 +55,7 @@ const STEPS: &str = r#"drive.run(async () => {
   say({ k: 'closed' });
 });"#;
 
+#[cfg(target_os = "macos")]
 const NAME: &str = r#"drive.run(async () => {
   await drive.start();
   const name = await drive.until('the name', () => drive.one('.project-name'));

@@ -211,6 +211,7 @@ impl Iso {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// A terminal of the person's: a pseudo-terminal this test made, outside every policy, with a
 /// program on it, and what its screen got.
 struct Terminal {
@@ -220,6 +221,7 @@ struct Terminal {
     _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
+#[cfg(target_os = "macos")]
 impl Terminal {
     fn new() -> Self {
         use std::io::Read;
@@ -255,6 +257,7 @@ impl Terminal {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.program.kill();

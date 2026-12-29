@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -271,7 +271,8 @@ async fn appears(path: &Path, within: Duration) -> bool {
     path.exists()
 }
 
-fn config_dir(project: &Project) -> PathBuf {
+#[cfg(target_os = "macos")]
+fn config_dir(project: &Project) -> std::path::PathBuf {
     project
         .home
         .path()
