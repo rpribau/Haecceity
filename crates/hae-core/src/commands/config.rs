@@ -11,7 +11,7 @@ use hae_config::{
     ProviderConfig, display_path,
 };
 use hae_protocol::commands::{Busy, CommandDef, Group};
-use hae_protocol::text::hide_credentials;
+use hae_protocol::text::hide_program;
 use serde_json::{Value, json};
 
 use super::{Builtin, CommandCtx, Reply};
@@ -290,7 +290,7 @@ pub fn mcp_line(server: &McpServerConfig) -> String {
             // a whole command line written as one string holds its secrets (T109-001)
             format!(
                 "local {}",
-                (command.first()).map_or("?".to_owned(), |p| hide_credentials(p))
+                (command.first()).map_or("?".to_owned(), |p| hide_program(p))
             ),
             environment.keys(),
             "env",
@@ -359,6 +359,13 @@ pub(super) fn secrets(ctx: &CommandCtx) -> Vec<String> {
     secrets_of(&ctx.loaded)
 }
 
+/// T118-003: the secrets written in a provider's address, by a remote server's address rule
+/// (user info, secret-named parameters).
+pub(crate) fn address_secrets(url: &str) -> impl Iterator<Item = String> {
+    let entry = serde_json::json!({"type": "remote", "url": url});
+    (hae_config::mcp_write::literal_secret_values(&entry).into_iter()).map(|(_, v)| v)
+}
+
 /// [`secrets`] of a loaded config, for `hae mcp` (MC4) outside a session.
 pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     let c = &loaded.config;
@@ -371,6 +378,7 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     let mut out: Vec<String> = names.iter().filter_map(|n| std::env::var(n).ok()).collect();
     out.extend(c.provider.api_key.clone());
     out.extend(c.provider.headers.values().cloned());
+    out.extend(address_secrets(c.provider.base_url.as_str()));
     // FR5: every stored key, used or not (the loader records them as `{keys.json:<id>}`), and
     // (ST7a) every secret typed in the page, wherever a file refers to it.
     out.extend(
@@ -388,6 +396,7 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
         if let Some(p) = c.provider_config(&id) {
             out.extend(p.api_key.clone());
             out.extend(p.headers.values().cloned());
+            out.extend(address_secrets(p.base_url.as_str()));
         }
     }
     for server in c.mcp.values() {
@@ -668,6 +677,7 @@ pub(super) const NOT_SHOWN: &[(&str, &str)] = &[
     ("tui.theme", "the terminal's"),
     ("tui.ascii", "the terminal's"),
     ("tui.motion", "the terminal's"),
+    ("tui.screen_reader", "the terminal's"),
     ("tui.show_thinking", "the terminal's"),
     ("tui.keybinds", "the terminal's"),
     ("tui.mouse", "the terminal's"),
@@ -904,6 +914,7 @@ fn settings(loaded: &LoadedConfig) -> Vec<Value> {
             "options": m.options.keys().collect::<Vec<_>>(),
             "prompt_addendum": m.prompt_addendum.is_some(),
             "reasoning": m.reasoning, "think_tags": m.think_tags,
+            "images": m.images,
         });
         row(format!("models.{id}"), value, Value::Null);
     }
@@ -960,7 +971,7 @@ fn mcp_value(server: &McpServerConfig) -> Value {
         "enabled": server.enabled(), "timeout_ms": server.timeout_ms(),
         "startup_timeout_ms": o.startup_timeout_ms, "tool_timeout_ms": o.tool_timeout_ms,
         "max_output_chars": o.max_output_chars, "required": o.required,
-        "include": o.include, "exclude": o.exclude,
+        "include": o.include, "exclude": o.exclude, "prompts": o.prompts, "resources": o.resources,
         "oauth": {
             "client_id": o.oauth.client_id.is_some(),
             "client_metadata_url": o.oauth.client_metadata_url.is_some(),
@@ -975,7 +986,7 @@ fn mcp_value(server: &McpServerConfig) -> Value {
             ..
         } => {
             value["type"] = json!("local");
-            value["command"] = json!(command.first().map(|p| hide_credentials(p)));
+            value["command"] = json!(command.first().map(|p| hide_program(p)));
             value["cwd"] = json!(cwd);
             value["environment"] = json!(environment.keys().collect::<Vec<_>>());
         }

@@ -1,6 +1,7 @@
 // A tiny external store (UI.md §6.5): getState / setState / subscribe, listeners notified at most once per
 // animation frame, read by React through useSyncExternalStore. No state library.
 import { useSyncExternalStore } from "react";
+import type { End } from "../wire/app";
 import { emptySlot, type SlotState } from "./slot";
 
 export type Schedule = (run: () => void) => void;
@@ -45,7 +46,8 @@ export function useStore<T, S>(store: Store<T & object>, select: (state: T) => S
 }
 
 /** The connection, as the shell shows it. Sessions, catalogs and the client queue arrive with UI7c (`app.ts`). */
-export type ConnectionStatus = "unpaired" | "pairing" | "connecting" | "ready" | "reconnecting" | "closed";
+/** `stopped` and `outdated` are the app's: its engine ended, or is not of the window's version. */
+export type ConnectionStatus = "unpaired" | "pairing" | "connecting" | "ready" | "reconnecting" | "closed" | "stopped" | "outdated";
 
 export interface ConnectionState {
   status: ConnectionStatus;
@@ -55,6 +57,10 @@ export interface ConnectionState {
   server?: { name: string; version: string };
   /** While reconnecting: the attempt and when it is made (ms since the epoch). */
   retry?: { attempt: number; at: number };
+  /** In the app: why the engine's lines ended, until it is back. */
+  end?: End;
+  /** In the app: the login shell did not say its environment. */
+  shellUnread?: boolean;
 }
 
 export const connection = createStore<ConnectionState>({ status: "connecting" });

@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+  Read that limit from               4
+  tamarind.toml too, and write a
+  test for it.
+
+  Answer 4.
+
+  Show the wait in the command       5
+  line.
+
+  Answer 5.
+
+  ? back     did not finish
+    Haecceity stopped in the middle
+    of going back to before turn 3.
+    2 of 6 files were put back; the
+    chat still has every turn.
+    A new message would throw away
+    the only copy of what those
+    files held, so this chat takes
+    none until you choose.
+
+▌ /rewind 3 finishes it
+  manual · sonnet-5.6    1 waits   hae

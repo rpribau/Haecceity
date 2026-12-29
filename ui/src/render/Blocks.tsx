@@ -10,7 +10,7 @@ import { TurnError } from "../dialogs/FirstRun";
 import { Icon } from "../icons/Icon";
 import { visible, visibleLines } from "../text/visible";
 import { AskSlot } from "../views/places";
-import { CopyButton } from "./Code";
+import { CopyButton, Proposes } from "./Code";
 import { CommandReply } from "./CommandReply";
 import { Markdown } from "./Markdown";
 import { TurnOutcome } from "../pages/knowledge/links";
@@ -23,10 +23,19 @@ import { byPerson, groupWords, isWork, queuedTasks, turns, type Item, type Turn 
 import { asksHere } from "./batch";
 import { openSheet } from "../dialogs/ChatSheets";
 import { W } from "../pages/knowledge/chats";
+import { SAY } from "../state/rewind";
+import { slot } from "../state/store";
+import { rewinding } from "../views/rewind";
+import { AnswerWords, MessageWords, PageLine } from "./Rewind";
 
 /** CH5: the engine's turn number of each user block that starts a turn (`chats::turnNumbers`), for Save a note; empty
  * where no chat is open to save against (a page that only reads). */
 export const TurnNumbers = createContext<ReadonlyMap<string, number>>(new Map());
+
+// render.css stops every motion while nobody can see it. The event comes in a hidden window too; a frame would not.
+const showHidden = () => document.documentElement.toggleAttribute("data-hidden", document.hidden);
+document.addEventListener("visibilitychange", showHidden);
+showHidden();
 
 /** The model's text written before `id` in the same turn (raw: the ask picks its last sentence and escapes it). */
 function textBefore(turn: Turn, id: string): string {
@@ -80,7 +89,11 @@ const Group = memo(function Group({ tools }: { tools: ToolBlock[] }) {
 const Prose = memo(function Prose({ block }: { block: Extract<Block, { kind: "assistant" }> }) {
   return (
     <div className={block.streaming ? "msg msg-assistant streaming" : "msg msg-assistant"}>
-      {block.text && <Markdown text={block.text} />}
+      {block.text && (
+        <Proposes value={!block.streaming}>
+          <Markdown text={block.text} streaming={block.streaming} />
+        </Proposes>
+      )}
       {block.streaming && <span className="visually-hidden">(writing)</span>}
       {block.text && !block.streaming && (
         <div className="msg-actions">
@@ -118,9 +131,11 @@ export const BlockView = memo(function BlockView({ block }: { block: Block }) {
         </div>
       );
     case "command":
-      return <CommandReply name={block.name} format={block.format} text={block.text} isError={block.isError} />;
+      return <CommandReply name={block.name} format={block.format} text={block.text} isError={block.isError} data={block.data} />;
     case "steer":
       return <Steer text={block.text} lead="Steered" sent={<SentWith attachments={block.attachments} resolving={block.resolving} />} />;
+    case "line":
+      return <PageLine block={block} />;
     case "verdict":
       // Outside a turn (no calls to link): the outcome alone. Inside one, ItemView renders TurnOutcome.
       return <Outcome verdict={block.verdict} inMap={[]} learned={[]} />;
@@ -158,7 +173,7 @@ function Steer({ text, lead, sent }: { text: string; lead: string; sent?: ReactN
   );
 }
 
-const Request = memo(function Request({ block }: { block: Extract<Block, { kind: "user" }> }) {
+const Request = memo(function Request({ block, back }: { block: Extract<Block, { kind: "user" }>; back: boolean }) {
   return (
     <div className="block request-wrap">
       {block.late && <p className="quiet att-was">{PIC.late}</p>}
@@ -166,11 +181,20 @@ const Request = memo(function Request({ block }: { block: Extract<Block, { kind:
         <span className="visually-hidden">You: </span>
         <span className="plain">{visibleLines(block.text)}</span>
       </h2>
+      {block.from && (
+        <details className="att-was from-server">
+          <summary>
+            {`from the server "${visible(block.from.server)}" · ${block.from.text.split("\n").length} lines`}
+          </summary>
+          <pre className="plain">{visibleLines(block.from.text)}</pre>
+        </details>
+      )}
       <SentWith attachments={block.attachments} resolving={block.resolving} />
       <div className="msg-actions">
         <CopyButton text={block.text} label="Copy your message" />
         <SaveNote id={block.id} />
         <SaveSnippet text={block.text} />
+        {back && <MessageWords block={block} />}
       </div>
     </div>
   );
@@ -197,8 +221,19 @@ function SaveNote({ id }: { id: string }) {
   );
 }
 
+/** `back`: the words that go back stand on this turn; `foot`: under its answer too, `last` on the chat's last one.
+ * `leaving`: it steps back, the whole turn or only its answer. */
+interface Back {
+  back?: boolean;
+  foot?: boolean;
+  last?: boolean;
+  leaving?: "turn" | "answer";
+  /** The chat is cut here when the edited message goes. */
+  cut?: boolean;
+}
+
 /** One turn: consecutive work items share one hairline (`.work`); everything else stands at full measure. */
-function TurnView({ turn, steps, steering = [] }: { turn: Turn; steps?: Todo[]; steering?: Echo[] }) {
+function TurnView({ turn, steps, steering = [], back = false, foot, last = false, leaving, cut }: { turn: Turn; steps?: Todo[]; steering?: Echo[] } & Back) {
   const out: ReactNode[] = [];
   let work: ReactNode[] = [];
   const close = () => {
@@ -219,8 +254,15 @@ function TurnView({ turn, steps, steering = [] }: { turn: Turn; steps?: Todo[]; 
   }
   close();
   return (
-    <article className="turn" data-turn={useContext(TurnNumbers).get(turn.request?.id ?? "")}>
-      {turn.request && <Request block={turn.request} />}
+    <article className={`turn${leaving ? " rw-leaving" : ""}${leaving === "answer" ? " rw-answer" : ""}`} data-turn={useContext(TurnNumbers).get(turn.request?.id ?? "")}>
+      {cut && <p className="rw-cut">{SAY.cut}</p>}
+      {turn.request && <Request block={turn.request} back={back} />}
+      {turn.request?.again && (
+        <p className="quiet rw-replaced">
+          {SAY.replaced(turn.request.again.files)}
+          {turn.request.again.first && ` ${SAY.first}`}
+        </p>
+      )}
       {steps && steps.length > 0 && (
         <div className="block">
           <Todos todos={steps} />
@@ -233,6 +275,7 @@ function TurnView({ turn, steps, steering = [] }: { turn: Turn; steps?: Todo[]; 
           <Steer text={s.text} lead="Steering…" />
         </div>
       ))}
+      {foot && turn.request && <AnswerWords row={turn.request.id} last={last} />}
     </article>
   );
 }
@@ -241,12 +284,30 @@ function TurnView({ turn, steps, steering = [] }: { turn: Turn; steps?: Todo[]; 
 export function Blocks({ blocks, steps, steering }: { blocks: Block[]; steps?: Todo[]; steering?: Echo[] }) {
   const all = turns(blocks);
   const old = olderPictures(blocks);
+  // Going back (REWIND.md §7): only in the open chat, whose turns have numbers, and where the host has it.
+  const numbers = useContext(TurnNumbers);
+  const has = useStore(app, (s) => s.commands.some((c) => c.name === "rewind" && c.source === "builtin" && !c.hidden));
+  const works = useStore(slot, (s) => s.busy || !!s.starting);
+  const pointed = useStore(rewinding, (s) => s.leaving);
+  const edit = useStore(rewinding, (s) => s.edit);
+  const session = useStore(slot, (s) => s.sessionId);
+  const numbered = (t: Turn) => has && !!t.request && numbers.has(t.request.id);
+  const last = all.findLastIndex(numbered);
+  const editing = numbers.size > 0 && edit?.session === session ? all.findIndex((t) => t.request && (t.request.id === edit.row || t.request.message === edit.plan.turn.message)) : -1;
+  const from = pointed ? all.findIndex((t) => t.request?.id === pointed.row) : editing;
+  const backOf = (t: Turn, i: number): Back => ({
+    back: numbered(t),
+    foot: numbered(t) && !(i === last && works),
+    last: i === last,
+    leaving: from < 0 ? undefined : pointed?.only ? (i === from ? "answer" : undefined) : i >= from ? "turn" : undefined,
+    cut: i === editing,
+  });
   // The same set until it changes: a streamed word redraws no picture.
   const older = useMemo(() => new Set(old), [old.length, old[0], old.at(-1)]);
   return (
     <OlderPictures.Provider value={older}>
       {all.map((t, i) => (
-        <TurnView key={t.key} turn={t} steps={i === all.length - 1 ? steps : undefined} steering={i === all.length - 1 ? steering : undefined} />
+        <TurnView key={t.key} turn={t} steps={i === all.length - 1 ? steps : undefined} steering={i === all.length - 1 ? steering : undefined} {...backOf(t, i)} />
       ))}
     </OlderPictures.Provider>
   );

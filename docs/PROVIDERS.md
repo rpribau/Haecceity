@@ -2,16 +2,13 @@
 
 How Haecceity reaches a model: the built-in providers and their key variables, model references, adding your own
 endpoint, local servers, the Anthropic dialect, model profiles, thinking levels, timeouts, the trust rules, and what
-each provider error means. Internals: [`ARCHITECTURE.md`](ARCHITECTURE.md) §1 item 5 and the keys table in §6;
-design notes `design/notes/PV0.md` to `PV3.md` and
-`PV5a.md`.
+each provider error means. Internals: [`ARCHITECTURE.md`](ARCHITECTURE.md) §1 item 5 and the keys table in §6.
 
-> **What was tested where.** Requests to NVIDIA Nemotron models were measured on the live NVIDIA API
-> (`docs/research/nemotron.md`, `docs/research/providers.md` §2.3). **Everything else in this guide was tested only
+> **What was tested where.** Requests to NVIDIA Nemotron models were measured on the live NVIDIA API. **Everything else in this guide was tested only
 > against local mock servers and is not verified against a real server**: OpenRouter, OpenAI, Anthropic, Ollama,
 > LM Studio, vLLM, llama.cpp, custom endpoints and discovery. The non-Nemotron NVIDIA models were measured live on
 > 2026-12-07 and, partly, on 2026-12-08 (MiniMax, Mistral, Laguna and Inkling completed a tool round trip; Kimi,
-> Step and GLM are still open): `research/providers-measured.md`.
+> Step and GLM are still open).
 
 ## Change it in the page
 
@@ -157,6 +154,11 @@ spelling of the folder):
 - **cannot read a `.env` file** (`.env`, `prod.env`, `.env.local`, in any folder and any case; not `.env.example`) that
   you did not allow, nor change, rename, remove or hard-link one ([below](#env-files-and-the-agents-commands)); it can list one,
   make one and write to it;
+- **cannot read your browsers' folders** (Chrome, Firefox, Safari, Edge, Brave, Orion and others: sign-ins, history, cache), and
+  neither can the agent's own tools. A browser that is not on the list, one whose profile is somewhere else, and one started
+  for the first time during a session are not covered;
+- **cannot change the desktop app** (`~/Applications/Haecceity.app` and the programs beside `hae`; on Linux its menu entry and icon), nor connect to
+  the app that runs;
 - **cannot write** the config, data or state folder (your `hae.jsonc` and `mcp.json`, the trust store),
   `~/Library/LaunchAgents` (macOS) or the running `hae` program (and not the old `sentinel` folders next to them, which the
   first start of a 0.3 `hae` would otherwise move in as yours), nor remove, replace or rename any folder above
@@ -166,20 +168,12 @@ spelling of the folder):
   (a false question on your screen) or for reading (what you type). `script`, `expect`, a build or a test that makes a
   pseudo-terminal of its own works as before;
 - **cannot connect to the page of `hae serve`** (ports 29760 to 29775, on any host): with the sign-in your browser keeps in a
-  file, a command could act as you there. A `hae serve --port` outside them says that this does not hold;
+  file, a command could act as you there. Nor listen on them, where your browser would take it for the page. A `hae serve --port` outside them says that this does not hold;
 - **can** do everything else as before: read your whole home folder (`hae.jsonc` included), write the project and
   the rest of the home folder, use the network.
 
-On Linux the list differs in four places. A command also **cannot** read the environment or the memory of any
-process outside it (`/proc/<pid>/environ`, `ps e`, a debugger), Haecceity's own included. The folders above those
-folders are kept in place by making each a mount point of its own, which cannot be renamed or removed; a folder
-there that is a **link** (a config folder linked into a dotfiles folder) can be re-pointed by a command, and from then
-on Haecceity refuses to start any command in that session (`isolation: … was moved`), but the next start reads the
-folder the link names: on Linux, keep the config, data and state folders real folders. Haecceity makes its config,
-data and state folders before its first command (a mount needs a folder to cover). And a secret that appears after a
-command started (a new team's publishing key, the catalog's key made for the first time, a first sign-in) is
-readable by what was already running until it ends: that one command, a background job it left, or an MCP or LSP
-server, which runs for the whole session. The next command is refused it.
+On Linux a command also **cannot** read the environment or the memory of any process outside it (`/proc/<pid>/environ`,
+`ps e`, a debugger), Haecceity's own included.
 
 The agent's own `write` and `edit` tools run in Haecceity itself, outside the policy, so for the places commands
 may not write they ask instead, in every mode (yolo included), and `--auto` refuses.
@@ -233,9 +227,12 @@ which is why an off isolation is shown for the whole session.
 | Linux: a program that mounts, changes its root folder or makes a sandbox of its own (bubblewrap, Flatpak builds, rootless Podman, `unshare -m`, a browser with its own sandbox) | its own switch (`--no-sandbox`), or run it yourself |
 | Linux: a 32-bit program | run it yourself |
 | An MCP server that signs in through a browser, or keeps a token in a folder of Haecceity's | `isolation.outside` |
+| A command that needs your own browser profile (a downloader that borrows its sign-in, `mkcert -install` for Firefox) | run it yourself, or start that session with `HAE_ISOLATION=off`; for an MCP server, `isolation.outside`. A test that starts a browser with a profile of its own works as before |
+| macOS: a program that shows a web view (`WKWebView`) or downloads through the system's background service | run it yourself |
+| `git config --global`, `git lfs install`, and any other change of your global git settings (`~/.gitconfig`, `~/.config/git`, the files they include): "Operation not permitted" | run it yourself, or set it for the project (`git config`) |
 | Your own tmux or screen sessions | a server of the agent's own (`tmux -S <path>`), or do it yourself |
 | `hae` started by a command (`hae run`, `hae knowledge build`, `hae team sync`, `hae key set`): it cannot read your stored key, write a session or act for you | run it yourself |
-| Replacing the running `hae`: a `cargo build` of Haecceity when the session runs from its `target/`, the install script, `cargo install` | run the session from an installed `hae`, or do it yourself |
+| Replacing the running `hae`, or the one in `~/.local/bin`: a `cargo build` of Haecceity when the session runs from its `target/`, the install script, `cargo install` | run the session from an installed `hae`, or do it yourself |
 | macOS: `ls -l` of the data folder ends with an error for the protected entries | cosmetic |
 
 `swiftc` and `swift file.swift` are not affected. With `--disable-sandbox` SwiftPM no longer sandboxes a package's
@@ -321,10 +318,10 @@ by a link into, an open project, a git worktree of it or a temporary folder. (A 
 
 What the program then reads is not checked: **a program listed as outside that reads the project's files as
 configuration or code runs what the agent wrote**, with your rights and your keys. `git` is the common case: it reads
-`.git/config` and `.git/hooks`, which one command of the agent can change. A listed hook whose line runs `git` therefore
-gets the environment Haecceity's own git gets (every git setting that starts a program, such as `core.fsmonitor`,
-`core.hooksPath`, the pager, signing and the project's filters, switched off), or starts inside when the repository's
-config names a program that cannot be switched off; a line at start says which. A listed server whose program is `git`
+`.git/config` and `.git/hooks`, which one command of the agent can change. No check beforehand holds (git reads each file again when it runs), so **a listed hook whose line
+names `git` starts inside the isolation** (by name or path, also in quotes, backticks or `$(…)`; a mere mention such as
+`echo git` counts), with a line at start that says so. A script or program of the line that runs `git` itself is not
+seen. A listed server whose program is `git`
 starts inside. The same holds, with nothing switched off, for a server started by `npx`, `uvx` or `node server.js`, a
 hook that runs `make`, `npm run` or a script of the project: they run what the agent can edit. Do not list those.
 
@@ -365,9 +362,14 @@ file made after the program started too.
   stashed is hidden, not closed ([above](#env-files-and-the-agents-commands)). A file the agent wrote itself is closed too
   once it is called `.env`. On a disk that keeps case, a rule for `prod.env` covers `PROD.ENV` as well.
 - It is a list of what a command may not touch. A command can still ask a program outside it to act for you:
-  Docker, `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed;
-  zellij, abduco, dtach, kitty's and WezTerm's remote control are not).
-  It can also leave a file you run later (a shell profile, a git setting, a program on your `PATH`).
+  Docker, `ssh` to this machine, an editor's or a terminal's command server (your `screen`, `tmux`, `zellij`, `dtach` and
+  `abduco` sessions are closed, wherever and whenever you started them, and so is a socket only your account may use of any
+  other program that holds a terminal: `tmate`, kitty's and WezTerm's remote control. An editor's is not).
+  It can also leave a file you run later (a shell profile, a setting of a project's git, a program on your `PATH`).
+- A command can start `tmux` or `screen` sessions of its own (not macOS's own `screen`, which needs a setuid program); the
+  next command cannot reach them. On macOS a socket that
+  only your account may use and that appears after the command began is closed to that command, unless it is directly in
+  the folder `$SCREENDIR` names: start Docker or a database before the command that needs it.
 - The ports of `hae serve` are closed to commands, not to what connects for them: a proxy or a port forward you run on
   this computer, a browser started with a debugging port. A `hae` older than 0.3.2 running beside does not close them.
 - On Linux Haecceity's small process makes each connection for the program. So a local service that asks who connected
@@ -380,7 +382,8 @@ file made after the program started too.
 - What a program listed in `isolation.outside` starts by name itself is not checked: the line of a server started as
   `sh -c "…"` or by a hook's `sh -c '…'`, the programs a script runs. (A hook's line whose program is named
   in a way Haecceity cannot judge, `~/x`, `$HOME/x`, in quotes or after a redirection, starts inside, with a start-up
-  line.) It is found on your `PATH`
+  line. So does one that runs a program which starts another in a way Haecceity does not follow: `find -exec`,
+  `/usr/bin/time`, `lockf`, `sudo`, `xcrun`, `flock`, `trap` and the like; the list is not complete.) It is found on your `PATH`
   as above, and where your account can write there (Homebrew's folder, `~/.local/bin`) a command the agent runs can
   replace it; it then runs outside, with your keys. Name such programs by the full path of a copy your account cannot
   write.
@@ -418,13 +421,12 @@ file made after the program started too.
 - On macOS it rests on `sandbox-exec`, a system tool Apple has marked deprecated since 2017 and still ships and uses
   (SwiftPM runs it). If a macOS update removes it, Haecceity says `isolation: off` at start and protects as
   0.3.1-prerelease-1 did.
-- While a browser is paired with `hae serve`, a command can read that browser's stored pairing token from its
-  profile folder and act as the page.
 - What you copied is readable by commands: a key you pasted into the set-up stays on the clipboard until you copy
   something else.
 - A command can stop Haecceity (it runs as you); it cannot read its memory.
-- The team clone's git reads your global git config: a command that rewrote it can obtain your forge sign-in at the
-  next sync (not your model key).
+- Your global git settings are closed to commands as they were when Haecceity started: a file you include later is closed from
+  the next start. The team clone's git takes only the network settings from them ([Teams](TEAM.md#the-team-clones-git)).
+  A command of 0.3.1 or earlier may have left a proxy or a certificate there: `git config --global --list --show-origin` shows it.
 - A snapshot or backup of your home folder that you can read holds the files as they were.
 
 ## 4. Your own OpenAI-compatible endpoint
@@ -470,9 +472,9 @@ is set (older models). A model that always thinks (Opus and Sonnet from 5.5, eve
 `disabled`: for it off means no `thinking` field and `output_config.effort: "low"` (T105-001). Thinking blocks with their signatures are sent back unchanged during a tool loop. Not verified
 against a real server.
 
-Limits (`design/notes/PV5a.md`): `temperature`, `top_p` and `top_k` are never sent (that API version rejects them);
+Limits: `temperature`, `top_p` and `top_k` are never sent (that API version rejects them);
 no client-side rate limiter; the thinking-block memory is per process (a resumed session's earlier turns go back
-without them); no prompt caching is requested (§10), no images, citations or server tools; `max_tokens` defaults to 32 000 when nothing
+without them); no prompt caching is requested (§10), no citations or server tools; `max_tokens` defaults to 32 000 when nothing
 else sets it; tool results never carry `is_error`.
 
 ## 7. Model profiles
@@ -480,8 +482,8 @@ else sets it; tool results never carry `is_error`.
 What Haecceity sends to a model comes from its profile (`crates/hae-provider/src/profile.rs`), merged lowest
 first:
 
-1. the **models.dev snapshot** `data/models-dev.json` (window, output limit, tool calling, reasoning flag; shared
-   data, a hint; refreshed by `python3 -I scripts/refresh-models.py --keep-missing`, never fetched at runtime);
+1. the **models.dev snapshot** `data/models-dev.json` (window, output limit, tool calling, reasoning flag, whether it
+   takes pictures; shared data, a hint; refreshed by `python3 -I scripts/refresh-models.py --keep-missing`, never fetched at runtime);
 2. **built-in measured profiles**, only on `nvidia`: the five Nemotron models (`KNOWN_MODELS` in `models.rs`) and
    seven models measured on 2026-12-07: `minimaxai/minimax-m3.1-flash`, `mistralai/mistral-large-4-1t-a52b`,
    `moonshotai/kimi-k3.1-pro`, `poolside/laguna-xs-2.1` (no parallel calls), `stepfun-ai/step-5-preview`,
@@ -496,7 +498,17 @@ output limit, and no thinking, sampling or `parallel_tool_calls` field.
 `models.<key>` keys: `context_window`, `max_output_tokens`, `temperature`, `top_p`, `top_k`, `enable_thinking`,
 `reasoning_budget`, `parallel_tool_calls`, `preserve_reasoning_in_history`, `options` (extra body fields, sent
 verbatim), `prompt_addendum`, `reasoning` (`none`, `nemotron`, `toggle`, `effort`, `openrouter`, `anthropic`; other
-words are ignored) and `think_tags`.
+words are ignored), `think_tags` and `images`.
+
+**Pictures** (0.3.2). A model that reads pictures gets the ones you attach (`@shot.png`) and the ones `read` opens; any
+other model gets their names, and you are told. Which one a model is comes from the models.dev snapshot; every Claude
+model on `anthropic` and `claude-subscription` reads them; a model the snapshot does not know (Ollama, LM Studio, a
+provider of your own) counts as one that does not. Your word wins:
+`"models": {"ollama/qwen3-vl:8b": {"images": true}}`. If a server refuses a request because of its pictures, set
+`"images": false` for that model, or change the model: the chat goes on with the names. On a chat-completions provider a picture is an
+`image_url` part with a `data:` address, and a tool's picture follows its result in a `user` message, because a `tool`
+message takes text only. At most the newest 20 pictures, and 20 MB of base64, go with one request. No real server was
+tried with pictures.
 
 A field a server rejects with `400 … Unsupported parameter(s): \`x\`` is dropped and the request retried once, with
 one notice (`…; retrying without \`x\` (not sent to <model> again this session)`). A refused form of `thinking`
@@ -518,8 +530,7 @@ them its own way:
 
 A model of kind `none` answers `/effort` with `<model> has no thinking levels`. Reasoning is read from
 `reasoning_content`, from `reasoning`, and (with `think_tags`) from `<think>…</think>`. Only the Nemotron kind was
-measured through hae; for the `toggle` and `effort` fields sent by hand on NVIDIA (MiniMax, Mistral, Kimi,
-Laguna) see `research/providers-measured.md` §4.
+measured through hae.
 
 ## 9. The learned window
 
@@ -613,7 +624,6 @@ your key).
 
 - Names: NeMoSentinel (`nemo`), later Sentinel (`sentinel`), is now Haecceity (`hae`); config files, directories and
   variables were renamed. The Sentinel names are still read for one release (directories moved on first run).
-  The full map and how to move existing files: `design/notes/RENAME.md`.
 - Configs: nothing to change. The `provider` block still configures NVIDIA; a model id without a known provider
   segment is still an NVIDIA id.
 - Sessions: the session file format is 2 (a `provider` key; the model id is the id on that provider). Version 1 files
@@ -621,9 +631,9 @@ your key).
 
 ## 14. The models.dev data
 
-`data/models-dev.json` is a trimmed copy of `https://models.dev/api.json` (fetched 2026-12-27; providers `nvidia`,
-`openrouter`, `openai`, `anthropic`; fields `context`, `output`, `tool_call`, `reasoning`, `temperature`). models.dev
-lists no retired model, but the file keeps those it had (`--keep-missing`, T105-003): a proxy, a local endpoint or the
+`data/models-dev.json` is a trimmed copy of `https://models.dev/api.json` (fetched 2026-12-28; providers `nvidia`,
+`openrouter`, `openai`, `anthropic`; fields `context`, `output`, `tool_call`, `reasoning`, `temperature`,
+`images`). models.dev lists no retired model, but the file keeps those it had (`--keep-missing`, T105-003): a proxy, a local endpoint or the
 provider may still serve them. It is MIT licensed (`Copyright (c) 2025 models.dev`); the full licence text is the
 file's `license` key and is reproduced in [`../NOTICE.md`](../NOTICE.md).
 
@@ -796,7 +806,7 @@ The relay speaks HTTP/1.1 and, to `api.anthropic.com` only, gzips bodies of 4 KB
 
 ### 15.7 Limits
 
-- Images, documents and structured output are not sent (Haecceity's requests carry none); `tool_choice` other than
+- Pictures are sent as on `anthropic` (§7); documents and structured output are not. `tool_choice` other than
   automatic and `parallel_tool_calls: false` are refused; `temperature` and `top_p` are dropped (subscription models
   reject them); `options` may only carry `max_tokens`, `stop_sequences`, `temperature`, `top_p`.
 - One Claude Code process per call (about 250 MB, a spawn each time); the read-idle limit is

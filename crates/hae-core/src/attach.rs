@@ -4,7 +4,8 @@
 //!
 //! A path is opened by [`open_for_person`] and by nothing else here (R1; `one_door.rs` keeps this
 //! file without a call of its own), a page is fetched as `/web fetch` does (R5), an upload was
-//! judged by [`judge_upload`] when it arrived (R3). All of it is hostile text: a file's cannot close
+//! judged by [`judge_upload`] when it arrived (R3), a server's resource is read by that server (MP2,
+//! docs/design/V0.3.2-PART-B.md §5.3). All of it is hostile text: a file's cannot close
 //! its block, a name is one escaped, quoted line. One refused does not stop the message (D9): the
 //! person and the model are both told. A folder is opened here and becomes its card or listing in
 //! [`crate::attach_folder`], all of a message's together: they share one time limit.
@@ -14,7 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hae_protocol::text::{ATTACHED_HEAD, hide_credentials, inside_block};
+use hae_protocol::text::{ATTACHED_HEAD, for_model, hide_credentials, inside_block};
 use hae_protocol::{AttachKind, AttachRef, Attached, Picture, visible};
 use hae_tools::builtin::{NotRead, PersonFile, is_picture, open_for_person, sniff_image};
 use hae_tools::{ToolContext, ToolError};
@@ -24,6 +25,9 @@ use crate::attach_folder::{self, Opened};
 use crate::blobs::{Blobs, picture_line};
 use crate::command::file_refs;
 use crate::permission::hide_held;
+
+/// What an [`AttachRef::Url`] that names a server's resource starts with: `mcp:<server>:<address>`.
+pub const RESOURCE: &str = "mcp:";
 
 /// Attachments in one message (§4.1).
 pub const MAX_ATTACHMENTS: usize = 10;
@@ -54,6 +58,8 @@ pub struct Context<'a> {
     /// The page (§7) and the folder's card (§6); `None` when off.
     pub web: Option<&'a Arc<crate::web::WebStack>>,
     pub knowledge: Option<&'a Arc<crate::knowledge::KnowledgeCore>>,
+    /// The servers whose resources can be attached.
+    pub mcp: &'a Mutex<Vec<hae_mcp::McpManager>>,
 }
 
 /// What [`resolve`] made of a message's references.
@@ -154,6 +160,10 @@ pub async fn resolve(ctx: &Context<'_>, typed: Option<&str>, refs: &[AttachRef])
             Err(stopped())
         } else {
             match (&r, full) {
+                (AttachRef::Url { url }, _) if url.starts_with(RESOURCE) => tokio::select! {
+                    taken = resource(ctx, url, pictures + 1) => taken.map(self::taken),
+                    () = ctx.tools.cancel.cancelled() => Err(stopped()),
+                },
                 (AttachRef::Url { url }, _) => page(ctx, url, &mut out.pages).await.map(taken),
                 (AttachRef::Upload { id }, _) => uploaded(ctx, id, pictures + 1).map(taken),
                 (AttachRef::Path { .. }, full) => {
@@ -419,6 +429,92 @@ async fn page(ctx: &Context<'_>, url: &str, pages: &mut u32) -> Result<Taken, Re
     })
 }
 
+/// The server and the address of a `mcp:<server>:<address>`, and the server's resources while it is
+/// connected and gives some.
+fn server_of<'r>(
+    ctx: &Context<'_>,
+    reference: &'r str,
+) -> (&'r str, &'r str, Option<Arc<hae_mcp::resources::Server>>) {
+    let rest = reference.strip_prefix(RESOURCE).unwrap_or(reference);
+    let (server, uri) = rest.split_once(':').unwrap_or((rest, ""));
+    let managers = crate::run::lock(ctx.mcp);
+    let resources = managers.iter().find_map(|m| m.resources(server));
+    (server, uri, resources)
+}
+
+/// How a resource is shown: its name in the server's list, else its address; and `mcp:<server>:…`.
+fn resource_shown(ctx: &Context<'_>, kind: AttachKind, reference: &str) -> Attached {
+    let (server, uri, resources) = server_of(ctx, reference);
+    let clean = |text: &str| hide_credentials(&hide_held(text, ctx.secrets));
+    let name = resources.and_then(|r| r.name_of(uri));
+    let address = shown(&clean(uri));
+    Attached {
+        url: Some(format!("{RESOURCE}{}:{address}", shown(server))),
+        ..blank(kind, &clean(name.as_deref().unwrap_or(uri)))
+    }
+}
+
+/// A server's resource, read by that server, where a person drives the engine. Its address is never
+/// opened or fetched here.
+async fn resource(ctx: &Context<'_>, reference: &str, n: usize) -> Result<Taken, Refused> {
+    if !ctx.person {
+        return Err(no(
+            "no person here",
+            "a server's resource is attached only where a person is present",
+        ));
+    }
+    let (server, uri, resources) = server_of(ctx, reference);
+    let Some(resources) = resources else {
+        return Err(no(
+            "the server gives none",
+            format!("the server \"{server}\" is not connected or gives no resources"),
+        ));
+    };
+    let read = (resources.read(uri, hae_mcp::resources::TIMEOUT).await).map_err(|why| {
+        let why = format!("the server \"{server}\" did not give it: {why}");
+        no("the server did not give it", why)
+    })?;
+    let attached = resource_shown(ctx, AttachKind::File, reference);
+    let Some(text) = read.text else {
+        return match (read.picture, read.refused) {
+            (Some((_, bytes)), _) => {
+                let mut taken = picture(ctx, attached, &bytes, n)?;
+                taken.block += &format!(" (from the MCP server {server})");
+                Ok(taken)
+            }
+            (_, Some(why)) => Err(no(
+                "a picture not taken",
+                format!("its picture was not kept{why}"),
+            )),
+            _ => Err(no("not text or a picture", hae_mcp::resources::ONLY)),
+        };
+    };
+    // Only what can be sent is escaped. The cut is made after the keys are hidden.
+    let text = hide_held(&text, ctx.secrets);
+    let size = text.len() as u64;
+    let more = text.len() > MAX_TEXT;
+    let end = (0..=MAX_TEXT.min(text.len())).rev();
+    let end = end.into_iter().find(|i| text.is_char_boundary(*i));
+    let head = for_model(&text[..end.unwrap_or(0)], usize::MAX);
+    let cut = cut_text(&head, more, size);
+    let key = format!(
+        "source={} uri",
+        json!(shown(&format!("{RESOURCE}{server}")))
+    );
+    let uri = hide_credentials(&hide_held(uri, ctx.secrets));
+    let after =
+        (cut.after).map(|a| a.replace("Read the file for the rest.", "The server has the rest."));
+    Ok(Taken {
+        block: file_block(&key, &uri, size, cut.lines, &cut.text, after),
+        noted: format!("resource {size} bytes (of a server)"),
+        attached: Attached {
+            bytes: size,
+            note: cut.note,
+            ..attached
+        },
+    })
+}
+
 fn shown_url(url: &hae_web::Url) -> String {
     hide_credentials(&hae_web::result::url_line(url))
 }
@@ -589,6 +685,9 @@ fn refused(ctx: &Context<'_>, r: &AttachRef, why: &str) -> Attached {
     let mut attached = match r {
         AttachRef::Path { path } => blank(AttachKind::File, path),
         AttachRef::Upload { id } => blank(AttachKind::File, id),
+        AttachRef::Url { url } if url.starts_with(RESOURCE) => {
+            resource_shown(ctx, AttachKind::File, url)
+        }
         AttachRef::Url { url } => {
             let secret = ctx
                 .web

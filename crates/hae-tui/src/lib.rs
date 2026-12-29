@@ -6,6 +6,7 @@
 
 mod app;
 mod ask;
+mod attach;
 mod chats;
 mod chrome;
 mod commands;
@@ -19,6 +20,7 @@ mod person_task_tests;
 mod places;
 mod render;
 mod resume;
+mod rewind;
 pub mod secret;
 #[cfg(test)]
 mod subagent_tests;
@@ -71,13 +73,17 @@ pub async fn run(
 /// [`run`] with a prepared state, e.g. after [`AppState::set_agents`] with the configured
 /// primary agents.
 pub async fn run_with_state(
-    state: AppState,
+    mut state: AppState,
     ops: mpsc::Sender<Op>,
     events: mpsc::Receiver<AgentEvent>,
 ) -> io::Result<()> {
     // TD0: the look is fixed once, from the config and the environment (§3.3, §3.4)
     let var = |k: &str| std::env::var_os(k).map(|v| v.to_string_lossy().into_owned());
     theme::set(theme::detect(&state.config, &var));
+    // the agent's thinking is not read out before each answer; ctrl+o shows it
+    state.show_thinking &= !theme::reader();
+    state.pbcopy =
+        cfg!(target_os = "macos") && var("TERM_PROGRAM").is_some_and(|t| t == "Apple_Terminal");
     install_panic_hook(restore_terminal);
     let result = match init_terminal(state.mouse, &state.title()) {
         Ok(mut terminal) => event_loop(&mut terminal, state, ops, events).await,
@@ -120,6 +126,11 @@ async fn event_loop(
                     Some(Err(e)) => return Err(e),
                     None => return Ok(()),
                 };
+                if let Some(sequence) = state.to_terminal.take() {
+                    let mut out = stdout();
+                    io::Write::write_all(&mut out, sequence.as_bytes())?;
+                    io::Write::flush(&mut out)?;
+                }
                 if let Some(op) = op
                     && ops.send(op).await.is_err()
                 {
@@ -143,7 +154,7 @@ async fn event_loop(
                 {
                     return Err(engine_stopped(&state));
                 }
-                if state.dirty || state.retry.is_some() {
+                if state.dirty || (state.retry.is_some() && !theme::reader()) {
                     terminal.draw(|frame| state.render(frame))?;
                 }
             }

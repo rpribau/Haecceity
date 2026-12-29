@@ -697,6 +697,7 @@ pub const ROWS: &[Row] = &[
         .d(Dir::Unset),
     row("models.*.reasoning", Kind::Choice(&["none", "nemotron", "toggle", "effort", "openrouter", "anthropic"])).p(Yes),
     row("models.*.think_tags", Kind::Bool).p(Yes),
+    row("models.*.images", Kind::Bool).p(Yes),
     // §1.1, §9.2 Providers and keys
     row("provider.dialect", Kind::Choice(DIALECTS))
         .c("Every message to this provider is sent in another form, to the same address.")
@@ -829,6 +830,8 @@ pub const ROWS: &[Row] = &[
     row("mcp.*.required", Kind::Bool).p(Trust).page(),
     row("mcp.*.include", LIST).p(Trust).page(),
     row("mcp.*.exclude", LIST).p(Trust).page(),
+    row("mcp.*.prompts", Kind::Bool).p(Restrict).page(),
+    row("mcp.*.resources", Kind::Bool).p(Restrict).page(),
     row("mcp.*.oauth.client_id", Kind::Text(256))
         .p(Trust)
         .c("The server's sign-in registers as this app."),
@@ -1093,6 +1096,7 @@ pub const ROWS: &[Row] = &[
     row("tui.theme", Kind::Choice(&["auto", "dark", "light"])).p(Yes).start().page(),
     row("tui.ascii", Kind::Bool).p(Yes).start().page(),
     row("tui.motion", Kind::Choice(&["full", "reduced"])).p(Yes).start().page(),
+    row("tui.screen_reader", Kind::Bool).p(Yes).start().page(),
     row("tui.show_thinking", Kind::Bool).p(Yes).start().page(),
     row("tui.keybinds", Kind::Map(128)).start(),
     row("tui.mouse", Kind::Bool).p(Yes).start().page(),

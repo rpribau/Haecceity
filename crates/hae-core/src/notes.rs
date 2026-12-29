@@ -230,15 +230,70 @@ pub fn forget_session(
             unlinked.push(n.clone());
             true
         });
-        let mut text = String::new();
-        for n in &notes {
-            text.push_str(&serde_json::to_string(n).map_err(|e| e.to_string())?);
-            text.push('\n');
-        }
-        crate::chat_forget::replace_file(path, text.as_bytes())
-            .map_err(|e| format!("cannot write the notes file: {e}"))?;
+        rewrite(path, &notes)?;
         Ok((unlinked, dropped))
     })
+}
+
+/// The notes of `session` that cite one of `turns` lose their turn and keep their chat
+/// (docs/design/REWIND.md §6.5): the number will be another turn's. Each with the turn it lost,
+/// for [`link_turns`].
+pub fn unlink_turns(
+    path: &Path,
+    session: &str,
+    turns: &[u32],
+) -> Result<Vec<(String, u32)>, String> {
+    change_turns(path, |n| {
+        let lost = n.turn.filter(|t| turns.contains(t))?;
+        (n.session.as_deref() == Some(session)).then(|| {
+            n.turn = None;
+            (n.id.clone(), lost)
+        })
+    })
+}
+
+/// `/redo`: the notes [`unlink_turns`] unlinked cite their turns again; one the person dropped
+/// since stays dropped. How many.
+pub fn link_turns(path: &Path, session: &str, notes: &[(String, u32)]) -> Result<usize, String> {
+    let linked = change_turns(path, |n| {
+        let (id, turn) = notes.iter().find(|(id, _)| *id == n.id)?;
+        (n.turn.is_none() && n.session.as_deref() == Some(session)).then(|| {
+            n.turn = Some(*turn);
+            (id.clone(), *turn)
+        })
+    })?;
+    Ok(linked.len())
+}
+
+/// `change` over every live note, under the file's lock; the file is written again when one
+/// changed.
+fn change_turns(
+    path: &Path,
+    change: impl FnMut(&mut Note) -> Option<(String, u32)>,
+) -> Result<Vec<(String, u32)>, String> {
+    // No note was ever saved here: no folder and no lock file is made for it.
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    locked(path, || {
+        let mut notes = read(path);
+        let changed: Vec<_> = notes.iter_mut().filter_map(change).collect();
+        if !changed.is_empty() {
+            rewrite(path, &notes)?;
+        }
+        Ok(changed)
+    })
+}
+
+/// The file written again whole, a temporary file renamed over it.
+fn rewrite(path: &Path, notes: &[Note]) -> Result<(), String> {
+    let mut text = String::new();
+    for n in notes {
+        text.push_str(&serde_json::to_string(n).map_err(|e| e.to_string())?);
+        text.push('\n');
+    }
+    crate::chat_forget::replace_file(path, text.as_bytes())
+        .map_err(|e| format!("cannot write the notes file: {e}"))
 }
 
 fn contains(bytes: &[u8], needle: &str) -> bool {

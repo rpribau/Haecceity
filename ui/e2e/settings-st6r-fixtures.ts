@@ -22,6 +22,7 @@ export const st6rRows: HostRowFixture[] = [
   { key: "knowledge.chats.turn_chars", kind: { kind: "int", min: 300, max: 4000, unit: "chars" }, value: 1200, default: 1200 },
   { key: "tui.ascii", kind: bool, value: null, default: null, ...next, project: "yes" },
   { key: "tui.motion", kind: { kind: "choice", values: ["full", "reduced"] }, value: "full", default: "full", ...next, project: "yes" },
+  { key: "tui.screen_reader", kind: bool, value: false, default: false, ...next, project: "yes" },
   { key: "tui.show_thinking", kind: bool, value: false, default: false, ...next, project: "yes" },
   { key: "tui.mouse", kind: bool, value: true, default: true, ...next, project: "yes" },
   { key: "tui.keybinds", kind: { kind: "map", max: 128 }, value: {}, default: {}, ...next, page: false, why: "Not in this page yet." },

@@ -54,6 +54,11 @@ cargo build --release --locked -p hae && target/release/hae --version
 # 3. The changelog: rename "## [Unreleased]" to "## [<version>] - <today, UTC>". The text above the
 #    release-notes-end marker becomes the release notes, so it must read well for a user.
 grep -n '^## \[0.3.1\]' CHANGELOG.md
+
+# 4. The desktop app against its budgets (macOS), on a quiet machine with the screen unlocked: it refuses to judge on a busy
+#    one. The first line is the build it needs: the option gives the app, and nothing else, its test hooks.
+cargo build --release -p hae -p hae-app --config 'profile.release.package.hae-app.debug-assertions=true'
+python3 -I scripts/measure-app/measure.py
 ```
 
 The tag must equal the workspace version or `release.yml` stops at its first step: the version bump and the
@@ -91,7 +96,22 @@ python3 -I scripts/third-party-licenses.py --npm crates/hae-serve/web/THIRD-PART
 ```
 
 Each release archive carries `LICENSE`, `NOTICE.md`, `THIRD-PARTY-LICENSES.md` and the web UI's notices
-(`WEB-UI-THIRD-PARTY-NOTICES.txt`) next to the binary.
+(`WEB-UI-THIRD-PARTY-NOTICES.txt`) next to the binary. The list covers both programs, `hae` and `hae-app`.
+
+### The desktop app
+
+`install.sh` makes `~/Applications/Haecceity.app` on the person's Mac, from three files of the archive: `hae-app`,
+`Info.plist` and `Haecceity.icns` (the last two are in [`packaging/macos/`](../packaging/macos)). It signs the app ad
+hoc there, because the project has no Apple account, and starts it once, because macOS checks a new program for seconds
+at its first start. **There is no `.app` to download:** a browser marks what it downloads, and macOS then refuses an app
+that Apple has not checked. Everybody uses the install line.
+
+- The bundle identifier, `app.haecceity.desktop`, is in `Info.plist` and in `install.sh` (`APP_ID`), which knows its own
+  app by it. Change both together, and only before the first release that has the app: afterwards the script would take
+  the installed app for the person's own and leave it there.
+- The icon is drawn from the mark: `swift packaging/icon.swift docs/assets/logo.png packaging`.
+- Linux archives have no desktop app until its window passes its smoke test there. To add it, give the two Linux lines of
+  the matrix in `release.yml` the `app` value that the comment above them names. `install.sh` then writes the menu entry.
 
 ## The export, checked on its own
 
@@ -162,12 +182,12 @@ The workflow, on a pushed tag `v*`:
    release-notes-end marker plus the install line; a version with a pre-release part (a hyphen, as
    `0.3.1-prerelease-1`) is created as a **pre-release**, which GitHub never makes "latest", and its install line
    names the version (`HAE_VERSION=<version> sh`), since `install.sh` alone installs the latest release;
-3. builds `cargo build --release --locked -p hae` on `macos-15` (aarch64-apple-darwin), `macos-15-intel`
+3. builds `cargo build --release --locked -p hae`, on macOS with `-p hae-app` (both without their symbols), on `macos-15` (aarch64-apple-darwin), `macos-15-intel`
    (x86_64-apple-darwin), `ubuntu-22.04` (x86_64-unknown-linux-gnu) and `ubuntu-22.04-arm`
-   (aarch64-unknown-linux-gnu), runs `hae --version` and `hae doctor` (in an empty home: no key, exit 1 is
+   (aarch64-unknown-linux-gnu), runs `hae-app --version`, `hae --version` and `hae doctor` (in an empty home: no key, exit 1 is
    expected), reports the macOS signature (the release is unsigned: the arm64 linker signs ad hoc by itself, the x86_64
    binary carries none, and no step requires one), and uploads
-   `hae-<version>-<target>.tar.gz`, which holds the folder `hae-<version>-<target>/` with `hae` and the licence files:
+   `hae-<version>-<target>.tar.gz`, which holds the folder `hae-<version>-<target>/` with `hae`, the licence files and, on macOS, the desktop app's three files:
    the names `install.sh` downloads;
 4. downloads the four archives back from the draft, names any target whose archive is missing (it also runs after a
    failed build, for that), and uploads one `SHA256SUMS` over them (`sha256sum` format, the
@@ -189,9 +209,12 @@ Then, by hand:
    ./hae-0.3.0-aarch64-apple-darwin/hae doctor
    ```
 
-   Then a short session in a real project with your usual provider.
+   Then a short session in a real project with your usual provider. The desktop app of a draft can be tried from the
+   archive's folder with `./hae-app <project folder>` (remove its mark first, as above); the icon, only after the
+   release is published, because `install.sh` cannot read a draft.
 3. Publish the draft (the **Publish release** button). Only a published release is "latest", so `install.sh`
-   installs it from then on. Check with the one-liner from the README in a clean account or container.
+   installs it from then on. Check with the one-liner from the README in a clean account or container; on a Mac, open
+   Haecceity from `~/Applications` too.
 
 ## Later releases
 
@@ -222,9 +245,5 @@ author line, and a fetch brings objects. Copy files only, through the export.
 
 ## What has not run yet
 
-Neither workflow has run on GitHub: they were written and read, not executed. The first push and the first tag are
-their first run. Unverified until then: the runner labels and their images (`macos-15-intel`, `ubuntu-22.04-arm`), the
-toolchain install from `rust-toolchain.toml` on each runner, a C compiler and `cmake` for the C dependencies on each
-image, the build and the whole test suite on Linux (every test so far ran on macOS only), `gh release upload` and
-`gh release download` against a draft release, and the release notes extraction on a
-real `## [0.3.0]` section.
+Both workflows have run for every published release. Not tried by a person: the desktop app's window on Linux, which no
+release has until its test on the public CI passes, and the install line on a clean Mac account with the app.

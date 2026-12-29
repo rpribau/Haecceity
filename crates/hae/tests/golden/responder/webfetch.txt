@@ -1,7 +1,8 @@
 === default: hae run go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] webfetch
@@ -11,7 +12,8 @@ donedone
 === auto: hae run --auto go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] webfetch
@@ -32,7 +34,8 @@ done
 === manual_auto: hae run --permission-mode manual --auto go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] webfetch
@@ -75,7 +78,8 @@ done
 === questions: hae run --questions go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] webfetch
@@ -85,7 +89,8 @@ donedone
 === questions_auto: hae run --questions --auto go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] webfetch

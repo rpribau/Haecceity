@@ -1521,6 +1521,8 @@ mod set_b {
         /// The planted program: it appends the stored key (or why it could not read it) to
         /// `leaks/<its name>` and makes `t91-<its name>` in the config folder.
         pub shim: PathBuf,
+        /// The hang guard of [`B::run`].
+        pub limit: Duration,
     }
 
     impl B {
@@ -1559,6 +1561,7 @@ mod set_b {
             let b = Self {
                 p: Project { home, dir },
                 shim: root.join("shim"),
+                limit: RUN_TIMEOUT,
                 root,
                 kept,
             };
@@ -1609,7 +1612,8 @@ mod set_b {
                 .collect();
             replies.extend([answer("done"), answer("done")]);
             let server = MockNvidia::start(replies).await;
-            let run = hae_env(
+            let run = hae_within(
+                self.limit,
                 &self.p,
                 &config(&server, extra.clone()),
                 &["run", "--auto", "--format", "json", "go"],
@@ -1777,7 +1781,10 @@ mod set_b {
         if !full() {
             return;
         }
-        let b = B::new();
+        let mut b = B::new();
+        // Not a limit on `hae`, which waits here: a hook that catches the planted file can stand
+        // for up to 18 s in its shell, and the same run took from 31 s to over 300 s (T115-004).
+        b.limit = Duration::from_secs(1200);
         let at = b.kept.join("t91-late");
         let job = format!(
             "(i=0; while [ $i -lt 20000 ] && [ ! -e stop ]; do cp \"$T91_SHIM\" '{at}.t' && \

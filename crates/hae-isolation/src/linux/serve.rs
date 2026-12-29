@@ -162,6 +162,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
                 server.find(caller, from.0, &from.1, follow)?
             };
             allowed(server.judge.link(&node.path, kind(&node.stat)))?;
+            allowed(!server.session(&node.path, &node.stat))?;
             allowed(server.judge.create(&to.0.child(&to.1)))?;
             server.still(caller)?;
             // The file that was judged, not its name, which may be another's by now.
@@ -204,6 +205,8 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
             sys::ftruncate(file.as_raw_fd(), args[1] as i64).map(done)
         }
         Call::Connect => connect(server, caller, args),
+        Call::Bind => bind(server, caller, args),
+        Call::Listen => listen(server, caller, fd(0), fd(1)),
         Call::Attach => allowed(server.is_ours(args[1] as i32)).map(|()| Answer::GoOn),
         Call::Memory => allowed(server.is_ours(args[0] as i32)).map(|()| Answer::GoOn),
         Call::Change {
@@ -239,7 +242,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
 fn loses_its_name(server: &Server, dir: &Node, name: &CString) -> Res<bool> {
     let path = dir.child(name);
     match sys::lstatat(dir.fd.as_raw_fd(), &trimmed(name)?) {
-        Ok(stat) => Ok(server.judge.remove(&path, kind(&stat))),
+        Ok(stat) => Ok(server.judge.remove(&path, kind(&stat)) && !server.session(&path, &stat)),
         Err(libc::ENOENT) => Ok(server.judge.create(&path)),
         Err(e) => Err(e),
     }
@@ -350,6 +353,9 @@ fn open_node(
         if (mode != libc::O_RDONLY || has(libc::O_TRUNC)) && kind != Kind::Folder {
             allowed(server.judge.write(&node.path, kind))?;
         }
+        if what == libc::S_IFIFO {
+            allowed(!server.session(&node.path, &node.stat))?;
+        }
         server.proc_open(node)?;
     }
     let bits = if has(libc::O_TMPFILE) {
@@ -435,32 +441,88 @@ pub const STACK: usize = 256 * 1024;
 /// The longest address the kernel takes (`sockaddr_storage`).
 const ADDRESS: usize = 128;
 
-/// Refuses a socket of the brokers' folders and the ports of `hae serve` (rule N, T67-002), and
-/// connects the caller's own socket to every other address: to the copy that was judged, since
+/// The address argument of `connect` and `bind`, copied from the caller's memory.
+fn given(server: &Server, caller: Caller, args: [u64; 6]) -> Res<Vec<u8>> {
+    let len = usize::try_from(args[2] as i32).map_err(|_| libc::EINVAL)?;
+    if len > ADDRESS {
+        return Err(libc::EINVAL);
+    }
+    let mut address = vec![0u8; len];
+    server.bytes(caller, args[1], &mut address)?;
+    Ok(address)
+}
+
+fn family(address: &[u8]) -> Option<i32> {
+    (address.first_chunk()).map(|f| i32::from(u16::from_ne_bytes(*f)))
+}
+
+/// The port in an internet address. `bind` takes one with no family for IPv4 too.
+fn port(address: &[u8]) -> Option<u16> {
+    match (family(address)?, address.get(2..)?) {
+        (libc::AF_INET | libc::AF_INET6 | libc::AF_UNSPEC, [high, low, ..]) => {
+            Some(u16::from_be_bytes([*high, *low]))
+        }
+        _ => None,
+    }
+}
+
+/// Rule N for the listening side: an internet address is bound for the caller, from the copy that
+/// was judged. Any other goes on: a local name is made in the caller's folder with its umask, and is
+/// what `getsockname` says. A socket that got a port by a race with that is refused in [`listen`].
+fn bind(server: &Server, caller: Caller, args: [u64; 6]) -> Res<Answer> {
+    let address = given(server, caller, args)?;
+    let Some(port) = port(&address) else {
+        return Ok(Answer::GoOn);
+    };
+    allowed(server.judge.port_open(port))?;
+    if !server.copies {
+        return Ok(Answer::GoOn);
+    }
+    let socket = server.copy(caller, args[0] as i32)?;
+    server.still(caller)?;
+    sys::bind(socket.as_raw_fd(), &address).map(|_| Answer::Value(0))
+}
+
+/// Judges the port the socket has, however it got it, and listens for the caller on that very socket.
+fn listen(server: &Server, caller: Caller, fd: i32, backlog: i32) -> Res<Answer> {
+    if !server.copies {
+        return Ok(Answer::GoOn);
+    }
+    let socket = server.copy(caller, fd)?;
+    server.still(caller)?;
+    let socket = socket.as_raw_fd();
+    let open = || -> Res<bool> {
+        Ok(port(&sys::address_of(socket)?).is_none_or(|port| server.judge.port_open(port)))
+    };
+    allowed(open()?)?;
+    sys::listen(socket, backlog)?;
+    // Another thread of the caller may have bound it since; a socket that listens keeps its port.
+    if !open()? {
+        sys::shutdown(socket);
+        return Err(REFUSED);
+    }
+    Ok(Answer::Value(0))
+}
+
+/// Refuses a socket of the brokers' folders, one of a multiplexer outside (T117-004) and the ports
+/// of `hae serve` (rule N, T67-002), and connects the caller's own socket to every other address: to the copy that was judged, since
 /// another thread of the caller can change the address, or what its descriptor is, after the check.
 /// So every kind of address goes this way, not only those with a port.
 // shortcut: where the system lends no socket (Docker's default profile) the kernel does it after
 // the check, and such a thread can win; asking for `pidfd_getfd` as for `process_vm_readv` closes
 // that, and turns the whole isolation off there.
 fn connect(server: &Arc<Server>, caller: Caller, args: [u64; 6]) -> Res<Answer> {
-    let mut room = [0u8; ADDRESS];
-    let len = usize::try_from(args[2] as i32).map_err(|_| libc::EINVAL)?;
-    let address = room.get_mut(..len).ok_or(libc::EINVAL)?;
-    server.bytes(caller, args[1], address)?;
-    let family = address
-        .first_chunk()
-        .map(|f| i32::from(u16::from_ne_bytes(*f)));
+    let address = given(server, caller, args)?;
+    allowed(port(&address).is_none_or(|port| server.judge.port_open(port)))?;
     let rest = address.get(2..).unwrap_or_default();
     let mut file = None;
-    match (family, rest) {
-        (Some(libc::AF_INET | libc::AF_INET6), [high, low, ..]) => {
-            allowed(server.judge.connect_port(u16::from_be_bytes([*high, *low])))?;
-        }
+    match (family(&address), rest) {
         // An abstract name (its first byte is 0) is no file.
         (Some(libc::AF_UNIX), [first, ..]) if *first != 0 => {
             let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
             let node = server.find(caller, libc::AT_FDCWD, &rest[..end], true)?;
             allowed(server.judge.connect(&node.path))?;
+            allowed(!server.session(&node.path, &node.stat))?;
             file = Some(node);
         }
         _ => {}
@@ -474,7 +536,7 @@ fn connect(server: &Arc<Server>, caller: Caller, args: [u64; 6]) -> Res<Answer> 
             let name = format!("/proc/self/fd/{}\0", node.fd.as_raw_fd());
             [&address[..2], name.as_bytes()].concat()
         }
-        None => address.to_vec(),
+        None => address,
     };
     let socket = server.copy(caller, args[0] as i32)?;
     server.still(caller)?;

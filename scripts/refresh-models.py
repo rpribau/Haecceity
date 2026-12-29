@@ -4,7 +4,7 @@
 Downloads https://models.dev/api.json (or reads a local copy given as the first argument),
 keeps only the providers hae ships (nvidia, openrouter, openai, anthropic), only text chat
 models, and only the fields hae reads: the context window, the output limit, tool calling,
-reasoning, and whether temperature is accepted. The MIT notice of models.dev goes into the file.
+reasoning, whether temperature is accepted, and whether pictures are. The MIT notice of models.dev goes into the file.
 
 Haecceity never fetches models.dev at runtime; measured built-in profiles win over this data
 (crates/hae-provider/src/profile.rs).
@@ -74,6 +74,9 @@ def trim(model):
     for key in ("tool_call", "reasoning", "temperature"):
         if isinstance(model.get(key), bool):
             row[key] = model[key]
+    inputs = (model.get("modalities") or {}).get("input")
+    if isinstance(inputs, list):
+        row["images"] = "image" in inputs
     return row
 
 
@@ -96,7 +99,7 @@ def main(argv):
     snapshot = {
         "source": URL,
         "fetched": datetime.date.today().isoformat(),
-        "fields": "context and output in tokens; tool_call, reasoning, temperature as models.dev states them",
+        "fields": "context and output in tokens; tool_call, reasoning, temperature as models.dev states them; images: a picture is among its input kinds",
         "license": NOTICE,
         "providers": providers,
     }

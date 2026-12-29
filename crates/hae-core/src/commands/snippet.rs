@@ -198,7 +198,7 @@ fn last_message(ctx: &CommandCtx) -> Result<String, String> {
     let session = super::saved_session(ctx)?;
     let last = crate::knowledge::turn_starts(&session).pop();
     match last.map(|i| &session.messages[i]) {
-        Some(Message::User { content, .. }) => Ok(crate::knowledge::raw_prompt(content).to_owned()),
+        Some(m @ Message::User { .. }) => Ok(crate::knowledge::said(m).to_owned()),
         _ => Err(super::NO_TURN_YET.into()),
     }
 }

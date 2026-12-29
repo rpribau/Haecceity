@@ -8,7 +8,7 @@
 //! 2. **The store**: every row of the chat deleted, the search index's terms with them, the file
 //!    rewritten and its log truncated, and a tombstone (`KnowledgeCore::forget_chat`).
 //! 3. **Notes**: unlinked from the chat (they are the person's words), or dropped with `--notes`.
-//! 4. **Files**: the chat's pictures (AT2) and its session file, the trace, the journal, the spill
+//! 4. **Files**: the chat's pictures (AT2), its checkpoints (REWIND.md RW1) and its session file, the trace, the journal, the spill
 //!    folders of its truncated tool outputs (and its subagents'), the team core's local state for
 //!    it and its queued packets; and every line naming it in the line files of the state folder
 //!    (the ledger, the web request log, the log).
@@ -213,7 +213,7 @@ pub fn ask(
         .count();
     let shared = team.map(|t| shared_of(t, &chat.id)).unwrap_or_default();
     let mut lines = vec![format!(
-        "Forget the chat \"{}\" ({})? This deletes its session file, its pictures, its trace, its journal, every row of it in the knowledge map and the search index, its saved tool outputs{}, and every line naming it in the ledger and the logs.",
+        "Forget the chat \"{}\" ({})? This deletes its session file, its pictures, the copies of files kept for going back, its trace, its journal, every row of it in the knowledge map and the search index, its saved tool outputs{}, and every line naming it in the ledger and the logs.",
         hae_protocol::visible(&chat.title),
         hae_protocol::visible(&chat.id),
         if chat.children.is_empty() {
@@ -327,14 +327,17 @@ pub fn forget(
     // 4. Files.
     for id in &ids {
         if let Some(sessions) = sessions {
-            let pictures = data.join("blobs").join(id).is_dir();
+            let folders = ["blobs", "checkpoints"].map(|f| (f, data.join(f).join(id)));
+            let had = folders.clone().map(|(_, folder)| folder.is_dir());
             match sessions.delete(id) {
                 Ok(true) => r.files.push(format!("sessions/{id}.json")),
                 Ok(false) => {}
                 Err(e) => r.errors.push(e.to_string()),
             }
-            if pictures && !data.join("blobs").join(id).exists() {
-                r.files.push(format!("blobs/{id}/"));
+            for ((name, folder), had) in folders.iter().zip(had) {
+                if had && !folder.exists() {
+                    r.files.push(format!("{name}/{id}/"));
+                }
             }
         }
         for (path, name) in [

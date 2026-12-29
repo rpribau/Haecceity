@@ -141,10 +141,35 @@ fn migrate_dirs(new_dirs: [Option<PathBuf>; 3]) -> Vec<String> {
 /// unless that one is set (the `HAE_*` one wins). Every reader of the binary's own variables
 /// (`HAE_CONFIG`, `HAE_CONFIG_CONTENT`, `HAE_CLAUDE_*`, `HAE_LOG`) goes through this map.
 pub fn process_env() -> BTreeMap<String, String> {
-    with_new_names(
+    let mut env = with_new_names(
         std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
-    )
+    );
+    if cfg!(debug_assertions) && borrowed_home(env.get("HOME")) {
+        env.entry("HAE_NO_REAL_CLAUDE".into())
+            .or_insert_with(|| "1".into());
+    }
+    env
+}
+
+/// T117-003: whether `home` is not the home folder the system has for this account (or there is
+/// none): a test's or a probe's. A debug build then starts no real `claude` (the guard of
+/// `hae_provider`, `setup::NO_REAL_CLAUDE_ENV`), whatever a launcher cleared; a release build,
+/// the one people run, is never touched.
+fn borrowed_home(home: Option<&String>) -> bool {
+    #[cfg(unix)]
+    {
+        let account = nix::unistd::User::from_uid(nix::unistd::Uid::current())
+            .ok()
+            .flatten()
+            .and_then(|user| user.dir.canonicalize().ok());
+        let home = home.and_then(|h| std::path::Path::new(h).canonicalize().ok());
+        home.is_none() || home != account
+    }
+    #[cfg(not(unix))]
+    {
+        home.is_none()
+    }
 }
 
 fn with_new_names(vars: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {

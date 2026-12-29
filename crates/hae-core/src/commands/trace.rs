@@ -20,28 +20,36 @@ pub(super) const COMMAND: Builtin = Builtin {
 };
 
 fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
-    let earlier = || {
+    // The newest verdict of the trace file, and whether its turn left the chat.
+    let newest = || {
         let data = ctx.store.as_ref()?.dir.parent()?;
         let file = data
             .join("traces")
             .join(format!("{}.jsonl", ctx.live.session_id));
         let records = crate::knowledge::read_trace(&file);
-        records.into_iter().rev().find_map(|r| match r {
-            crate::trace::TraceRecord::Verdict {
-                verdict,
-                child: None,
-                ..
-            } => Some(verdict),
-            _ => None,
-        })
+        let left = crate::trace::left(&records);
+        (records.into_iter().zip(left))
+            .rev()
+            .find_map(|(r, left)| match r {
+                crate::trace::TraceRecord::Verdict {
+                    verdict,
+                    child: None,
+                    ..
+                } => Some((verdict, left)),
+                _ => None,
+            })
     };
+    let (earlier, left) = newest().unzip();
     // A resumed chat's last verdict is in its trace file (T99-005).
-    let Some(v) = &ctx.live.verdict.clone().or_else(earlier) else {
+    let Some(v) = &ctx.live.verdict.clone().or(earlier) else {
         return Ok(Reply::plain(
             "no verdict yet: it comes when a turn completes (verify.report on)",
         ));
     };
     let mut lines = vec![v.summary.clone()];
+    if left == Some(true) {
+        lines.push("this turn left the chat: you went back".to_owned());
+    }
     for (class, call) in [("change", &v.last_change), ("run", &v.last_run)] {
         if let Some(c) = call {
             lines.push(call_row(class, c));

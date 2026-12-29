@@ -12,6 +12,8 @@ import { trustWaiting } from "../state/slot";
 import { createStore, slot, useStore } from "../state/store";
 import { controller } from "../start";
 import { setTheme, useTheme } from "../theme";
+import { start, terminals, toggle } from "../terminal/state";
+import { W } from "../terminal/words";
 import { visible } from "../text/visible";
 import type { PaletteProps } from "./places";
 import { sessionLabel } from "./Sidebar";
@@ -111,11 +113,14 @@ export function modelResults(query: string, settings: Settings | undefined): Pal
 
 /** What the page itself can do, then the catalog's commands (never a project's: its text was chosen by the
  * repository, so it is never run from one key). */
-function actions(commands: CommandInfo[], waiting: number, theme: string): PaletteResult[] {
+function actions(commands: CommandInfo[], waiting: number, theme: string, terminal: boolean): PaletteResult[] {
   const out: PaletteResult[] = [
     { group: "Do", label: "New chat", where: "", run: () => void controller?.newChat() },
     { group: "Do", label: "Open the knowledge map", where: "Knowledge", run: () => openPage("knowledge") },
   ];
+  // After the palette is gone, which gives the focus back to where it was.
+  if (terminal) out.push({ group: "Do", label: W.terminal, where: "⌃`", run: () => requestAnimationFrame(() => void toggle()) });
+  if (terminal) out.push({ group: "Do", label: W.another, where: "", run: () => requestAnimationFrame(() => void start()) });
   if (waiting > 0) out.push({ group: "Do", label: "Review what waits to run", where: `${waiting} waiting`, run: () => openPage("review") });
   out.push({ group: "Do", label: "Settings", where: "", run: () => openPage("settings") });
   const themes: [string, string][] = [
@@ -133,7 +138,7 @@ function actions(commands: CommandInfo[], waiting: number, theme: string): Palet
     run: () => void window.open("/licenses.txt", "_blank", "noopener,noreferrer"),
   });
   for (const c of commands) {
-    if (c.hidden || c.project) continue;
+    if (c.hidden || c.project || (c.name === "terminal" && c.source === "builtin")) continue; // `/terminal` is above
     out.push({
       group: "Do",
       label: visible(c.summary),
@@ -235,6 +240,7 @@ export function Palette({ commands, onClose }: PaletteProps) {
   useEffect(() => void controller?.refreshModels(), []);
   const waiting = useStore(slot, trustWaiting);
   const { choice } = useTheme();
+  const terminal = useStore(terminals, (s) => s.info !== null);
   const chats = useChats(query);
   const hits = useMapHits(query);
 
@@ -262,13 +268,17 @@ export function Palette({ commands, onClose }: PaletteProps) {
     ...modelResults(query, settings),
     ...hits.map((h) => ({ group: "In the map" as const, label: h.label, where: h.where, run: () => openNode(h.key) })),
     ...settingsResults(query).slice(0, 4),
-    ...actions(commands, waiting, choice)
+    ...actions(commands, waiting, choice, terminal)
       .filter((r) => !q || has(r.label, q) || has(r.where, q))
       .slice(0, q ? 8 : 6),
   ];
   // A result named exactly what was typed comes first after the chats ("settings" opens Settings, not the Settings
-  // file section).
-  const exact = found.findIndex((r) => r.group !== "Chats" && r.label.toLowerCase() === q);
+  // file section). The start of "Terminal" does too: three letters mean the terminal and not a setting about it
+  // (docs/design/notes/TM0.md, proposal 13).
+  const opens = (r: PaletteResult) => r.group === "Do" && r.label === W.terminal;
+  const named = (r: PaletteResult) => r.group !== "Chats" && r.label.toLowerCase() === q;
+  const start3 = q.length > 2 && W.terminal.toLowerCase().startsWith(q) ? found.findIndex(opens) : -1;
+  const exact = start3 < 0 ? found.findIndex(named) : start3;
   const lead = found.filter((r) => r.group === "Chats").length;
   const rows = exact > lead ? [...found.slice(0, lead), found[exact]!, ...found.slice(lead).filter((r) => r !== found[exact])] : found;
   const keyOf = (r: PaletteResult) => `${r.group}\u0000${r.label}\u0000${r.where}`;

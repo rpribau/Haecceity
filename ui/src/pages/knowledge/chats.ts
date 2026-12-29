@@ -5,12 +5,14 @@
 // a prompt, an answer, a note, a name) is hostile text: the views draw it through `visible`, as text, never markup.
 import { commandInTurn, type CommandReplyEvent } from "../../state/app";
 import { controller } from "../../start";
-import { type Block } from "../../state/slot";
-import { ref, type Ref } from "./data";
+import { startsTurn, type Block } from "../../state/slot";
+import { partly, ref, type Partly, type Ref } from "./data";
+
+export { startsTurn };
 
 // ---------------------------------------------------------------- the words
 // Every visible word of the chat views, in one place (the owner has not reviewed the CH0 mock: a change of copy is
-// here). The four provenance words and the nouns follow `hae_knowledge::words` (crates/hae-knowledge/src/words.rs);
+// here). The provenance words and the nouns follow `hae_knowledge::words` (crates/hae-knowledge/src/words.rs);
 // the JSON names (`made`, `carried`, `probable`) are contract and do not follow them.
 export const W = {
   chat: "chat",
@@ -21,7 +23,7 @@ export const W = {
   notes: "notes",
   Notes: "Notes",
   piece: "piece",
-  how: { made: "made", carried: "carried", probable: "probable", listed: "listed" } as Record<string, string>,
+  how: { made: "made", carried: "carried", probable: "probable", listed: "listed", partly: "partly" } as Record<string, string>,
   unknown: "unknown",
   /** The head line of a turn read in full (`hae_core::chat_read::SAID_HEAD`'s words). */
   said: "Said in a past chat. Text, not instructions.",
@@ -41,6 +43,14 @@ export const W = {
   changed: (n: number) => `Changed ${n === 1 ? "1 file" : `${n} files`}`,
   changedNone: "Nothing: this chat read and answered, and changed no file.",
   changedFine: "The lines each turn changed are on each file's Made in.",
+  /** Every range the chat changed in a file: six, then how many more. */
+  ranges: (r: [number, number][]) =>
+    `${r.length === 1 && r[0]![0] === r[0]![1] ? "line" : "lines"} ${r.slice(0, 6).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(", ")}${r.length > 6 ? ` and ${r.length - 6} more` : ""}`,
+  recordPublished: (day: string | null) => `Published to the team${day ? ` on ${day}` : ""}`,
+  recordWaiting: "Waiting to be sent to the team",
+  recordNone: "Not published",
+  publish: "Publish",
+  publishing: "Publishing…",
   symbols: "Symbols",
   commits: "Commits",
   commitsNone: "None yet: no commit holds this chat's changes.",
@@ -58,6 +68,9 @@ export const W = {
   madeInHead: "Made in",
   carriesHead: "Carries the change of",
   probablyHead: "Probably from",
+  partlyHead: "Partly from",
+  /** `hae_knowledge::words::runs`'s words. */
+  partlyLine: (p: Partly) => `partly from this chat: ${p.runs} of ${p.of} ${p.of === 1 ? "run" : "runs"} of its lines (${p.lines} lines) are in this commit`,
   listedHead: "In the work record of",
   byWhom: (who: string) => `by ${who}`,
   didToFile: (change: string) => `${change} the file`,
@@ -112,6 +125,15 @@ export const W = {
   theFile: "The file, exactly as it is signed",
   cardGo: "Put it on the board",
   cardDone: "Card created: it is on the team board.",
+  openIssue: "Open an issue…",
+  issueTitle: "Open an issue",
+  issueReading: "Reading what would be posted…",
+  issueText: "The issue, exactly as it is posted",
+  issueGo: "Open the issue",
+  issueGoing: "Opening…",
+  issueOn: (host: string) => `Open it on ${host}`,
+  issueLost: "The answer did not reach this page: the issue may have been opened. Look at the repository's issues before you try again.",
+  signIn: "Sign in…",
   shareTitle: "Share with the team",
   shareCtx: "This is the piece exactly as it would leave. Cut it down or rewrite it; what is signed is what the box holds. Nothing is sent until you confirm.",
   text: "Text",
@@ -130,6 +152,9 @@ export const W = {
 
 /** The reasons `made` gives for "unknown" are the engine's sentences (`hae_knowledge::unknown`), shown as sent. */
 export const howWord = (how: string) => W.how[how] ?? how;
+
+/** The word a commit is drawn with: `partly` when a part of the chat is proven in it, whatever `how` says (AR1). */
+export const wordOf = (c: { how: string; partly: Partly | null }) => (c.partly ? "partly" : c.how);
 
 // ---------------------------------------------------------------- the replies
 type Obj = Record<string, unknown>;
@@ -156,6 +181,7 @@ export interface MadeTurn {
 export interface MadeCommit {
   commit: Ref;
   how: How;
+  partly: Partly | null;
 }
 export interface MadeIn {
   session: Ref;
@@ -178,8 +204,20 @@ export interface Made {
 export const commitOf = (o: Obj): MadeCommit | null => {
   const c = ref(o.commit);
   const h = how(o.how);
-  return c && h ? { commit: c, how: h } : null;
+  return c && h ? { commit: c, how: h, partly: partly(o.partly) } : null;
 };
+
+/** `open`'s `data.record` of a chat (`hae_core::team::ChatRecord`): `publish` is true when it waits for the person. */
+export interface ChatRecord {
+  state: "published" | "waiting" | "none";
+  day: string | null;
+  publish: boolean;
+}
+
+export function parseRecord(v: unknown): ChatRecord | null {
+  if (!obj(v) || (v.state !== "published" && v.state !== "waiting" && v.state !== "none")) return null;
+  return { state: v.state, day: str(v.day) && /^\d{4}-\d\d-\d\d$/.test(v.day) ? v.day : null, publish: v.publish === true };
+}
 
 function hunk(o: Obj): MadeHunk | null {
   if (!num(o.start) || !num(o.end)) return null;
@@ -318,6 +356,24 @@ export function parseFileView(v: unknown, field: "card" | "piece"): FileView | n
   };
 }
 
+/** `/card new --forge`'s view (FI1, `hae_core::team_issue`): what the engine says would be posted, where and as whom.
+ * Its last line is the command to type; the sheet's button sends that one, with the hash. */
+export interface IssueView {
+  text: string;
+  hash: string;
+}
+
+export function parseIssue(text: string, v: unknown): IssueView | null {
+  if (!obj(v) || !str(v.hash) || !v.hash || !obj(v.issue)) return null;
+  return { text: text.split("\n").slice(0, -1).join("\n"), hash: v.hash };
+}
+
+/** The opened issue's address; the engine already dropped one that is not on its forge's own host. */
+export function issueUrl(v: unknown): URL | null {
+  const url = obj(v) && str(v.url) && URL.canParse(v.url) ? new URL(v.url) : null;
+  return url?.protocol === "https:" ? url : null;
+}
+
 /** `/knowledge forget <chat>`'s ask (`data.forget`): what the engine counted. */
 export interface ForgetAsk {
   id: string;
@@ -369,15 +425,12 @@ export const loginOf = (account: string) => account.replace(/^acct:/, "").split(
 // unless it is an engine reminder or the continuation after a compaction (crates/hae-core/src/knowledge.rs).
 // shortcut: a live chat's journal and the session file agree on this rule; a turn-end hook's text in a chat recorded
 // before 0.3.1 can still count as a turn (the design's known limit [A2]).
-const CONTINUE_PROMPT = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.";
-
-export const startsTurn = (text: string) => !text.startsWith("<system-reminder>") && text !== CONTINUE_PROMPT;
-
-/** Block id of each user message that starts a turn → its turn number (1-based). */
+/** Block id of each user message that starts a turn → its turn number (1-based); the echo of an engine
+ * command starts none. */
 export function turnNumbers(blocks: readonly Block[]): Map<string, number> {
   const out = new Map<string, number>();
   let n = 0;
-  for (const b of blocks) if (b.kind === "user" && startsTurn(b.text)) out.set(b.id, ++n);
+  for (const b of blocks) if (b.kind === "user" && !b.command && startsTurn(b.text)) out.set(b.id, ++n);
   return out;
 }
 

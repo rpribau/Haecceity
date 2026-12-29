@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+  /snippet save review-staged …
+
+  ? replace  /review-staged?
+    now
+      ┃ Review the staged changes.
+      ┃ Bugs first, then missing
+      ┃ tests.
+    new
+      ┃ Review the staged changes.
+      ┃ Bugs only.
+
+▌ enter replaces it · esc keeps the o…
+  manual · sonnet-5.6 · high       hae

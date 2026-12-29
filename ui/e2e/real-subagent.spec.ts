@@ -69,7 +69,8 @@ test("/task typed in the page: the child runs with no model decision, and the ro
   // From the session file: what the person typed, never the engine's sentence for the model.
   await page.reload();
   await expect(transcript(page)).toContainText("It is in the notes.");
-  await expect(heading).toHaveText("/task @explore where does it say hello?");
+  // The same line as before the reload: a stored message keeps what was typed (`Message.typed`), no `@explore` added.
+  await expect(heading).toHaveText("/task where does it say hello?");
   await expect(state).toHaveText("done · by you");
   await expect(transcript(page)).not.toContainText("answer from its report");
   await expect(page.locator(".band-title")).toHaveText("where does it say hello?");

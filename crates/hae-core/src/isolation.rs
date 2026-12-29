@@ -47,11 +47,25 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
             model_no_read.push(place);
         }
     }
+    // Both policies: git needs a browser's folder no more than a command does.
+    for dir in home.map_or_else(Vec::new, |home| {
+        crate::permission::browsers_in(home, Some(config), cfg!(target_os = "macos"))
+    }) {
+        let place = Place::Folder(resolve(&dir));
+        for rows in [&mut model_no_read, &mut git_no_read] {
+            if !rows.contains(&place) {
+                rows.push(place.clone());
+            }
+        }
+    }
     let no_write = no_write_in(data, state, config, home);
-    let brokers = brokers(home);
+    let brokers = brokers(home, state);
     let mut spelled = vec![data.to_owned(), state.to_owned(), config.to_owned()];
     spelled.extend(home.map(Path::to_owned));
     spelled.extend(std::env::current_exe().ok());
+    spelled.extend(app_places(data, home));
+    // A `~/.gitconfig` that is a link into a dotfiles folder stays that link.
+    spelled.extend(git_config_places(config, home));
     let model = with_anchors(
         Policy {
             no_read: model_no_read,
@@ -85,8 +99,198 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     (model, engine_git)
 }
 
-/// The `no_write` rows: the three folders, (macOS) `<home>/Library/LaunchAgents`, and `[SA1]` the
-/// running binary, which the engine executes outside the policy at every spawn. Resolved.
+/// S10, `[D14]` (DESKTOP-APP.md): the desktop app, which the person's next click runs outside the
+/// isolation: the window's program beside the real file of the running `hae`, the bundle (macOS), the
+/// menu's entry and icon (Linux, where `install.sh` writes them), and the app's own file where an
+/// app started from its icon has it, without the person's `XDG_STATE_HOME`. T134-006: and both
+/// programs where the install line puts them, whichever `hae` runs this session, with the folder
+/// `install.sh` makes there ([`INSTALL_STAGE`]).
+fn app_places(data: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let name = format!("hae-app{}", std::env::consts::EXE_SUFFIX);
+        let exe = resolve(&exe);
+        places.push(exe.with_file_name(name));
+        places.push(exe.with_file_name(INSTALL_STAGE));
+    }
+    if let Some(home) = home {
+        places.push(home.join(".local/state/hae/app.json"));
+        places.extend(["hae", "hae-app", INSTALL_STAGE].map(|n| home.join(".local/bin").join(n)));
+        if cfg!(target_os = "macos") {
+            let app = home.join("Applications/Haecceity.app");
+            // T131-002: what the icon starts, whichever `hae` runs this session.
+            places.extend(started(
+                &app.join("Contents/Resources/engine-path"),
+                "",
+                "hae",
+            ));
+            places.push(app);
+            places.push(home.join("Applications").join(INSTALL_STAGE));
+        }
+    }
+    if cfg!(target_os = "linux")
+        && let Some(share) = data.parent()
+    {
+        let entry = share.join("applications/haecceity.desktop");
+        if let Some(app) = started(&entry, "Exec=", "hae-app") {
+            places.push(app.with_file_name("hae"));
+            places.push(app);
+        }
+        places.push(entry);
+        places.push(share.join("icons/hicolor/512x512/apps/haecceity.png"));
+    }
+    places
+}
+
+/// The folder `install.sh` makes its files in when the data folder, its first choice (a row too), is
+/// on another disk than their place: a rename needs one disk.
+const INSTALL_STAGE: &str = ".hae-install";
+
+/// T134-005: the person's global git config, which every git of theirs outside the isolation obeys,
+/// as programs too: git's two places (`<config>/git` whole: its attributes and ignore files),
+/// `GIT_CONFIG_GLOBAL`, every file these include, whatever its condition, and the files and folders
+/// they name whose content git obeys (attributes, ignore, hooks) or trusts (`http.*` certificate
+/// authorities, which the team clone's git takes over).
+fn git_config_places(config: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let set = |name: &str| {
+        let value = std::env::var_os(name).map(PathBuf::from);
+        value.filter(|path| path.is_absolute())
+    };
+    let mut places: Vec<PathBuf> = Vec::new();
+    let folders = (config.parent().map(Path::to_owned).into_iter())
+        .chain(set("XDG_CONFIG_HOME"))
+        .chain(home.map(|h| h.join(".config")));
+    places.extend(folders.map(|dir| dir.join("git")));
+    let mut files: Vec<PathBuf> = places.iter().map(|dir| dir.join("config")).collect();
+    let single = [home.map(|h| h.join(".gitconfig")), set("GIT_CONFIG_GLOBAL")];
+    files.extend(single.iter().flatten().cloned());
+    places.extend(single.into_iter().flatten());
+    let mut at = 0;
+    // git stops at ten levels of includes; a loop ends since a file is taken once.
+    while let Some(file) = files.get(at).cloned() {
+        at += 1;
+        let Ok((_, bytes)) = hae_config::opened::read_judged(&file) else {
+            continue;
+        };
+        for (key, value) in git_settings(&String::from_utf8_lossy(&bytes)) {
+            let include = matches!(&*key, "include.path" | "includeif.path");
+            let named = matches!(
+                &*key,
+                "core.attributesfile"
+                    | "core.excludesfile"
+                    | "core.hookspath"
+                    | "http.sslcainfo"
+                    | "http.sslcapath"
+            );
+            // A relative include is beside the file that names it, by its name or behind its link.
+            // A relative hooks folder is each repository's own.
+            let real = resolve(&file);
+            let paths = match (value.strip_prefix("~/"), home) {
+                (Some(rest), Some(home)) => vec![home.join(rest)],
+                _ if include => [&file, &real]
+                    .iter()
+                    .filter_map(|f| Some(f.parent()?.join(&value)))
+                    .collect(),
+                _ => vec![PathBuf::from(&value)],
+            };
+            for path in paths.into_iter().filter(|p| p.is_absolute()) {
+                if include && !files.contains(&path) && files.len() < 256 {
+                    files.push(path.clone());
+                }
+                if include || named {
+                    places.push(path);
+                }
+            }
+        }
+    }
+    // `/dev/null` stays writable, and so does the home folder.
+    places.retain(|p| {
+        let real = resolve(p);
+        !real.starts_with("/dev") && !home.is_some_and(|h| resolve(h).starts_with(&real))
+    });
+    places
+}
+
+/// The settings of a git config file, `section.key` in lower case without the subsection. Read here
+/// and not by `git`, which a command could have replaced on `PATH`, and no isolation is decided yet.
+fn git_settings(text: &str) -> Vec<(String, String)> {
+    let mut settings = Vec::new();
+    let mut section = String::new();
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '#' | ';' => while chars.next_if(|c| *c != '\n').is_some() {},
+            '[' => {
+                let (mut header, mut quoted) = (String::new(), false);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => quoted = !quoted,
+                        '\\' if quoted => drop(chars.next()),
+                        ']' if !quoted => break,
+                        _ => {}
+                    }
+                    header.push(c);
+                }
+                let name = header.split(|c: char| c.is_whitespace() || matches!(c, '"' | '.'));
+                section = name.map(str::to_lowercase).next().unwrap_or_default();
+            }
+            c if c.is_ascii_alphabetic() => {
+                let mut key = c.to_ascii_lowercase().to_string();
+                while let Some(c) = chars.next_if(|c| c.is_ascii_alphanumeric() || *c == '-') {
+                    key.push(c.to_ascii_lowercase());
+                }
+                while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+                if chars.next_if_eq(&'=').is_none() {
+                    continue;
+                }
+                let (mut value, mut quoted, mut kept) = (String::new(), false, 0);
+                while let Some(c) = chars.next_if(|c| *c != '\n') {
+                    match c {
+                        '"' => quoted = !quoted,
+                        '\\' => match chars.next() {
+                            Some('\n') | None => {}
+                            Some('\r') => drop(chars.next_if_eq(&'\n')),
+                            Some('n') => value.push('\n'),
+                            Some('t') => value.push('\t'),
+                            Some(c) => value.push(c),
+                        },
+                        '#' | ';' if !quoted => {
+                            while chars.next_if(|c| *c != '\n').is_some() {}
+                            continue;
+                        }
+                        c if c.is_whitespace() && !quoted => {
+                            if !value.is_empty() {
+                                value.push(c);
+                            }
+                            continue;
+                        }
+                        c => value.push(c),
+                    }
+                    kept = value.len();
+                }
+                value.truncate(kept);
+                settings.push((format!("{section}.{key}"), value));
+            }
+            _ => {}
+        }
+    }
+    settings
+}
+
+/// The program a file of `install.sh` names on the line that starts with `key`, bare or quoted: an
+/// absolute path to a program called `name`, else nothing (no row for a folder a stray text names).
+fn started(file: &Path, key: &str, name: &str) -> Option<PathBuf> {
+    let bytes = hae_config::opened::read_no_link(file).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let named = text.lines().find_map(|line| line.strip_prefix(key))?;
+    let path = PathBuf::from(named.trim_matches('"'));
+    (path.is_absolute() && path.file_name() == Some(OsStr::new(name))).then_some(path)
+}
+
+/// The `no_write` rows: the three folders, (macOS) `<home>/Library/LaunchAgents`, `[SA1]` the
+/// running binary, which the engine executes outside the policy at every spawn, the desktop app and
+/// the installed programs ([`app_places`]) and the person's global git config
+/// ([`git_config_places`]). Resolved.
 pub(crate) fn no_write_in(
     data: &Path,
     state: &Path,
@@ -100,6 +304,8 @@ pub(crate) fn no_write_in(
         rows.push(home.join("Library/LaunchAgents"));
     }
     rows.extend(std::env::current_exe().ok());
+    rows.extend(app_places(data, home));
+    rows.extend(git_config_places(config, home));
     // T60-003: the old names the next start would move in as the person's own folders.
     rows.extend(hae_config::legacy::old_user_dirs(config, data, state));
     let mut rows: Vec<PathBuf> = rows.iter().map(|p| resolve(p)).collect();
@@ -155,9 +361,12 @@ fn places_of(patterns: &[String]) -> Vec<Place> {
     places
 }
 
-/// Folders of terminal multiplexers' sockets, which run commands for whoever connects.
-fn brokers(home: Option<&Path>) -> Vec<PathBuf> {
-    let mut rows = Vec::new();
+/// Folders of terminal multiplexers' sockets, which run commands for whoever connects, and of the
+/// desktop app's (`[D13]`), which opens a window: in `state`, and where an app started from its icon
+/// has it.
+fn brokers(home: Option<&Path>, state: &Path) -> Vec<PathBuf> {
+    let mut rows = vec![state.join("app")];
+    rows.extend(home.map(|h| h.join(".local/state/hae/app")));
     #[cfg(unix)]
     {
         let uid = nix::unistd::getuid();
@@ -177,9 +386,39 @@ fn brokers(home: Option<&Path>) -> Vec<PathBuf> {
         if let Some(dir) = darwin_user_temp_dir() {
             rows.push(dir.join(".screen"));
         }
+        // T117-004: zellij and abduco, and the folders the environment names. A socket anywhere
+        // else is closed by what it is (`hae_config::child::MULTIPLEXERS`).
+        let set = |name: &str| {
+            std::env::var_os(name)
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from)
+                .filter(|d| d.is_absolute())
+        };
+        let mut temps = vec![PathBuf::from("/tmp")];
+        temps.extend(set("TMPDIR"));
+        #[cfg(target_os = "macos")]
+        temps.extend(darwin_user_temp_dir());
+        for temp in &temps {
+            rows.push(temp.join(format!("zellij-{uid}")));
+            rows.push(temp.join("abduco"));
+        }
+        rows.extend(home.map(|h| h.join(".abduco")));
+        rows.extend(set("ABDUCO_SOCKET_DIR").map(|d| d.join("abduco")));
+        rows.extend(set("XDG_RUNTIME_DIR").map(|d| d.join("zellij")));
+        // A folder that holds the home or the temporary folder would close everything in it.
+        let narrow = |d: &PathBuf| {
+            !temps.iter().any(|t| t.starts_with(d)) && !home.is_some_and(|h| h.starts_with(d))
+        };
+        rows.extend(set("SCREENDIR").filter(narrow));
+        rows.extend(set("ZELLIJ_SOCKET_DIR").filter(narrow));
+        // `TMUX` is `<socket>,<server pid>,<session>`.
+        rows.extend(
+            std::env::var("TMUX")
+                .ok()
+                .and_then(|v| v.split(',').next().map(PathBuf::from))
+                .filter(|p| p.is_absolute()),
+        );
     }
-    #[cfg(not(unix))]
-    let _ = home;
     let mut resolved: Vec<PathBuf> = Vec::new();
     for row in rows.iter().map(|p| resolve(p)) {
         if !resolved.contains(&row) {
@@ -315,15 +554,6 @@ pub fn outside_warnings(
                 hae_config::child::outside_path().to_string_lossy()
             ));
         }
-        if outside_line(&hook.command).is_ok() && runs_git(&hook.command) {
-            said.push(format!(
-                "isolation.outside: hook:{id} runs git outside the isolation with the project's \
-                 git settings that start a program switched off, as Haecceity's own git runs \
-                 (core.fsmonitor, core.hooksPath, the pager, signing, filters); a hook that \
-                 cannot be kept so starts inside. Anything else a program of it reads from the \
-                 project as code or configuration is what the agent wrote, and runs outside"
-            ));
-        }
     }
     for (kind, name, command, own) in mcp.chain(lsp) {
         let Some(program) = command.first() else {
@@ -390,12 +620,27 @@ fn judged_line(command: &str) -> Result<String, String> {
     if sets_path(command) {
         return Err("its line sets PATH, so its programs are looked up elsewhere".into());
     }
+    if runs_git(command) {
+        return Err(
+            "its line names git, which takes programs from config files the agent can write".into(),
+        );
+    }
     for (later, _) in programs(command) {
         // T91-009: a word where a program goes that this reader cannot judge (`~/x`, `$HOME/x`,
         // a redirection before the name) puts the line inside, as its first word would.
         // The name before a redirection that follows it (`sh<x`) is the program.
         let name = later.split(['<', '>']).next().unwrap_or_default();
         let redirect = name.is_empty() || (name.len() < later.len() && number(name));
+        // T118-002: a program that starts another by a name this reader does not follow.
+        let base = basename(name);
+        let finds = base == "find"
+            && (command.split_whitespace())
+                .any(|w| matches!(w, "-exec" | "-execdir" | "-ok" | "-okdir"));
+        if finds || UNFOLLOWED.contains(&base) {
+            return Err(format!(
+                "its line runs `{later}`, which starts programs hae does not read"
+            ));
+        }
         if (redirect || !plain(name)) && !SHELL.contains(&name) && name != "}" {
             return Err(format!(
                 "its line runs `{later}`, which is not the plain name or path of a program"
@@ -420,28 +665,17 @@ fn judged_line(command: &str) -> Result<String, String> {
     ))
 }
 
-/// T91-001: whether a listed hook's line runs `git` (its first or a later program, by name or path).
+/// T91-001, T118-001, T118-007: whether a listed hook's line names `git` anywhere (by name or
+/// path, quoted, in backticks or `$(…)`). git takes programs from config files a command of the
+/// model can write (the repository's, read by its name when git runs, and the person's global
+/// one), so no check beforehand holds: such a hook starts inside. A mere mention counts too.
+// shortcut: by the line's words; a script or program of the line that runs git itself is not seen.
 fn runs_git(command: &str) -> bool {
-    let git = |word: &str| Path::new(word).file_name().is_some_and(|n| n == "git");
-    git(first_program(command).1) || programs(command).any(|(word, _)| git(word))
-}
-
-/// T91-001: the environment of a listed hook whose line runs `git`, outside: the one Haecceity's
-/// own git gets in a project (`hae_knowledge::safe_git::prepare`): every setting that names a
-/// program to run (`core.fsmonitor`, `core.hooksPath`, the pager, signing, the project's filters
-/// and drivers) switched off by `GIT_CONFIG_COUNT`, which outranks every config file, and the
-/// repository pinned. Empty for a line that runs no git. `Err`: why the hook starts inside (a
-/// repository whose config git cannot be kept from running a program, an old git).
-pub(crate) fn outside_git(
-    command: &str,
-    dir: &Path,
-) -> Result<Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>, String> {
-    if !on() || !runs_git(command) {
-        return Ok(Vec::new());
-    }
-    hae_knowledge::safe_git::prepare(dir, hae_knowledge::safe_git::Scope::Person, &[])
-        .map(|prepared| prepared.env)
-        .map_err(|why| format!("its line runs git, and {why}"))
+    let end = |c: char| c.is_whitespace() || ";&|<>()\"'`$={}\\".contains(c);
+    command.split(end).any(|word| {
+        let name = Path::new(word).file_name().and_then(OsStr::to_str);
+        name.is_some_and(|n| n == "git" || n.starts_with("git-"))
+    })
 }
 
 /// Whether a shell line sets `PATH` itself (`PATH=x y`, `export "PATH=x"`, `PATH+=:x`).
@@ -546,7 +780,7 @@ fn programs(command: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
             led = true;
             if !LEADS.contains(&word) {
                 named.push((word, path));
-                if !STARTERS.contains(&word) {
+                if !STARTERS.contains(&basename(word)) {
                     break;
                 }
             }
@@ -588,7 +822,36 @@ const STARTERS: &[&str] = &[
     "caffeinate",
     "xargs",
     "arch",
+    "eval",
+    "builtin",
 ];
+
+/// Programs that start another in ways [`programs`] does not read: the hook starts inside.
+const UNFOLLOWED: &[&str] = &[
+    "chrt",
+    "doas",
+    "flock",
+    "ionice",
+    "lockf",
+    "open",
+    "parallel",
+    "sandbox-exec",
+    "script",
+    "setsid",
+    "stdbuf",
+    "su",
+    "sudo",
+    "taskset",
+    "time",
+    "trap",
+    "watch",
+    "xcrun",
+];
+
+/// The file name of a program word (`/usr/bin/nice` is `nice`).
+fn basename(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
 
 /// Options of a [`LEADS`] or [`STARTERS`] word that take the next word as their value.
 const VALUED: &[&str] = &["-a", "-I", "-J", "-s", "-d", "-E", "-k", "-u", "-C"];
@@ -966,7 +1229,16 @@ mod tests {
         ] {
             assert_eq!(judged_line(line).as_deref(), Ok(runs.as_str()), "{line}");
         }
-        for own in ["cd web && y", "[ -f x ] && y", "{ y; }", "true; y", ". ./x"] {
+        for own in [
+            "cd web && y",
+            "[ -f x ] && y",
+            "{ y; }",
+            "true; y",
+            ". ./x",
+            "true; cat .gitignore",
+            "true; find . -name x",
+            "eval true",
+        ] {
             assert_eq!(judged_line(own).as_deref(), Ok(own));
         }
         for inside in [
@@ -996,6 +1268,18 @@ mod tests {
             "PATH=/usr/bin ls",
             "export \"PATH=$HOME/bin:$PATH\"; ls",
             "PATH+=:bin; ls",
+            // T118-001, T118-007: a line that names git.
+            "git status",
+            "true && /usr/bin/git log",
+            "sh -c 'git status'",
+            "echo `git rev-parse HEAD`",
+            "ls | xargs git-lfs",
+            // T118-002: other starters.
+            "cd . && /usr/bin/nice ./y",
+            "eval ./y",
+            "find . -exec true {} \\;",
+            "/usr/bin/time true",
+            "lockf -k l true",
         ] {
             assert!(judged_line(inside).is_err(), "{inside}");
         }
@@ -1151,6 +1435,104 @@ mod tests {
                     .anchors
                     .contains(&resolve(&home.join(".local/share")))
             );
+        }
+    }
+
+    /// S10 and question 5 (DESKTOP-APP.md): the app's rows and the browsers' are in both policies; an
+    /// app started from its icon has its file and socket in `~/.local/state`.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_and_the_browsers_are_rows_of_both_policies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let (data, state) = (home.join("data/hae"), home.join("state/hae"));
+        let (support, first) = match cfg!(target_os = "macos") {
+            true => ("Library/Application Support", "Google/Chrome"),
+            false => (".config", "google-chrome"),
+        };
+        let browser = home.join(support).join(first);
+        std::fs::create_dir_all(&browser).unwrap();
+        let exe = resolve(&std::env::current_exe().unwrap());
+        let mut app = vec![
+            exe.with_file_name(format!("hae-app{}", std::env::consts::EXE_SUFFIX)),
+            home.join(".local/state/hae/app.json"),
+        ];
+        if cfg!(target_os = "macos") {
+            app.push(home.join("Applications/Haecceity.app"));
+        } else if cfg!(target_os = "linux") {
+            app.push(home.join("data/applications/haecceity.desktop"));
+            app.push(home.join("data/icons/hicolor/512x512/apps/haecceity.png"));
+        }
+        let (model, git) = policies(&data, &state, &home.join(".config/hae"), Some(&home));
+        for policy in [model, git] {
+            for row in &app {
+                assert!(policy.no_write.contains(row), "{row:?}");
+            }
+            for row in ["state/hae/app", ".local/state/hae/app"] {
+                assert!(policy.brokers.contains(&home.join(row)), "{row}");
+            }
+            assert!(policy.no_read.contains(&Place::Folder(browser.clone())));
+        }
+    }
+
+    /// T134-005: the person's global git config, what it includes whatever the condition, and the
+    /// files it names; not `/dev/null`, nor a folder the home is in. T134-006: the installed
+    /// programs. Rows of both policies.
+    #[cfg(unix)]
+    #[test]
+    fn the_global_git_config_and_the_installed_programs_are_rows_of_both_policies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap().join("home");
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::write(
+            dotfiles.join("gitconfig"),
+            "[include] path = one.inc ; beside this file\n[INCLUDE]\n\tPath = \"~/two \\\"q\\\".inc\" # x\n\
+             [includeIf \"gitdir:~/a]b/\"]\n\tpath = ~/with \\\nspace.inc\n\
+             [core]\n\thooksPath = /dev/null\n\texcludesFile = ~/\n\tattributesFile = ~/attrs\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dotfiles.join("one.inc"),
+            "[include]\npath = gitconfig\n[http \"https://x/\"]\nsslCAInfo = /ca.pem\n[core]\nhooksPath = .githooks",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("dotfiles/gitconfig", home.join(".gitconfig")).unwrap();
+        let at = |name: &str| home.join(name);
+        let (model, git) = policies(
+            &at(".local/share/hae"),
+            &at(".local/state/hae"),
+            &at("xdg/hae"),
+            Some(&home),
+        );
+        for policy in [model, git] {
+            for row in [
+                at("dotfiles/gitconfig"),
+                at("dotfiles/one.inc"),
+                at("one.inc"),
+                at("two \"q\".inc"),
+                at("with space.inc"),
+                at("attrs"),
+                at("xdg/git"),
+                at(".config/git"),
+                "/ca.pem".into(),
+                at(".local/bin/hae"),
+                at(".local/bin/hae-app"),
+                at(".local/bin/.hae-install"),
+            ] {
+                assert!(
+                    policy.no_write.contains(&row),
+                    "{row:?}: {:?}",
+                    policy.no_write
+                );
+            }
+            assert!(
+                policy.anchors.contains(&at(".gitconfig")),
+                "the link itself"
+            );
+            for open in ["/dev/null".into(), home.clone(), at("dotfiles/.githooks")] {
+                assert!(!policy.no_write.contains(&open), "{open:?}");
+            }
         }
     }
 

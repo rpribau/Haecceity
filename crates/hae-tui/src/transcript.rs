@@ -113,7 +113,7 @@ impl Turn {
         if lines.is_empty() {
             return;
         }
-        if !self.lines.is_empty() && !(work && self.work) {
+        if !self.lines.is_empty() && !(work && self.work) && !theme::reader() {
             self.lines.push(Line::default());
         }
         self.lines.extend(lines);
@@ -237,14 +237,17 @@ impl AppState {
         let is_asked = |e: &Entry| matches!(&e.block, Block::Tool(r) if Some(&r.call.id) == asked.as_ref() && batch_rows(r).is_none());
         let evidence = self
             .evidence_open
-            .then(|| evidence_lines(g, self.verdict.as_ref()));
+            .then(|| evidence_lines(g, self.verdict.as_ref()))
+            .map(|l| if theme::reader() { linear(l) } else { l });
         let evidence_at = (self.evidence_open && self.verdict.is_some())
             .then(|| (self.entries.iter()).rposition(|e| matches!(e.block, Block::Verdict(_))))
             .flatten();
+        let reader = theme::reader();
         let mut turns = vec![Turn::default()];
         let mut i = 0;
         while i < self.entries.len() {
-            let end = if ctx.open {
+            // for a screen reader every row is written once and stays: no groups, no ledger
+            let end = if ctx.open || reader {
                 i
             } else {
                 (i..self.entries.len())
@@ -277,7 +280,9 @@ impl AppState {
                 turns.push(Turn::default());
             }
             let number = turns.len() - 1;
-            let streaming = ctx.busy && i == last && matches!(entry.block, Block::Assistant(_));
+            let streaming = ctx.busy
+                && i == last
+                && matches!(entry.block, Block::Assistant(_) | Block::Reasoning(_));
             let live =
                 streaming || matches!(&entry.block, Block::Tool(r) if ctx.busy && running(r));
             // a live block is never cached, so the first frame after it ends draws it again
@@ -297,7 +302,15 @@ impl AppState {
             let work = matches!(entry.block, Block::Tool(_) | Block::Reasoning(_));
             if let Some(t) = turns.last_mut() {
                 t.note(&entry.block);
-                t.add(lines, work);
+                if matches!(
+                    entry.block,
+                    Block::Panel(crate::attach::Panel::Sent(_)) | Block::FromServer { .. }
+                ) {
+                    // what a message carries stands right under it
+                    t.lines.extend(lines);
+                } else {
+                    t.add(lines, work);
+                }
                 if Some(i) == evidence_at {
                     t.lines.extend(evidence.clone().unwrap_or_default());
                 }
@@ -312,7 +325,7 @@ impl AppState {
 
         let requests = turns.len() - 1;
         let total: usize = turns.iter().map(|t| t.lines.len() + 1).sum();
-        let fold = total > height && requests > LEDGER_KEEP;
+        let fold = total > height && requests > LEDGER_KEEP && !reader;
         let mut out: Vec<L> = Vec::new();
         let mut starts = vec![0; turns.len()];
         let mut folded = BTreeSet::new();
@@ -327,7 +340,7 @@ impl AppState {
                 folded.insert(k);
                 in_ledger = true;
             } else if !t.lines.is_empty() {
-                if !out.is_empty() {
+                if !out.is_empty() && !reader {
                     out.push(Line::default());
                 }
                 starts[k] = out.len();
@@ -345,13 +358,13 @@ impl AppState {
             }
         }
         // prompts still waiting for their turn sit below the transcript, marked as queued
-        for (text, _) in self.queued.iter().filter(|(_, shown)| !shown) {
-            if !out.is_empty() {
-                out.push(Line::default());
-            }
-            out.extend(request_lines(g, text, None));
-            out.push(Line::from(vec![pad(MARGIN), styled("queued", Role::Quiet)]));
+        let mut waiting = self.waiting_lines(g);
+        if reader {
+            waiting = linear(waiting);
+        } else if !out.is_empty() && !waiting.is_empty() {
+            out.push(Line::default());
         }
+        out.extend(waiting);
         self.td.turns = requests;
         self.td.starts = starts;
         self.td.folded = folded;
@@ -561,8 +574,102 @@ impl ToolRow {
             exit: None,
             allowed: None,
             person: false,
+            picture: None,
         }
     }
+}
+
+/// CB3 (docs/design/V0.3.2-PART-B.md §3.4): a side question; `answer` is `None` while it waits.
+pub(crate) struct Aside {
+    question: String,
+    answer: Option<Answered>,
+}
+
+struct Answered {
+    text: String,
+    error: bool,
+    tokens: Option<u64>,
+}
+
+impl AppState {
+    /// `/btw <question>` was sent: its row waits.
+    pub(crate) fn aside_asked(&mut self, question: &str) {
+        self.push(Block::Aside(Aside {
+            question: question.trim().to_owned(),
+            answer: None,
+        }));
+    }
+
+    /// The reply of `/btw`: into the row that waits for it, else a row of its own.
+    pub(crate) fn aside_reply(&mut self, text: &str, error: bool, data: &Value) {
+        let Some(question) = data["question"].as_str() else {
+            // `/btw` alone: its usage line
+            return self.notice(text, error);
+        };
+        let answered = Answered {
+            text: text.to_owned(),
+            error,
+            tokens: data["usage"]["total_tokens"].as_u64(),
+        };
+        let mut waiting = self.entries.iter_mut().filter(
+            |e| matches!(&e.block, Block::Aside(a) if a.answer.is_none() && a.question == question),
+        );
+        // Of two equal questions the later one is refused.
+        let row = if error {
+            waiting.next_back()
+        } else {
+            waiting.next()
+        };
+        if let Some(entry) = row {
+            entry.cache = None;
+            if let Block::Aside(aside) = &mut entry.block {
+                aside.answer = Some(answered);
+            }
+            return;
+        }
+        self.push(Block::Aside(Aside {
+            question: question.to_owned(),
+            answer: Some(answered),
+        }));
+    }
+}
+
+fn aside_lines(g: Grid, aside: &Aside) -> Vec<L> {
+    let label = ("aside", Role::Quiet);
+    let question = (aside.question.as_str(), Role::Ink);
+    let Some(answer) = &aside.answer else {
+        let right = vec![styled("answering", Role::Quiet)];
+        return work(g, None, label, question, right, true);
+    };
+    let mark = (answer.error).then(|| styled(theme::glyph(theme::FAIL), Role::Fail));
+    let mut out = work(g, mark, label, question, Vec::new(), true);
+    let at = indent(g, label.0);
+    let width = g.w.saturating_sub(MARGIN + at).min(g.measure()).max(1);
+    let quiet = |text: &str| {
+        plain(
+            text,
+            theme::style(Role::Quiet),
+            at + width,
+            pad(at),
+            pad(at),
+        )
+    };
+    if answer.error {
+        out.extend(quiet(&answer.text));
+        return out;
+    }
+    out.extend(
+        (markdown::render(&answer.text, width, false).into_iter()).map(|mut l| {
+            l.spans.insert(0, pad(at));
+            l
+        }),
+    );
+    let unseen = format!("{} the agent does not see this", theme::glyph(theme::SEP));
+    out.extend(quiet(&match answer.tokens {
+        Some(n) => format!("{} tokens {unseen}", crate::map::count(n)),
+        None => "the agent does not see this".to_owned(),
+    }));
+    out
 }
 
 fn running(row: &ToolRow) -> bool {
@@ -595,10 +702,258 @@ fn read_only(row: &ToolRow) -> bool {
     reads.contains(&row.call.name.as_str()) && !(row.is_error && row.output.is_some())
 }
 
+/// V0.3.2-PART-B §10.2: rows of the grid as lines of words, one for one: no columns and no marks. The
+/// gutter stays, because it says whose words follow.
+pub(crate) fn linear(lines: Vec<L>) -> Vec<L> {
+    let gutter = theme::glyph(theme::GUTTER);
+    let marks = [theme::WAIT, theme::RUN, theme::OK, theme::HOLLOW].map(theme::glyph);
+    let one = |line: L| {
+        let at = (line.spans.iter()).position(|s| s.content == gutter);
+        let (own, theirs) = line.spans.split_at(at.unwrap_or(line.spans.len()));
+        let words: String = (own.iter().enumerate())
+            .map(|(i, s)| match s.content.as_ref() {
+                m if i < 3 && marks.contains(&m.trim_end()) => " ",
+                m if i < 3 && m == theme::glyph(theme::FAIL) => "failed:",
+                text => text,
+            })
+            .collect();
+        let mut out = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !theirs.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.extend(theirs.iter().map(|s| s.content.as_ref()));
+        }
+        Line::from(styled(out, Role::Ink))
+    };
+    lines.into_iter().map(one).collect()
+}
+
+/// The words the harness starts a line with; a later line of anybody's text that starts with one
+/// stands behind the gutter, so that no answer writes a question or a verdict of its own.
+const SPOKEN: [&str; 17] = [
+    "you:",
+    "answer:",
+    "question:",
+    "choices:",
+    "note:",
+    "error:",
+    "plan:",
+    "thinking:",
+    "aside:",
+    "status:",
+    "verified:",
+    "checked:",
+    "unchecked:",
+    "failing:",
+    "no change:",
+    "ran ",
+    "waiting for",
+];
+
+fn unforged(mut lines: Vec<L>) -> Vec<L> {
+    for line in lines.iter_mut().skip(1) {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let text = text.trim_start().to_lowercase();
+        if SPOKEN.iter().any(|w| text.starts_with(w)) {
+            let gutter = format!("{} ", theme::glyph(theme::GUTTER));
+            line.spans.insert(0, styled(gutter, Role::Quiet));
+        }
+    }
+    lines
+}
+
+/// `You: …`: a word that says whose line it is, then the text whole.
+fn say(g: Grid, label: &str, text: &str) -> Vec<L> {
+    let style = theme::style(Role::Ink);
+    let w = g.w.saturating_sub(MARGIN).max(1);
+    unforged(plain(&format!("{label}: {text}"), style, w, pad(0), pad(0)))
+}
+
+/// [`say`] for text in markdown; a list, a heading or a code block starts on its own line.
+fn say_markdown(g: Grid, label: &str, text: &str) -> Vec<L> {
+    let text = text.trim();
+    let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let prose = text.starts_with(char::is_alphanumeric)
+        && !(number.len() < text.len() && number.starts_with(['.', ')']));
+    let sep = if prose { " " } else { "\n\n" };
+    let w = g.w.saturating_sub(MARGIN).max(1);
+    let lines = markdown::render(&format!("{label}:{sep}{text}"), w, false);
+    let bare =
+        |l: &L| (l.spans.iter()).all(|s| s.content.chars().all(|c| " ─┌┬┐├┼┤└┴┘".contains(c)));
+    let mut lines: Vec<L> = lines.into_iter().filter(|l| !bare(l)).collect();
+    for span in lines.iter_mut().flat_map(|l| &mut l.spans) {
+        // the renderer's own bullets and borders, which a reader spells out
+        if !span.content.is_ascii() {
+            span.content = (span.content.replace(['•', '◦', '▪'], "-"))
+                .replace('│', "|")
+                .into();
+        }
+    }
+    unforged(lines)
+}
+
+/// One block for a screen reader: written once, when it is whole.
+fn spoken(block: &Block, ctx: &Ctx, streaming: bool) -> Vec<L> {
+    let g = ctx.g;
+    match block {
+        Block::Assistant(_) | Block::Reasoning(_) if streaming => Vec::new(),
+        Block::Reasoning(_) if !ctx.thinking => Vec::new(),
+        Block::User(text) => say(g, "You", text),
+        Block::Assistant(text) if text.trim().is_empty() => Vec::new(),
+        Block::Assistant(text) => say_markdown(g, "Answer", text),
+        Block::Reasoning(text) => say(g, "Thinking", text.trim()),
+        Block::Tool(row) => spoken_tool(row, ctx),
+        Block::Verdict(v) => {
+            let (_, word, _) = verdict_mark(v.evidence);
+            say(g, &capital(word), &verdict_words(v))
+        }
+        Block::Notice { text, error } => say(g, if *error { "Error" } else { "Note" }, text),
+        Block::Aside(aside) => {
+            let mut out = say(g, "Aside", &aside.question);
+            if let Some(answer) = &aside.answer {
+                out.extend(if answer.error {
+                    say(g, "Error", &answer.text)
+                } else {
+                    say_markdown(g, "Answer to the aside", &answer.text)
+                });
+            }
+            out
+        }
+        _ => linear(grid_lines(block, ctx, 0, false)),
+    }
+}
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    (chars.next()).map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// A tool call: one line when it starts and how it ended. A command and a subagent can take long, so
+/// their end is a line of its own; the others end on theirs.
+fn spoken_tool(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
+    let g = ctx.g;
+    let line = |text: String| {
+        let w = g.w.saturating_sub(MARGIN).max(1);
+        plain(&text, theme::style(Role::Ink), w, pad(0), pad(0))
+    };
+    let finished = row.output.is_some();
+    if keys::is_task(&row.call.name) {
+        let batch = batch_rows(row);
+        let items = batch.as_deref().unwrap_or(std::slice::from_ref(row));
+        let start = |r: &ToolRow| {
+            line(format!(
+                "task {}: {}",
+                task_agent(r),
+                visible(&task_label(r))
+            ))
+        };
+        let mut out: Vec<L> = items.iter().flat_map(start).collect();
+        let call = batch.is_some().then_some(&row.call.id);
+        for r in items.iter().filter(|r| r.output.is_some()) {
+            out.extend(linear(task_lines(r, ctx, call)));
+        }
+        return out;
+    }
+    let args = args(row);
+    if row.call.name == keys::EXIT_PLAN
+        && let Some(plan) = args.get("plan").and_then(Value::as_str)
+    {
+        return say_markdown(g, "Plan", plan);
+    }
+    let (label, object) = verb(row, &args, &ctx.mcp);
+    let start = format!("{label} {object}");
+    if !finished {
+        return line(start);
+    }
+    if ctx.open || row.picture.is_some() {
+        // ctrl+o: the row with its diff or its output
+        return linear(tool_lines(row, ctx));
+    }
+    let bash = row.call.name == keys::BASH;
+    let output = row.output.as_deref().unwrap_or("");
+    let mut how = Vec::new();
+    match output.trim() {
+        INTERRUPTED if row.is_error => how.push("stopped by you".to_owned()),
+        crate::attach::NOT_RUN if row.is_error => how.push("not run, you steered".to_owned()),
+        _ => {
+            how.push(if row.is_error { "failed" } else { "ok" }.to_owned());
+            if let Some(e) = row.exit.filter(|e| bash && *e != 0) {
+                how.push(format!("exit {e}"));
+            }
+            if let Some(diff) = row_diff(row, &args).filter(|_| !row.is_error) {
+                let (a, r) = counts(&diff);
+                how.push(format!("{a} lines added, {r} removed"));
+            }
+        }
+    }
+    if let Some(secs) = row
+        .secs
+        .map(|s| s.round() as u64)
+        .filter(|s| bash && *s > 0)
+    {
+        how.push(if secs >= 60 {
+            format!("{} min {} s", secs / 60, secs % 60)
+        } else {
+            format!("{secs} s")
+        });
+    }
+    let how = how.join(", ");
+    let mut out = if bash {
+        [line(start), line(format!("ran {object}: {how}"))].concat()
+    } else {
+        line(format!("{start}: {how}"))
+    };
+    if row.is_error
+        && let Some(first) = output
+            .lines()
+            .find(|l| !l.trim().is_empty() && !how.contains("you"))
+    {
+        let text = format!("{} {}", theme::glyph(theme::GUTTER), visible(first.trim()));
+        out.push(Line::from(styled(chrome::cut(&text, g.w), Role::Ink)));
+    }
+    out
+}
+
 fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<L> {
+    if theme::reader() {
+        spoken(block, ctx, streaming)
+    } else {
+        grid_lines(block, ctx, number, streaming)
+    }
+}
+
+fn grid_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<L> {
     let g = ctx.g;
     match block {
         Block::User(text) => request_lines(g, text, Some(number)),
+        Block::FromServer { server, text } => {
+            let n = text.lines().count();
+            let s = if n == 1 { "" } else { "s" };
+            let dot = theme::glyph(theme::SEP);
+            let what = format!("from the server \"{}\" {dot} {n} line{s}", visible(server));
+            let shows = styled("ctrl+o shows", Role::Quiet);
+            if !ctx.thinking && MARGIN + what.width() + 2 + shows.width() + MARGIN <= g.w {
+                return vec![lr(
+                    vec![pad(MARGIN), styled(what, Role::Quiet)],
+                    vec![shows],
+                    g.w,
+                )];
+            }
+            let style = theme::style(Role::Quiet);
+            let mut out = plain(
+                &what,
+                style,
+                g.w - MARGIN.min(g.w),
+                pad(MARGIN),
+                pad(MARGIN),
+            );
+            if ctx.thinking {
+                let text = crate::ask::lines_visible(text);
+                out.extend(chrome::quoted(g, None, "text", &text, false));
+            }
+            out
+        }
         Block::Assistant(text) => {
             // §3.5: with reduced motion, streaming text is drawn a line at a time
             let text = if streaming && theme::look().motion == theme::Motion::Reduced {
@@ -627,6 +982,7 @@ fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<
             out
         }
         Block::Tool(row) => tool_lines(row, ctx),
+        Block::Rewind(parts) => crate::rewind::part_lines(g, parts),
         Block::Diff(text) => at_margin(crate::diff::lines(text, g.inner())),
         Block::Verdict(v) => outcome(g, v),
         // §4.12: engine lines at the margin with their label; one that reports a failure (or the
@@ -651,6 +1007,8 @@ fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<
             true,
         ),
         Block::Compacted(n) => compacted(g, *n),
+        Block::Panel(panel) => crate::attach::panel_lines(g, panel),
+        Block::Aside(aside) => aside_lines(g, aside),
     }
 }
 
@@ -666,7 +1024,7 @@ fn at_margin(lines: Vec<L>) -> Vec<L> {
 
 /// The person's request: the turn's heading, bold, at the margin where it was typed, the turn's
 /// number ranged right (§4.4). A queued prompt has no number yet.
-fn request_lines(g: Grid, text: &str, number: Option<usize>) -> Vec<L> {
+pub(crate) fn request_lines(g: Grid, text: &str, number: Option<usize>) -> Vec<L> {
     let num = number.map(|n| n.to_string()).unwrap_or_default();
     let room = g
         .measure()
@@ -767,15 +1125,26 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
     let (label, object) = verb(row, &args, &ctx.mcp);
     let dot = theme::glyph(theme::SEP);
     let finished = row.output.is_some();
-    let failed = finished && row.is_error;
+    // AT6: Esc or a steer cut it, or a steer came before it: no failure
+    let cut = match row.output.as_deref().map(str::trim) {
+        Some(INTERRUPTED) if row.is_error => Some("stopped by you"),
+        Some(crate::attach::NOT_RUN) if row.is_error => Some("not run: you steered"),
+        _ => None,
+    };
+    let failed = finished && row.is_error && cut.is_none();
     let live = ctx.busy && running(row);
     let bash = row.call.name == keys::BASH;
-    let diff = row_diff(row, &args).filter(|_| !failed);
+    let diff = row_diff(row, &args).filter(|_| !failed && cut.is_none());
     let mut parts: Vec<(String, Role)> = Vec::new();
     if live && let Some(started) = row.started {
         parts.push((format!("{}s", shown_secs(started, ctx.now)), Role::Quiet));
     }
-    if finished {
+    if let Some(words) = cut {
+        parts.push((words.to_owned(), Role::Quiet));
+        if let Some(secs) = row.secs.filter(|_| words.starts_with("stopped")) {
+            parts.push((duration(secs as u64), Role::Quiet));
+        }
+    } else if finished {
         if let Some(d) = &diff {
             let (a, r) = counts(d);
             let minus = theme::glyph(theme::MINUS);
@@ -844,7 +1213,9 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
         }
     } else if let Some(diff) = diff {
         out.extend(diff_block(&diff, ctx, at));
-    } else if let Some(output) = row.output.as_deref().filter(|_| bash && ctx.open) {
+    } else if let Some(output) =
+        (row.output.as_deref()).filter(|_| bash && ctx.open && cut.is_none())
+    {
         // T91-012: the shared rule (`visible_lines`), as the page and the editor draw an output.
         let shown = hae_protocol::text::visible_lines(output.trim_end());
         let all: Vec<&str> = shown.lines().collect();
@@ -860,11 +1231,23 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
             out.push(Line::from(vec![pad(at), styled(more, Role::Quiet)]));
         }
     }
+    if let Some(picture) = &row.picture {
+        // AT8: a tool's picture has no file, so its name is the tool's title
+        let title = (row.call.name != keys::READ).then_some(row.title.as_deref());
+        let title = title.flatten().filter(|t| !t.is_empty()).map(visible);
+        let name = title.as_deref().unwrap_or(&object);
+        out.extend(crate::attach::picture_lines(
+            g,
+            name,
+            picture,
+            row.call.name == keys::READ,
+        ));
+    }
     out
 }
 
 /// What a `task` call returns when Esc stopped it (`ToolError::Cancelled`).
-const INTERRUPTED: &str = "[Tool execution was interrupted]";
+pub(crate) const INTERRUPTED: &str = "[Tool execution was interrupted]";
 
 /// SUBAGENTS SA5: a batch (`tasks` instead of `prompt`) as one `task` row per item, each with its
 /// own child, record and part of the result, so an item is drawn as a single call is. `None` for
@@ -1667,14 +2050,19 @@ fn group_lines(rows: &[&ToolRow], ctx: &Ctx) -> Vec<L> {
     let mark = live.then(|| styled(theme::glyph(theme::RUN), Role::Quiet));
     let right = vec![styled("ctrl+o opens", Role::Quiet)];
     let text = parts.join(", ");
-    work(
+    let mut out = work(
         ctx.g,
         mark,
         ("read", Role::Quiet),
         (&text, Role::Ink),
         right,
         true,
-    )
+    );
+    let pictures: Vec<_> = (rows.iter())
+        .filter_map(|r| Some((verb(r, &args(r), &ctx.mcp).1, r.picture.as_ref()?)))
+        .collect();
+    out.extend(crate::attach::folded_pictures(ctx.g, &pictures));
+    out
 }
 
 /// A verdict's mark, word and role (§3.3, §4.4).
@@ -1696,13 +2084,21 @@ fn tag(value: serde_json::Result<Value>) -> String {
     }
 }
 
+/// The engine's sentence without its own `checked:` prefix.
+fn verdict_words(v: &Verdict) -> String {
+    let summary = visible(&v.summary);
+    let prefix = format!("{}: ", tag(serde_json::to_value(v.evidence)));
+    match summary.strip_prefix(&prefix) {
+        Some(rest) => rest.to_owned(),
+        None => summary,
+    }
+}
+
 /// The outcome line (§4.4): the verdict's mark and word in its colour, then the engine's
 /// sentence (its own `checked:` prefix dropped: the word says it).
 fn outcome(g: Grid, v: &Verdict) -> Vec<L> {
     let (mark, word, role) = verdict_mark(v.evidence);
-    let summary = visible(&v.summary);
-    let prefix = format!("{}: ", tag(serde_json::to_value(v.evidence)));
-    let text = summary.strip_prefix(&prefix).unwrap_or(&summary);
+    let text = &verdict_words(v);
     let mark = mark.map(|m| styled(theme::glyph(m), role));
     work(g, mark, (word, role), (text, Role::Ink), Vec::new(), true)
 }
@@ -1874,6 +2270,66 @@ mod tests {
             reasoning_budget: None,
         });
         (s, clock)
+    }
+
+    fn btw(text: &str, is_error: bool, data: Value) -> AgentEvent {
+        AgentEvent::CommandReply {
+            name: "btw".into(),
+            format: Default::default(),
+            text: text.into(),
+            is_error,
+            data,
+        }
+    }
+
+    #[test]
+    fn a_side_question_has_a_row_of_its_own() {
+        let (mut s, _) = state();
+        s.set_builtins(vec![hae_protocol::commands::CommandDef {
+            name: "btw",
+            takes_args: true,
+            busy: hae_protocol::commands::Busy::Now,
+            ..hae_protocol::commands::CommandDef::DEFAULT
+        }]);
+        s.apply(&AgentEvent::TurnStarted);
+        for c in "/btw which file?".chars() {
+            key(&mut s, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        key(&mut s, KeyCode::Enter, KeyModifiers::NONE);
+        let waits = shown(&mut s);
+        assert!(waits.contains("aside") && waits.contains("which file?"));
+        assert!(waits.contains("answering"), "{waits}");
+        // A second one too soon has a row, refused; the first still waits.
+        s.apply(&btw(
+            "a side question is already being answered",
+            true,
+            json!({"question": "and why?"}),
+        ));
+        // `/btw` alone answers with its usage and touches no row.
+        s.apply(&btw("usage: /btw <question>", true, Value::Null));
+        assert!(shown(&mut s).contains("answering"));
+        s.apply(&btw(
+            "In **wait.rs**.\u{202e}",
+            false,
+            json!({"question": "which file?", "usage": {"total_tokens": 2310}}),
+        ));
+        let done = shown(&mut s);
+        assert!(!done.contains("answering") && !done.contains('\u{202e}'));
+        assert_eq!(done.matches("which file?").count(), 1, "{done}");
+        for part in [
+            "In wait.rs.",
+            "2,310 tokens · the agent does not see this",
+            "a side question is already being answered",
+            "usage: /btw <question>",
+        ] {
+            assert!(done.contains(part), "{part}: {done}");
+        }
+        assert!(
+            screen(&mut s, 40, 24)
+                .backend()
+                .to_string()
+                .contains("which file?")
+        );
     }
 
     fn screen(s: &mut AppState, w: u16, h: u16) -> Terminal<TestBackend> {

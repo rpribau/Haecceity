@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 use hae_protocol::visible;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -18,6 +19,10 @@ pub const CHUNK: usize = 32 * 1024;
 const CHUNKS: usize = 8;
 /// `terminal/write`s waiting for the program to read them.
 pub const INPUTS: usize = 64;
+/// How often the reader asks whether the shell is gone, while nothing is printed.
+const LOOK: Duration = Duration::from_millis(100);
+/// How long output is still read once the shell is gone: what left it may print for ever.
+const LAST_WORDS: Duration = Duration::from_millis(500);
 
 pub enum FromPty {
     Output(Vec<u8>),
@@ -61,13 +66,37 @@ pub fn start(
     let mut child = pair.slave.spawn_command(command).map_err(|_| NO_SHELL)?;
     // Only the shell's side holds it now, so its end is an end of file here.
     drop(pair.slave);
+    #[cfg(unix)]
+    let master = pair.master.as_raw_fd();
+    #[cfg(not(unix))]
+    let master = None;
     let pid = (child.process_id().and_then(|p| i32::try_from(p).ok())).ok_or(NO_SHELL)?;
 
     let (output, from_pty) = mpsc::channel(CHUNKS);
     let (alive, dead) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut buffer = vec![0; CHUNK];
+        // T124-004: the shell is reaped when it ends, not when its output does: on Linux a job
+        // that ignored the hang-up holds the terminal open, and the output then never ends.
+        let mut ended = None;
         loop {
+            if ended.is_none()
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                ended = Some((status, Instant::now()));
+            }
+            if ended
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() > LAST_WORDS)
+            {
+                break;
+            }
+            if !readable(master, LOOK) {
+                if ended.is_some() {
+                    break;
+                }
+                continue;
+            }
             match reader.read(&mut buffer) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Ok(0) | Err(_) => break,
@@ -81,7 +110,11 @@ pub fn start(
                 }
             }
         }
-        let status = child.wait().ok();
+        let status = ended
+            .map(|(status, _)| status)
+            .or_else(|| child.wait().ok());
+        // Closed before the writer: nothing more is read of this terminal.
+        drop(reader);
         drop(alive);
         let signal = status.as_ref().and_then(|s| s.signal().map(visible));
         let code = status.filter(|_| signal.is_none());
@@ -106,6 +139,24 @@ pub fn start(
         shell: pid,
     };
     Ok((pty, from_pty))
+}
+
+/// Whether a read of `master` would not wait, after `within` at most. Where that cannot be asked,
+/// it is so: the read waits, as it did.
+#[cfg(unix)]
+fn readable(master: Option<std::os::fd::RawFd>, within: Duration) -> bool {
+    let Some(fd) = master else { return true };
+    let mut ask = [filedescriptor::pollfd {
+        fd,
+        events: filedescriptor::POLLIN,
+        revents: 0,
+    }];
+    !matches!(filedescriptor::poll(&mut ask, Some(within)), Ok(0))
+}
+
+#[cfg(not(unix))]
+fn readable(_: Option<i32>, _: Duration) -> bool {
+    true
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {

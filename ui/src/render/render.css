@@ -4,8 +4,9 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 32px;
   /* The gutter's buttons (Copy, Save a note) sit right of the block: the paint containment of
-     `content-visibility` would clip them from the pointer, so the clip reaches over the gutter. */
-  overflow-clip-margin: 72px;
+     `content-visibility` would clip them from the pointer, so the clip reaches over the gutter, and over three marks and
+     two words (REWIND.md §7). */
+  overflow-clip-margin: 260px;
 }
 
 .plain {
@@ -186,6 +187,13 @@
   background: var(--ink);
   vertical-align: 0.05em;
   animation: pulse 1s var(--ease-standard) infinite;
+}
+
+/* In a hidden or minimised window nothing moves (DESKTOP-APP.md §5.2): it goes on where it was when seen again */
+:root[data-hidden] *,
+:root[data-hidden] *::before,
+:root[data-hidden] *::after {
+  animation-play-state: paused !important;
 }
 
 /* ── The work log: verb · object (mono) · result (meta, right), 3 px apart, behind a hairline ── */
@@ -870,6 +878,101 @@ details[open] > summary > .chev {
   color: var(--fail);
 }
 
+/* A reply drawn from its data (/permissions, /context): lists with a button, the parts table */
+.command-reply h3 {
+  margin: 0 0 2px;
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.reply-part {
+  margin-bottom: var(--space-3);
+}
+
+.reply-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reply-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-height: 36px;
+  padding: 4px 0;
+  font-size: var(--t-ui);
+}
+
+.reply-row + .reply-row {
+  border-top: 1px solid var(--line);
+}
+
+.reply-what {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reply-side {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.reply-gone {
+  color: var(--ink-2);
+  text-decoration: line-through;
+}
+
+.reply-line {
+  margin: 0 0 var(--space-2);
+  font-size: var(--t-ui);
+}
+
+.reply-lead {
+  font-weight: var(--weight-semibold);
+}
+
+.reply-bad {
+  color: var(--fail);
+}
+
+/* A side question: a dashed edge, because it is no part of the chat */
+.reply-aside {
+  border: 1px dashed var(--line-2);
+  background: transparent;
+  box-shadow: none;
+}
+
+.reply-rules {
+  margin-top: var(--space-2);
+}
+
+.reply-parts {
+  margin-bottom: var(--space-3);
+  border-collapse: collapse;
+  font-size: var(--t-ui);
+}
+
+.reply-parts th {
+  padding: 3px var(--space-6) 3px 0;
+  font-weight: inherit;
+  text-align: left;
+}
+
+.reply-parts .reply-sub th {
+  padding-left: var(--space-4);
+  color: var(--ink-3);
+}
+
+.reply-parts td {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
 /* ── Long sessions, jump to latest ── */
 .show-earlier {
   display: flex;
@@ -957,6 +1060,15 @@ details[open] > summary > .chev {
 .att-was {
   margin: 0 0 var(--space-1);
   font-size: var(--t-ui);
+}
+
+.from-server {
+  color: var(--ink-2);
+}
+
+.from-server pre {
+  margin: var(--space-1-5) 0;
+  overflow-wrap: anywhere;
 }
 
 .att-fetching {
@@ -1215,5 +1327,345 @@ button.att-pic:hover::after {
 
   .att-look {
     padding: 0 var(--space-3) var(--space-4);
+  }
+}
+
+/* ── Going back in a chat (REWIND.md §7, the approved mock) ── */
+.rw-word {
+  min-height: var(--control-sm);
+  padding: 0 var(--space-1-5);
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.rw-word:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* It waits, but pressing it says why: the product's 0.4 would make it too faint to be read. */
+.rw-word[aria-disabled="true"] {
+  opacity: 0.65;
+}
+
+.rw-word[aria-disabled="true"]:hover {
+  background: none;
+}
+
+.rw-words {
+  display: inline-flex;
+  margin-left: var(--space-1);
+}
+
+/* The end of an answer: the words for "after this", in the space the turn already leaves under itself. */
+.turn > .rw-foot {
+  display: flex;
+  height: var(--space-6);
+  margin: var(--space-1) 0 calc(-1 * var(--space-6) - var(--space-1));
+  margin-left: calc(-1 * var(--space-1-5));
+  align-items: center;
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.turn:hover > .rw-foot,
+.turn:focus-within > .rw-foot,
+.turn > .rw-foot.rw-last {
+  opacity: 1;
+  transition: none;
+}
+
+/* What would leave the chat steps back while the pointer, the focus or the editing is on it. */
+.turn > * {
+  transition: opacity var(--fast) var(--ease);
+}
+
+.turn.rw-leaving > *:not(.request-wrap, .rw-foot, .rw-cut),
+.turn.rw-leaving:not(.rw-answer) > .request-wrap > *:not(.msg-actions) {
+  opacity: 0.5;
+}
+
+.turn > .rw-cut {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0 0 calc(-1 * var(--space-1));
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+}
+
+.turn > .rw-cut::after {
+  flex: 1;
+  height: 1px;
+  background: var(--line-2);
+  content: "";
+}
+
+.rw-replaced {
+  font-size: var(--t-ui);
+}
+
+/* ── The line after, and what waits for you ── */
+.rw-line {
+  margin: var(--space-6) 0;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+.rw-line p {
+  margin: 0;
+}
+
+.rw-line .link {
+  margin-left: var(--space-1);
+  color: var(--ink);
+}
+
+.rw-line .rw-files {
+  margin: var(--space-2) 0;
+}
+
+.rw-hold {
+  margin-block: var(--space-6);
+}
+
+.rw-line code {
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+}
+
+.rw-line .fine,
+.rw-dlg .fine {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+
+/* ── The sheet ── */
+.ch-sheet:has(.rw-dlg) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rw-dlg {
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.rw-seg {
+  margin-bottom: var(--space-1);
+}
+
+.rw-says {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--ink-2);
+}
+
+.rw-note {
+  margin: var(--space-2) 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--attn-line);
+  background: var(--attn-bg);
+  color: var(--attn);
+}
+
+.rw-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rw-files li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  padding: 2px 0;
+}
+
+/* A long path loses its middle folders; its name is always whole (it wraps when it alone is wider). */
+.rw-path {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+}
+
+.rw-dir {
+  overflow: hidden;
+  min-width: 0;
+  flex: 0 9999 auto;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rw-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rw-why {
+  color: var(--ink-3);
+}
+
+.rw-more {
+  margin-top: var(--space-1);
+  color: var(--ink);
+}
+
+.rw-check {
+  margin-top: var(--space-2);
+}
+
+.rw-check input {
+  flex: none;
+  translate: 0 1px;
+}
+
+.rw-facts {
+  grid-template-columns: 150px minmax(0, 1fr);
+}
+
+.rw-files + .rw-facts {
+  margin-top: var(--space-4);
+}
+
+.facts.rw-facts dd {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.facts.rw-facts dd p {
+  margin: 0;
+}
+
+.facts.rw-facts dd p + p,
+.facts.rw-facts dd .rw-files + p {
+  margin-top: var(--space-1);
+}
+
+.facts.rw-facts code,
+.rw-says code {
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+}
+
+.rw-cmds {
+  max-height: 190px;
+  overflow: auto;
+}
+
+.rw-foot-words {
+  margin-top: var(--space-4);
+}
+
+/* The buttons stay in view however long the list is. */
+.rw-dlg > .ch-dlg-a {
+  position: sticky;
+  bottom: -16px;
+  margin: var(--space-3) -22px -16px;
+  padding: var(--space-3) 22px var(--space-4);
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--r-l);
+  background: var(--raised);
+}
+
+/* ── Which message ── */
+.rw-list {
+  margin: var(--space-2) calc(-1 * var(--space-2)) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rw-pick {
+  display: grid;
+  width: 100%;
+  gap: 2px;
+  padding: var(--space-2);
+  border-radius: var(--r-s);
+  text-align: left;
+}
+
+.rw-pick:hover {
+  background: var(--hover);
+}
+
+.rw-pick-t {
+  overflow-wrap: anywhere;
+}
+
+.rw-pick-m {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* ── Where the row fits: the gutter holds it from 1421 px on; below, it stands above the message's right end ── */
+@media (min-width: 861px) and (max-width: 1420px) {
+  .request-wrap .msg-actions:has(.rw-words) {
+    top: auto;
+    right: 0;
+    bottom: 100%;
+    left: auto;
+  }
+}
+
+@media (max-width: 860px) {
+  .turn > .rw-foot {
+    height: auto;
+    margin-bottom: calc(-1 * var(--space-4));
+    opacity: 1;
+  }
+
+  .rw-word {
+    min-height: 36px;
+  }
+
+  .rw-dlg {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .rw-dlg > .ch-dlg-a {
+    bottom: 0;
+    margin-top: auto;
+    border-radius: 0;
+  }
+
+  .rw-seg {
+    display: grid;
+  }
+
+  .rw-seg [role="radio"] {
+    min-height: 40px;
+    text-align: left;
+  }
+
+  .rw-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .facts.rw-facts dd {
+    margin-bottom: var(--space-3);
+  }
+}
+
+@media (hover: none) {
+  .turn > .rw-foot {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn > *,
+  .turn > .rw-foot {
+    transition: none;
   }
 }

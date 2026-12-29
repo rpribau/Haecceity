@@ -227,6 +227,45 @@ impl Journal {
         }
     }
 
+    /// Every line of the turns that start at the message `cut` or later: from the first such
+    /// `turn` line to the end, by place, since a number may repeat (REWIND.md §6.3).
+    pub fn lines_from(&self, cut: u32) -> Vec<Line> {
+        self.split(cut).1
+    }
+
+    fn split(&self, cut: u32) -> (Vec<Line>, Vec<Line>) {
+        let mut lines = hae_knowledge::journal::read(&self.path);
+        let at = (lines.iter())
+            .position(|l| matches!(l, Line::Turn { message, .. } if *message >= cut))
+            .unwrap_or(lines.len());
+        let from = lines.split_off(at);
+        (lines, from)
+    }
+
+    /// Takes [`Journal::lines_from`] out of the file; the last line `full` goes with them, so the
+    /// chat is recorded again. Called where no line is appended meanwhile.
+    pub fn take_from(&self, cut: u32) -> std::io::Result<Vec<Line>> {
+        let (stay, taken) = self.split(cut);
+        if !taken.is_empty() {
+            let mut bytes = format!("{{\"v\":{JOURNAL_VERSION}}}\n").into_bytes();
+            for line in &stay {
+                serde_json::to_writer(&mut bytes, line)?;
+                bytes.push(b'\n');
+            }
+            crate::chat_forget::replace_file(&self.path, &bytes)?;
+        }
+        Ok(taken)
+    }
+
+    /// `/redo`: the lines [`Journal::take_from`] took, at the end again; done twice it is once.
+    pub fn put_back(&self, lines: &[Line]) {
+        if let Some(Line::Turn { message, .. }) = lines.first()
+            && self.lines_from(*message).is_empty()
+        {
+            self.append(lines);
+        }
+    }
+
     fn try_append(&self, lines: &[Line]) -> std::io::Result<bool> {
         let dir = self.path.parent().ok_or(std::io::ErrorKind::NotFound)?;
         let mut builder = std::fs::DirBuilder::new();

@@ -1,15 +1,15 @@
 // The slash popup (UI-DECISIONS S7, UI-VISUAL §8.13): built-in, yours, then the project's commands, each with its
-// argument hint, summary and a `project` chip for commands a repository defines; the composer owns the keys
-// (↑ ↓ Tab Enter Esc) and points at the active row.
+// argument hint, summary and a `project` chip for commands a repository defines, and the server's name for a
+// prompt of an MCP server; the composer owns the keys (↑ ↓ Tab Enter Esc) and points at the active row.
 import { Fragment } from "react";
-import type { CommandInfo } from "../gen";
+import type { SlashRow } from "../commands";
 import { visible } from "../text/visible";
 
 export const POPUP_ID = "slash-popup";
 export const rowId = (name: string) => `slash-${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
 /** The caption of a row's group, in the order `slashRows` sorts them. */
-const groupOf = (c: CommandInfo) => (c.project ? "This project" : c.snippet ? "Prompt snippets" : c.source === "builtin" ? "Built-in" : "Yours");
+const groupOf = (c: SlashRow) => (c.project ? "This project" : c.snippet ? "Prompt snippets" : c.source === "builtin" ? "Built-in" : "Yours");
 
 /** The typed prefix in the accent ink when the name starts with it (an alias match shows the name plain). */
 export function Name({ name, typed, sigil = "/" }: { name: string; typed: string; sigil?: string }) {
@@ -23,7 +23,7 @@ export function Name({ name, typed, sigil = "/" }: { name: string; typed: string
   );
 }
 
-export function SlashPopup({ rows, selected, typed = "", onPick }: { rows: CommandInfo[]; selected: number; typed?: string; onPick: (row: CommandInfo) => void }) {
+export function SlashPopup({ rows, selected, typed = "", onPick }: { rows: SlashRow[]; selected: number; typed?: string; onPick: (row: SlashRow) => void }) {
   const shown = rows.slice(0, 50);
   return (
     <div className="popover slash-popup">
@@ -50,7 +50,7 @@ export function SlashPopup({ rows, selected, typed = "", onPick }: { rows: Comma
                 {row.args && <span className="slash-args"> {visible(row.args)}</span>}
               </span>
               <span className="slash-summary"> {visible(row.summary)}</span>
-              {row.project ? <span className="chip chip-warn slash-project">project</span> : <span />}
+              {row.project ? <span className="chip chip-warn slash-project">project</span> : row.server ? <span className="chip slash-server">{visible(row.server)}</span> : <span />}
             </li>
           </Fragment>
         ))}

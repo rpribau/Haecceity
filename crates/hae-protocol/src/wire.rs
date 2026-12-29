@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{AgentInfo, CommandInfo, ModelChoice, SessionSummary, SubagentInfo};
 use crate::{
-    AgentEvent, Attached, McpStatus, Message, Op, PermissionMode, PermissionRequest, Todo,
-    TrustEntry, Usage, Verdict,
+    AgentEvent, Attached, McpPrompt, McpStatus, Message, Op, PermissionMode, PermissionRequest,
+    QueueChange, Todo, TrustEntry, Usage, Verdict,
 };
 
 /// The wire version `initialize` negotiates.
@@ -214,6 +214,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("terminal/ack", "TerminalAckParams", "Empty"),
     ("terminal/rename", "TerminalRenameParams", "TerminalResult"),
     ("terminal/close", "TerminalIdParams", "Empty"),
+    // 0.3.2 B0 (V0.3.2-PART-B.md §2.3, §4): each behind its gate in `hae-host/src/gate.rs`.
+    ("session/rename", "SessionRenameParams", "Empty"),
+    ("session/queue_edit", "SessionQueueEditParams", "Empty"),
+    ("team/export", "TeamExportParams", "TeamExportResult"),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -223,6 +227,7 @@ pub const NOTIFICATIONS: &[(&str, &str)] = &[
     ("session/closed", "ClosedParams"),
     ("host/sessions_changed", "Empty"),
     ("session/prompt", "SessionPromptParams"),
+    ("session/queue_changed", "SessionQueueChangedParams"),
     ("settings/changed", "SettingsChangedParams"),
     // To the connection the terminal is attached to, no other.
     ("terminal/output", "TerminalOutputParams"),
@@ -805,6 +810,19 @@ pub struct Snapshot {
     /// (UI3). Fold them with `turn` in `seq` order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<PromptEcho>,
+    /// 0.3.2: the last `McpOffers` of each server that offers something, by its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub offers: BTreeMap<String, McpOffer>,
+}
+
+/// What one MCP server offers a person besides its tools (`AgentEvent::McpOffers`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct McpOffer {
+    #[serde(default)]
+    pub prompts: Vec<McpPrompt>,
+    #[serde(default)]
+    pub resources: u32,
 }
 
 /// A prompt a slot accepted (UI3): the user's own text, drawn by every client as text.
@@ -832,6 +850,59 @@ pub struct SessionPromptParams {
     /// 0.3.2: sent as a steer. The intent: the engine's `Steered` event says it steered.
     #[serde(default, skip_serializing_if = "is_false")]
     pub steer: bool,
+}
+
+/// `session/rename`: the title of any chat of this project, open or not; an empty one clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionRenameParams {
+    pub id: String,
+    pub title: String,
+}
+
+/// `session/queue_edit`: a person changes the text of a prompt that waits, or withdraws it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionQueueEditParams {
+    pub slot: String,
+    /// The prompt's own `seq` (`SessionPromptParams.seq`, `PromptEcho.seq`).
+    pub seq: u64,
+    /// Absent: withdraw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// `session/queue_changed`: a waiting prompt of the slot was changed, to every subscriber. The
+/// page changes the row on this notice, never before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionQueueChangedParams {
+    pub slot: String,
+    /// This notice's number in the slot's `seq`, like an event's.
+    pub seq: u64,
+    /// The `seq` of the prompt it is about.
+    pub prompt: u64,
+    pub change: QueueChange,
+    /// The new text of an edited prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// `team/export`: the team's board as one page that loads nothing. The host writes no file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TeamExportParams {
+    /// One repository's cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TeamExportResult {
+    /// The file name the browser offers.
+    pub name: String,
+    pub html: String,
 }
 
 /// `session/event`: one protocol-5 event, unchanged.

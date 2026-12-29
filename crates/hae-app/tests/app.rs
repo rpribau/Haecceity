@@ -1,4 +1,4 @@
-//! DA2a (DESKTOP-APP.md §3, §4.1): what the window lets through, without a window. The engine here is
+//! DA2a and DA2b (DESKTOP-APP.md §3, §4.1): what the window lets through, without a window. The engine here is
 //! a script on the same socket pair the real one gets.
 
 use std::os::unix::fs::PermissionsExt;
@@ -11,7 +11,7 @@ use hae_app::channel::{Answer, Channel, End, FRAME};
 use hae_app::engine::{self, Engine, News};
 use hae_app::page::{Running, Said};
 use hae_app::settings::{Theme, keep_theme, theme};
-use hae_app::{links, page, words};
+use hae_app::{links, one, page, settings, shell, words};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -38,17 +38,30 @@ struct Started {
 }
 
 fn start(body: &str) -> Started {
+    start_in(None, body)
+}
+
+fn start_in(mode: Option<&str>, body: &str) -> Started {
     let folder = tempfile::tempdir().unwrap();
     let program = script(folder.path(), body);
+    let env = vec![("FROM_THE_SHELL".into(), "yes".into())];
     let (page, input) = channel();
     let (said, news) = channel();
     let (answer, answers) = channel();
     let lines = Arc::new(Channel::default());
     let served = lines.clone();
     std::thread::spawn(move || served.serve(|a| drop(answer.send(a))));
-    let engine = Engine::start(&program, folder.path(), input, lines.clone(), move |n| {
-        drop(said.send(n));
-    })
+    let engine = Engine::start(
+        &program,
+        folder.path(),
+        mode,
+        &env,
+        input,
+        lines.clone(),
+        move |n| {
+            drop(said.send(n));
+        },
+    )
     .unwrap();
     Started {
         engine,
@@ -65,6 +78,15 @@ impl Started {
         self.channel.ask();
         self.answers.recv_timeout(LIMIT).unwrap()
     }
+}
+
+/// T134-007: the mode `hae app` was given reaches the engine.
+#[test]
+fn the_engine_is_started_in_the_mode_the_window_was_given() {
+    let started = start_in(Some("plan"), "echo \"$*\" > args");
+    started.engine.wait(LIMIT);
+    let args = std::fs::read_to_string(started._folder.path().join("args")).unwrap();
+    assert_eq!(args, "serve --app --permission-mode plan\n");
 }
 
 #[test]
@@ -115,11 +137,40 @@ fn only_the_pages_files_are_served_with_the_servers_headers() {
     ] {
         assert!(page::file(none).is_none(), "{none}");
     }
-    let headers: Vec<_> = page::headers().collect();
+    let headers: Vec<_> = page::headers("/").collect();
     let (_, policy) = &headers[0];
     assert!(policy.contains("default-src 'none'"), "{policy}");
     assert!(!policy.contains("ws:"), "{policy}");
     assert_eq!(headers.len(), 1 + hae_protocol::page::HEADERS.len());
+}
+
+/// TERMINAL-PANE.md D10: the terminal's document has its own policy, and only the page frames it.
+#[test]
+fn the_terminals_document_is_served_and_opened_and_cannot_speak_to_the_window() {
+    let (kind, html) = page::file("/terminal-frame").unwrap();
+    assert_eq!(kind, "text/html; charset=utf-8");
+    assert!(String::from_utf8_lossy(html).contains("<main id=\"t\">"));
+    let headers: Vec<_> = page::headers("/terminal-frame").collect();
+    assert_eq!(headers.len(), 1 + hae_protocol::page::HEADERS.len());
+    let of = |name: &str| &headers.iter().find(|(n, _)| *n == name).unwrap().1;
+    assert_eq!(
+        of("content-security-policy"),
+        hae_protocol::page::FRAME_POLICY
+    );
+    assert_eq!(of("x-frame-options"), "SAMEORIGIN");
+    let frame = "hae://app/terminal-frame";
+    assert!(page::may_open(frame) && page::may_open("hae://app/?session=1"));
+    // What a frame says to the window is dropped by its address.
+    assert!(!page::is_page(frame));
+    for other in [
+        "hae://app/terminal-frame/",
+        "hae://app/terminal-frame?x",
+        "hae://app/licenses.txt",
+        "https://example.com/terminal-frame",
+        "about:blank",
+    ] {
+        assert!(!page::may_open(other), "{other}");
+    }
 }
 
 #[test]
@@ -377,7 +428,13 @@ fn the_closing_question_says_what_stops() {
     ] {
         assert_eq!(ask(running).as_deref(), Some(text));
     }
-    // A folder's name is the disk's, not ours.
+    // A folder's name is the disk's, not ours: one that could read as a sentence is quoted.
+    assert_eq!(
+        words::question("x. Nothing” runs here", "Closing", Some(runs(1, 0)))
+            .unwrap()
+            .0,
+        "A turn is running in “x. Nothing' runs here”."
+    );
     assert_eq!(words::name("tama\u{202e}rind\nx"), "tama\\u{202e}rind\\nx");
     assert_eq!(words::name(&"é".repeat(61)).chars().count(), 60);
     assert_eq!(words::name(&"é".repeat(60)), "é".repeat(60));
@@ -402,7 +459,7 @@ fn the_theme_is_kept_and_nothing_else_is_lost() {
 }
 
 #[test]
-fn the_program_refuses_under_a_session_and_without_a_folder() {
+fn the_program_refuses_under_a_session_and_a_folder_that_is_not_there() {
     let run = |args: &[&str], session: bool| {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hae-app"));
         cmd.args(args).env_remove(hae_config::UNDER_SESSION);
@@ -419,6 +476,257 @@ fn the_program_refuses_under_a_session_and_without_a_folder() {
     let (code, said) = run(&["/"], true);
     assert_eq!(code, Some(2));
     assert!(said.contains("session"), "{said}");
-    assert_eq!(run(&[], false).0, Some(2));
+    // Without a folder it opens the last project, or asks for one: a person's too.
+    assert_eq!(run(&[], true).0, Some(2));
+    assert_eq!(run(&["/", "/"], false).0, Some(2));
     assert_eq!(run(&["/nonexistent"], false).0, Some(2));
+}
+
+#[test]
+fn the_shell_environment_gives_up_after_its_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_hae-app"));
+    // Stands for a login shell; like one, it runs its last argument.
+    let run = r#"/bin/sh -c "$4""#;
+
+    let slow = script(
+        folder.path(),
+        "sleep 300 & echo $! >\"$0.child\"; sleep 300",
+    );
+    let start = Instant::now();
+    assert_eq!(shell::ask(&slow, program, Duration::from_secs(2)), None);
+    assert!(start.elapsed() < LIMIT, "{:?}", start.elapsed());
+    // Nothing of it goes on.
+    if let Ok(child) = std::fs::read_to_string(folder.path().join("hae.child")) {
+        let alive = || {
+            let ps = std::process::Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", child.trim()])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+            !stat.is_empty() && !stat.starts_with('Z')
+        };
+        while alive() {
+            assert!(start.elapsed() < LIMIT, "the shell's child goes on");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // What its files print is not the environment, and a program they leave behind holds nobody up.
+    let good = script(
+        folder.path(),
+        &format!(
+            "echo hello; echo KEY=no; sleep 100 & export KEY='a=b\nc' EMPTY= SHLVL=7; {run}; echo bye"
+        ),
+    );
+    // `None` after the limit, were the pipe read to its end.
+    let env = shell::ask(&good, program, LIMIT).expect("an environment");
+    let get = |name: &str| {
+        let mut found = env.iter().filter(|(n, _)| n == name);
+        let value = found.next().map(|(_, v)| v.to_str().unwrap());
+        assert!(found.next().is_none(), "{name} twice");
+        value
+    };
+    assert_eq!(get("KEY"), Some("a=b\nc"));
+    assert_eq!(get("EMPTY"), Some(""));
+    assert!(get("PATH").is_some());
+    for not in ["SHLVL", "PWD", "_", "HAE_APP_PROGRAM"] {
+        assert_eq!(get(not), None, "{not}");
+    }
+
+    for bad in ["exit 1", "echo hello", "head -c 3000000 /dev/zero"] {
+        let bad = script(folder.path(), bad);
+        assert_eq!(shell::ask(&bad, program, LIMIT), None);
+    }
+    assert_eq!(shell::ask(Path::new("/nonexistent"), program, LIMIT), None);
+
+    // The real shells of this machine read the line the same way.
+    for real in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+        if Path::new(real).is_file() {
+            let env = shell::ask(Path::new(real), program, LIMIT);
+            assert!(
+                env.is_some_and(|e| e.iter().any(|(n, _)| n == "PATH")),
+                "{real}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_engine_gets_what_the_shell_said() {
+    let started = start("echo \"$FROM_THE_SHELL\"; cat >/dev/null");
+    assert_eq!(started.ask(), Answer::Lines("yes\n".into()));
+}
+
+#[test]
+fn the_socket_only_opens_a_folder_that_exists() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    // Short: a socket's path has 103 characters at most.
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("s");
+    let project = home.path().join("tamarind").canonicalize();
+    assert!(project.is_err());
+    std::fs::create_dir(home.path().join("tamarind")).unwrap();
+    let project = home.path().join("tamarind").canonicalize().unwrap();
+    std::fs::write(home.path().join("file"), "").unwrap();
+    std::os::unix::fs::symlink(&project, home.path().join("link")).unwrap();
+    assert!(!one::give(&state, &project), "nobody listens");
+
+    let (given, opened) = channel();
+    let socket = one::listen(&state, move |g: one::Given| {
+        given.send(g.folder.clone()).unwrap();
+        g.opened();
+    })
+    .unwrap();
+    let mode = std::fs::metadata(state.join("app"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+
+    let say = |message: &[u8]| {
+        let mut stream = UnixStream::connect(state.join("app/open")).unwrap();
+        // The other side may have gone in the middle of a long one.
+        let _ = stream.write_all(message);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    };
+    let at = |name: &str| home.path().join(name).display().to_string();
+    let hello = format!("{}\n", hae_app::VERSION);
+    for bad in [
+        String::new(),
+        "tamarind".into(),
+        ".".into(),
+        at("file"),
+        at("nothing"),
+        format!("{}\n", at("tamarind")),
+        format!("{0}\n{0}", at("tamarind")),
+        format!("{}\0", at("tamarind")),
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#.into(),
+        "quit".into(),
+        "/".repeat(5000),
+    ] {
+        let answer = say(bad.as_bytes());
+        assert!(!answer.contains("\n1"), "{bad:?}: {answer:?}");
+        assert!(opened.try_recv().is_err(), "{bad:?}");
+    }
+    assert_eq!(say(at("tamarind").as_bytes()), format!("{hello}1"));
+    assert_eq!(opened.try_recv().unwrap(), project);
+    // As the real folder, so the same project is the same window.
+    assert_eq!(say(at("link").as_bytes()), format!("{hello}1"));
+    assert_eq!(opened.try_recv().unwrap(), project);
+    assert!(one::give(&state, &project));
+    assert_eq!(opened.try_recv().unwrap(), project);
+
+    // A copy that took its place keeps its socket when the first ends.
+    let second = one::listen(&state, drop).unwrap();
+    drop(socket);
+    assert!(state.join("app/open").exists());
+    // It does not say the folder is open: this start opens it itself.
+    assert!(!one::give(&state, &project));
+    drop(second);
+    assert!(!state.join("app/open").exists());
+
+    // Another version is not given the folder.
+    let old = std::os::unix::net::UnixListener::bind(state.join("app/open")).unwrap();
+    let heard = std::thread::spawn(move || {
+        let (mut stream, _) = old.accept().unwrap();
+        stream.write_all(b"0.0.1-of-another-day\n").unwrap();
+        let mut said = Vec::new();
+        let _ = stream.read_to_end(&mut said);
+        said
+    });
+    assert!(!one::give(&state, &project));
+    assert_eq!(heard.join().unwrap(), b"");
+
+    // Not through a link in the folder's place.
+    std::fs::remove_dir_all(state.join("app")).unwrap();
+    std::os::unix::fs::symlink(&project, state.join("app")).unwrap();
+    assert!(one::listen(&state, drop).is_err());
+}
+
+#[test]
+fn the_last_folders_are_kept_ten_at_most_and_each_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("hae");
+    assert!(settings::folders(&state).is_empty());
+    assert_eq!(settings::size(&state), None);
+    std::fs::create_dir(&state).unwrap();
+    let file = state.join("app.json");
+    // A later version's place, and what is no place.
+    let gateway = r#"{"kind":"gateway","path":"/x","url":"u"}"#;
+    std::fs::write(
+        &file,
+        format!(
+            r#"{{"places":[{gateway},{{"kind":"folder","path":"relative"}},3],"theme":"dark"}}"#
+        ),
+    )
+    .unwrap();
+    for i in 0..12 {
+        settings::keep_folder(&state, Path::new(&format!("/p/{i}"))).unwrap();
+    }
+    settings::keep_folder(&state, Path::new("/p/5")).unwrap();
+    let kept: Vec<_> = settings::folders(&state);
+    let names = ["5", "11", "10", "9", "8", "7", "6", "4", "3", "2"];
+    let want: Vec<_> = names.map(|n| PathBuf::from(format!("/p/{n}"))).into();
+    assert_eq!(kept, want);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("gateway"));
+    assert_eq!(theme(&state), Theme::Dark);
+
+    settings::keep_size(&state, (900.4, 700.0)).unwrap();
+    assert_eq!(settings::size(&state), Some((900.0, 700.0)));
+    for bad in ["[0,5]", "[1e9,700]", "[900]", "\"big\"", "[\"900\",700]"] {
+        std::fs::write(&file, format!(r#"{{"size":{bad}}}"#)).unwrap();
+        assert_eq!(settings::size(&state), None, "{bad}");
+    }
+}
+
+#[test]
+fn quitting_asks_one_question_that_names_every_project() {
+    let runs = |turns, terminals| {
+        Some(Running {
+            turns,
+            terminals,
+            waiting: false,
+        })
+    };
+    let ask = |projects: &[(&str, Option<Running>)]| {
+        let projects: Vec<_> = projects
+            .iter()
+            .map(|(n, r)| ((*n).to_owned(), *r))
+            .collect();
+        words::quitting(&projects).map(|(head, lines)| format!("{head}\n{lines}"))
+    };
+    assert_eq!(
+        ask(&[("tamarind", runs(0, 0)), ("walnut", runs(0, 0))]),
+        None
+    );
+    // One that works is asked about as when its window closes.
+    assert_eq!(
+        ask(&[("tamarind", runs(0, 0)), ("walnut", runs(1, 0))]).unwrap(),
+        "A turn is running in walnut.\nClosing stops it."
+    );
+    assert_eq!(
+        ask(&[
+            ("tamarind", runs(1, 0)),
+            ("walnut", runs(2, 1)),
+            ("birch", None),
+            ("oak", runs(0, 0))
+        ])
+        .unwrap(),
+        "Something is running in 3 projects.\n\
+         A turn is running in tamarind.\n\
+         2 turns are running and a terminal is open in walnut.\n\
+         A turn may be running in birch.\n\
+         Closing stops all of it."
+    );
+    // Two windows on one project.
+    assert_eq!(words::both(runs(1, 0), runs(1, 1)), runs(2, 1));
+    assert_eq!(words::both(runs(1, 0), None), runs(1, 0));
+    assert_eq!(words::both(runs(0, 0), None), None);
+    assert_eq!(words::folder(Path::new("/a/tamarind")), "tamarind");
+    assert_eq!(words::folder(Path::new("/")), "/");
 }

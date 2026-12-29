@@ -40,5 +40,5 @@ expression: "frame(&mut s, w, h, false)"
              stopped by you · 1 call · read nothing
     docs     Say what the docs promise about retries.
 
-▌ enter queues a message                                                                 esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · working 12s · nemotron-3-ultra · high                                                                   hae

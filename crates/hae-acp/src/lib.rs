@@ -519,9 +519,7 @@ impl Adapter {
         if let Op::Command { name, .. } = &op
             && map::EDITOR_OWNS.contains(&name.as_str())
         {
-            session.say(format!(
-                "/{name} is not available here: start, load and branch sessions in the editor.\n"
-            ));
+            session.say(map::editor_owns(name));
             let _ = responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
             return;
         }

@@ -8,9 +8,20 @@ pub fn policy(socket: Option<u16>) -> String {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
          font-src 'self'; connect-src 'self'{socket}; base-uri 'none'; \
-         form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'"
+         form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
+         frame-src 'self'"
     )
 }
+
+/// The policy of the one document the page may frame, `/terminal-frame` (TERMINAL-PANE.md D10): the
+/// terminal emulator makes `<style>` elements at run time, which the page's own policy refuses. It
+/// is a second style policy and not a wall: a script of the same origin reaches the page.
+pub const FRAME_POLICY: &str = "default-src 'none'; script-src 'self'; \
+     style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'self'; require-trusted-types-for 'script'";
+
+/// `x-frame-options` of that one response, in place of the `DENY` of [`HEADERS`].
+pub const FRAME_OPTIONS: &str = "SAMEORIGIN";
 
 /// The other headers of every response, next to `content-security-policy` ([`policy`]).
 pub const HEADERS: [(&str, &str); 6] = [

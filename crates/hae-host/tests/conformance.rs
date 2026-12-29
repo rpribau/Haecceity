@@ -77,6 +77,7 @@ impl View {
                 self.queued.push_back(text.clone());
                 return;
             }
+            Notice::QueueChanged { .. } => unreachable!("no scenario changes the queue"),
             Notice::Event { event, .. } => event,
         };
         match event {
@@ -244,7 +245,7 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
                 normalize(&mut v, &rec.env.project().display().to_string());
                 Some(v)
             }
-            Notice::Prompt { .. } => None,
+            Notice::Prompt { .. } | Notice::QueueChanged { .. } => None,
         })
         .collect();
     let seqs: Vec<u64> = rec.notices.iter().map(Notice::seq).collect();

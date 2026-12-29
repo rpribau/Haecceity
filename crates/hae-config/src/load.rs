@@ -347,7 +347,8 @@ pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     match result {
         Ok(mut loaded) => {
             for warning in &mut loaded.warnings {
-                *warning = hide.apply(warning);
+                // T133-005: a project's raw key or id must not drive the terminal.
+                *warning = hae_protocol::text::visible(&hide.apply(warning));
             }
             loaded.substitutions = hide.0;
             loaded.written = written;
@@ -708,6 +709,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             merge_values(&mut user_items, value.clone());
         }
     }
+    // What a project turned off of the person's own servers.
+    let mut turned_off: Vec<[String; 2]> = Vec::new();
     // `skills.paths` of the last non-project layer that sets it, then those of the last project
     // layer after it, resolved against the layer.
     let mut skill_paths: Vec<(PathBuf, ConfigOrigin)> = Vec::new();
@@ -803,6 +806,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     }
                 }
             }
+            turned_off.extend(offers_off(&mut value, &user_items, &source, &mut warnings));
             for (kind, name) in keep_user_items(&mut value, &user_items, &source, &mut warnings) {
                 sources.push(ItemSource {
                     kind,
@@ -1303,6 +1307,14 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         kept.insert(key);
     });
     key_layers.retain(|key, _| kept.contains(key));
+    for [id, key] in turned_off {
+        if let Some(server) = (merged.get_mut("mcp"))
+            .and_then(|m| m.get_mut(&id))
+            .and_then(|s| s.as_object_mut())
+        {
+            server.insert(key, serde_json::Value::Bool(false));
+        }
+    }
     let mut config = deserialize(&merged).map_err(|err| name_hook_file(err, &sources))?;
     finish_forge(&mut config.forge, &mut warnings);
     for (id, dir) in plugin_hooks {
@@ -1826,6 +1838,46 @@ const ITEM_SECTIONS: [(&str, &str); 5] = [
     ("/lsp/servers", "lsp"),
     ("/agent", "agent"),
 ];
+
+/// 0.3.2 B0 (V0.3.2-PART-B §5.2): a project layer may turn a server's `prompts` and `resources` off,
+/// never on. Its `true` is dropped with a warning. Its `false` for a server the person defines is
+/// taken out and returned as `[id, key]`: the entry stays the person's (T27), so
+/// [`keep_user_items`] still drops the rest and the server is not one of the project.
+fn offers_off(
+    value: &mut serde_json::Value,
+    user: &serde_json::Value,
+    source: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<[String; 2]> {
+    let mut off = Vec::new();
+    let Some(servers) = value.get_mut("mcp").and_then(|m| m.as_object_mut()) else {
+        return off;
+    };
+    servers.retain(|id, server| {
+        let Some(server) = server.as_object_mut() else {
+            return true;
+        };
+        let theirs = user.get("mcp").is_some_and(|m| m.get(id).is_some());
+        for key in ["prompts", "resources"] {
+            match server.get(key).and_then(|v| v.as_bool()) {
+                Some(true) => warnings.push(format!(
+                    "{source}: mcp.{id}.{key} from a project config is ignored (it may only turn \
+                     it off)"
+                )),
+                Some(false) if theirs => {
+                    warnings.push(format!(
+                        "{source}: turns off mcp.{id}.{key} in this project"
+                    ));
+                    off.push([id.clone(), key.to_owned()]);
+                }
+                _ => continue,
+            }
+            server.remove(key);
+        }
+        !(theirs && server.is_empty())
+    });
+    off
+}
 
 /// T27: a project layer may add items and restrictions; it never disables, replaces or changes
 /// an item a non-project layer defines (`user`, the non-project layers merged). Its entry for

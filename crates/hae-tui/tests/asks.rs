@@ -13,10 +13,41 @@ use ratatui::style::Modifier;
 use serde_json::{Value, json};
 
 /// The engine's labels: what a line at the margin may start with.
-const LABELS: [&str; 22] = [
-    "? run", "? edit", "? write", "? web", "? mcp", "? skill", "? trust", "? ask", "? plan",
-    "runs", "why", "file", "diff", "args", "query", "url", "contacts", "sends", "always", "server",
-    "tool", "or",
+const LABELS: [&str; 34] = [
+    "? run",
+    "? edit",
+    "? write",
+    "? web",
+    "? mcp",
+    "? skill",
+    "? trust",
+    "? ask",
+    "? plan",
+    "runs",
+    "why",
+    "file",
+    "diff",
+    "args",
+    "query",
+    "url",
+    "contacts",
+    "sends",
+    "always",
+    "server",
+    "tool",
+    "or", // AT6
+    "? snippet",
+    "? send", // MP1
+    "? replace",
+    "? read",
+    "? list",
+    "name",
+    "does",
+    "path",
+    "was",
+    "text",
+    "now",
+    "new",
 ];
 
 fn buffer(state: &mut AppState, w: u16, h: u16) -> Buffer {
@@ -36,6 +67,17 @@ fn key(code: KeyCode) -> KeyEvent {
 }
 
 fn ask(permission: &str, patterns: &[&str], always: &[&str], metadata: Value) -> AppState {
+    ask_of(None, permission, patterns, always, metadata)
+}
+
+/// `call`: `Some("")` is an ask of what the person attached (AT6).
+fn ask_of(
+    call: Option<&str>,
+    permission: &str,
+    patterns: &[&str],
+    always: &[&str],
+    metadata: Value,
+) -> AppState {
     let mut s = AppState::new(TuiConfig::default());
     s.apply(&AgentEvent::SessionStarted {
         protocol_version: hae_protocol::PROTOCOL_VERSION,
@@ -50,7 +92,7 @@ fn ask(permission: &str, patterns: &[&str], always: &[&str], metadata: Value) ->
         request: PermissionRequest {
             id: "p1".into(),
             session_id: "ses_1".into(),
-            tool_call_id: None,
+            tool_call_id: call.map(str::to_owned),
             permission: permission.into(),
             patterns: patterns.iter().map(|p| p.to_string()).collect(),
             always: always.iter().map(|p| p.to_string()).collect(),
@@ -119,6 +161,33 @@ fn every_kind(token: &str) -> Vec<AppState> {
             &[&h],
             &[&h],
             json!({"kind": "hook", "id": h, "event": "turn_end", "command": h, "source": h}),
+        ),
+        ask(
+            "snippet",
+            &[&h],
+            &[],
+            json!({"name": h, "description": h, "text": h, "because": h}),
+        ),
+        ask(
+            "snippet",
+            &[&h],
+            &[],
+            json!({"name": h, "description": h, "text": h, "because": h,
+                "old_description": format!("old {h}"), "old_text": h}),
+        ),
+        ask(
+            "server-prompt",
+            &[&h],
+            &[],
+            json!({"server": h, "prompt": h, "typed": h, "text": h}),
+        ),
+        ask_of(Some(""), "read", &[&h], &[&h], json!({})),
+        ask_of(
+            Some(""),
+            "external_directory",
+            &[&h],
+            &[&h],
+            json!({"filepath": h, "parentDir": h}),
         ),
     ]
 }
@@ -197,6 +266,9 @@ fn nothing_the_model_chose_draws_outside_its_gutter() {
                             "↑↓",
                             "o ",
                             "w ",
+                            "s ",
+                            "c ",
+                            "n ",
                             "1-",
                             "? external",
                             "what to",
@@ -219,7 +291,11 @@ fn nothing_the_model_chose_draws_outside_its_gutter() {
                 .filter(|&(x, y)| b[(x, y)].modifier.contains(Modifier::REVERSED))
                 .collect();
             let sel: String = reversed.iter().map(|&(x, y)| b[(x, y)].symbol()).collect();
-            if !reversed.is_empty() && !sel.starts_with("r don't") {
+            if !reversed.is_empty()
+                && !["r don't", "n don't save", "n keep the old one", "c cancel"]
+                    .iter()
+                    .any(|safe| sel.starts_with(safe))
+            {
                 failures.push(format!("kind {k}, width {w}: reversed {sel:?}"));
             }
             if failures.len() > 3 {
@@ -388,4 +464,49 @@ fn t50_001_diff_lines_that_start_like_a_header_are_shown_and_counted() {
     assert!(screen.contains("+1 −1"), "{screen}");
     assert!(screen.contains("--require-hashes"), "{screen}");
     assert!(screen.contains("++counter;"), "{screen}");
+}
+
+/// AT6 (ATTACH-STEER-IMAGES.md D12, §8.3): what the agent writes for the person is saved only by their
+/// `s`, with its whole text shown, each time: no key says always, and no other key answers.
+#[test]
+fn the_snippet_ask_offers_no_always() {
+    let new = json!({"name": "check-widths", "description": "", "text": "Look at it."});
+    let mut old = new.clone();
+    old["old_text"] = json!("Look.");
+    for (metadata, save, keep) in [
+        (new, "s save it", "n don't save"),
+        (old, "s replace it", "n keep the old one"),
+    ] {
+        // even if a rule came with it
+        let open = || {
+            let mut s = ask("snippet", &["check-widths"], &["*"], metadata.clone());
+            (lines(&buffer(&mut s, 80, 24)), s)
+        };
+        let (shown, mut s) = open();
+        let shown = shown.join("\n");
+        assert!(shown.contains(save) && shown.contains(keep), "{shown}");
+        assert!(!shown.contains("always"), "{shown}");
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        for c in "oarf1234wymeyS".chars() {
+            assert_eq!(s.handle_key(key(KeyCode::Char(c))), None, "{c}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(matches!(
+            s.handle_key(key(KeyCode::Char('s'))),
+            Some(Op::PermissionReply {
+                reply: PermissionReply::Once,
+                ..
+            })
+        ));
+        // Enter is on the safe answer
+        let (_, mut s) = open();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(matches!(
+            s.handle_key(key(KeyCode::Enter)),
+            Some(Op::PermissionReply {
+                reply: PermissionReply::Reject { feedback: None },
+                ..
+            })
+        ));
+    }
 }

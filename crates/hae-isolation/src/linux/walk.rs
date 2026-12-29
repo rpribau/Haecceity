@@ -102,6 +102,27 @@ fn fields(pid: i32) -> Option<Vec<i64>> {
     Some(words.map(|w| w.parse().unwrap_or(0)).collect())
 }
 
+/// Whether `pid` holds the master of pseudo-terminal `index`. A master whose number is not said
+/// (Linux 5.14, the isolation's floor, says it) counts for every terminal. The
+/// descriptors of another user's process cannot be read, and are not counted: their terminals are
+/// not ours to open anyway.
+fn holds_master(pid: i32, index: u32) -> bool {
+    let Ok(open) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    open.flatten().any(|fd| {
+        let ptmx = std::fs::read_link(fd.path())
+            .is_ok_and(|to| to.file_name() == Some(std::ffi::OsStr::new("ptmx")));
+        let number = fd.file_name();
+        let number = number.to_string_lossy();
+        ptmx && std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).is_ok_and(|info| {
+            let said = info.lines().find_map(|l| l.strip_prefix("tty-index:"));
+            said.and_then(|n| n.trim().parse::<u32>().ok())
+                .is_none_or(|n| n == index)
+        })
+    })
+}
+
 impl Server {
     pub fn new(policy: Policy, listener: OwnedFd, copies: bool) -> Res<Self> {
         let proc = sys::openat(libc::AT_FDCWD, c"/proc", HOLD, 0)?;
@@ -217,10 +238,11 @@ impl Server {
 
     /// Rule T (T113-001): whether `stat` is a terminal of somebody else: a process outside this
     /// supervisor has it as its controlling terminal (the one hae runs in, any other of the
-    /// person). Any device can be one (a serial console too), so only those that never are, or are
-    /// always the caller's own, are let through unasked.
-    // shortcut: the check and the open are not one step, and a terminal nobody controls yet is
-    // open; asking who holds its master (`tty-index` in `fdinfo`), when that matters.
+    /// person), or holds its master (T124-005: a terminal of the page before its shell took it,
+    /// and after). Any device can be one (a serial console too), so only those that never are, or
+    /// are always the caller's own, are let through unasked.
+    // shortcut: the check and the open are not one step. A terminal of the same number in another
+    // `devpts` (a container) is taken for this one: closed, not open.
     pub fn anothers_terminal(&self, stat: &libc::stat) -> bool {
         if stat.st_mode & libc::S_IFMT != libc::S_IFCHR {
             return false;
@@ -238,13 +260,20 @@ impl Server {
             let tty = u64::from(tty as u32);
             (libc::major(tty), libc::minor(tty)) == device && !self.is_ours(pid)
         };
+        // The number of a `/dev/pts/<n>`, which its master's `tty-index` also is.
+        let index = matches!(device.0, 136..=143).then(|| (device.0 - 136) * 256 + device.1);
+        let master = |pid: i32| {
+            index.is_some_and(|index| holds_master(pid, index))
+                && pid != self.me
+                && !self.is_ours(pid)
+        };
         let Ok(processes) = std::fs::read_dir("/proc") else {
             return true;
         };
         // Asked twice: a process of ours that ends in between looks like a stranger once.
         (processes.flatten())
             .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-            .any(|pid| anothers(pid) && anothers(pid))
+            .any(|pid| (anothers(pid) && anothers(pid)) || (master(pid) && master(pid)))
     }
 
     /// What the caller's own descriptor `folder` (or `AT_FDCWD`, the folder it is in) is open on.

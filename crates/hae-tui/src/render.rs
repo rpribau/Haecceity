@@ -72,21 +72,50 @@ impl AppState {
             .as_ref()
             .filter(|_| in_composer)
             .map_or(0, |r| self.keys_row_height(r, g) as u16);
+        let reader = theme::reader();
+        let hint_rows = if reader && self.input.is_empty() && !in_composer {
+            self.spoken_hint(g).len() as u16
+        } else {
+            0
+        };
         let input_rows = (self.input.lines().len() as u16)
             .clamp(1, MAX_INPUT_LINES)
-            .max(keys_rows);
+            .max(keys_rows)
+            .max(hint_rows);
         let card = (self.trust_screen.is_none())
             .then(|| self.card_lines(g))
             .flatten();
-        let gap_rows = card.as_ref().map_or(1, |c| c.len() as u16);
-        let [transcript, todos, gap, input, status] = Layout::vertical([
+        // AT6: what is attached and what the keys do, on the composer; the transcript keeps 3 rows
+        let mut above_composer = self.rewind_above(g);
+        above_composer.extend(self.above_composer(g));
+        let taken = 2 + usize::from(input_rows) + todo_lines.len() + 3;
+        let room = usize::from(area.height).saturating_sub(taken);
+        if above_composer.len() > room {
+            above_composer.drain(..above_composer.len() - room);
+        }
+        let gap_rows = card.as_ref().map_or(1, |c| c.len() as u16) + above_composer.len() as u16;
+        // for a screen reader the line that has the keys is the last one
+        let (last, above_it) = if reader {
+            (input_rows, 1)
+        } else {
+            (1, input_rows)
+        };
+        let [transcript, todos, gap, one, two] = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(todo_lines.len() as u16),
             Constraint::Length(gap_rows),
-            Constraint::Length(input_rows),
-            Constraint::Length(1),
+            Constraint::Length(above_it),
+            Constraint::Length(last),
         ])
         .areas(area);
+        let (input, status) = if reader { (two, one) } else { (one, two) };
+        let linear = |lines: Vec<Line<'static>>| {
+            if reader {
+                crate::transcript::linear(lines)
+            } else {
+                lines
+            }
+        };
 
         self.picker_fits(transcript.width, transcript.height);
         let mut ask_keys = Vec::new();
@@ -107,18 +136,29 @@ impl AppState {
                 (lines, h)
             });
         self.slash_drawn = slash.is_some();
+        // AT6: the `@` completion, in the palette's place
+        let slash = slash.or_else(|| {
+            let lines = (dialog.is_none())
+                .then(|| self.at_lines(transcript.width, transcript.height))
+                .flatten()?;
+            let h = lines.len() as u16;
+            Some((lines, h))
+        });
+        self.attach.drawn = slash.is_some() && !self.slash_drawn;
         let [above, popup] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(dialog.as_ref().or(slash.as_ref()).map_or(0, |(_, h)| *h)),
         ])
         .areas(transcript);
         self.render_transcript(frame, above);
-        frame.render_widget(Paragraph::new(todo_lines), todos);
+        frame.render_widget(Paragraph::new(linear(todo_lines)), todos);
         // the empty screen lists each waiting item when its whole block fits above the gap row
         let listed = self.entries.is_empty()
             && self.empty_lines(Grid::chat(above.width)).len() <= usize::from(above.height);
-        let gap_lines = card.unwrap_or_else(|| self.gap_line(g, listed).into_iter().collect());
-        frame.render_widget(Paragraph::new(gap_lines), gap);
+        let mut gap_lines =
+            card.unwrap_or_else(|| vec![self.gap_line(g, listed).unwrap_or_default()]);
+        gap_lines.extend(above_composer);
+        frame.render_widget(Paragraph::new(linear(gap_lines)), gap);
         if ask_keys.is_empty() {
             self.render_composer(frame, input, g);
         } else {
@@ -128,12 +168,29 @@ impl AppState {
             rows.extend(ask_keys);
             frame.render_widget(Paragraph::new(rows), input);
         }
-        frame.render_widget(Paragraph::new(self.status_line(g)), status);
+        let mut line = self.status_line(g);
+        if reader {
+            line.spans.insert(0, Span::raw("Status: "));
+            line = linear(vec![line]).remove(0);
+            for span in &mut line.spans {
+                span.content = span.content.replace(" - ", ", ").into();
+            }
+            // a reader follows the terminal's own cursor
+            let at = self.input.screen_cursor();
+            let (top, left) = self.input.scroll_offset();
+            frame.set_cursor_position((
+                (input.x + MARGIN as u16 + (at.col as u16).saturating_sub(left))
+                    .min(input.right().saturating_sub(1)),
+                (input.y + (at.row as u16).saturating_sub(top))
+                    .min(input.bottom().saturating_sub(1)),
+            ));
+        }
+        frame.render_widget(Paragraph::new(line), status);
         self.shown_secs = self.busy_secs();
 
         if let Some((lines, _)) = slash {
             frame.render_widget(Clear, popup);
-            frame.render_widget(Paragraph::new(lines), popup);
+            frame.render_widget(Paragraph::new(linear(lines)), popup);
         }
         if let Some((lines, _)) = dialog {
             frame.render_widget(Clear, popup);
@@ -147,7 +204,10 @@ impl AppState {
         if self.entries.is_empty() && !self.evidence_open {
             self.scroll = 0;
             // §4.2: the block sits on the composer, so the first turn grows from the same place
-            let block = self.empty_lines(Grid::chat(area.width));
+            let mut block = self.empty_lines(Grid::chat(area.width));
+            if theme::reader() {
+                block = crate::transcript::linear(block);
+            }
             let room = area.height as usize;
             let mut lines = vec![Line::default(); room.saturating_sub(block.len())];
             lines.extend(block.into_iter().take(room));
@@ -186,7 +246,11 @@ impl AppState {
         if self.scroll == 0 || g.full < 12 {
             return None;
         }
-        let down = theme::glyph(theme::DOWN);
+        let down = if theme::reader() {
+            "Scrolled up,"
+        } else {
+            theme::glyph(theme::DOWN)
+        };
         let dot = theme::glyph(theme::SEP);
         let (text, key) = match (g.full < 30, self.new_output) {
             (true, true) => (format!("{down} new"), None),
@@ -335,10 +399,23 @@ impl AppState {
             && self.trust_screen.is_none()
             && self.help.is_none()
             && self.web_log.is_none()
+            && self.rewind.picker.is_none()
             && !self.slash_drawn
+            && !self.attach.drawn
             // TD6: a place hides the composer, except under an ask (the chat is drawn then)
             && (self.team_place.is_none() || self.front_request().is_some())
             && (self.map.is_none() || self.front_request().is_some())
+    }
+
+    /// The composer is on the screen: no place is over it, and an ask's feedback is not typed.
+    pub(crate) fn composer_shown(&self) -> bool {
+        let place = self.picker.is_some()
+            || self.resume.is_some()
+            || self.help.is_some()
+            || self.web_log.is_some()
+            || self.rewind.picker.is_some()
+            || self.team_place.is_some();
+        self.feedback.is_none() && (!place || self.front_request().is_some())
     }
 
     /// The map has the screen and the keys: it is open and no ask waits.
@@ -346,10 +423,28 @@ impl AppState {
         self.map.is_some() && self.front_request().is_none()
     }
 
+    /// For a screen reader: what the empty composer says, whole at every width.
+    fn spoken_hint(&self, g: Grid) -> Vec<String> {
+        let text = if let Some(request) = self.front_request() {
+            self.spoken_keys(request, self.dialog_end_shown())
+        } else if self.replacing() {
+            "Enter replaces it. Escape keeps the old one.".to_owned()
+        } else if self.busy {
+            "Working. Escape stops it.".to_owned()
+        } else if self.card_ask.is_some() {
+            CARD_HINT.to_owned()
+        } else if let Some(hint) = self.rewind_hint(g) {
+            hint.replace('·', theme::glyph(theme::SEP))
+        } else {
+            "Ready. Type a message and press Enter.".to_owned()
+        };
+        chrome::wrap(&text, g.w.saturating_sub(MARGIN).max(1))
+    }
+
     /// The composer without a box (§2, §4.2): the lit cell in column 0 when it has the keys,
     /// the text at the margin. Empty with the keys, it shows what Enter does (the lit cell is the
-    /// only focus mark, so the editor's own cursor is not drawn) and, while a turn runs,
-    /// `esc stops` ranged right when both fit; empty without them, nothing.
+    /// only focus mark, so the editor's own cursor is not drawn) and, while a turn runs, the keys
+    /// that queue, steer and stop; empty without them, nothing.
     fn render_composer(&mut self, frame: &mut Frame<'_>, area: Rect, g: Grid) {
         let page = (g.w as u16).min(area.width);
         let lit = self.composer_lit();
@@ -358,29 +453,32 @@ impl AppState {
                 // an ask or a picker has the keys: what Enter does is said there
                 return;
             }
-            let hint = if self.busy {
-                crate::app::COMPOSER_BUSY_HINT
+            if theme::reader() {
+                let lines: Vec<Line<'static>> = (self.spoken_hint(g).into_iter().enumerate())
+                    .map(|(i, l)| Line::from([lead(i == 0), vec![styled(l, Role::Ink)]].concat()))
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), area);
+                return;
+            }
+            let busy = self.busy_hint(g);
+            let going_back = self.rewind_hint(g);
+            let hint = if self.replacing() {
+                "enter replaces it · esc keeps the old one"
+            } else if self.busy {
+                &busy
             } else if self.card_ask.is_some() {
                 // §4.22: the question does not take the composer's keys; it says how they split
                 CARD_HINT
+            } else if let Some(hint) = &going_back {
+                hint
             } else {
                 crate::app::COMPOSER_HINT
-            };
-            let right = if self.busy {
-                // SA7a: Esc ends the turn and every subagent of it (no stop of one child, Q-B)
-                let words = match self.subagents_running() {
-                    n if n > 1 => format!("esc stops all {n}"),
-                    _ => "esc stops".to_owned(),
-                };
-                vec![styled(words, Role::Quiet)]
-            } else {
-                Vec::new()
             };
             let mut left = lead(lit);
             // TD7: the hints' separator in the glyph set (ASCII `-`)
             let hint = hint.replace('·', theme::glyph(theme::SEP));
             left.push(styled(chrome::cut(&hint, g.inner()), Role::Quiet));
-            frame.render_widget(Paragraph::new(lr(left, right, page as usize)), area);
+            frame.render_widget(Paragraph::new(Line::from(left)), area);
             return;
         }
         let margin = (MARGIN as u16).min(area.width);
@@ -499,6 +597,14 @@ impl AppState {
         lines
     }
 
+    /// The chat's model as a person reads it.
+    pub(crate) fn model_shown(&self) -> &str {
+        (self.models.iter())
+            .find(|m| m.answers_to(&self.model))
+            .and_then(|m| m.name.as_deref())
+            .unwrap_or(model_label(&self.model))
+    }
+
     /// The status line (§4.11): left the mode word, the running turn with its seconds, the
     /// agent when it is not the default, the model, the thinking level, the context above 60 %;
     /// right what waits, a note that needs a look, the last verdict and `hae`. Segments leave by
@@ -517,7 +623,8 @@ impl AppState {
             // SB1 `[SA15]`: stays at every width, as the mode word does.
             left.push((0, vec![styled(words, Role::Alarm)]));
         }
-        if self.busy {
+        // for a screen reader the last line says that it works, and what runs has its own line
+        if self.busy && !theme::reader() {
             let answering = self
                 .entries
                 .last()
@@ -539,10 +646,7 @@ impl AppState {
         if self.agent_shown() {
             left.push((3, vec![styled(visible(&self.agent), Role::Ink)]));
         }
-        let model = (self.models.iter())
-            .find(|m| m.answers_to(&self.model))
-            .and_then(|m| m.name.as_deref())
-            .unwrap_or(model_label(&self.model));
+        let model = self.model_shown();
         if !model.is_empty() {
             left.push((3, vec![styled(visible(model), Role::Quiet)]));
         }
@@ -565,7 +669,7 @@ impl AppState {
             }
         }
         let mut right: Vec<Segment> = Vec::new();
-        let waits = self.asks_waiting() + self.trust_pending();
+        let waits = self.asks_waiting() + self.trust_pending() + self.rewind_waits();
         if waits > 0 {
             right.push((0, vec![styled(format!("{waits} waits"), Role::Attn)]));
         }
@@ -574,7 +678,11 @@ impl AppState {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .div_ceil(1000);
-            let text = format!("retry {} in {secs}s", retry.attempt);
+            let text = if theme::reader() {
+                format!("retry {}", retry.attempt)
+            } else {
+                format!("retry {} in {secs}s", retry.attempt)
+            };
             right.push((1, vec![styled(text, Role::Attn)]));
         }
         if self.one_at_a_time {
@@ -595,12 +703,21 @@ impl AppState {
                 vec![styled(format!("mcp {} failed", many.len()), Role::Fail)],
             )),
         }
-        if let Some(v) = &self.verdict {
+        // the turn's own line said it; only what that line leaves out is news
+        let news = |v: &&hae_protocol::Verdict| {
+            !theme::reader() || !v.flags.is_empty() || !v.gaps.is_empty()
+        };
+        if let Some(v) = self.verdict.as_ref().filter(news) {
             right.push((2, verdict_segment(v)));
         }
         if let Some(card) = &self.linked_card {
             // §4.11: the card leaves with thinking and the model, before the verdict
             right.push((3, vec![styled(card.clone(), Role::Quiet)]));
+        }
+        if theme::reader() {
+            // one list of words, nothing at the right edge
+            left.extend(right);
+            return chrome::status(g, left, Vec::new());
         }
         right.push((0, vec![styled("hae", Role::Quiet)]));
         chrome::status(g, left, right)
@@ -619,13 +736,15 @@ impl AppState {
             name => format!("reading {}", visible(name)),
         };
         let sep = theme::glyph(theme::SEP);
-        let counted = |word: &str| match reading.total {
+        // a count that runs is motion to a screen reader
+        let total = if theme::reader() { 0 } else { reading.total };
+        let counted = |word: &str| match total {
             0 => format!("{head} {sep} {word}"),
             total => format!("{head} {sep} {word} {} of {total}", reading.done.min(total)),
         };
         match reading.phase {
             P::Off | P::Done => None,
-            P::Files => Some(match reading.total {
+            P::Files => Some(match total {
                 0 => head,
                 total => format!("{head} {}%", reading.done.min(total) * 100 / total),
             }),
@@ -668,7 +787,7 @@ fn verdict_segment(v: &hae_protocol::Verdict) -> Vec<Span<'static>> {
         Evidence::NoChange => (None, "no change", Role::Quiet),
     };
     let mut spans = Vec::new();
-    if let Some(mark) = mark {
+    if let Some(mark) = mark.filter(|_| !theme::reader()) {
         spans.push(styled(format!("{} ", theme::glyph(mark)), role));
     }
     spans.push(styled(word, role));
@@ -686,7 +805,8 @@ fn verdict_segment(v: &hae_protocol::Verdict) -> Vec<Span<'static>> {
         ));
     }
     if !v.gaps.is_empty() {
-        spans.push(styled(" ?", Role::Attn));
+        let gaps = if theme::reader() { " with gaps" } else { " ?" };
+        spans.push(styled(gaps, Role::Attn));
     }
     spans
 }

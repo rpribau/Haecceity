@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+
+
+
+
+
+
+
+
+  /snippet show review-staged
+
+    name     /review-staged                         by you
+    does     Review the staged changes for bugs
+    text     | Review the staged changes. Bugs first, then
+             | missing tests. Do not fix anything yet.
+             | Pay attention to: $ARGUMENTS
+
+  $ARGUMENTS stands for what you type after the name.
+
+> Ask - / commands - @ files or subagents - ? keys
+  manual - sonnet-5.6 - high                           hae

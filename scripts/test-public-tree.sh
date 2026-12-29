@@ -1,7 +1,8 @@
 #!/bin/sh
 # Tests scripts/public-tree.sh and scripts/public-commit.sh on a throwaway repository: a clean tree passes, each kind
 # of leak fails with its file:line, the removed paths are gone, private blocks are dropped, and the commit carries
-# only the noreply address. Needs git and python3. Run from anywhere: sh scripts/test-public-tree.sh
+# only the noreply address. The repository's own packaging/ is in the clean tree: the scan passes with the app's icons
+# (binary files), they come out whole, and nothing there names the repository's owner. Needs git and python3. Run from anywhere: sh scripts/test-public-tree.sh
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,6 +21,7 @@ fail() {
 R=$W/repo
 mkdir -p "$R/scripts" "$R/docs/design" "$R/docs/sub" "$R/crates/x/tests" "$R/bench"
 cp "$ROOT/scripts/public-tree.sh" "$R/scripts/"
+cp -R "$ROOT/packaging" "$R/packaging"
 printf '# Guide\n\n## Set up\n\nSee [the map](sub/map.md#where), [setup](#set-up), `[not a link](nowhere.md)`.\n' >"$R/docs/GUIDE.md"
 printf '# Map\n\n## Where\n<!-- private -->\nSee [design](../design/X.md).\n<!-- /private -->\nkept<!-- private --> [x](../design/X.md)<!-- /private -->.\n' >"$R/docs/sub/map.md"
 echo "secret design" >"$R/docs/design/X.md"
@@ -40,6 +42,13 @@ else fail "the removed paths are gone, the rest is there"; fi
 if ! grep -q 'design\|private' "$W/out1/docs/sub/map.md" && grep -q '^kept\.$' "$W/out1/docs/sub/map.md"; then
     pass "private blocks are dropped"
 else fail "private blocks are dropped"; fi
+if [ -f "$W/out1/packaging/macos/Haecceity.icns" ] && diff -r "$ROOT/packaging" "$W/out1/packaging" >"$W/diff"; then
+    pass "packaging/ is exported whole, icons too"
+else fail "packaging/ is exported whole: $(cat "$W/diff")"; fi
+person=$(sed -n 's|^REPO_URL="https://github.com/\([^/]*\)/.*|\1|p' "$ROOT/install.sh")
+if [ -n "$person" ] && ! grep -rqai -e "$person" -e "$U/" -e "/home/" "$ROOT/packaging"; then
+    pass "packaging/ names no person"
+else fail "packaging/ names a person: $(grep -rlai -e "$person" -e "$U/" -e "/home/" "$ROOT/packaging")"; fi
 if sh "$R/scripts/public-tree.sh" "$W/out1" >/dev/null 2>&1; then fail "a non-empty out-dir is refused"; else
     pass "a non-empty out-dir is refused"
 fi

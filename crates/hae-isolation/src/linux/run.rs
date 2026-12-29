@@ -17,9 +17,10 @@ use super::serve::{STACK, serve};
 use super::sys::{self, Errno};
 use super::walk::Server;
 
-/// Runs `argv` under `policy`, in the caller's place: returns only when it could not start.
+/// Runs `argv` with the environment `env` under `policy`, in the caller's place: returns only when
+/// it could not start.
 /// Called by the launcher, a process with one thread.
-pub fn run(policy: Policy, argv: &[CString]) -> Result<Infallible, String> {
+pub fn run(policy: Policy, argv: &[CString], env: &[CString]) -> Result<Infallible, String> {
     let why = |what: &str, e: Errno| {
         let error = std::io::Error::from_raw_os_error(e);
         format!("{what}: {error}")
@@ -47,12 +48,15 @@ pub fn run(policy: Policy, argv: &[CString]) -> Result<Infallible, String> {
         }
         None => {
             drop(status);
-            supervise(policy, argv, &mask, tell)
+            supervise(policy, (argv, env), &mask, tell)
         }
     }
 }
 
-fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: OwnedFd) -> ! {
+/// A program with its arguments, and its environment.
+type Program<'a> = (&'a [CString], &'a [CString]);
+
+fn supervise(policy: Policy, what: Program, mask: &libc::sigset_t, tell: OwnedFd) -> ! {
     let failed = |what: &str, e: Errno| -> ! {
         let error = std::io::Error::from_raw_os_error(e);
         eprintln!("hae: isolation: {what}: {error}");
@@ -69,7 +73,7 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
         Ok(Some(pid)) => pid,
         Ok(None) => {
             drop((ours, tell));
-            start(argv, mask, &its)
+            start(what, mask, &its)
         }
         Err(e) => failed("fork", e),
     };
@@ -122,7 +126,7 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
 const WORKERS: usize = 4;
 
 /// The program's process: its filter, its listener to the supervisor, then the program.
-fn start(argv: &[CString], mask: &libc::sigset_t, supervisor: &OwnedFd) -> ! {
+fn start((argv, env): Program, mask: &libc::sigset_t, supervisor: &OwnedFd) -> ! {
     let failed = |what: &str| -> ! {
         eprintln!("hae: isolation: {what}");
         sys::exit(NOT_DECIDED.into())
@@ -144,7 +148,7 @@ fn start(argv: &[CString], mask: &libc::sigset_t, supervisor: &OwnedFd) -> ! {
         failed("the supervisor did not start");
     }
     sys::restore_signals(mask);
-    let e = sys::exec(argv);
+    let e = sys::exec(argv, env);
     eprintln!(
         "hae: cannot start {}: {}",
         argv[0].to_string_lossy(),

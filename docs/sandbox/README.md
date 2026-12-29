@@ -555,7 +555,7 @@ which the sandbox sets; no change to `hae`. **Open question 4** (Landlock in the
   - **TUI over the sandbox PTY** (research G11) was not tested.
   - **Isolation battery** of the Hermes repo was not ported: I ran only the checks in section 6.
   - **Gateway and VM do not start at login.** After a Mac reboot run `sandbox/up.sh`.
-  - **`hae` source fixes** for the permission bypasses in `docs/bugs/` (research G4-G6) are not part of this task.
+  - **`hae` source fixes** for the permission bypasses in the bug notes (research G4-G6) are not part of this task.
   - Per-task toolchain versions: the image has one Go and one .NET SDK (8.0). Repos that need another version need their
     own base or an offline copy.
 

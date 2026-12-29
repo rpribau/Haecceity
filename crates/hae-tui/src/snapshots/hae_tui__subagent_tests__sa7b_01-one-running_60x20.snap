@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
   … explore  retry wait and its callers    read-only · 12s
              step 4 · search "fn next_delay"   6.1k tokens
 
-▌ enter queues a message                         esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · 1 subagent 12s · nemotron-3-ultra · high    hae

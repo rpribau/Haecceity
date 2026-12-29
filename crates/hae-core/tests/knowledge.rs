@@ -306,10 +306,7 @@ async fn the_tool_runs_in_plan_mode_without_a_dialog_and_answers_framed() {
 /// the end and named (`… N groups omitted: …`); a head still over the cap is cut (`… (cut)`).
 #[tokio::test]
 async fn a_tool_answer_is_cut_at_tool_max_chars() {
-    for (max, marker) in [
-        (400, "… 1 groups omitted: contains (1)\n"),
-        (200, "… (cut)"),
-    ] {
+    for (max, marker) in [(400, "… 1 group omitted: contains (1)\n"), (200, "… (cut)")] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = engine(
             dir,
@@ -936,6 +933,7 @@ fn a_saved_session_and_its_trace_become_observations() {
             turn: 1,
             ts: 500,
             child: None,
+            message: None,
         },
         record(1, "edit", CallClass::Change, &["a.rs"], &[]),
     ];
@@ -986,6 +984,7 @@ fn the_trace_reader_skips_the_header_and_bad_lines() {
         turn: 1,
         ts: 2,
         child: None,
+        message: None,
     })
     .unwrap();
     std::fs::write(
@@ -2388,13 +2387,19 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
     })
     .unwrap();
     assert!(only.starts_with(KNOWLEDGE_PART), "{only}");
-    for absent in ["## session_search", "## web", "## team", "## snippet"] {
+    for absent in [
+        "## session_search",
+        "## web",
+        "## team",
+        "## snippet",
+        "<mcp_prompt>",
+    ] {
         assert!(!only.contains(absent), "{only}");
     }
     // The languages are `knowledge.languages`' code languages, as the extractors have them now.
     assert!(
         only.contains(
-            "(it reads symbols in Rust, TypeScript, JavaScript, Python, Go, Bash, Swift, C, C++ and C#)"
+            "(it reads symbols in Rust, TypeScript, JavaScript, Python, Go, Bash, Swift, C, C++, C#, Java, Kotlin, Ruby and PHP)"
         ),
         "{only}"
     );
@@ -2404,6 +2409,7 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
         web: true,
         team: true,
         snippet: true,
+        server_prompts: true,
     })
     .unwrap();
     let at = |part: &str| all.find(part).unwrap_or_else(|| panic!("{part}: {all}"));

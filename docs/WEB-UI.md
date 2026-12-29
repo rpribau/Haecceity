@@ -6,7 +6,8 @@ is for using it. Labels, keys and messages below are the ones the page and the b
 button, its name is in **bold**.
 
 Status: **alpha**. It is tested in Chrome on macOS (the automated suite of `ui/e2e/real-*.spec.ts` and the mock suite);
-Firefox, Safari and other systems have not been checked by a person yet (`docs/UI-MANUAL-TEST.md`).
+Firefox, Safari and other systems have not been checked by a person yet. On macOS the same page is also a
+[desktop app](#the-desktop-app-macos).
 
 ## Start
 
@@ -22,10 +23,10 @@ hae serve               # the same; open the printed link yourself
 It prints (to stderr):
 
 ```
-Haecceity 0.3.0 · web UI (alpha) · project my-project
-Serving on http://127.0.0.1:65201 (this machine only)
+Haecceity <version> · web UI (alpha) · project my-project
+Serving on http://127.0.0.1:29760 (this machine only)
 Open this link once to pair your browser (valid 5 minutes):
-  http://127.0.0.1:65201/#pair=…
+  http://127.0.0.1:29760/#pair=…
 Press p then Enter for a new link. Ctrl+C stops the server and saves every session.
 ```
 
@@ -36,6 +37,7 @@ Options (`hae serve --help`):
 | `--port <PORT>` | Port on 127.0.0.1 (0: any free one). By default the first free of 29760 to 29775, which the commands the agent runs cannot connect to (below) |
 | `--open` | Open the pairing link in the default browser |
 | `--stdio` | Speak the wire on stdin/stdout: no web UI, no pairing (see "Scripts and editors") |
+| `--permission-mode <MODE>` | The mode new chats start in: `manual`, `accept-edits`, `plan` or `auto` (instead of the one in your settings) |
 | `--yolo` | Allow yolo mode, with the TUI's refusals (root, a git repository) |
 | `--max-sessions <MAX_SESSIONS>` | Live sessions at most [default: 4] (1-16) |
 | `--model <MODEL>`, `--agent <AGENT>` | As for the TUI |
@@ -78,21 +80,21 @@ to the chat.
 - **Sidebar** (**Chats and places**): the project, **New chat**, **Go to anything** (⌘K, Ctrl+K elsewhere),
   **Knowledge**, **Review** (only while something waits, with its count), the project's chats under Today, Yesterday
   and Earlier, each with its state ("A turn is running", "Waits for you", "The turn failed"), and **Settings** at the
-  foot. Until the first chat: "Saved chats of this project appear here." At 860 px or narrower the sidebar is a sheet
+  foot. **Rename** is in the **…** menu of a chat's row, or F2 on the row; the chat need not be open (Enter keeps, Esc leaves). Until the first chat: "Saved chats of this project appear here." At 860 px or narrower the sidebar is a sheet
   from the header's menu button; Esc or a tap outside closes it, and choosing anything in it closes it.
 - **The chat** (the transcript): each turn reads **Request → Work → Outcome**. Your request is the turn's heading; the
   work is a quiet indented log, one line per call ("Read", "Edited", "Ran", …; a run of reads or searches folds into
   one line that opens; a failed or refused call keeps its own line); the last edit's diff is open; answers are
   markdown (tables, code with its language and **Copy**), reasoning folds under "Thinking". Every turn that changed
   something ends with its **outcome** (below). Model and project text is always shown as text: raw HTML is not
-  rendered, images are not fetched, `javascript:` links are not opened, invisible and bidirectional characters are
+  rendered, an image a text links to is not fetched, `javascript:` links are not opened, invisible and bidirectional characters are
   shown escaped (`\u{202e}`). **Jump to latest** appears when you scrolled up.
 - **The empty chat**: the project's name, "Haecceity knows N things in this project: F files and S past sessions." (the
   link opens the map; absent when the map is off or empty) and **Waiting for you** with Review's count when project
   code waits.
-- **Composer**: "Tell Haecceity what to do". Below it **Mode: …**, **Agent: …** (hidden on narrow windows), the context
+- **Composer**: "Tell Haecceity what to do". Beside it **+** (attach, or a snippet: below). Below it **Mode: …**, **Agent: …** (hidden on narrow windows), the context
   used by the last call, **Model and thinking: …**, and **Send** or **Stop**. Under it, where they act, the keys:
-  ↵ send · ⇧↵ new line · / commands · ⇧⇥ next mode · Esc stop (hidden at 860 px or narrower).
+  ↵ send · ⇧↵ new line · / commands · @ files and subagents · ⇧⇥ next mode · Esc stop (hidden at 860 px or narrower).
 - **Status** (above the composer, only when there is something to say): "Retrying in N s (attempt N): …",
   "Compacting…", **Queued prompts**.
 
@@ -100,7 +102,8 @@ There is no rail and no status bar: each fact lives once (mode and model in the 
 is broken).
 
 Keys: Enter send · Shift+Enter new line · `/` commands (↑ ↓ to choose, Tab to complete, Enter to run, Esc to close) ·
-Shift+Tab next mode (when the editor is empty) · Esc stop the running turn (when no menu is open) · ⌘K go to anything ·
+Shift+Tab next mode (when the editor is empty) · Esc stop the running turn (when no menu is open) · ⌘Enter (Ctrl+Enter
+elsewhere) steer while a turn runs · Ctrl+` the terminal · ⌘K go to anything ·
 F6 / Shift+F6 next / previous region (the sidebar, the transcript, an open ask or card question, the status, the
 composer). A message over 4 MiB (the limit of one `hae serve` message) is not sent: an error says so and the
 text stays in the composer.
@@ -123,14 +126,115 @@ with.
 ### Prompts, queue and Stop
 
 Enter sends. While a turn runs, a new prompt waits under **Queued prompts** ("They run in order, each when the turn
-before it ends.") and runs next; a queued prompt cannot be withdrawn. **Stop** (or Esc) interrupts the running turn: it
+before it ends.") and runs next. Each one has **Edit** (the pencil: its words turn into a field in their place; Enter
+or **Keep** keeps, Esc or **Cancel** leaves it as it was) and **Remove from the queue** (the cross). It keeps its place and
+what was attached to it, and every window of the chat sees the change. If it had already started, nothing changes: a line
+says so, and what you typed goes back into the composer. **Stop** (or Esc) interrupts the running turn: it
 ends "interrupted".
+
+**Steer.** While a turn runs and you have typed something, there are two buttons: **Queue** (Enter) sends the message after
+the turn, **Steer** (⌘Enter, Ctrl+Enter elsewhere, or `/steer <text>`) stops what is running and makes the agent follow it now,
+in the same turn. What was finished is kept; a call it stopped says "stopped by you", one that had not started "not run: you
+steered". A command that was stopped may have finished or stopped half-way, and the agent is told to check. Only a person can
+steer.
+
+### Attach files, folders, pictures and pages
+
+**+** opens **Attach**: **Files** (from this project or your computer), **Folder** (with what Haecceity knows of it), **Images**
+(or paste or drop one on the chat) and **URL** (a web page, read when you send). `/attach` opens the same finder, and `@path` written in
+the message attaches that file or folder. A web address pasted alone offers **Attach this page**.
+
+- What is attached stands above your text with its size, and stays with the draft when you change chats or reload the page. In
+  a sent message it says what went with it and what did not, with the reason; the message is sent all the same.
+- One message carries at most ten things. A text goes up to its first 2,000 lines or 50 KB, as the agent's own `read` does, and
+  says what is missing. A picture is PNG, JPEG, GIF or WebP, up to 3.75 MB; the page makes a larger one from your computer
+  smaller first. PDF, office files, sound and video cannot be attached.
+- A folder goes as a card of the map: its entries, packages, most connected files, documents and last changes. A folder outside
+  the project goes as a list of names, and asks first. A folder cannot be dropped from your computer, because a browser does not
+  say where it is: find it, or type its path.
+- A page follows the chat's web settings and limits; private and local addresses are refused, and with the web off no page is read.
+- A file named like a secret is refused from your computer, and what looks like a key in a text is hidden before it is kept.
+- What you attach and do not send waits in the memory of `hae serve`, at most 30 MB in a chat, and is gone when it stops.
+- `@server:` lists what a connected MCP server can give ([MCP.md](MCP.md)).
+
+**Pictures.** The chat shows the pictures you sent and the ones the agent read or a server's tool returned; click one to see it
+whole or at its real size, with the arrow keys for the next. A model that reads no pictures gets their names, and a line says so
+before you send, with **Change model**; the model list says which models read them ([PROVIDERS.md](PROVIDERS.md)). A photo's own
+metadata (place, time) goes with it when it is sent as it is.
+
+### Prompt snippets
+
+A snippet is a prompt you send often, kept under a name and sent with `/<name>`. **+** lists the first five; choosing one puts its
+text in the message, after what you had written, and sends nothing. **New snippet…**, **All snippets…** (or `/snippet`) and **Save as
+snippet** beside a message of yours make, change and delete them. The agent can propose one: you see the whole text and save it or
+not, each time. What a snippet's file holds: [EXTENSIONS.md](EXTENSIONS.md#prompt-snippets).
+
+### Going back in a chat
+
+Each of your messages has **Edit** and **Go back**, every answer has **Branch from here**, and the last answer has **Try again**.
+
+- **Go back** shows first what will change: the messages that leave, the files that are put back, the ones that stay and why,
+  and what going back does not undo (commands, commits, other services). Choose **The chat and the files**, **The chat only** or **The
+  files only**. **Redo** brings all of it back until you send your next message; then it is gone.
+- **Edit** puts the message in the editor. Nothing happens until you send; then the chat goes back and the new words go. There
+  is no Redo after it. Esc gives back what you were writing.
+- **Try again** replaces the last answer, and asks first when it ran a command or reached another service. To keep the answer you
+  have, use **Branch from here** first: a new chat that starts as a copy up to there; this chat and your files stay as they are.
+- Typed: `/rewind` lists your messages, `/undo` takes back the last turn, `/redo`, `/retry`.
+
+Only files the agent's `write` and `edit` changed are put back, from copies Haecceity keeps for the chat (30 days after its last
+use, at most 256 MB a chat, files up to 4 MB). A file that you or a command changed afterwards stays, unless you choose **Put these back
+too**. Never put back: a `.env` file, anything in `.git`, a config or hook that runs something later, a file your own rules deny or
+ask about, a file with a second name, and anything outside the project. With `"edit": "ask"` in your rules no copy is kept, so no file
+goes back. A chat you went back in cannot be opened by Haecceity 0.3.1 or older.
+
+If going back stopped in the middle, or another window went back in the same chat, the chat takes no message until you
+choose what the page offers; your words stay in the editor.
+
+### A terminal under the chat
+
+The terminal icon in the lower right corner of the chat, Ctrl+`, `/terminal` or **New terminal** in ⌘K opens a real shell of your account, in the project's folder, in a pane under the
+chat. The first time in a browser the page says what it is and asks: **Open terminal**, **Not now**. The icon closes the pane too, and
+is not there where terminals are off.
+
+- Up to eight, in tabs you can rename. Drag the pane's edge to size it. Hiding it, or loading the page again, keeps what runs and
+  shows the last output (at most the last megabyte). A terminal that no page shows ends after 15 minutes, and all end when `hae
+  serve` stops. A program that detaches itself (`nohup`, a daemon) lives on, as from any terminal.
+- **The agent cannot type in it or read it.** No tool or command of the agent leads to one, and its output is written to no
+  file. The shell does not get the model keys `hae serve` was started with.
+- **Send to chat**: select text in a terminal; the page shows the exact lines, and **Attach** puts them with your next message (at
+  most 50 KB). They are kept with the chat, so check them for passwords and keys.
+- **Put in terminal**, beside a shell command of an answer or one the agent ran, writes it at your prompt. Nothing runs until
+  you press Enter: read it first. It is greyed, with the reason, for more than one line, more than 400 characters or a hidden
+  character, and while your terminal runs a program.
+- A link opens only with ⌘ (Ctrl elsewhere) held, after its real address was shown. Pasted text loses its control characters.
+- While a terminal has the focus the page keeps only Ctrl+`, ⌘K, F6 and Shift+F6. Ctrl+K is the shell's. In a browser tab, Ctrl+W, Ctrl+T
+  and Ctrl+N stay the browser's.
+- When the project's git settings or hooks would start a program at your prompt, the page names them and asks before the terminal
+  opens there: **Start in my home folder**, **Start here anyway**, **Cancel**.
+
+**Settings › Isolation › Terminals in the page** switches them off and on, at once. With the isolation on, they are there only when
+`hae serve` listens on 29760 to 29775 ([the port](#start)); on a system the isolation does not support there are none.
+
+What to know before you use one:
+
+- It is a shell of your account. It is not limited as the agent's commands are, and nothing asks before a command runs in it.
+- **Nothing asks at the server before the first terminal.** Whoever holds a paired page's sign-in and can reach the server's port
+  can open a shell as you. `hae serve` says in its own terminal, once for each pairing, that a page opened a terminal.
+- The agent can change files your shell reads when it starts, where its permissions allow; a new terminal then runs them as you,
+  as any terminal would. Your shell's history file is open to the agent's commands as before.
+- With the isolation off, the agent's commands are not kept from a terminal.
+- There is no search in the output, no split view, and no on-screen key row for a phone.
 
 ### Slash commands
 
 `/` opens the list of every command and ready skill; project-defined ones are marked `project` and need a second
 Enter. Engine commands (`/status`, `/doctor`, `/usage`, `/context`, `/tools`, `/version`, `/export`, …) answer inline
-as in the TUI; `/config` and `/doctor` never show a key. The page's own commands:
+as in the TUI; `/config` and `/doctor` never show a key. `/permissions` lists what you answered "always", each with
+**Take back**, `/context` shows what fills the window as a table (estimates), and `/tasks` shows the subagents and the
+background commands of the chat, each command with **Stop**. `/btw <question>` asks a side question while the agent works:
+the answer is a row marked **aside** with the tokens it cost, the agent never sees it, and it is gone on reload.
+The page's own commands:
 
 | Command | In the page |
 |---|---|
@@ -138,6 +242,12 @@ as in the TUI; `/config` and `/doctor` never show a key. The page's own commands
 | `/thinking` | Opens the model picker |
 | `/agent [name]` | Without a name opens the agent picker |
 | `/compact [focus]` | Compacts now (with a focus: keeps what it names) |
+| `/copy [<n> \| code]` | Copies the last answer as its markdown source; `/copy 2` the one before, `/copy code` the last code block of the last answer. Control characters and marks that turn the direction of text are left out, and it says how many. It is still text the model wrote: a pasted shell line runs what it says, so read it first. The terminal has the same command |
+| `/attach [text or address]` | Opens the finder (with a text: searches for it); an `https://` address is attached as a page |
+| `/snippet` | Opens your prompt snippets |
+| `/steer <text>` | Stops what runs and makes the agent follow the text now |
+| `/rewind [n]`, `/undo`, `/redo`, `/retry` | Going back in a chat (above) |
+| `/terminal` | Opens or hides the terminal; where there is none it says why |
 | `/resume [id]` | Without an id opens the chats; with one opens that chat |
 | `/new` | A new chat (as **New chat**) |
 | `/queue` | Says what waits |
@@ -211,7 +321,7 @@ has a key; the block itself has no field for the key.
 
 The page opens on it by itself when the main model's provider has no key (`initialize` says `setup_needed`), and from
 **Settings › Providers and keys › Set up a model** at any time. A person whose environment works never sees it. It is
-the terminal's five steps (`hae setup`, docs/design/V0.3.1.md §5.1):
+the terminal's five steps (`hae setup`):
 
 1. **Choose how to talk to a model.** NVIDIA, OpenAI, Anthropic, OpenRouter, **A local server**, and **Claude plan,
    through the Claude Code CLI · experimental** (last, never the first choice), then the providers of your own settings
@@ -294,16 +404,17 @@ settings file. On a narrow screen the sections come first and one opens on its o
 | **Models** | The model for new chats and how much it thinks, the models to try when it is not available, favourites |
 | **Providers and keys** | Set up a model, replace or remove a saved key; the waits, the tries after a failure, requests a minute |
 | **Permissions** | How a new chat starts (Manual, Accept edits, Plan, Auto). YOLO is never set from the page |
-| **Isolation** | Turn the isolation of the agent's commands back on; take a program off the list started outside it |
+| **Isolation** | Turn the isolation of the agent's commands back on; take a program off the list started outside it; terminals in the page |
 | **Connections** | The MCP servers: add one, use or stop one in this project, its waits and tools, remove it |
 | **Web** | Web search on or off, only these sites, never these sites, the searches in a turn and a chat, where it searches |
 | **Knowledge and chats** | The map, what a model describes and may spend, chats on the map, what is read and left out |
 | **Memory and context** | Shortening long chats, long tool results, learning from calls that failed |
 | **Team and forges** | What is published and when, sharing from a chat, what is never published, your own Gitea |
 | **Checks**, **Code helpers** | Remind the model to check; check the code after each edit |
-| **Agents and commands** | How new chats work (the agent they start in) |
-| **Appearance**, **Terminal** | The page's theme (this browser only); the terminal's theme, motion, plain characters, thinking, mouse |
-| **Skills and plugins**, **Server and data** | Nothing yet: what is installed; the address, **Export this chat** |
+| **Agents and commands** | How new chats work (the agent they start in), when the model may hand a search to a helper and how many work at once |
+| **Appearance**, **Terminal** | The page's theme (this browser only), the terminal for a screen reader; the terminal's theme, motion, plain characters, thinking, mouse |
+| **Skills and plugins** | What is installed; **Reload skills** makes this chat see a skill you installed, removed or edited, and approves nothing |
+| **Server and data** | Nothing: the address, **Export this chat** |
 | **Settings file**, **About** | The files in the order they apply, with their notes; **Check the setup** (what `hae doctor` checks) |
 
 **A row** shows its value in words and, only when it is not the built-in one, where it comes from (you, this project,
@@ -334,7 +445,7 @@ line says so on every section, new chats go on with the settings Haecceity had, 
 
 **What is not in the page yet** has the tag "Not in this page yet" and shows its value only: your rules, hooks, your own
 agents and commands, language servers, the check that proves the project works, a model's fine tuning, a provider's
-address and headers, a server's sign-in, the team's waits and limits, the background reader, your own search
+address and headers, the team's waits and limits, the background reader, your own search
 server, the terminal's keys. Those are changed in the settings file (next), or with the commands under "In the terminal
 only".
 
@@ -362,7 +473,9 @@ name in the list opens its own sheet: the tools it offers, whether a chat stops 
 **What it needs to sign in**, in the same sheet, takes a token or a key the server needs: **Add its value**, type it once,
 **Save as a secret**. It is kept on this computer, sent only to that server and never shown again; **Replace** and
 **Remove** are beside it, and a new name is asked about first ([MCP.md](MCP.md#a-servers-secret-typed-in-the-page)). A
-server that opens a sign-in page of its own is still signed in to from a terminal ([MCP.md](MCP.md)).
+server with a sign-in page of its own has **Sign in**: Haecceity shows the address, names it first when it is not on the server's own
+host, and opens it in a new tab only when you click it. **Cancel** and **Sign out** are beside it. The token never reaches the page,
+and closing the window ends a sign-in that is not finished.
 
 **From the registry.** The catalog opens in place of the section (the section list stays; "‹ Connections" goes back).
 Nothing is asked until you submit a search (three to 64
@@ -387,8 +500,9 @@ with "From the registry: <name> <version>" (its recipe, which says when the regi
 
 **Add your own Gitea** takes three short steps: its address, **It is on my own network**, and **It uses our own
 certificate** (choose the certificate file your administrator gives you). Then `hae serve` asks once with all three.
-The host's row opens the same two answers later; a host you are signed in to cannot be changed until you sign out. The
-sign-in itself needs one more thing the page does not take yet, the application's id: [TEAM.md](TEAM.md#on-your-own-gitea).
+The host's row opens the same two answers later; a host you are signed in to cannot be changed until you sign out. Its
+sheet also takes the **sign-in app** your administrator registers for Haecceity ([TEAM.md](TEAM.md#on-your-own-gitea)), and then
+**Sign in**. github.com needs no app: **Sign in** gives a code to type there.
 
 ### Knowledge and chats: the store
 
@@ -433,7 +547,7 @@ another project's own map opens from that project's `hae serve`.
 one important thing per state: "A team follows work in a git repository" (this folder is in none), "This repository
 has no remote" (with `git remote add origin <address>` to copy), "Teams do not work on <host>" (your own Gitea is
 added first, in Settings › Team and forges), "GitHub Enterprise is not supported for teams", "Start a team for <owner>/<name>" with "Sign in
-to <host> first" (`hae forge login <host>` to copy; **Check again** reads this machine only), "Start a team for
+to <host> first" (with **Sign in** right there; **Check again** reads this machine only), "Start a team for
 <owner>/<name>" (signed in: the team repository's address, suggested beside the working one and editable, a link to
 the forge's page for a new repository, **Look at this repository**), and "Join the team your settings name"
 (named there, never joined: **Look at this team**). **Invited to a team? Join it** opens **Join a team**
@@ -484,6 +598,29 @@ A person's name opens their page in place: only what they published (repositorie
 of their last work record), never timing or usage; Esc goes back. Every title, label, login and directive is shown as
 text; a directive is never rendered as HTML or Markdown.
 
+## The desktop app (macOS)
+
+On macOS the install line also puts **Haecceity** in the Applications folder of your home (`~/Applications`). It is this same page in
+a window of its own, with no port, no link and no pairing. Open it from its icon, or with `hae app` in a project's folder.
+
+- **Windows.** The first start from the icon asks for a folder; later ones open the last project. **File** has **New Window**, **Open
+  Folder…** and **Open Recent** (ten folders). `hae app` in a project that is open brings its window to the front. The title bar shows
+  no text: the project's name is at the top of the sidebar, and the Dock and Mission Control still name the window by it.
+- **Your keys.** Opened from the icon, the app asks your login shell once for its settings, so keys and programs such as `npx` are
+  there. When it could not, a new chat and the set-up say so: quit, and run `hae app` in a terminal.
+- **Closing** a window while a turn runs or a terminal is open asks first; Enter and Esc keep the window. Every chat is saved.
+- **When the engine stops**, the page says "The engine stopped. Your chats are saved up to the last step." with **Start again**.
+  **View › Reload** starts a new engine too, so what runs stops (it asks first).
+- Links of an answer open in your browser, web and mail links only.
+- **To update it**, quit it and run the install line again. If the app and `hae` are of two versions, the page shows the install
+  line with **Copy**.
+
+Limits: the window saves no files, so export the team's board with `hae team export`. The app is not signed by Apple, so there is no
+app to download with a browser; the install line is the only way to get it. After an update macOS may ask again for access to
+Documents, Desktop or Downloads. Opened with `hae app`, it may show a plain icon in the Dock. An app moved out of `~/Applications` is no
+longer updated or removed by the script. YOLO is not offered in the app. On Linux there is no app yet: `hae app` says so, and `hae serve
+--open` is the way.
+
 ## Themes
 
 The page follows the system's light or dark setting. The palette (⌘K) offers the other two of **Switch to the dark
@@ -508,12 +645,10 @@ Pairing).
 
 The page takes two kinds of secret: a model provider's key, in the set-up, and the value a server needs, in
 **Settings › Connections**. Each is sent once to `hae serve` on this machine over the paired connection (not encrypted;
-it does not leave this machine), written to a file only you can read and never sent back. Every other secret and sign-in
-stays in the terminal:
+it does not leave this machine), written to a file only you can read and never sent back. Signing in to a server or a forge is in
+the page too, and `hae mcp login` and `hae forge login` still do the same. In the terminal only:
 
-- `hae mcp login <server>` (and `logout`): MCP sign-in ([MCP.md](MCP.md)).
 - `hae mcp import`: copy the servers of another tool.
-- `hae forge login <host>`: the sign-in to GitHub or your own Gitea ([TEAM.md](TEAM.md)).
 - `hae skills install <identifier>` and the other `skills` commands.
 - Provider keys from the environment: set them where `hae serve` runs and restart it (a key typed in the set-up needs
   no restart). `hae key set|list|remove` manages the key file from a terminal.
@@ -563,12 +698,18 @@ or remote script (CSP). No TLS: loopback only, by design.
 ## What is alpha, known limits
 
 - Look and wording may still change. Tested in Chrome on macOS only (see Status).
-- Not shown because the engine does not send it: tool durations, per-message times, a trust item's "first seen" date;
-  rename works for the open chat only.
+- Not shown because the engine does not send it: tool durations, per-message times, a trust item's "first seen" date.
+- A chat that is open in a terminal gets the terminal's title back when the terminal saves it next.
 - A command line (`/review …`) appears only in the tab that sent it; a turn a command starts can mark a waiting prompt
   as started one turn early until the turn ends (the transcript is right afterwards).
-- A queued prompt cannot be withdrawn.
-- MCP and forge sign-in, installing skills and every secret but a model provider's key and a server's value stay in the terminal
+- What is attached to a queued prompt cannot be changed, and a queued prompt cannot be turned into a steer. A window opened
+  while prompts wait shows them without the number of attachments.
+- A steer does not start the turn's step limit again. Search and a team record show a steered turn by its first message.
+- A reload forgets which message you were editing (the words stay), and a text file attached from your computer has to be attached
+  again.
+- A picture of more than 48 megapixels shows its name and size until you open it.
+- The limits of the terminals are [with them](#a-terminal-under-the-chat).
+- Installing skills, importing servers and every secret but a model provider's key and a server's value stay in the terminal
   (above); the settings the page does not take yet are listed under [Settings](#settings).
 - The set-up's key crosses from the browser to `hae serve` unencrypted, on this machine only (root can read loopback
   traffic); a key is not wiped from the browser tab's memory; a page that was taken over can replace or remove a saved
@@ -595,7 +736,7 @@ or remote script (CSP). No TLS: loopback only, by design.
 
 ### `hae serve --stdio`
 
-The same JSON-RPC protocol as the page (`docs/design/WIRE-V1.md`), one message per line on stdin/stdout, with no web UI
+The same JSON-RPC protocol as the page, one message per line on stdin/stdout, with no web UI
 and no pairing. It never decides trust. Example:
 
 ```sh
@@ -605,7 +746,7 @@ printf '%s\n' \
 ```
 
 A client that declares `"auto_respond": true` in its capabilities gets the asks answered by the policy of
-`hae run` (docs/design/notes/UI5.md); trust items stay pending.
+`hae run`; trust items stay pending.
 
 ### `hae acp` (editors)
 
@@ -623,4 +764,3 @@ Zed (**not run here**; from Zed's external-agents page): add to `settings.json`
 ```
 
 Zed's command palette `dev: open acp logs` shows the exchange; Haecceity's log is `<state_dir>/log/hae.log`.
-Details and limits: docs/design/notes/UI6.md.

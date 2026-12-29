@@ -27,6 +27,8 @@ function summary(blocks: Block[]): string[] {
         return `--- ${b.text}`;
       case "command":
         return `/${b.name} ${b.format}${b.isError ? " error" : ""}: ${b.text.split("\n")[0]}`;
+      case "line":
+        return `line: ${b.text}`;
       case "verdict":
         return `verdict ${b.verdict.evidence}: ${b.verdict.summary}`;
     }

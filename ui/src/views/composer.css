@@ -29,6 +29,72 @@
   white-space: nowrap;
 }
 
+/* A waiting message's two acts, and the field in its place (PG1). */
+.next li:has(.next-acts) {
+  align-items: center;
+  min-height: 28px;
+  padding: 0;
+}
+
+.next-with {
+  flex: none;
+  margin-left: calc(-1 * var(--space-1));
+  white-space: pre;
+}
+
+.next-acts {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.next-editing .next-word {
+  padding-top: 7px;
+}
+
+.next-edit {
+  flex: 1;
+  min-width: 0;
+}
+
+.next-edit .field {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  max-height: 160px;
+  padding: 5px 10px;
+  color: var(--ink);
+  font: inherit;
+  line-height: var(--lh-ui);
+  resize: none;
+  field-sizing: content;
+}
+
+.next-edit p {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+  font-size: var(--t-meta);
+}
+
+.next-edit .next-bad {
+  color: var(--fail);
+}
+
+.next-two {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1-5);
+}
+
+.next-keys {
+  margin-left: var(--space-1);
+  font-size: var(--t-meta);
+}
+
 .composer-wrap {
   position: relative;
 }
@@ -274,6 +340,16 @@
 .slash-project {
   color: var(--attn);
   font-size: var(--t-meta);
+}
+
+.slash-server {
+  display: block;
+  max-width: 16ch;
+  overflow: hidden;
+  font-size: var(--t-meta);
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .picker,
@@ -886,6 +962,19 @@
   text-underline-offset: 3px;
 }
 
+/* A server's resource: its name in ink, then its address, which loses its end (MP2) */
+.att-hit .att-res {
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-hit .att-res b {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
 .att-hit.att-in .att-path,
 .att-hit.att-in .att-path b {
   color: var(--ink-3);
@@ -1009,5 +1098,47 @@
   /* The three acts need the room: the model comes back when the message is sent. */
   .composer-row:has(.att-do) .model-pick {
     display: none;
+  }
+}
+
+/* ── Editing: a line on top of the composer ── */
+.rw-band {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.rw-band p {
+  margin: 0;
+}
+
+.rw-band b {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.rw-band-acts {
+  display: flex;
+  flex: none;
+  gap: var(--space-3);
+}
+
+.rw-band .link {
+  color: var(--ink);
+}
+
+@media (max-width: 860px) {
+  .rw-band {
+    display: block;
+  }
+
+  .rw-band .rw-band-acts {
+    margin-top: var(--space-1);
   }
 }

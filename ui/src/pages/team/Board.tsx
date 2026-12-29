@@ -4,14 +4,23 @@
 // opens in place to its history and what it connects to (Show in map). "Unpin" takes back the person's own pin, and a
 // lead's any (`/card unpin`, T96-004): the card moves by itself again.
 import { useState, type DragEvent, type ReactNode } from "react";
+import { app } from "../../state/app";
+import { refusalText } from "../../state/dialogs";
+import { useStore } from "../../state/store";
 import { visible } from "../../text/visible";
+import { inApp } from "../../wire/app";
 import { age, cardRef, LANE_NAME, LANES, login, pinArgs, pinner, repoLabel, statusBy, at, type Board as BoardData, type BoardCard, type Lane, type Role } from "./data";
-import { showTeam } from "./state";
+import { exportBoard, showTeam } from "./state";
 import { PersonLink } from "./Team";
 import { useAct } from "./useAct";
 import { BoardCameFrom } from "../knowledge/Chat";
 import { openSheet } from "../../dialogs/ChatSheets";
 import { W } from "../knowledge/chats";
+
+/** Beside a button that writes, in a window that was opened to look. */
+const LOOK_ONLY = "this tab may not write";
+/** The desktop app's window refuses every download (DESKTOP-APP.md S4 to S8). */
+const NO_FILES = "This window saves no files. Run hae team export in a terminal.";
 
 export function Board({
   board,
@@ -33,6 +42,11 @@ export function Board({
   const [over, setOver] = useState<Lane | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const canPin = role === "lead" || role === "member";
+  // Only a window that may write saves a file (as PG1 and PG2: the host said so in `initialize`).
+  const may = useStore(app, (s) => !!s.attach);
+  const no = !may ? LOOK_ONLY : inApp ? NO_FILES : null;
+  const [saved, setSaved] = useState<{ said?: string; error?: string }>({});
+  const [saving, setSaving] = useState(false);
   if (!board)
     return (
       <p className="page-error" role="alert">
@@ -63,10 +77,23 @@ export function Board({
     if (c) move(e.nativeEvent, c, lane);
   };
   const total = cards.length;
+  const count = total === 1 ? "1 card" : `${total} cards`;
+  const save = () => {
+    if (saving) return;
+    setSaving(true);
+    setSaved({});
+    const read = board.cached_age === null ? "the forge was never read" : `the forge was read ${age(board.cached_age)} ago`;
+    exportBoard(board.repository)
+      .then(
+        (name) => setSaved({ said: `wrote ${name} (${count} in ${lanes.length} lanes; ${read})` }),
+        (e) => setSaved({ error: refusalText(e) }),
+      )
+      .finally(() => setSaving(false));
+  };
   return (
     <div className="board-wrap">
       <p className="team-lede">
-        {board.repository ? visible(repoLabel(board.repository)) : "Every repository in the team's scope"} · {total === 1 ? "1 card" : `${total} cards`}
+        {board.repository ? visible(repoLabel(board.repository)) : "Every repository in the team's scope"} · {count}
         {board.cached_age !== null ? ` · forge data cached ${age(board.cached_age)} ago` : ""}
         {canPin ? " · drag a card to pin its lane" : ""}
         {canPin && (
@@ -76,8 +103,22 @@ export function Board({
               {W.newCard}
             </button>
           </>
-        )}
+        )}{" "}
+        <button type="button" className="btn btn-ghost btn-sm" disabled={no !== null} title={no ?? undefined} aria-busy={saving || undefined} onClick={save}>
+          Export the board…
+        </button>
       </p>
+      {no && <p className="row-meta">{no}</p>}
+      {saved.said && (
+        <p className="board-saved" role="status">
+          {visible(saved.said)}
+        </p>
+      )}
+      {saved.error && (
+        <p className="page-error" role="alert">
+          {visible(saved.error)}
+        </p>
+      )}
       <div className="team-live visually-hidden" aria-live="polite">
         {pin.said}
       </div>

@@ -40,6 +40,8 @@ pub enum Call {
     },
     Truncate,
     Connect,
+    Bind,
+    Listen,
     /// `ptrace(request, pid)`: only the two requests that attach get here.
     Attach,
     /// `process_vm_readv` and `process_vm_writev`.
@@ -113,6 +115,8 @@ pub const CALLS: &[(c_long, Call)] = &[
     (libc::SYS_symlinkat, Call::Symlink { at: true }),
     (libc::SYS_truncate, Call::Truncate),
     (libc::SYS_connect, Call::Connect),
+    (libc::SYS_bind, Call::Bind),
+    (libc::SYS_listen, Call::Listen),
     (libc::SYS_ptrace, Call::Attach),
     (libc::SYS_process_vm_readv, Call::Memory),
     (libc::SYS_process_vm_writev, Call::Memory),

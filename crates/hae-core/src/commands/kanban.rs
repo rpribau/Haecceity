@@ -146,6 +146,61 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     Ok(Reply::plain(out.join("\n")).with_data(data))
 }
 
+/// The board as a file for people without Haecceity (docs/design/V0.3.2-PART-B.md §2).
+pub struct BoardExport {
+    /// The file's name, made of the team's.
+    pub name: String,
+    pub html: String,
+    /// `12 cards in 5 lanes; the forge was read 12 min ago`.
+    pub said: String,
+}
+
+/// `hae team export` and the wire's `team/export`: the board of `repository` (every one when `None`) as the
+/// team store of this machine has it. Reads only: no sync, no forge, and nothing is created.
+pub fn export_board(
+    config: &hae_config::TeamConfig,
+    data_dir: &std::path::Path,
+    repository: Option<&str>,
+) -> Result<BoardExport, String> {
+    let words = |e: &dyn std::fmt::Display| visible(&e.to_string());
+    let Some(remote) = config.repository.as_deref() else {
+        return Err("no team yet: start or join one on the Team page".into());
+    };
+    let team = hae_team::TeamPaths::new(data_dir, remote);
+    let store = hae_knowledge::SqliteStore::open_read_only(&team.store_dir())
+        .map_err(|e| words(&e))?
+        .ok_or("nothing of the team is on this machine yet: join it or sync it on the Team page")?;
+    let state = hae_team::state::State::load(&team).map_err(|e| words(&e))?;
+    let repository = repository
+        .map(|r| named(&store, r.trim_start_matches("repo:"), None))
+        .transpose()?;
+    let now = now();
+    let board =
+        hae_team::kanban::published_board(&store, repository.as_deref(), config.stalled_days, now)
+            .map_err(|e| words(&e))?;
+    // Before a verified roster the team has no name: its repository's.
+    let address = hae_protocol::text::safe_url(remote);
+    let name = match &state.roster {
+        Some(r) if !r.name.is_empty() => &r.name,
+        _ => (address.trim_end_matches('/').rsplit('/').next())
+            .map_or("", |n| n.trim_end_matches(".git")),
+    };
+    let cards: usize = board.lanes.iter().map(|l| l.cards.len()).sum();
+    Ok(BoardExport {
+        name: hae_team::export::file_name(name, now),
+        html: hae_team::export::html(&board, name, state.last_sync, now),
+        said: format!(
+            "{cards} {} in {} lanes; {}",
+            if cards == 1 { "card" } else { "cards" },
+            board.lanes.len(),
+            board.cached_age.map_or_else(
+                || "the forge was never read".into(),
+                |age| format!("the forge was read {}", ago(age))
+            )
+        ),
+    })
+}
+
 /// The key of the one repository of the team's map that `name` ends (T103-010); of several, the
 /// one on the host of `here`, this project's.
 pub(super) fn named(

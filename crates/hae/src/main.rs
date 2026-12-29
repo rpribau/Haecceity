@@ -43,6 +43,8 @@
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::{LazyLock, Mutex};
+#[cfg(unix)]
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -127,7 +129,7 @@ struct Cli {
     session: Option<String>,
     /// Start permission mode: manual (edits and commands ask), accept-edits, plan (read-only,
     /// ends with a plan to approve) or auto (only hae's guards ask). Default: `tui.permission_mode`
-    /// or manual in the TUI, auto for `hae run`.
+    /// or manual in the TUI and `hae serve`, auto for `hae run`.
     #[arg(long, global = true, value_enum, value_name = "MODE")]
     permission_mode: Option<ModeArg>,
     /// TUI only: start in yolo (asks nothing except project code, hae's config files and
@@ -433,28 +435,42 @@ async fn until_signal(work: impl Future<Output = ExitCode>) -> ExitCode {
     let stop = || async {
         let _ = tokio::task::spawn_blocking(hae_config::tree::stop_all).await;
     };
-    let (Ok(mut term), Ok(mut hangup)) = (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::hangup()),
-    ) else {
-        return work.await;
-    };
-    let mut interrupt = (!serve)
-        .then(|| signal(SignalKind::interrupt()).ok())
-        .flatten();
+    let mut caught: Vec<_> = (ending_signals().into_iter())
+        .filter(|n| !(serve && *n == SignalKind::interrupt().as_raw_value()))
+        .filter_map(|n| Some((n, signal(SignalKind::from_raw(n)).ok()?)))
+        .collect();
+    let next = std::future::poll_fn(|cx| {
+        (caught.iter_mut())
+            .find_map(|(n, s)| matches!(s.poll_recv(cx), Poll::Ready(Some(()))).then_some(*n))
+            .map_or(Poll::Pending, Poll::Ready)
+    });
     let number = tokio::select! {
         code = work => {
             stop().await;
             return code;
         }
-        _ = term.recv() => SignalKind::terminate(),
-        _ = hangup.recv() => SignalKind::hangup(),
-        Some(_) = async { interrupt.as_mut()?.recv().await } => SignalKind::interrupt(),
+        number = next => number,
     };
     // `work` is dropped: the front end says nothing about what the stop does to the turn.
     stop().await;
     // Not a return: the runtime would wait for whatever blocks on the terminal or a pipe.
-    std::process::exit(128 + number.as_raw_value())
+    std::process::exit(128 + number)
+}
+
+/// T117-005: every signal that would end `hae` by default and may be caught. Not those of a crash
+/// (SEGV, ABRT and the like), nor SIGPIPE, which Rust ignores.
+#[cfg(unix)]
+fn ending_signals() -> Vec<i32> {
+    use nix::sys::signal::Signal::*;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut signals = vec![
+        SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU,
+        SIGXFSZ,
+    ];
+    // Elsewhere SIGIO is ignored by default.
+    #[cfg(target_os = "linux")]
+    signals.extend([SIGIO, SIGPWR, SIGSTKFLT]);
+    signals.into_iter().map(|s| s as i32).collect()
 }
 
 /// Whether a panic is `print!` or `eprint!` finding its pipe closed.
@@ -699,7 +715,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     }
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     if let Some(Command::App) = cli.command {
-        return Ok(app_cmd::run(&cwd));
+        // T134-007: the mode reaches the window's engines; dropped, a chat could start looser.
+        let mode = cli.permission_mode.and_then(|m| m.to_possible_value());
+        return Ok(app_cmd::run(&cwd, mode.as_ref().map(|m| m.get_name())));
     }
     // Before any child starts: the socket is nobody else's.
     let channel = match cli.command {
@@ -809,6 +827,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             stdio,
             app: channel,
             yolo_allowed: yolo,
+            start_mode: cli.permission_mode.map(Into::into),
             max_sessions,
             version: env!("CARGO_PKG_VERSION").to_owned(),
         };
@@ -984,8 +1003,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         headless: first.is_some(),
         person: first.is_none(),
         questions: first.is_none() || questions,
-        // AT6 turns it on with the terminal's question
-        snippet_ask: false,
+        snippet_ask: first.is_none(),
         uploads: Default::default(),
     });
     let plan = mode == PermissionMode::Plan;
@@ -1010,8 +1028,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 hae_core::person_subagents(&host.loaded().config),
                 host.cwd().to_path_buf(),
             );
-            state.set_commands(catalogs.commands.iter().map(Into::into).collect());
             state.set_builtins(catalogs.core_builtins.clone());
+            // AT6: read again once a snippet is saved or deleted
+            let source = host.clone();
+            state.set_command_source(Box::new(move || {
+                source.commands().iter().map(Into::into).collect()
+            }));
             // UIB1: starred models first, in the table's order otherwise.
             let source = host.clone();
             state.set_model_source(Box::new(move || {
@@ -1390,8 +1412,15 @@ fn trace_table(text: &str) -> String {
         "{:<4} {:<4} {:<6} {:<10} {}\n",
         "turn", "step", "class", "exit", "command or path"
     );
-    for record in text.lines().filter_map(|l| serde_json::from_str(l).ok()) {
+    let records: Vec<TraceRecord> = (text.lines())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let left = hae_core::left(&records);
+    for (record, left) in records.into_iter().zip(left) {
         match record {
+            TraceRecord::Turn {
+                turn, child: None, ..
+            } if left => out.push_str(&format!("{turn:<4} left the chat\n")),
             TraceRecord::Call {
                 turn,
                 step,
@@ -1708,10 +1737,18 @@ async fn headless(
     let mut labels = std::collections::HashMap::new();
     // The answer's last line is still open: the plan or question after it starts on its own (T108-003).
     let mut mid_line = false;
+    // A tool call or a reminder came after the last text: what follows is another step (T119-009).
+    let mut stepped = false;
     let mut last_error = None;
     while let Some(event) = events.recv().await {
         match &event {
-            AgentEvent::TextDelta { text } if !text.is_empty() => mid_line = !text.ends_with('\n'),
+            AgentEvent::ToolCallStarted { .. } | AgentEvent::Reminder { .. } => stepped = true,
+            AgentEvent::TextDelta { text } if !text.is_empty() => {
+                if std::mem::take(&mut stepped) && mid_line && format == Format::Text {
+                    println!();
+                }
+                mid_line = !text.ends_with('\n');
+            }
             AgentEvent::PermissionRequested { request }
                 if format == Format::Text
                     && std::mem::take(&mut mid_line)
@@ -2362,6 +2399,7 @@ mod tests {
             description: description.into(),
             takes_args,
             project,
+            snippet: false,
         };
         assert_eq!(
             row("explain"),
@@ -2434,6 +2472,7 @@ mod tests {
                 description: "[ticker]  quotes skill".into(),
                 takes_args: true,
                 project: false,
+                snippet: false,
             })
         );
         assert!(row("local").is_some_and(|r| r.project && !r.takes_args));

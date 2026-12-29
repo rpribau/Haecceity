@@ -273,23 +273,31 @@ async fn the_team_clone_asks_hae_for_the_forge_token() {
     )
     .unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    // A `git` that records what it was given, asks its askpass like git does, then fails. It
-    // answers Haecceity's version check (T49-010) as a supported git.
+    // A `git` that records each call in a file of its own (arguments and environment), answers
+    // Haecceity's version check (T49-010) as a supported git and the config reads before the
+    // clone as a git with nothing set (T134-005), and asks its askpass like git does when it was
+    // given one, then fails.
     let bin = p.home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let log = p.home.path().join("git.log");
+    let calls = p.home.path().join("git-calls");
+    std::fs::create_dir_all(&calls).unwrap();
     let script = format!(
         "#!/bin/sh\n\
+         log='{calls}'/$$\n\
+         {{ echo \"ARGS $*\"; env; }} >> \"$log\"\n\
          if [ \"$1\" = --version ]; then echo 'git version 2.56.0'; exit 0; fi\n\
-         {{ echo \"ARGS $*\"; env; }} >> '{log}'\n\
+         case \" $* \" in\n\
+           *' config '*) exit 0 ;;\n\
+           *' ls-remote --get-url '*) for last; do :; done; echo \"$last\"; exit 0 ;;\n\
+         esac\n\
          if [ -n \"$GIT_ASKPASS\" ]; then\n\
-           echo \"USER $(\"$GIT_ASKPASS\" \"Username for 'https://github.com': \")\" >> '{log}'\n\
-           echo \"PASS $(\"$GIT_ASKPASS\" \"Password for 'https://x-access-token@github.com': \")\" >> '{log}'\n\
-           echo \"EVIL $(\"$GIT_ASKPASS\" \"Password for 'https://evil.example': \")\" >> '{log}'\n\
+           echo \"USER $(\"$GIT_ASKPASS\" \"Username for 'https://github.com': \")\" >> \"$log\"\n\
+           echo \"PASS $(\"$GIT_ASKPASS\" \"Password for 'https://x-access-token@github.com': \")\" >> \"$log\"\n\
+           echo \"EVIL $(\"$GIT_ASKPASS\" \"Password for 'https://evil.example': \")\" >> \"$log\"\n\
          fi\n\
          echo 'fatal: repository not found' >&2\n\
          exit 128\n",
-        log = log.display()
+        calls = calls.display()
     );
     let git = bin.join("git");
     std::fs::write(&git, script).unwrap();
@@ -311,25 +319,58 @@ async fn the_team_clone_asks_hae_for_the_forge_token() {
     .await;
     assert!(!run.success, "the fake git fails the clone: {run:?}");
     assert!(!run.stdout.contains(token) && !run.stderr.contains(token));
-    let log = std::fs::read_to_string(&log).unwrap();
-    let (asked, rest): (Vec<&str>, Vec<&str>) = log
-        .lines()
-        .partition(|l| l.starts_with("USER ") || l.starts_with("PASS ") || l.starts_with("EVIL "));
-    assert!(log.contains("ARGS "), "{log}");
-    assert!(
-        rest.iter()
-            .any(|l| *l == format!("GIT_ASKPASS={}", common::BIN)),
-        "{log}"
-    );
-    assert!(rest.contains(&"HAE_GIT_ASKPASS=github.com"), "{log}");
-    assert!(
-        !rest.iter().any(|l| l.contains(token)),
-        "the token in git's argv or environment: {log}"
-    );
-    assert_eq!(
-        asked,
-        ["USER x-access-token", &format!("PASS {token}"), "EVIL "]
-    );
+    // The sign-in goes to the clone and to no other call, whatever was run before it.
+    let mut signed_in = 0;
+    for entry in std::fs::read_dir(&calls).unwrap() {
+        let log = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let (asked, rest): (Vec<&str>, Vec<&str>) = log.lines().partition(|l| {
+            l.starts_with("USER ") || l.starts_with("PASS ") || l.starts_with("EVIL ")
+        });
+        assert!(
+            !rest.iter().any(|l| l.contains(token)),
+            "the token in git's argv or environment: {log}"
+        );
+        if !rest.iter().any(|l| l.starts_with("HAE_GIT_ASKPASS")) {
+            assert!(!rest.iter().any(|l| l.starts_with("GIT_ASKPASS=")), "{log}");
+            assert!(asked.is_empty(), "{log}");
+            continue;
+        }
+        signed_in += 1;
+        assert!(
+            rest[0].contains(" clone ")
+                && rest[0].contains(" https://github.com/acme/team-knowledge "),
+            "{log}"
+        );
+        assert!(
+            rest.iter()
+                .any(|l| *l == format!("GIT_ASKPASS={}", common::BIN)),
+            "{log}"
+        );
+        assert!(rest.contains(&"HAE_GIT_ASKPASS=github.com"), "{log}");
+        assert_eq!(
+            asked,
+            ["USER x-access-token", &format!("PASS {token}"), "EVIL "]
+        );
+    }
+    assert_eq!(signed_in, 1, "one clone with the sign-in");
+    // No file holds the token but the sign-in itself (and this test's record of the answers).
+    let mut folders = vec![p.home.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() && path != calls {
+                folders.push(path);
+            } else if kind.is_file() && path != file {
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    !bytes.windows(token.len()).any(|w| w == token.as_bytes()),
+                    "the token in {}",
+                    path.display()
+                );
+            }
+        }
+    }
 }
 
 /// TK6 (audit F13): a team repository the forge reports above `team.max_clone_mib` is not
@@ -720,4 +761,143 @@ async fn init_at_a_terminal_writes_the_team_to_the_user_config() {
     assert!(output.contains("wrote `\"team\""), "{output}");
     let written = std::fs::read_to_string(p.home.path().join("config/hae/hae.jsonc")).unwrap();
     assert!(written.contains(&url), "{written}");
+}
+
+// ── TX1 (docs/design/V0.3.2-PART-B.md §2): `hae team export` ──
+
+/// A team of one with two cards on this machine; its config.
+async fn board(p: &Project) -> Value {
+    use hae_knowledge::{Batch, Evidence, NewEdge, NewNode, NodeKind, Origin, Relation};
+    use hae_knowledge::{SqliteStore, Store, Trust};
+    let url = bare(p);
+    let run = team(p, &json!({}), &["init", &url, "--as", "github.com/lead"]).await;
+    assert!(run.success, "{run:?}");
+    let config = json!({"team": {"repository": url}});
+    let run = team(p, &config, &["sync"]).await;
+    assert!(run.success, "{run:?}");
+    let paths = hae_team::TeamPaths::new(&p.home.path().join("data/hae"), &url);
+    let store = SqliteStore::open(&paths.store_dir(), &paths.clone_dir(), 1).unwrap();
+    let mut batch = Batch::default();
+    for n in [7, 8] {
+        batch.nodes.push(NewNode {
+            key: format!("card:github.com/acme/billing#{n}"),
+            kind: NodeKind::Card,
+            label: format!("Card <{n}>"),
+            text: String::new(),
+            origin: Origin::Det,
+            source: "team".into(),
+            confidence: 1.0,
+            evidence: Evidence::default(),
+            valid_from: 1,
+            extra: json!({"number": n}),
+            trust: Trust::Structural,
+            author: None,
+            packet: None,
+        });
+        batch.edges.push(NewEdge {
+            src_key: format!("card:github.com/acme/billing#{n}"),
+            dst_key: paths.key(),
+            relation: Relation::MemberOf,
+            origin: Origin::Det,
+            source: "team".into(),
+            confidence: 1.0,
+            evidence: Evidence::default(),
+            valid_from: 1,
+            trust: Trust::Structural,
+            author: None,
+            packet: None,
+            extra: json!({}),
+        });
+    }
+    store.apply(batch, 1).unwrap();
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_writes_the_file_and_refuses_to_replace_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let run = team(&p, &json!({}), &["export"]).await;
+    assert!(
+        !run.success && run.stderr.contains("no team yet"),
+        "{run:?}"
+    );
+    let config = board(&p).await;
+    let files = || {
+        let mut names: Vec<String> = (std::fs::read_dir(&p.dir).unwrap())
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains("html"))
+            .collect();
+        names.sort();
+        names
+    };
+    let run = team(&p, &config, &["export"]).await;
+    assert!(run.success, "{run:?}");
+    let [name] = &files()[..] else {
+        panic!("{:?}", files())
+    };
+    assert_eq!(
+        run.stdout,
+        format!("wrote {name} (2 cards in 5 lanes; the forge was never read)\n")
+    );
+    assert!(name.starts_with("hae-board-"), "{name}");
+    let html = std::fs::read_to_string(p.path(name)).unwrap();
+    assert!(html.contains("Card &lt;7&gt;") && html.contains("Card &lt;8&gt;"));
+    let mode = |n: &str| p.path(n).metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(name) & !0o644, 0, "{:o}", mode(name));
+
+    // There already: the default name and a named one are refused, and stay as they are.
+    let run = team(&p, &config, &["export"]).await;
+    assert!(
+        !run.success && run.stderr.contains("already there"),
+        "{run:?}"
+    );
+    p.write("mine.html", "mine");
+    let run = team(&p, &config, &["export", "--out", "mine.html"]).await;
+    assert!(!run.success && run.stderr.contains("--force"), "{run:?}");
+    assert_eq!(
+        std::fs::read_to_string(p.path("mine.html")).unwrap(),
+        "mine"
+    );
+    let run = team(&p, &config, &["export", "--out", "mine.html", "--force"]).await;
+    assert!(run.success, "{run:?}");
+    let now = std::fs::read_to_string(p.path("mine.html")).unwrap();
+    assert!(now.starts_with("<!doctype html>"));
+    // Nothing is left beside them.
+    assert_eq!(files(), [name.clone(), "mine.html".into()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_under_a_session_is_refused() {
+    let p = Project::new();
+    let config = board(&p).await;
+    let mark = [(hae_protocol::UNDER_SESSION, "1")];
+    let args = ["team", "export", "--out", "board.html"];
+    let run = hae_env(&p, &config, &args, &mark).await;
+    assert!(!run.success && run.stderr.contains("session"), "{run:?}");
+    assert!(!p.path("board.html").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_through_a_link_is_refused() {
+    let p = Project::new();
+    let config = board(&p).await;
+    p.write("target.txt", "kept");
+    for (link, to) in [
+        ("to-a-file.html", "target.txt"),
+        ("to-nothing.html", "new.txt"),
+    ] {
+        std::os::unix::fs::symlink(p.path(to), p.path(link)).unwrap();
+        for force in [&[][..], &["--force"]] {
+            let args = [&["export", "--out", link], force].concat();
+            let run = team(&p, &config, &args).await;
+            assert!(!run.success && run.stderr.contains("is a link"), "{run:?}");
+        }
+        assert!(p.path(link).is_symlink());
+    }
+    assert_eq!(
+        std::fs::read_to_string(p.path("target.txt")).unwrap(),
+        "kept"
+    );
+    assert!(!p.path("new.txt").exists());
 }

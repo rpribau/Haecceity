@@ -834,3 +834,174 @@ async fn a_folder_outside_the_project_is_a_listing_after_the_outside_ask() {
         assert_eq!(text.contains("outside=\"true\""), taken, "{text}");
     }
 }
+
+/// An engine with the MCP fixture as the server `fx`, once it has said what it offers. `person`:
+/// whether a person drives it.
+#[cfg(unix)]
+async fn with_server(replies: usize, person: bool, vision_model: bool) -> Harness {
+    let exe = std::env::current_exe().unwrap();
+    let fixture = exe
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("examples/fixture_server");
+    assert!(fixture.exists(), "build the MCP fixture first");
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = if vision_model { vision() } else { json!({}) };
+    config["mcp"] = json!({"fx": {
+        "type": "local", "command": [fixture],
+        "environment": {"HAE_FIXTURE_RESOURCES": "1",
+            "HAE_FIXTURE_RESOURCE_LOG": dir.path().join("log")},
+    }});
+    let provider = ScriptedProvider::new((0..replies).map(|_| text("ok")).collect());
+    let tools = ToolRegistry::with_builtins();
+    let mut d = deps(dir.path(), provider.clone(), tools, config);
+    d.start_mcp = true;
+    d.config_write = person;
+    let mut h = Harness::from_deps(d, provider, dir).await;
+    loop {
+        if let AgentEvent::McpOffers {
+            resources, prompts, ..
+        } = recv(&mut h.handle).await
+        {
+            assert_eq!((resources, prompts.len()), (8, 0));
+            return h;
+        }
+    }
+}
+
+/// docs/design/V0.3.2-PART-B.md §5.3 (MP2): the text of a server's resource goes in the block of an
+/// attached file that names the server, hostile text included, and the chat shows its name.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_resource_is_attached_in_its_block() {
+    let mut h = with_server(3, true, true).await;
+    let refs = vec![url("mcp:fx:fx://note"), url("mcp:fx:fx://hostile")];
+    let events = send(&mut h, input("is it fixed?", refs)).await;
+    let shown = attached(&events);
+    assert_eq!(shown[0].name, "ABC-12: Export stops");
+    assert_eq!(shown[0].url.as_deref(), Some("mcp:fx:fx://note"));
+    assert_eq!((shown[0].kind, shown[0].bytes), (AttachKind::File, 22));
+    assert!(shown[1].name.starts_with("bad\\u{1b}[2J"), "{shown:?}");
+    let (message, _) = sent(&h, 0);
+    assert!(message.starts_with(&format!("is it fixed?\n\n{ATTACHED_HEAD}")));
+    let block = "<file source=\"mcp:fx\" uri=\"fx://note\" bytes=\"22\" lines=\"2\">\n\
+         Export stops\nwhen busy\n</file>";
+    assert!(message.contains(block), "{message}");
+    // The hostile one closes nothing and speaks as nobody.
+    assert_eq!(message.matches("</file>").count(), 2, "{message}");
+    // (The one reminder is the harness's own, above the blocks.)
+    assert_eq!(message.matches("<system-reminder>").count(), 1, "{message}");
+    assert!(message.contains("&lt;/ FILE >"), "{message}");
+    assert!(message.contains("\\u{202e}") && !message.contains('\u{202e}'));
+
+    // A long one has the cap of a file, and says what is missing.
+    let events = send(&mut h, input("all of it", vec![url("mcp:fx:fx://large")])).await;
+    assert!(
+        attached(&events)[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("first 2000 lines")
+    );
+    let (message, _) = sent(&h, 1);
+    assert!(message.contains("The server has the rest.)"), "{message}");
+    assert!(message.len() < 52 * 1024);
+
+    // A picture is the chat's, by its bytes; what is neither is refused by name.
+    let refs = ["shot", "wide", "sound", "gone"].map(|r| url(&format!("mcp:fx:fx://{r}")));
+    let events = send(&mut h, input("look", refs.to_vec())).await;
+    let shown = attached(&events);
+    assert_eq!(shown[0].kind, AttachKind::Image);
+    assert_eq!(shown[0].picture.as_ref().unwrap().media_type, "image/png");
+    assert!(shown[1].refused.as_deref().unwrap().contains("8001x1"));
+    let said = errors(&events);
+    let only = "the recording was not attached: only text and pictures are read from a server";
+    assert!(said.contains(&only.to_owned()), "{said:?}");
+    assert!(
+        shown[3]
+            .refused
+            .as_deref()
+            .unwrap()
+            .contains("did not give it"),
+        "{shown:?}"
+    );
+    let (message, _) = sent(&h, 2);
+    assert!(
+        message.contains("[picture 1: \"the screenshot\", 2x1, image/png]"),
+        "{message}"
+    );
+
+    // Asked for in the composer: `/mcp resources` answers with names and addresses.
+    h.send(Op::Command {
+        name: "mcp".into(),
+        args: "resources fx SCREEN".into(),
+    })
+    .await;
+    loop {
+        if let AgentEvent::CommandReply { data, .. } = recv(&mut h.handle).await {
+            assert_eq!((&data["total"], &data["matches"]), (&json!(8), &json!(1)));
+            assert_eq!(data["resources"][0]["uri"], "fx://shot");
+            assert_eq!(
+                (&data["state"], &data["server"]),
+                (&json!("ready"), &json!("fx"))
+            );
+            break;
+        }
+    }
+    for (args, says) in [
+        ("", "  resources: 8"),
+        ("resources nope", "no MCP server nope"),
+    ] {
+        h.send(Op::Command {
+            name: "mcp".into(),
+            args: args.into(),
+        })
+        .await;
+        loop {
+            if let AgentEvent::CommandReply { text, .. } = recv(&mut h.handle).await {
+                assert!(text.contains(says), "{text}");
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_counts_toward_the_ten() {
+    let mut h = with_server(1, true, false).await;
+    std::fs::write(h.project().join("a.txt"), "A\n").unwrap();
+    let mut refs: Vec<AttachRef> = (0..9).map(|i| url(&format!("mcp:fx:fx://n/{i}"))).collect();
+    refs.push(path("a.txt"));
+    refs.push(url("mcp:fx:fx://note"));
+    // The same one twice is one.
+    refs.insert(1, url("mcp:fx:fx://n/0"));
+    let events = send(&mut h, input("all", refs)).await;
+    let shown = attached(&events);
+    assert_eq!(shown.len(), 11);
+    assert!(shown[..10].iter().all(|a| a.refused.is_none()), "{shown:?}");
+    assert_eq!(
+        refusal(&h, 0, &events),
+        "one message carries at most 10 things"
+    );
+    let log = std::fs::read_to_string(h.dir.path().join("log")).unwrap();
+    assert_eq!(
+        log.matches("read ").count(),
+        9,
+        "the eleventh is not asked for: {log}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_where_no_person_drives_is_not_taken() {
+    let mut h = with_server(1, false, false).await;
+    let events = send(&mut h, input("look", vec![url("mcp:fx:fx://note")])).await;
+    assert_eq!(
+        refusal(&h, 0, &events),
+        "a server's resource is attached only where a person is present"
+    );
+    let log = std::fs::read_to_string(h.dir.path().join("log")).unwrap();
+    assert!(!log.contains("read "), "{log}");
+}

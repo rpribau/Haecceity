@@ -100,7 +100,7 @@ async fn now_commands_answer_during_a_turn_and_help_lists_the_front_ends() {
     loop {
         if let AgentEvent::Error { message } = recv(&mut h.handle).await {
             assert!(
-                message.starts_with("unknown command /pdw; did you mean /new, /pwd?"),
+                message.starts_with("unknown command /pdw; did you mean /btw, /new, /pwd?"),
                 "{message}"
             );
             break;

@@ -11,6 +11,7 @@ import type { SettingsTab } from "../../state/dialogs";
 import { connection, useStore } from "../../state/store";
 import { controller } from "../../start";
 import { visible } from "../../text/visible";
+import { inApp } from "../../wire/app";
 import { Control, Fact, type ControlEnv } from "./controls";
 import type { Origin, Setting } from "./data";
 import { change, notes, undo, type Labeller, type Worder } from "./save";
@@ -31,7 +32,7 @@ export const ORIGIN_WORDS: Record<Origin, string> = {
   imported: "From another tool's file in this project",
   project: "Set by this project",
 };
-const PAGE_ORIGIN = { chat: "This chat", browser: "This browser", profile: "The model's own", command_line: "Fixed when Haecceity started" } as const;
+const PAGE_ORIGIN = { chat: "This chat", browser: inApp ? "This computer" : "This browser", profile: "The model's own", command_line: "Fixed when Haecceity started" } as const;
 export type PageOrigin = keyof typeof PAGE_ORIGIN;
 const TONE: Partial<Record<Origin, string>> = { user: "mine", mcp_list: "mine", project: "project", imported: "project" };
 

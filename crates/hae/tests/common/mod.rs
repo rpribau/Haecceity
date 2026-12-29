@@ -236,13 +236,33 @@ pub fn calls(list: &[(&str, &str, Value)]) -> Reply {
 fn first_launch(home: &Path) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let out = Command::new(BIN)
-            .arg("--version")
-            .env_clear()
-            .env("HOME", home)
-            .output();
+        let out = output_of(
+            Command::new(BIN)
+                .arg("--version")
+                .env_clear()
+                .env("HOME", home),
+        );
         assert!(out.is_ok_and(|o| o.status.success()), "hae --version");
     });
+}
+
+/// Runs one spawn at a time. macOS sets close-on-exec only after it made a pipe, so a spawn on
+/// another thread hands its child the write end of this one's, and the pipe stays open as long as
+/// that child lives: "the output stayed open 10s after hae ended" (T115-004).
+pub fn spawned<T>(spawn: impl FnOnce() -> T) -> T {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    spawn()
+}
+
+/// `Command::output`, with the spawn through [`spawned`].
+pub fn output_of(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    spawned(|| cmd.spawn())?.wait_with_output()
 }
 
 /// A tempdir HOME with a `project/` working directory (canonical path, so macOS `/var` →
@@ -258,13 +278,12 @@ pub fn warm_binary() {
     static WARM: std::sync::Once = std::sync::Once::new();
     WARM.call_once(|| {
         let home = TempDir::new().unwrap();
-        let status = std::process::Command::new(BIN)
-            .arg("--version")
+        let mut cmd = std::process::Command::new(BIN);
+        cmd.arg("--version")
             .env_clear()
             .env("HOME", home.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
+            .stdout(std::process::Stdio::null());
+        let status = spawned(|| cmd.spawn()).and_then(|mut c| c.wait()).unwrap();
         assert!(status.success(), "hae --version: {status}");
     });
 }
@@ -322,11 +341,12 @@ impl Project {
 pub fn mechanism() -> bool {
     use hae_config::child::{Mode, Policy, WATCHED, encode};
     let nothing_closed = encode(&Policy::default()).unwrap();
-    let out = Command::new(BIN)
-        .args(["__session", &format!("--iso={nothing_closed}")])
-        .args(["/bin/sh", "-c", ":"])
-        .output()
-        .unwrap();
+    let out = output_of(
+        Command::new(BIN)
+            .args(["__session", &format!("--iso={nothing_closed}")])
+            .args(["/bin/sh", "-c", ":"]),
+    )
+    .unwrap();
     let mut why = String::from_utf8_lossy(&out.stderr).into_owned();
     if let Mode::Off(reason) = hae_core::isolation::decide(&Default::default(), None) {
         why = reason.sentence();
@@ -527,6 +547,17 @@ pub async fn hae_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Run {
+    hae_within(RUN_TIMEOUT, project, config, args, env).await
+}
+
+/// [`hae_env`] with its own hang guard.
+pub async fn hae_within(
+    limit: Duration,
+    project: &Project,
+    config: &Value,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Run {
     let mut cmd = Command::new(BIN);
     cmd.args(args)
         .current_dir(&project.dir)
@@ -552,7 +583,7 @@ pub async fn hae_env(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    tokio::task::spawn_blocking(move || run_with_timeout(cmd, RUN_TIMEOUT))
+    tokio::task::spawn_blocking(move || run_with_timeout(cmd, limit))
         .await
         .unwrap()
         .unwrap_or_else(|why| panic!("{why}"))
@@ -569,7 +600,7 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Run, String> 
         cmd.get_program(),
         cmd.get_args().collect::<Vec<_>>()
     );
-    let mut child = cmd.spawn().unwrap();
+    let mut child = spawned(|| cmd.spawn()).unwrap();
     let pipe = |mut r: Box<dyn Read + Send>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -781,12 +812,13 @@ pub fn gitea_repo(forge: &hae_fixture_forge::FakeForge, root: &Path, owner: &str
         &["init", "--bare", "-q", "-b", "main"][..],
         &["config", "receive.denyNonFastForwards", "true"][..],
     ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&bare)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
+        let out = output_of(
+            Command::new("git")
+                .args(args)
+                .current_dir(&bare)
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+        )
+        .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
     let root = root.to_path_buf();

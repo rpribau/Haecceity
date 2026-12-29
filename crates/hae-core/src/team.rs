@@ -684,6 +684,21 @@ struct Published {
     id: String,
     /// [`hae_team::packet::work`] of it.
     work: String,
+    /// When the person published it; 0 in a row of before 0.3.2.
+    #[serde(default)]
+    at: u64,
+}
+
+/// What a chat's place says of its work record ([`TeamCore::record_of`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatRecord {
+    /// `published`, `waiting` (it has not left this machine) or `none`.
+    pub state: &'static str,
+    /// The day it was published, when it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+    /// It goes only when the person publishes it. A `waiting` one without this goes at the next sync.
+    pub publish: bool,
 }
 
 /// A forge write that left the outbox unsent, kept with its text until the person drops it.
@@ -751,7 +766,22 @@ pub struct TeamCore {
     /// Cards in the team store and the concepts the project aligns to, as of the last sync.
     cards: AtomicU64,
     concepts: Mutex<BTreeSet<String>>,
+    /// The chat a going-back runs in now, and how many began in this engine (REWIND.md §6.6).
+    back: Mutex<(Option<String>, u64)>,
 }
+
+/// A going-back runs in a chat until this is dropped ([`TeamCore::going_back`]).
+pub struct GoingBack(Arc<TeamCore>);
+
+impl Drop for GoingBack {
+    fn drop(&mut self) {
+        crate::run::lock(&self.0.back).0 = None;
+    }
+}
+
+/// `/team publish` of a chat the person is going back in.
+const GOING_BACK: &str =
+    "this chat is going back to an earlier turn right now; publish it again when that is done";
 
 impl TeamCore {
     pub fn new(
@@ -780,6 +810,7 @@ impl TeamCore {
             keys: Mutex::default(),
             cards: AtomicU64::new(0),
             concepts: Mutex::default(),
+            back: Mutex::default(),
         })
     }
 
@@ -854,7 +885,7 @@ impl TeamCore {
     /// One forge write, sent beside the engine: the reply does not wait for it, and a failure is
     /// an `Error` event. [`Self::forge_write_now`] waits.
     pub fn forge_write(self: &Arc<Self>, write: ForgeWrite) -> String {
-        let what = write.describe();
+        let what = write.named(self.repository().as_deref());
         let (slug, forge) = match write_target(&*self.team, &write.repo) {
             Ok(target) => target,
             Err(e) => return format!("{what}: not sent: {e}"),
@@ -907,7 +938,7 @@ impl TeamCore {
     /// the reply (`hae run`): kept first, sent, and said. A kept one is no error (it goes with the
     /// next sync), as in T93-004; one the forge refused for good is (T102-005).
     pub async fn forge_write_now(&self, write: ForgeWrite) -> Result<String, String> {
-        let what = write.describe();
+        let what = write.named(self.repository().as_deref());
         let (slug, forge) =
             write_target(&*self.team, &write.repo).map_err(|e| format!("{what}: not sent: {e}"))?;
         let kept = self.keep(&write);
@@ -987,10 +1018,15 @@ impl TeamCore {
         beside.push(handle.spawn(task));
     }
 
+    /// No sync starts and no forge call of one is waited for from here on.
+    pub fn stop_syncs(&self) {
+        self.closing.cancel();
+    }
+
     /// The engine ends (T94-002): a sync stops before its next forge call, and a write being
     /// sent has a moment to arrive; one that does not stays in the outbox.
     pub async fn close(&self) {
-        self.closing.cancel();
+        self.stop_syncs();
         let beside = std::mem::take(&mut *crate::run::lock(&self.beside));
         let all = futures::future::join_all(beside);
         if tokio::time::timeout(CLOSE_WAIT, all).await.is_err() {
@@ -1801,6 +1837,9 @@ impl TeamCore {
         if !self.opts.person || cfg.publish == "off" {
             return;
         }
+        let Ok(still) = self.standing_still(session) else {
+            return;
+        };
         let packet = match self.build(session) {
             Ok(p) => p,
             Err(Refusal::OutOfScope | Refusal::Empty) => return,
@@ -1813,6 +1852,9 @@ impl TeamCore {
         if (self.local().published.get(session)).is_some_and(|p| p.work == work) {
             let _ = self.change(|l| l.pending.retain(|p| p.session != session));
         } else if cfg.publish == "auto" {
+            if self.standing_still(session) != Ok(still) {
+                return;
+            }
             match self.send_packet(&packet) {
                 Ok(_) => _ = published(&self.paths(), session, &packet),
                 Err(e) => tracing::warn!(error = %e, "team: packet not published"),
@@ -1873,6 +1915,22 @@ impl TeamCore {
         rows.pop().map(|p| p.session)
     }
 
+    /// The newest other chat of this project that has a record to publish (T119-008: a headless
+    /// run builds none at its end, so nothing waits).
+    pub(crate) fn earlier_to_publish(&self, session: &str) -> Option<String> {
+        let project = self.opts.project.clone()?;
+        let mut chats =
+            hae_team::kanban::nodes_of(&*project, &[hae_knowledge::NodeKind::Session]).ok()?;
+        chats.sort_by_key(|n| std::cmp::Reverse(n.valid_from));
+        (chats.iter())
+            .filter_map(|n| n.key.strip_prefix("ses:"))
+            .filter(|id| *id != session)
+            // shortcut: the five newest; a record older than that is named with --session.
+            .take(5)
+            .find(|id| self.build(id).is_ok())
+            .map(str::to_owned)
+    }
+
     /// The chat `/team publish` with no name means (T102-003): `session`, the chat it is typed
     /// in, when it has something to publish; else the newest one that waits in this folder.
     pub fn to_publish(&self, session: &str) -> String {
@@ -1920,7 +1978,7 @@ impl TeamCore {
             history,
             &roster.scope,
             session,
-        );
+        )?;
         let vocabulary = self.team.vocabulary();
         let cfg = &self.opts.config;
         let level = if cfg.level == "notes" {
@@ -1955,6 +2013,69 @@ impl TeamCore {
         partly_said(&**self.opts.project.as_ref()?, session, packet)
     }
 
+    /// The person goes back in `session`: until the answer is dropped its record is not published,
+    /// and one built before now is not either (REWIND.md §6.6). Nothing is published or withdrawn.
+    pub fn going_back(self: &Arc<Self>, session: &str) -> GoingBack {
+        let mut back = crate::run::lock(&self.back);
+        *back = (Some(session.to_owned()), back.1 + 1);
+        GoingBack(self.clone())
+    }
+
+    /// How many going-backs began; `Err` while one runs in `session`.
+    fn standing_still(&self, session: &str) -> Result<u64, String> {
+        let back = crate::run::lock(&self.back);
+        match back.0.as_deref() == Some(session) {
+            true => Err(GOING_BACK.into()),
+            false => Ok(back.1),
+        }
+    }
+
+    /// What a going-back in `session` says of its work record (REWIND.md §6.6, §9.2): published
+    /// (it stays as it is until the person replaces or withdraws it), or waiting on this machine
+    /// (it is built again from the chat as it is then). `None`: there is none.
+    pub fn record_state(&self, session: &str) -> Option<hae_protocol::RecordState> {
+        self.record_in(&self.local(), session)
+    }
+
+    fn record_in(&self, local: &Local, session: &str) -> Option<hae_protocol::RecordState> {
+        // A withdrawn one stays in `published`, so that `auto` does not send the same work again.
+        let published = local.published.get(session);
+        if published.is_some_and(|p| !self.withdrawn_in_clone(&p.id)) {
+            Some(hae_protocol::RecordState::Published)
+        } else {
+            (local.pending.iter().any(|p| p.session == session))
+                .then_some(hae_protocol::RecordState::Waiting)
+        }
+    }
+
+    /// [`Self::record_state`] for a chat's place, which also tells a record that did not leave yet
+    /// and one the chat has new work beside. `None`: this person is in no team.
+    pub fn record_of(&self, session: &str) -> Option<ChatRecord> {
+        use hae_protocol::RecordState;
+        self.team.me()?;
+        let local = self.local();
+        let say = |state, publish| ChatRecord {
+            state,
+            day: None,
+            publish,
+        };
+        if local.pending.iter().any(|p| p.session == session) {
+            return Some(say("waiting", true));
+        }
+        let sent = (local.published.get(session))
+            .filter(|_| self.record_in(&local, session) == Some(RecordState::Published));
+        Some(match sent {
+            None => say("none", true),
+            Some(p) if (self.paths().outbox().join(format!("{}.json", p.id))).exists() => {
+                say("waiting", false)
+            }
+            Some(p) => ChatRecord {
+                day: (p.at > 0).then(|| crate::run::date(p.at)),
+                ..say("published", false)
+            },
+        })
+    }
+
     /// Publish (or keep) `packet`. A kept one waits in the outbox and is counted as published
     /// only once it leaves (T93-004); a push takes every waiting packet with it.
     fn send_packet(&self, packet: &Packet) -> hae_team::Result<VerbOutcome> {
@@ -1975,8 +2096,15 @@ impl TeamCore {
 
     /// `/team publish`: publish `session`'s packet now (rebuilt from the project store), and
     /// drop it from the pending list. Blocking (git): the command runs it on a thread.
-    pub fn publish_now(&self, session: &str) -> Result<String, String> {
+    pub fn publish_now(&self, session: &str, shown: Option<&str>) -> Result<String, String> {
+        let still = self.standing_still(session)?;
         let packet = self.build(session).map_err(|e| e.to_string())?;
+        if shown.is_some_and(|hash| hash != packet.view_hash()) {
+            return Err(hae_protocol::text::RECORD_CHANGED.into());
+        }
+        if self.standing_still(session)? != still {
+            return Err(GOING_BACK.into());
+        }
         let out = self.send_packet(&packet).map_err(|e| e.to_string())?;
         let again = published(&self.paths(), session, &packet);
         self.changed();
@@ -2468,6 +2596,16 @@ impl ForgeWrite {
         format!("{} #{}", self.kind, self.number)
     }
 
+    /// [`Self::describe`], naming the repository when it is not `here`, the chat's (T119-011).
+    fn named(&self, here: Option<&str>) -> String {
+        if here == Some(self.repo.as_str()) {
+            return self.describe();
+        }
+        let repo = self.repo.trim_start_matches("repo:");
+        let repo = repo.split_once('/').map_or(repo, |(_, path)| path);
+        hae_protocol::visible(&format!("{} {repo}#{}", self.kind, self.number))
+    }
+
     /// Named with its repository and its text, for the person who may lose it.
     fn in_full(&self) -> String {
         let repo = self.repo.trim_start_matches("repo:");
@@ -2833,6 +2971,7 @@ pub fn published(paths: &TeamPaths, session: &str, packet: &Packet) -> bool {
     let now = Published {
         id: packet.id.clone(),
         work: hae_team::packet::work(packet),
+        at: now_secs(),
     };
     change_local(paths, |l| {
         l.pending.retain(|p| p.session != session);
@@ -2907,7 +3046,8 @@ fn card_node(card: &str, label: &str, now: u64) -> NewNode {
 /// publish` alike (T98-004): the branch's card (§6.1 rule 1, when the session ended before the
 /// turn's proposer ran) and the commits made since the last build of the store. Nothing for a
 /// repository outside the team's scope: no record is built there. Returns where the chat's work
-/// ended (T109-002), for [`PacketInput::ended`].
+/// ended (T109-002), for [`PacketInput::ended`]. `Err`: git was too slow to say which repository a
+/// chat without one is in (T132-002). A chat whose start missed it gets it here.
 pub fn before_record(
     project: &dyn Store,
     team: &dyn Store,
@@ -2915,14 +3055,36 @@ pub fn before_record(
     history: &hae_knowledge::ExtractConfig,
     scope: &hae_team::Scope,
     session: &str,
-) -> Option<hae_knowledge::extract::git::Ended> {
+) -> Result<Option<hae_knowledge::extract::git::Ended>, Refusal> {
     use hae_knowledge::{NodeKind, Relation};
     let root = &history.root;
-    let id = hae_knowledge::extract::git::identity(root)?;
-    if !scope.contains(&id.repository) {
-        return None;
-    }
+    let chat = project.node(&format!("ses:{session}")).ok().flatten();
+    let linked = chat.as_ref().is_some_and(|chat| {
+        let edges = project.edges_of(chat.id).unwrap_or_default();
+        edges.iter().any(|e| {
+            e.src == chat.id
+                && e.relation == Relation::WorksOn
+                && (project.node_by_id(e.dst).ok().flatten())
+                    .is_some_and(|n| n.kind == NodeKind::Repository)
+        })
+    });
+    let id = match hae_knowledge::extract::git::identity_or_slow(root) {
+        Ok(Some(id)) if scope.contains(&id.repository) => id,
+        Err(_) if chat.is_some() && !linked => return Err(Refusal::GitSlow),
+        _ => return Ok(None),
+    };
     let now = now_secs();
+    if history.git && chat.is_some() && !linked {
+        // Not the branch: it is the one checked out now, maybe not the chat's.
+        let id = hae_knowledge::extract::git::Identity {
+            branch: None,
+            ..id.clone()
+        };
+        let batch = hae_knowledge::extract::git::identity_batch(&id, Some(session), now);
+        if let Err(e) = project.apply(batch, now) {
+            tracing::warn!(error = %e, "team: the record may miss its repository");
+        }
+    }
     recorded_branch_link(project, team, paths, session, now);
     let commits = hae_knowledge::extract::extract_history(history);
     let produced = Batch {
@@ -2953,7 +3115,9 @@ pub fn before_record(
     }
     commits.sort();
     let commits: Vec<String> = commits.into_iter().map(|(_, sha)| sha).collect();
-    Some(hae_knowledge::extract::git::ended_on(root, &id, &commits))
+    Ok(Some(hae_knowledge::extract::git::ended_on(
+        root, &id, &commits,
+    )))
 }
 
 /// AR1: what the publish view says under the file when the record names commits that hold only a
@@ -3376,6 +3540,21 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
 
+    /// T119-011: a write on another repository's item names it.
+    #[test]
+    fn a_write_elsewhere_names_its_repository() {
+        let write = ForgeWrite {
+            repo: "repo:github.com/acme/billing".into(),
+            number: 18,
+            kind: "comment".into(),
+            text: None,
+        };
+        let here = Some("repo:github.com/acme/billing");
+        assert_eq!(write.named(here), "comment #18");
+        let shop = Some("repo:github.com/acme/shop");
+        assert_eq!(write.named(shop), "comment acme/billing#18");
+    }
+
     #[test]
     fn team_prefixes_route() {
         for k in [
@@ -3456,5 +3635,199 @@ mod tests {
             assert_eq!((sent.sent, sent.left), (1, 0), "{kind}");
         }
         assert_eq!(team.1.writes().len(), 2);
+    }
+
+    /// A team that builds the same record of any chat and counts what leaves.
+    struct Counted {
+        paths: TeamPaths,
+        published: AtomicUsize,
+        verbs: AtomicUsize,
+        /// Runs once inside the next `build`.
+        during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl TeamStore for Counted {
+        fn store(&self) -> Arc<dyn Store> {
+            Arc::new(hae_knowledge::MemStore::new())
+        }
+        fn paths(&self) -> TeamPaths {
+            self.paths.clone()
+        }
+        fn me(&self) -> Option<Me> {
+            Some(Me {
+                account: "acct:github.com/alice".into(),
+                key_fingerprint: "SHA256:alice".into(),
+            })
+        }
+        fn roster(&self) -> Option<Roster> {
+            serde_json::from_value(json!({
+                "v": 1, "version": 3, "name": "acme",
+                "scope": {"organizations": ["github.com/acme"]},
+                "leads": [], "members": [{"account": "acct:github.com/alice", "since": 1}],
+            }))
+            .ok()
+        }
+        fn vocabulary(&self) -> Option<Vocabulary> {
+            None
+        }
+        fn published(&self) -> u64 {
+            0
+        }
+        fn build(&self, _: &dyn Store, _: &PacketInput<'_>) -> Result<Packet, Refusal> {
+            if let Some(f) = crate::run::lock(&self.during).take() {
+                f();
+            }
+            Ok(serde_json::from_value(json!({
+                "v": 1, "id": "019b0000-0000-7000-8000-000000000001",
+                "author": "acct:github.com/alice", "key": "SHA256:alice",
+                "level": "work", "built_at": 1700049600,
+                "session": {"ref": "s:9f2a000000000000", "title": "Fix", "day": "2026-12-18", "verdict": null},
+                "repository": {"key": "repo:github.com/acme/billing", "branch": "x", "base": "main", "head": "3f9c"},
+                "touched": [{"path": "src/a.rs", "change": "edited", "symbols": []}],
+                "commits": [], "cards": [], "concepts": [], "notes": []
+            }))
+            .unwrap())
+        }
+        fn sync(&self, _: u64) -> hae_team::Result<SyncReport> {
+            unreachable!()
+        }
+        fn publish(&self, _: &Packet, _: u64) -> hae_team::Result<VerbOutcome> {
+            self.published.fetch_add(1, Ordering::SeqCst);
+            Ok(VerbOutcome::Pushed {
+                commit: "0123456789abcdef".into(),
+            })
+        }
+        fn run_verb(&self, _: &Verb, _: u64) -> hae_team::Result<VerbOutcome> {
+            self.verbs.fetch_add(1, Ordering::SeqCst);
+            Ok(VerbOutcome::Pushed {
+                commit: "0123456789abcdef".into(),
+            })
+        }
+    }
+
+    fn counted(dir: &Path, publish: &str) -> (Arc<Counted>, Arc<TeamCore>) {
+        let team = Arc::new(Counted {
+            paths: TeamPaths::new(dir, "https://github.com/acme/team-knowledge"),
+            published: AtomicUsize::new(0),
+            verbs: AtomicUsize::new(0),
+            during: Mutex::default(),
+        });
+        std::fs::create_dir_all(engine_file(&team.paths).parent().unwrap()).unwrap();
+        let options = TeamOptions {
+            config: TeamConfig {
+                publish: publish.into(),
+                ..TeamConfig::default()
+            },
+            project: Some(Arc::new(hae_knowledge::MemStore::new())),
+            project_root: dir.to_path_buf(),
+            history: crate::knowledge::extract_config(
+                &hae_config::KnowledgeConfig::default(),
+                dir,
+                Vec::new(),
+            ),
+            person: true,
+            secrets: Vec::new(),
+            trust: None,
+        };
+        let core = TeamCore::new(team.clone(), options, mpsc::channel(64).0);
+        (team, core)
+    }
+
+    #[test]
+    fn going_back_publishes_and_withdraws_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (team, core) = counted(dir.path(), "ask");
+        core.build_ended("waits");
+        core.publish_now("left", None).unwrap();
+        let before = core.local();
+        for chat in ["waits", "left", "neither"] {
+            drop(core.going_back(chat));
+        }
+        assert_eq!(core.local(), before);
+        assert_eq!(team.published.load(Ordering::SeqCst), 1, "the person's own");
+        assert_eq!(team.verbs.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_plan_says_whether_the_record_is_waiting_or_published() {
+        use hae_protocol::RecordState::{Published, Waiting};
+        let dir = tempfile::tempdir().unwrap();
+        let (_, core) = counted(dir.path(), "ask");
+        assert_eq!(core.record_state("a"), None);
+        core.build_ended("a");
+        assert_eq!(core.record_state("a"), Some(Waiting));
+        // T133-004: a hash that is not the record's now publishes nothing.
+        let changed = hae_protocol::text::RECORD_CHANGED;
+        assert_eq!(core.publish_now("a", Some("-")).unwrap_err(), changed);
+        assert_eq!(core.record_state("a"), Some(Waiting));
+        let hash = core.build("a").unwrap().view_hash();
+        core.publish_now("a", Some(&hash)).unwrap();
+        assert_eq!(core.record_state("a"), Some(Published));
+        // It waits again with other work: what teammates read is still the published one.
+        let again = PendingPublish {
+            session: "a".into(),
+            title: String::new(),
+            files: 1,
+            commits: 0,
+            card: None,
+            proposed: false,
+            folder: None,
+        };
+        core.change(|l| l.pending.push(again)).unwrap();
+        assert_eq!(core.record_state("a"), Some(Published));
+        assert_eq!(core.record_state("b"), None);
+    }
+
+    /// PG3: what waits for the person's Publish is told apart from what the next sync sends.
+    #[test]
+    fn a_waiting_record_says_whether_it_waits_for_the_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, core) = counted(dir.path(), "ask");
+        let said = |id| {
+            let r = core.record_of(id).unwrap();
+            (r.state, r.publish)
+        };
+        core.build_ended("a");
+        assert_eq!(said("a"), ("waiting", true));
+        core.publish_now("a", None).unwrap();
+        assert_eq!(said("a"), ("published", false));
+        let kept = core
+            .paths()
+            .outbox()
+            .join("019b0000-0000-7000-8000-000000000001.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "{}").unwrap();
+        assert_eq!(said("a"), ("waiting", false));
+        std::fs::remove_file(&kept).unwrap();
+        // A row written before 0.3.2 has no time, so no day is said.
+        core.change(|l| l.published.get_mut("a").unwrap().at = 0)
+            .unwrap();
+        assert_eq!(core.record_of("a").unwrap().day, None);
+        // New work beside a published one waits for the person again.
+        let row = core.pending_row("a", &core.build("a").unwrap());
+        core.change(|l| l.pending.push(row)).unwrap();
+        assert_eq!(said("a"), ("waiting", true));
+        assert_eq!(said("b"), ("none", true));
+    }
+
+    #[test]
+    fn publishing_this_chat_is_refused_while_going_back_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (team, core) = counted(dir.path(), "auto");
+        let sent = || team.published.load(Ordering::SeqCst);
+        let back = core.going_back("a");
+        assert_eq!(core.publish_now("a", None).unwrap_err(), GOING_BACK);
+        core.build_ended("a");
+        assert_eq!((sent(), core.record_state("a")), (0, None));
+        core.publish_now("b", None).unwrap();
+        drop(back);
+        core.publish_now("a", None).unwrap();
+        assert_eq!(sent(), 2);
+        // Built before the going-back and sent after it: it would still tell of what left.
+        let late = core.clone();
+        *crate::run::lock(&team.during) = Some(Box::new(move || drop(late.going_back("a"))));
+        assert_eq!(core.publish_now("a", None).unwrap_err(), GOING_BACK);
+        assert_eq!(sent(), 2);
+        core.publish_now("a", None).unwrap();
     }
 }

@@ -74,10 +74,17 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
 /// Children shown by name (§8.5).
 const LAST_CHILDREN: usize = 5;
 
-/// SUBAGENTS SA2 (§8.5): the children's lines and the reply's `subagents` data, from every tool
-/// message's `metadata.children` (written cleaned by the `task` tool; cleaned again here, since
-/// a session file can be edited). `(None, null)` when the session ran no child.
-fn subagents(messages: &[Message]) -> (Option<String>, serde_json::Value) {
+/// The subagents that worked for a chat: how many runs, their tokens, and the last of them.
+pub(super) struct Ran {
+    pub(super) runs: usize,
+    pub(super) tokens: u64,
+    /// Oldest first, for a reply's data: `agent`, `label`, `status`, `steps`, `seconds`, `tokens`.
+    pub(super) last: Vec<serde_json::Value>,
+}
+
+/// The last `keep` children of every tool message's `metadata.children` (written cleaned by the
+/// `task` tool; cleaned again here, since a session file can be edited). `None` without a child.
+pub(super) fn ran(messages: &[Message], keep: usize) -> Option<Ran> {
     let children: Vec<&serde_json::Value> = messages
         .iter()
         .filter_map(|m| match m {
@@ -86,54 +93,67 @@ fn subagents(messages: &[Message]) -> (Option<String>, serde_json::Value) {
         })
         .flatten()
         .collect();
-    if children.is_empty() {
-        return (None, serde_json::Value::Null);
-    }
     let used = |c: &serde_json::Value| {
-        c["usage"]["prompt_tokens"].as_u64().unwrap_or(0)
-            + c["usage"]["completion_tokens"].as_u64().unwrap_or(0)
+        let tokens = |key: &str| c["usage"][key].as_u64().unwrap_or(0);
+        tokens("prompt_tokens").saturating_add(tokens("completion_tokens"))
     };
-    let total: u64 = children.iter().map(|c| used(c)).sum();
-    let runs = children.len();
-    let last = &children[runs.saturating_sub(LAST_CHILDREN)..];
-    let mut text = format!(
-        "subagents: {} tokens in {runs} {} (included above)",
-        commas(total),
-        if runs == 1 { "run" } else { "runs" }
-    );
     let shown = |c: &serde_json::Value, key: &str| {
         let text = c[key].as_str().unwrap_or_default();
         visible(text).chars().take(60).collect::<String>()
     };
-    for c in last {
-        text.push_str(&format!(
-            "\n  {} \"{}\": {} tokens, {} {}, {} s",
-            shown(c, "agent"),
-            shown(c, "label"),
-            commas(used(c)),
-            c["steps"].as_u64().unwrap_or(0),
-            if c["steps"] == 1 { "step" } else { "steps" },
-            c["seconds"].as_u64().unwrap_or(0),
-        ));
-    }
-    let last: Vec<serde_json::Value> = last
-        .iter()
+    let runs = children.len();
+    let last = (children[runs.saturating_sub(keep)..].iter())
         .map(|c| {
             serde_json::json!({
                 "agent": shown(c, "agent"),
                 "label": shown(c, "label"),
+                "status": shown(c, "status"),
                 "tokens": used(c),
                 "steps": c["steps"].as_u64().unwrap_or(0),
                 "seconds": c["seconds"].as_u64().unwrap_or(0),
             })
         })
         .collect();
-    let data = serde_json::json!({ "tokens": total, "runs": runs, "last": last });
+    (runs > 0).then(|| Ran {
+        runs,
+        tokens: (children.iter()).fold(0, |sum, c| sum.saturating_add(used(c))),
+        last,
+    })
+}
+
+/// `1 step`, `2 steps`.
+pub(super) fn counted(n: u64, one: &str) -> String {
+    format!("{} {one}{}", commas(n), if n == 1 { "" } else { "s" })
+}
+
+/// SUBAGENTS SA2 (§8.5): the children's lines and the reply's `subagents` data. `(None, null)`
+/// when the session ran no child.
+fn subagents(messages: &[Message]) -> (Option<String>, serde_json::Value) {
+    let Some(Ran { runs, tokens, last }) = ran(messages, LAST_CHILDREN) else {
+        return (None, serde_json::Value::Null);
+    };
+    let mut text = format!(
+        "subagents: {} tokens in {} (included above)",
+        commas(tokens),
+        counted(runs as u64, "run")
+    );
+    for c in &last {
+        let number = |key: &str| c[key].as_u64().unwrap_or(0);
+        text.push_str(&format!(
+            "\n  {} \"{}\": {} tokens, {}, {} s",
+            c["agent"].as_str().unwrap_or_default(),
+            c["label"].as_str().unwrap_or_default(),
+            commas(number("tokens")),
+            counted(number("steps"), "step"),
+            number("seconds"),
+        ));
+    }
+    let data = serde_json::json!({ "tokens": tokens, "runs": runs, "last": last });
     (Some(text), data)
 }
 
 /// `31200` → `31,200`.
-fn commas(n: u64) -> String {
+pub(super) fn commas(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

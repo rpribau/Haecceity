@@ -19,7 +19,7 @@ export function sourceFiles(dir = root): string[] {
       if (e.isSymbolicLink()) throw new Error(`${path}: a symlink in ui/src is not allowed`);
       return e.isDirectory() ? walk(path) : e.isFile() ? [path] : [];
     });
-  const fixed = ["index.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json"];
+  const fixed = ["index.html", "terminal.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json"];
   return [...fixed, ...walk("src")].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
 }
 
@@ -98,10 +98,33 @@ function licences(): Plugin {
   };
 }
 
+/** The page's policy and the terminal document's, as `hae serve` sends them (crates/hae-protocol/src/page.rs). */
+const POLICY =
+  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
+  "connect-src 'self' ws://127.0.0.1:4173; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+  "require-trusted-types-for 'script'; frame-src 'self'";
+const FRAME_POLICY =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; " +
+  "base-uri 'none'; form-action 'none'; frame-ancestors 'self'; require-trusted-types-for 'script'";
+
+/** `/terminal-frame` in `vite preview` (the e2e server), as `hae serve` answers it. */
+function terminalFrame(): Plugin {
+  return {
+    name: "hae-terminal-frame",
+    configurePreviewServer(server) {
+      server.middlewares.use("/terminal-frame", (_request, response) => {
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        response.setHeader("Content-Security-Policy", FRAME_POLICY);
+        response.end(readFileSync(join(outDir, "terminal.html")));
+      });
+    },
+  };
+}
+
 export default defineConfig({
   root,
   base: "/",
-  plugins: [react(), buildInfo(), licences()],
+  plugins: [react(), buildInfo(), licences(), terminalFrame()],
   resolve: {
     // micromark's browser entity decoder writes `innerHTML` on a detached element; the table-based one does not
     // (UI7b: no HTML sink outside react-dom in the bundle).
@@ -110,6 +133,7 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 1024,
     outDir,
+    rollupOptions: { input: { index: join(root, "index.html"), terminal: join(root, "terminal.html") } },
     emptyOutDir: true,
     sourcemap: false,
     reportCompressedSize: false,
@@ -118,12 +142,7 @@ export default defineConfig({
   // `vite preview` (the e2e server) sends the CSP of UI.md §3.3 for its port, with `'self'` added to `connect-src`:
   // without it the browser blocks the page's own `POST /pair` (UI7b notes: UI4a's header needs the same).
   preview: {
-    headers: {
-      "Content-Security-Policy":
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
-        "connect-src 'self' ws://127.0.0.1:4173; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
-        "require-trusted-types-for 'script'",
-    },
+    headers: { "Content-Security-Policy": POLICY },
   },
   test: {
     environment: "jsdom",

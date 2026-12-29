@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+  Go back to before one of your messages                  6 turns in this chat
+
+  This chat got a new message while the list was open. Below is how it is now.
+
+▌ 6  Then update the changelog.           1 min ago    1 file
+  5  Show the wait in the command line.   4 min ago    1 file
+  4  Read that limit from tamarind.tom…   15 min ago   3 files
+  3  Never wait longer than 60 seconds.   23 min ago   3 files
+  2  Respect Retry-After, and make the…   44 min ago   2 files · ran a command
+  1  Where does the upload client deci…   51 min ago
+
+  1 turn leaves this chat, and 1 file is put back.
+
+
+
+
+
+
+
+
+
+
+  type to find a message · enter shows what will change · esc chat
+  manual · sonnet-5.6 · high                                               hae

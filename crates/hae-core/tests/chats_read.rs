@@ -754,8 +754,12 @@ async fn knowledge_made_chats_show_and_status() {
 }
 
 async fn command(h: &mut Harness, args: &str) -> (String, bool, Value) {
+    typed(h, "knowledge", args).await
+}
+
+async fn typed(h: &mut Harness, name: &str, args: &str) -> (String, bool, Value) {
     h.send(Op::Command {
-        name: "knowledge".into(),
+        name: name.into(),
         args: args.into(),
     })
     .await;
@@ -770,6 +774,117 @@ async fn command(h: &mut Harness, args: &str) -> (String, bool, Value) {
             return (text, is_error, data);
         }
     }
+}
+
+/// A team that takes every record and writes a withdrawal into its clone, as a push leaves it.
+struct Team(hae_team::TeamPaths, Arc<MemStore>);
+
+const RECORD: &str = "019b0000-0000-7000-8000-000000000001";
+
+impl hae_core::team::TeamStore for Team {
+    fn store(&self) -> Arc<dyn Store> {
+        self.1.clone()
+    }
+    fn paths(&self) -> hae_team::TeamPaths {
+        self.0.clone()
+    }
+    fn me(&self) -> Option<hae_core::team::Me> {
+        Some(hae_core::team::Me {
+            account: "acct:github.com/alice".into(),
+            key_fingerprint: "SHA256:alice".into(),
+        })
+    }
+    fn roster(&self) -> Option<hae_team::Roster> {
+        serde_json::from_value(json!({
+            "v": 1, "version": 1, "name": "acme",
+            "scope": {"organizations": ["github.com/acme"]},
+            "leads": [], "members": [{"account": "acct:github.com/alice", "since": 1}],
+        }))
+        .ok()
+    }
+    fn vocabulary(&self) -> Option<hae_team::Vocabulary> {
+        None
+    }
+    fn published(&self) -> u64 {
+        0
+    }
+    fn build(
+        &self,
+        _: &dyn Store,
+        _: &hae_team::PacketInput<'_>,
+    ) -> Result<hae_team::Packet, hae_team::Refusal> {
+        Ok(serde_json::from_value(json!({
+            "v": 1, "id": RECORD, "author": "acct:github.com/alice", "key": "SHA256:alice",
+            "level": "work", "built_at": 1700049600,
+            "session": {"ref": "s:9f2a000000000000", "title": "", "day": "2026-12-18", "verdict": null},
+            "repository": {"key": "repo:github.com/acme/billing", "branch": "x", "base": "main", "head": "3f9c"},
+            "touched": [{"path": "src/timeout.rs", "change": "edited", "symbols": []}],
+            "commits": [], "cards": [], "concepts": [], "notes": []
+        }))
+        .unwrap())
+    }
+    fn sync(&self, _: u64) -> hae_team::Result<hae_team::SyncReport> {
+        Ok(Default::default())
+    }
+    fn publish(&self, _: &hae_team::Packet, _: u64) -> hae_team::Result<hae_team::VerbOutcome> {
+        Ok(hae_team::VerbOutcome::Pushed {
+            commit: "0123456789abcdef".into(),
+        })
+    }
+    fn run_verb(&self, verb: &hae_team::Verb, _: u64) -> hae_team::Result<hae_team::VerbOutcome> {
+        if let hae_team::Verb::Withdraw { packet } = verb {
+            let mine = self.0.clone_dir().join("people/alice");
+            std::fs::create_dir_all(&mine).unwrap();
+            let line = json!({"v": 1, "id": packet}).to_string();
+            std::fs::write(mine.join(hae_team::cards::WITHDRAWN_FILE), line).unwrap();
+        }
+        Ok(hae_team::VerbOutcome::Pushed {
+            commit: "fedcba9876543210".into(),
+        })
+    }
+}
+
+/// PG3: a chat's `open` says whether its work record is with the team; without a team, nothing.
+#[tokio::test]
+async fn the_record_state_follows_publish_and_withdraw() {
+    let harness = |team: bool| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let store = sqlite(dir.path(), chat("Fix the export", "why"));
+        let provider = ScriptedProvider::new(vec![]);
+        let config = json!({"knowledge": {"model": {"mode": "off"}}});
+        let mut d = deps(dir.path(), provider.clone(), fake_tools(), config);
+        d.knowledge = Some(store);
+        if team {
+            let paths = hae_team::TeamPaths::new(dir.path(), "https://github.com/acme/team");
+            d.team = Some(Arc::new(Team(paths, Arc::new(MemStore::new()))));
+        }
+        Harness::from_deps(d, provider, dir).await
+    };
+    let mut h = harness(false).await;
+    let (text, err, data) = command(&mut h, "open ses:s1").await;
+    assert!(!err && data.get("record").is_none(), "{text} {data}");
+    let _ = h.shutdown().await;
+
+    let mut h = harness(true).await;
+    let none = json!({"state": "none", "publish": true});
+    let (_, _, data) = command(&mut h, "open ses:s1").await;
+    assert_eq!(data["record"], none);
+    let (text, err, _) = typed(&mut h, "team", "publish s1").await;
+    assert!(!err, "{text}");
+    let (_, _, data) = command(&mut h, "open ses:s1").await;
+    let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    assert_eq!(
+        data["record"],
+        json!({"state": "published", "day": day, "publish": false})
+    );
+    // Another thing of the map has no record.
+    let (_, _, data) = command(&mut h, "open src/timeout.rs").await;
+    assert!(data.get("record").is_none(), "{data}");
+    let (text, err, _) = typed(&mut h, "team", &format!("withdraw {RECORD}")).await;
+    assert!(!err, "{text}");
+    let (_, _, data) = command(&mut h, "open ses:s1").await;
+    assert_eq!(data["record"], none);
+    let _ = h.shutdown().await;
 }
 
 // ---- AR1 (docs/design/V0.3.2-PART-B.md §7): a commit that holds a part of a chat. ----

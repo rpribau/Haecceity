@@ -28,6 +28,9 @@ hae-forge.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# TX1: a team store the exported board is read from
+hae-knowledge.workspace = true
+hae-team.workspace = true
 futures.workspace = true
 # WE9: the shared path end to end on the fixture web
 hae-fixture-web = { path = "../hae-fixture-web" }

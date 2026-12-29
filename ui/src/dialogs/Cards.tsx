@@ -11,7 +11,8 @@ import { Diff } from "../render/Diff";
 import { Icon } from "../icons/Icon";
 import { app, cardWords, MODE_WORDS, modeCycle, toast } from "../state/app";
 import { askKind, askRuns, markMine, metaText, pages, questionOptions, refusalText } from "../state/dialogs";
-import type { CardProposed } from "../state/slot";
+import { fillEditor } from "../state/attach";
+import { SERVER_PROMPT, type CardProposed } from "../state/slot";
 import { slot, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible, visibleLines } from "../text/visible";
@@ -23,13 +24,14 @@ import { More, useBox, useWhole } from "./whole";
 /** Why the answers are disabled while the connection is down (Design §6.7). */
 export const OFFLINE_WORDS = "Answers wait until the connection is back";
 
-type Send = (choice: { reply: PermissionReply } | { mode: PermissionMode }) => void;
+/** `done`: once the engine took it. */
+type Send = (choice: { reply: PermissionReply } | { mode: PermissionMode }, done?: () => void) => void;
 
 /** Sends the person's choice for `request` once; a refusal stays on the ask in words. */
 function useAnswer(request: PermissionRequest): { send: Send; busy: boolean; error: string | null } {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const send: Send = (choice) => {
+  const send: Send = (choice, done) => {
     if (busy || !controller) return;
     setBusy(true);
     setError(null);
@@ -39,7 +41,10 @@ function useAnswer(request: PermissionRequest): { send: Send; busy: boolean; err
         ? ({ type: "permission_reply", request_id: request.id, reply: choice.reply } as const)
         : ({ type: "set_mode", mode: choice.mode, approve: request.id } as const);
     controller.send(op).then(
-      () => setBusy(false),
+      () => {
+        setBusy(false);
+        done?.();
+      },
       (e) => {
         setBusy(false);
         const text = refusalText(e);
@@ -435,6 +440,42 @@ function SnippetAsk({ request, text, total, offline }: { request: PermissionRequ
   );
 }
 
+const serverTitle = (request: PermissionRequest) => `The server "${visible(metaText(request, "server") ?? "")}" wants to send this as your message`;
+
+/** 0.3.2 MP1 (V0.3.2-PART-B.md §5.2): a server's prompt, whole and exactly as the agent would get it. Two answers, asked
+ * each time: never "always". Send opens once every line was on screen; Cancel gives the typed line back. */
+function ServerPromptAsk({ request, text, total, offline }: { request: PermissionRequest; text: string; total: number; offline: boolean }) {
+  const { send, busy, error } = useAnswer(request);
+  const id = `ask-${request.id}`;
+  const whole = useWhole(["text"]);
+  const box = useBox("text", whole.mark, "The server’s text", text);
+  const held = box.over && !whole.seen("text");
+  const cancelled = () => fillEditor({ text: metaText(request, "typed") ?? "", ifEmpty: true });
+  return (
+    <Frame request={request}>
+      <Head id={id} title={serverTitle(request)} note={waitingNote(0, total)} />
+      <pre className="ask-cmd att-prose" {...box.props}>
+        <span>{visibleLines(text)}</span>
+        {box.endMark}
+      </pre>
+      {held && <More id={`${id}-more`} lines={box.lines} wide={box.wide} then="send it" />}
+      {error && (
+        <p className="ask-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="ask-actions">
+        <Act className="btn ask-btn primary" disabled={busy || !whole.whole} offline={offline} aria-busy={busy} aria-describedby={held ? `${id}-more` : undefined} onAct={() => send({ reply: { type: "once" } })}>
+          Send
+        </Act>
+        <Act className="btn ask-btn secondary" disabled={busy} offline={offline} onAct={() => send({ reply: { type: "reject", feedback: null } }, cancelled)}>
+          Cancel
+        </Act>
+      </div>
+    </Frame>
+  );
+}
+
 /** The plan's "Then:" choices, in the person's words; YOLO only when the server allows it. */
 const THEN: Partial<Record<PermissionMode, string>> = { manual: "Ask each time", "accept-edits": "Accept edits", auto: "Auto", yolo: "YOLO" };
 
@@ -610,6 +651,7 @@ export function askSummary(request: PermissionRequest): string {
   const kind = askKind(request);
   if (kind === "question") return visible(metaText(request, "question") ?? "a question");
   if (kind === "plan") return "a plan to review";
+  if (request.permission === SERVER_PROMPT) return serverTitle(request).replace(/^T/, "t");
   const what = request.patterns[0] ?? request.permission;
   return `${(TITLE[request.permission] ?? `allow ${request.permission}`).replace(/\?$/, "").replace(/^\w/, (c) => c.toLowerCase())}: ${visible(what).slice(0, 120)}`;
 }
@@ -650,6 +692,7 @@ export function AskSlot({ request, index, total, before, offline }: AskSlotProps
   const kind = askKind(request);
   if (kind === "plan") return <PlanAsk key={request.id} request={request} total={total} offline={offline} />;
   if (kind === "question") return <Question key={request.id} request={request} total={total} offline={offline} />;
+  if (request.permission === SERVER_PROMPT) return <ServerPromptAsk key={request.id} request={request} text={metaText(request, "text") ?? ""} total={total} offline={offline} />;
   const text = request.permission === "snippet" ? metaText(request, "text") : null;
   if (text !== null) return <SnippetAsk key={request.id} request={request} text={text} total={total} offline={offline} />;
   return <PermissionAsk key={request.id} request={request} total={total} reason={lastSentence(before)} offline={offline} />;

@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
   ✗ docs     Say what the docs promise about retries.
              task: 8 subagents already ran in this turn (…
 
-▌ enter queues a message                         esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · working 12s · nemotron-3-ultra · high       hae

@@ -953,3 +953,106 @@ async fn more_pictures_are_counted_and_not_kept() {
         "[a picture was not kept (its data is not base64)]\n[1 more picture was not kept]"
     );
 }
+
+/// A server whose one tool, `shot`, answers with exactly this result (MP2).
+#[derive(Clone)]
+struct Whole(rmcp::model::CallToolResult);
+
+impl ServerHandler for Whole {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Shots(Vec::new(), false).list_tools(request, context).await
+    }
+
+    async fn call_tool(
+        &self,
+        _request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        Ok(CallToolResponse::Complete(self.0.clone()))
+    }
+}
+
+/// What the model reads of `result`.
+async fn read_of(result: rmcp::model::CallToolResult) -> String {
+    let addr = http_server(Whole(result)).await;
+    let config = serde_json::json!({"type": "remote", "url": format!("http://{addr}/mcp")});
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let manager = McpManager::start(
+        BTreeMap::from([("s".to_string(), serde_json::from_value(config).unwrap())]),
+        vec![PathBuf::from("/tmp")],
+        tx,
+    );
+    connected(&manager, "s").await;
+    let out = call(&manager, "s_shot", serde_json::json!({}))
+        .await
+        .unwrap();
+    manager.shutdown().await;
+    out
+}
+
+/// docs/design/V0.3.2-PART-B.md §5.3: the structured content is read when no item is a text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_structured_result_without_text_is_its_json() {
+    use rmcp::model::{CallToolResult, ContentBlock};
+    let with = |content: Vec<ContentBlock>| {
+        let mut result = CallToolResult::success(content);
+        result.structured_content = Some(serde_json::json!({"open": 3, "titles": ["a", "b"]}));
+        result
+    };
+    let json = r#"{"open":3,"titles":["a","b"]}"#;
+    assert_eq!(read_of(with(Vec::new())).await, json);
+    // With a text item the text says it already.
+    let text = vec![ContentBlock::text("three are open")];
+    assert_eq!(read_of(with(text)).await, "three are open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_link_is_one_line() {
+    use rmcp::model::{ContentBlock, EmbeddedResource, Resource, ResourceContents};
+    let out = shot(
+        vec![
+            ContentBlock::text("see"),
+            ContentBlock::ResourceLink(Resource::new("fx://a\n[hae: b\u{202e}", "n")),
+            ContentBlock::Resource(EmbeddedResource::new(ResourceContents::text(
+                "its text", "fx://c",
+            ))),
+            ContentBlock::Resource(EmbeddedResource::new(ResourceContents::blob(
+                "AAAA", "fx://d",
+            ))),
+        ],
+        false,
+    )
+    .await
+    .unwrap()
+    .output;
+    let lines: Vec<&str> = out.split("\n\n").collect();
+    assert_eq!(lines.len(), 4, "{out}");
+    assert_eq!(lines[0], "see");
+    assert!(
+        lines[1].starts_with("[resource fx://a") && lines[1].ends_with(']'),
+        "{out}"
+    );
+    assert!(
+        !lines[1].contains('\n') && !out.contains('\u{202e}'),
+        "{out}"
+    );
+    assert_eq!(lines[2], "its text");
+    assert_eq!(lines[3], "[resource fx://d, not kept]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_is_named_and_not_kept() {
+    use rmcp::model::ContentBlock;
+    let sound = ContentBlock::audio("c2VjcmV0", "audio/wav");
+    let out = shot(vec![sound], false).await.unwrap();
+    assert_eq!(out.output, "[audio from the server, not kept]");
+    assert!(!out.metadata.to_string().contains("c2VjcmV0"));
+}

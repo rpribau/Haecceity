@@ -27,6 +27,8 @@ pub struct RunOptions {
     pub app: Option<Channel>,
     /// `--yolo` passed the binary's checks.
     pub yolo_allowed: bool,
+    /// `--permission-mode`.
+    pub start_mode: Option<hae_protocol::PermissionMode>,
     /// `--max-sessions`, 1-16.
     pub max_sessions: u32,
     pub version: String,
@@ -57,11 +59,13 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
             |n| n.to_string_lossy().into_owned(),
         ),
     };
+    let shell_settings = term::Settings::new(&host, std::env::vars_os());
     let slots = Slots::new(
         Arc::new(host),
         SlotsConfig {
             max_live: opts.max_sessions as usize,
             yolo_allowed: opts.yolo_allowed,
+            start_mode: opts.start_mode,
             ..SlotsConfig::default()
         },
     );
@@ -92,7 +96,7 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         if let Some(line) = &isolation {
             eprintln!("{line}");
         }
-        let terminals = terminals_for(&root, None);
+        let terminals = terminals_for(shell_settings, None);
         let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
         // The window closed or died, or Ctrl+C: the same end, every chat saved.
         let result = tokio::select! {
@@ -119,7 +123,7 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         }
     };
     options.port = port;
-    let terminals = terminals_for(&root, Some(port));
+    let terminals = terminals_for(shell_settings, Some(port));
     let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
     let yolo = if opts.yolo_allowed {
         " · YOLO allowed"
@@ -194,16 +198,9 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
 /// The terminals of a person's page on this server, `port` being where it listens (`None`: the desktop
 /// app's private channel); `None` where the agent's commands are not kept from them
 /// (TERMINAL-PANE.md D2).
-fn terminals_for(root: &Path, port: Option<u16>) -> Option<Arc<Terminals>> {
+fn terminals_for(settings: term::Settings, port: Option<u16>) -> Option<Arc<Terminals>> {
     let kept = term::kept_from_the_agent(hae_config::child::isolation(), port);
-    kept.then(|| {
-        let hidden = hae_tools::hidden_from_children();
-        Terminals::new(term::Settings::new(
-            root.to_owned(),
-            std::env::vars_os(),
-            &hidden,
-        ))
-    })
+    kept.then(|| Terminals::new(settings))
 }
 
 /// Every chat is saved while the page's shells end.

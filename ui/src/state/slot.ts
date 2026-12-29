@@ -5,6 +5,7 @@ import type {
   Attached,
   ChildStart,
   JsonValue,
+  McpPrompt,
   McpStatus,
   Message,
   PermissionMode,
@@ -15,13 +16,16 @@ import type {
   ReplyFormat,
   SeqEvent,
   SessionPromptParams,
+  SessionQueueChangedParams,
   Settings,
   Snapshot,
   Todo,
   TrustEntry,
   UsageSnapshot,
   Verdict,
+  WentBack,
 } from "../gen";
+import { GOES_BACK, holdOf, SAY, saidOf, saysFirst, type Hold } from "./rewind";
 
 export type Tone = "quiet" | "info" | "warn" | "error";
 
@@ -44,6 +48,8 @@ export interface ToolBlock {
   askId?: string;
   /** The subagents this call (`task`) started, one per child session (a batch has several). */
   subagents?: Child[];
+  /** The engine ended while it ran (the desktop app). */
+  cut?: boolean;
   /** Drawing only (`render/batch.ts`): this row is item `index` of the batch call `of`. */
   batch?: { of: ToolBlock; index: number };
 }
@@ -94,16 +100,35 @@ interface Sent {
   resolving?: boolean;
 }
 
+/** Whose text a message sent with `/server:prompt` holds, and that text as it was sent (0.3.2, MP1). */
+export interface FromServer {
+  server: string;
+  text: string;
+}
+
+/** Where a person's row stands in the chat (REWIND.md §7). */
+interface Place {
+  /** The index of its message in the session, when it came from the chat's history. */
+  message?: number;
+  /** The echo of an engine command: it started no turn. */
+  command?: boolean;
+  /** Try again took the answer it had. */
+  again?: { files: number; first: boolean };
+}
+
 export type Block =
   /** `late`: sent as a steer, and the turn had just ended, so it started this one. */
-  | ({ kind: "user"; id: string; text: string; late?: boolean } & Sent)
+  | ({ kind: "user"; id: string; text: string; late?: boolean; from?: FromServer } & Sent & Place)
+  /** A line of the page outside every turn: what a typed command that goes back said, or where a branch came from
+   * (`chat`: that one's id). */
+  | { kind: "line"; id: string; command?: string; text: string; chat?: string }
   /** The person redirected the running turn here; the turn goes on (not a turn start). */
   | ({ kind: "steer"; id: string; text: string } & Sent)
   | { kind: "assistant"; id: string; text: string; reasoning: string; streaming: boolean }
   | ToolBlock
   | { kind: "notice"; id: string; tone: Tone; text: string; startup?: boolean }
   | { kind: "divider"; id: string; text: string }
-  | { kind: "command"; id: string; name: string; format: ReplyFormat; text: string; isError: boolean }
+  | { kind: "command"; id: string; name: string; format: ReplyFormat; text: string; isError: boolean; data?: JsonValue }
   | { kind: "verdict"; id: string; verdict: Verdict };
 
 type DistOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -133,6 +158,8 @@ export interface SlotState {
   oneAtATime?: boolean;
   compacting: boolean;
   mcp: Record<string, McpStatus>;
+  /** What each server offers as `/server:prompt` (its last `mcp_offers`). */
+  offers: Record<string, McpPrompt[]>;
   trust: TrustEntry[];
   /** Trust items announced pending since the last `TrustState`. */
   trustPending: string[];
@@ -145,6 +172,12 @@ export interface SlotState {
   starting?: boolean;
   /** TKL: the proposer's open card question for this chat (KNOWLEDGE-CORE-2 §6.3), until answered or the next turn. */
   card?: CardProposed | null;
+  /** The last going-back or Redo, until the next message; `first`: older versions cannot open the chat now. */
+  went?: (WentBack & { first?: boolean }) | null;
+  /** The chat takes no message until the person chooses. */
+  hold?: Hold | null;
+  /** A branch was made and loads next. */
+  branched?: { id: string; from: string; title: string } | null;
 }
 
 export type CardProposed = Extract<AgentEvent, { type: "card_proposed" }>;
@@ -160,10 +193,15 @@ export const emptySlot: SlotState = {
   todos: [],
   compacting: false,
   mcp: {},
+  offers: {},
   trust: [],
   trustPending: [],
   waiting: [],
   steering: [],
+  // Named here: a store keeps what a new state does not say.
+  went: null,
+  hold: null,
+  branched: null,
 };
 
 /** The engine sends each startup line (config warnings, the web engine's first-use notice) as an `Error` event that
@@ -278,12 +316,29 @@ export const STEER_HEAD = "<system-reminder>The person interrupted this turn to 
 /** The fixed result of a call that was cut (`ToolError::Cancelled`), and of one a steer came before (`NOT_RUN`). */
 export const CUT = "[Tool execution was interrupted]";
 export const NOT_RUN = "Not run: the person redirected the turn.";
+/** The ask that shows a server's prompt before it is sent (`hae_protocol::keys::SERVER_PROMPT`). */
+export const SERVER_PROMPT = "server-prompt";
 /** A call whose ask closed with no answer: how `ToolBlock.decision` says it. */
 export const UNANSWERED = "not answered";
+
+/** A stored message sent with `/server:prompt` (as `hae_protocol::text::server_prompt`): the typed line, an empty line
+ * and the blocks of the server it names. */
+export function serverPrompt(content: string): { typed: string; from: FromServer } | null {
+  const open = '<mcp_prompt server="';
+  const at = content.indexOf(`\n\n${open}`);
+  const typed = content.slice(0, Math.max(at, 0));
+  const server = /^\/([^\s:]+):/.exec(typed)?.[1];
+  const sent = content.slice(at + 2);
+  const end = "\n</mcp_prompt>";
+  if (server === undefined || !sent.startsWith(`${open}${server}"`) || !sent.includes(end)) return null;
+  return { typed, from: { server, text: sent.slice(0, sent.lastIndexOf(end) + end.length) } };
+}
 
 /** A stored user message as the person wrote it: without what the engine put after it, the attached blocks and the
  * `<project_knowledge>` block (as `hae_protocol::text::without_knowledge`). */
 export function withoutKnowledge(content: string): string {
+  const prompt = serverPrompt(content);
+  if (prompt) return prompt.typed;
   const head = content.indexOf(`\n\n${ATTACHED_HEAD}`);
   const i = head < 0 ? content.lastIndexOf("\n\n<project_knowledge>\n") : head;
   return i < 0 ? content : content.slice(0, i);
@@ -304,13 +359,40 @@ export function typedText(content: string): string {
   return task ? `/task @${task[1]} ${task[2]}` : withoutKnowledge(content);
 }
 
+/** The fixed text after an automatic compaction (`hae-core/src/compaction.rs`). */
+const CONTINUE_PROMPT = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.";
+/** Whether a stored user message is the person's (`hae-core/src/knowledge.rs`, `turn_starts`): not a reminder of the
+ * engine, nor its text after a compaction. */
+export const startsTurn = (text: string) => !text.startsWith("<system-reminder>") && text !== CONTINUE_PROMPT;
+
+const fromOf = (from?: FromServer) => (from ? { from } : {});
+
+/** The ask of a server's prompt closed (`server-prompt`). Sent: the message this window drew for the typed line keeps the
+ * text that went; a window that drew none draws it. Not sent: there is no message. */
+function serverPromptAnswered(s: SlotState, request: PermissionRequest, sent: boolean): SlotState {
+  const meta = request.metadata as { server?: unknown; typed?: unknown; text?: unknown } | null;
+  const typed = str(meta?.typed);
+  const words = (text: string) => text.trim().split(/\s+/).join(" ");
+  const at = s.blocks.findLastIndex((b) => b.kind === "user");
+  const last = s.blocks[at];
+  const mine = last?.kind === "user" && !last.from && words(last.text) === words(typed) ? last : null;
+  if (!sent) {
+    const blocks = mine ? s.blocks.filter((b) => b !== mine) : s.blocks;
+    return { ...s, blocks: blocks.concat({ kind: "notice", tone: "quiet", text: "Nothing was sent.", id: `b${s.next}` }), next: s.next + 1 };
+  }
+  const from = { server: str(meta?.server), text: str(meta?.text) };
+  return mine ? { ...s, blocks: s.blocks.map((b) => (b === mine ? { ...mine, from } : b)) } : said(s, { kind: "user", text: typed, from });
+}
+
 /** History messages (a session file) as blocks: tool results join their call. */
 export function fromHistory(messages: Message[], b: Builder = { blocks: [], next: 0 }): Builder {
-  for (const m of messages) {
+  for (const [message, m] of messages.entries()) {
     // A steer whose mark an older `hae` dropped still has its reminder.
     if (m.role === "user") {
       const sent = m.attachments?.length ? { attachments: m.attachments } : {};
-      add(b, m.steer || m.content.startsWith(STEER_HEAD) ? { kind: "steer", text: steerText(m.content), ...sent } : { kind: "user", text: typedText(m.content), ...sent });
+      if (m.steer || m.content.startsWith(STEER_HEAD)) add(b, { kind: "steer", text: steerText(m.content), ...sent });
+      // What the engine told the model is no row of the person's.
+      else if (startsTurn(m.content)) add(b, { kind: "user", text: m.typed ?? typedText(m.content), message, ...fromOf(serverPrompt(m.content)?.from), ...sent });
     }
     else if (m.role === "assistant") {
       if (m.content || m.reasoning) {
@@ -358,6 +440,7 @@ export function fromSnapshot(s: Snapshot): SlotState {
     usage: s.usage,
     verdict: s.verdict,
     mcp: s.mcp,
+    offers: Object.fromEntries(Object.entries(s.offers ?? {}).map(([server, o]) => [server, o!.prompts])),
     trust: s.trust,
   };
   // The running turn's events and the prompts since the idle point, in `seq` order (UI3).
@@ -368,6 +451,25 @@ export function fromSnapshot(s: Snapshot): SlotState {
   for (const step of steps) state = "prompt" in step ? prompt(state, step.prompt) : reduce(state, step.event);
   // The snapshot's own lists are the truth at its `seq` (its turn events may be merged).
   return { ...state, seq: s.seq, busy: s.busy, pending: s.pending, todos: s.todos, mcp: s.mcp, trust: s.trust };
+}
+
+/** `/btw <question>` was sent (V0.3.2-PART-B.md §3.4): its row waits for the reply. */
+export function askedAside(s: SlotState, question: string): SlotState {
+  const block: Block = { kind: "command", id: `b${s.next}`, name: "btw", format: "plain", text: "", isError: false, data: { question } };
+  return { ...s, blocks: endStreaming(s.blocks).concat(block), next: s.next + 1 };
+}
+
+/** The question did not go: its row goes. */
+export function unaskedAside(s: SlotState, question: string): SlotState {
+  const i = asideOf(s.blocks, { question }, true);
+  return i < 0 ? s : { ...s, blocks: s.blocks.toSpliced(i, 1) };
+}
+
+/** The row that waits for this answer; of two equal questions the later one is refused. */
+function asideOf(blocks: Block[], data: JsonValue | undefined, refused: boolean): number {
+  const question = (data as { question?: string } | null | undefined)?.question;
+  const waits = (b: Block) => !!question && b.kind === "command" && b.name === "btw" && !b.text && (b.data as { question?: string }).question === question;
+  return refused ? blocks.findLastIndex(waits) : blocks.findIndex(waits);
 }
 
 /** Apply one event to a list of blocks (the slot's, or a subagent's under its call). */
@@ -512,7 +614,15 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
       break;
     }
     case "command_reply":
-      push({ kind: "command", name: e.name, format: e.format, text: e.text, isError: e.is_error });
+      if (e.name === "btw") {
+        const i = asideOf(blocks, e.data, e.is_error);
+        if (i >= 0) {
+          const was = blocks[i] as Extract<Block, { kind: "command" }>;
+          replace(i, { ...was, format: e.format, text: e.text, isError: e.is_error, data: e.data });
+          break;
+        }
+      }
+      push({ kind: "command", name: e.name, format: e.format, text: e.text, isError: e.is_error, data: e.data });
       break;
     case "compaction_finished":
       push({ kind: "divider", text: "history compacted" });
@@ -543,6 +653,26 @@ function applyBlocks(blocks: Block[], next: number, e: AgentEvent): Builder {
   return b;
 }
 
+/** The engine is gone (the desktop app): nothing runs and nothing waits, and nobody stopped it by hand. */
+export function engineEnded(s: SlotState): SlotState {
+  const stop = (blocks: Block[]): Block[] =>
+    endStreaming(blocks).map((b) =>
+      b.kind === "tool" && b.status === "running"
+        ? {
+            ...b,
+            status: "error",
+            isError: true,
+            output: CUT,
+            cut: true,
+            waiting: false,
+            askId: undefined,
+            ...(b.subagents && { subagents: b.subagents.map((c) => ({ ...c, running: false, blocks: stop(c.blocks) })) }),
+          }
+        : b,
+    );
+  return { ...s, blocks: stop(s.blocks), busy: false, starting: false, compacting: false, retry: undefined, pending: [], waiting: [], steering: [], card: null };
+}
+
 /** The streaming assistant block, wherever it is, marked finished. */
 function endStreaming(blocks: Block[]): Block[] {
   const i = blocks.findLastIndex((b) => b.kind === "assistant" && b.streaming);
@@ -553,8 +683,28 @@ function endStreaming(blocks: Block[]): Block[] {
 }
 
 /** A user row for a command line the composer sent (`/review …`): the host echoes only `UserInput` prompts. */
-export function userInput(state: SlotState, text: string): SlotState {
-  return said(state, { kind: "user", text });
+export function userInput(state: SlotState, text: string, command = false): SlotState {
+  return said(state, { kind: "user", text, ...(command && { command }) });
+}
+
+/** A line of the page, after everything the chat holds. */
+export function pageLine(s: SlotState, line: { command?: string; text: string; chat?: string }): SlotState {
+  return { ...s, blocks: endStreaming(s.blocks).concat({ kind: "line", ...line, id: `b${s.next}` }), next: s.next + 1 };
+}
+
+const field = (data: JsonValue | undefined, name: string): string => (data && typeof data === "object" && !Array.isArray(data) ? str(data[name]) : "");
+
+/** The reply of a command that goes back. It draws nothing: `session_loaded` showed the chat as it is now, and the page
+ * that asked says a refusal. */
+function wentReply(s: SlotState, e: Extract<AgentEvent, { type: "command_reply" }>): SlotState {
+  if (e.is_error) {
+    const hold = holdOf(field(e.data, "refused"));
+    return hold || e.name === "redo" ? { ...s, hold } : s;
+  }
+  if (!saysFirst(e.text)) return s;
+  if (s.went) return { ...s, went: { ...s.went, first: true } };
+  const last = s.blocks.at(-1);
+  return last?.kind === "user" && last.again ? { ...s, blocks: s.blocks.with(-1, { ...last, again: { ...last.again, first: true } }) } : s;
 }
 
 function said(state: SlotState, block: DistOmit<Extract<Block, { kind: "user" | "steer" }>, "id">): SlotState {
@@ -567,11 +717,21 @@ const sentOf = (p?: Echo): Sent => (p?.attachments?.length ? { attachments: p.at
  * attachments, and asks about them, before the turn starts. The host's own rule says which steers cut a turn. */
 export function prompt(state: SlotState, p: Echo): SlotState {
   if (p.seq <= state.seq) return state;
-  const s = { ...state, seq: p.seq };
-  const echo: Echo = { seq: p.seq, text: p.text, ...(p.attachments?.length && { attachments: p.attachments }) };
+  const s = { ...state, seq: p.seq, went: null };
+  const echo: Echo = { seq: p.seq, text: p.text, ...(p.attachments?.length && { attachments: p.attachments }), ...(p.steer && { steer: true }) };
   if (p.steer && s.busy) return { ...s, steering: s.steering.concat(echo) };
   if (!s.busy && !p.queued && !s.starting && !s.waiting.length && !s.steering.length) return { ...said(s, { kind: "user", text: p.text, ...sentOf(p) }), starting: true };
   return { ...s, waiting: s.waiting.concat(echo) };
+}
+
+/** Fold one `session/queue_changed`: a waiting prompt keeps its place with its new text, or goes. One that had started
+ * is a row of the chat, or becomes one at its `TurnStarted`. */
+export function queueChanged(s: SlotState, p: SessionQueueChangedParams): SlotState {
+  if (p.seq <= s.seq) return s;
+  const { change, text } = p;
+  const waiting =
+    change === "withdrawn" ? s.waiting.filter((q) => q.seq !== p.prompt) : change === "edited" && typeof text === "string" ? s.waiting.map((q) => (q.seq === p.prompt ? { ...q, text } : q)) : s.waiting;
+  return { ...s, seq: p.seq, waiting };
 }
 
 /** `Steered`: the turn goes on with the person's words. The asks of the cut step are closed, and a compaction it cut
@@ -613,7 +773,15 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       return { ...s, mode: e.mode };
     case "session_loaded": {
       const b = fromHistory(e.messages, { blocks: [], next: s.next });
-      return { ...s, sessionId: e.session_id, title: e.title, blocks: b.blocks, next: b.next, pending: [], todos: [], oneAtATime: false, waiting: [], steering: [], starting: false, card: null };
+      const went = e.went_back ?? null;
+      const last = b.blocks.at(-1);
+      if (went?.again && last?.kind === "user") b.blocks[b.blocks.length - 1] = { ...last, again: { files: went.back, first: false } };
+      const from = s.branched?.id === e.session_id ? s.branched : null;
+      if (from) add(b, { kind: "line", text: SAY.branched(from.title), chat: from.from });
+      return {
+        ...s, sessionId: e.session_id, title: e.title, blocks: b.blocks, next: b.next, pending: [], todos: [], oneAtATime: false, waiting: [], steering: [],
+        starting: false, card: null, went: went?.again ? null : went, hold: null, branched: null,
+      };
     }
     case "turn_started": {
       // What this turn runs: the prompt already drawn, else a steer that came too late (the engine takes it before the
@@ -622,7 +790,7 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       const first = s.starting ? undefined : (steering[0] ?? waiting[0]);
       const late = !!first && first === steering[0];
       if (first) s = said({ ...s, ...(late ? { steering: steering.slice(1) } : { waiting: waiting.slice(1) }) }, { kind: "user", text: first.text, ...(late && { late }), ...sentOf(first) });
-      return { ...s, starting: false, busy: true, retry: undefined, card: null };
+      return { ...s, starting: false, busy: true, retry: undefined, card: null, went: null };
     }
     case "steered":
       return steered(s, e.text);
@@ -631,19 +799,36 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
     case "card_proposed":
       return { ...s, card: e };
     case "turn_finished":
-      s = { ...s, busy: false, retry: undefined, compacting: false, pending: [] };
+      s = { ...s, busy: false, starting: false, retry: undefined, compacting: false, pending: [] };
+      if (e.reason.type === "failed") {
+        const held = saidOf(e.reason.message);
+        if (held && "hold" in held) return { ...s, ...held, blocks: endStreaming(s.blocks) };
+      }
       break;
+    case "command_reply": {
+      if (GOES_BACK.includes(e.name)) return wentReply(s, e);
+      const id = e.name === "branch" && !e.is_error ? field(e.data, "id") : "";
+      if (id) s = { ...s, branched: { id, from: field(e.data, "from"), title: s.title || "an earlier chat" } };
+      break;
+    }
     case "permission_requested":
       s = { ...s, pending: s.pending.concat(e.request) };
       break;
-    case "permission_resolved":
+    case "permission_resolved": {
+      const prompt = s.pending.find((r) => r.id === e.request_id && r.permission === SERVER_PROMPT);
+      if (prompt) s = serverPromptAnswered(s, prompt, e.reply.type !== "reject");
       s = { ...s, pending: s.pending.filter((r) => r.id !== e.request_id) };
       break;
-    case "error":
+    }
+    case "error": {
       if (e.message === ONE_AT_A_TIME) return { ...s, oneAtATime: true };
+      const back = saidOf(e.message);
+      if (back && "hold" in back) return { ...s, ...back };
+      if (back) return { ...s, blocks: endStreaming(s.blocks).concat({ kind: "notice", id: `b${s.next}`, tone: "info", startup: true, text: back.notice }), next: s.next + 1 };
       // `/compact` outside a turn that failed says only its error (T103-011).
       if (!s.busy) s = { ...s, compacting: false };
       break;
+    }
     case "retrying":
       return { ...s, retry: { attempt: e.attempt, delayMs: e.delay_ms, message: e.message } };
     case "usage_updated":
@@ -657,6 +842,8 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       break;
     case "mcp_status_changed":
       return { ...s, mcp: { ...s.mcp, [e.server]: e.status } };
+    case "mcp_offers":
+      return { ...s, offers: { ...s.offers, [e.server]: e.prompts ?? [] } };
     case "trust_pending": {
       const key = `${e.item.kind}:${e.item.id}`;
       return s.trustPending.includes(key) ? s : { ...s, trustPending: s.trustPending.concat(key) };

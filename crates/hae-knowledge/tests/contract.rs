@@ -186,6 +186,7 @@ fn answer_json_shapes() {
         evidence: vec![],
         notes: vec![],
         commits: vec![],
+        changed: vec![],
         team: Team::default(),
         records: vec![],
     });

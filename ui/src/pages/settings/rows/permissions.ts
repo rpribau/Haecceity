@@ -25,6 +25,5 @@ export const permissions: SectionDef = {
     { id: "floor", label: "Always asked, in every mode", meaning: "Project code that has not been approved, a call that keeps failing, Haecceity's own settings, the memory folder, the knowledge store, the trust store." },
     { id: "permission", label: "Your rules", meaning: "Read after the mode; the last rule that matches wins. A project's rules can only add asks and refusals.", block: "rules", covers: ["permission", "agent.*.permission"] },
     { id: "extensions.project", label: "Read this project's agents, commands and hooks", meaning: "Each one still waits in Review before it runs the first time.", key: "extensions.project" },
-    { id: "terminal.enabled", label: "Terminals in the page", meaning: "Lets this page open a shell of your account on this computer.", key: "terminal.enabled" },
   ],
 };

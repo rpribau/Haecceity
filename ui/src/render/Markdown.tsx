@@ -1,7 +1,7 @@
 // Markdown for assistant text, `CommandReply { markdown }` and the plan (UI.md §4.4): raw HTML is skipped, links show
 // their destination and open only http, https and mailto in a new tab, images are never fetched (a link to them
 // instead), code is highlighted as a tree by rehype-highlight. Hidden characters are escaped before parsing.
-import { createElement, Fragment, memo, type ReactNode, useRef } from "react";
+import { createElement, Fragment, memo, type ReactNode, useEffect, useReducer, useRef } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { type Components, toJsxRuntime } from "hast-util-to-jsx-runtime";
 import rehypeHighlight from "rehype-highlight";
@@ -139,9 +139,26 @@ const read: Reader = (source, key) => {
   return { tree, parts };
 };
 
-/** Markdown of untrusted text. Re-renders only when `text` changes; text added at the end reads only the open block. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+/** Reading costs about 1 ms per 1,000 characters: an open part longer than `LONG` is read at most every `PAUSE` ms. */
+const LONG = 2000;
+const PAUSE = 100;
+
+/** Markdown of untrusted text. Re-renders only when `text` changes. While it is `streaming`, text added at the end reads
+ * only the open block, and a long open block in steps; when that ends the text is read whole, as a loaded one is. */
+export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const last = useRef<Read>(null);
-  last.current = readOn(last.current, text, read);
-  return <div className="markdown">{last.current.parts}</div>;
+  const readAt = useRef(0);
+  const [, readLater] = useReducer((n: number) => n + 1, 0);
+  const long = last.current !== null && text.length - last.current.from > LONG;
+  const wait = streaming && long ? readAt.current + PAUSE - performance.now() : 0;
+  if (wait <= 0) {
+    last.current = readOn(streaming ? last.current : null, text, read);
+    readAt.current = performance.now();
+  }
+  useEffect(() => {
+    if (wait <= 0) return;
+    const timer = setTimeout(readLater, wait);
+    return () => clearTimeout(timer);
+  });
+  return <div className="markdown">{last.current!.parts}</div>;
 });

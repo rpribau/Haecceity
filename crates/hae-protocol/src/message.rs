@@ -23,6 +23,10 @@ pub enum Message {
         /// The person redirected a running turn with this message (0.3.2): not a turn start.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steer: bool,
+        /// What the person typed when it is not the start of `content` (0.3.2): a command line
+        /// (`/review src/`) or `@agent …`. Absent for a typed message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        typed: Option<String>,
     },
     /// One model response (one agent-loop step).
     Assistant {
@@ -62,6 +66,7 @@ impl Message {
             content: text.into(),
             attachments: Vec::new(),
             steer: false,
+            typed: None,
         }
     }
 }

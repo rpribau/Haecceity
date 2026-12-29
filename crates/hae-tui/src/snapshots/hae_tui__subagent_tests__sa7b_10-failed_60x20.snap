@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
              failed · 1 call · read nothing
              Subagent explore failed: the provider answer…
 
-▌ enter queues a message                         esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · working 6s · nemotron-3-ultra · high        hae

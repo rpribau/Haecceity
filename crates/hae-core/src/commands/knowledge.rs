@@ -154,6 +154,10 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
                     text = format!("{}\n{}", text.trim_end(), shared_line(shared.len()));
                 }
                 out["shared"] = json!(shared);
+                // PG3: whether the chat's work record is with the team.
+                if let Some(record) = team.record_of(id) {
+                    out["record"] = json!(record);
+                }
             }
             if framed.is_none()
                 && let Some(page) = page_of(store.map(|s| &**s), &answer)

@@ -1,6 +1,6 @@
 # Skills compatibility: the 8 measures (EV1, offline part)
 
-The measures of `../research/hermes-agent.md` §3.3 that a folder of skills answers
+The measures of the hermes-agent research note, §3.3 that a folder of skills answers
 offline, from `scripts/skills_compat.py <dir>` (it runs the real loader on each folder, one at a time, then scans the
 bodies with the research's regex rule). Re-run with:
 

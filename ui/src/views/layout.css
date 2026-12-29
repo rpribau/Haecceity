@@ -133,6 +133,83 @@
   color: var(--ink);
 }
 
+/* A chat's menu, and its title as a field (V0.3.2-PART-B.md §4.2). */
+.chat-row {
+  position: relative;
+}
+
+.chat-row > .icon-btn {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.chat-row:hover > .icon-btn,
+.chat-row > .icon-btn:focus-visible,
+.chat-row > .icon-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.chat-row:hover > .session-row,
+.chat-row:focus-within > .session-row {
+  padding-right: 36px;
+}
+
+.chat-menu {
+  top: 100%;
+  right: 4px;
+  width: 160px;
+  padding: 4px;
+}
+
+.chat-rename {
+  padding: 4px 6px 8px;
+}
+
+.chat-rename .field {
+  width: 100%;
+  height: 32px;
+}
+
+.chat-rename p {
+  margin: 4px 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.chat-rename .chat-rename-bad {
+  color: var(--fail);
+}
+
+/* Enter and Esc do it; a phone has neither. */
+.chat-rename-two {
+  display: none;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+@media (hover: none), (max-width: 860px) {
+  .chat-row > .icon-btn {
+    min-width: 32px;
+    min-height: 32px;
+    opacity: 1;
+  }
+
+  .chat-row > .session-row {
+    padding-right: 36px;
+  }
+
+  .chat-rename .chat-rename-keys {
+    display: none;
+  }
+
+  .chat-rename-two {
+    display: flex;
+  }
+}
+
 .sidebar-foot {
   margin-top: 6px;
   padding-top: 6px;
@@ -183,6 +260,24 @@
 
 .stage[hidden] {
   display: none;
+}
+
+/* The chat over the terminals (TERMINAL-PANE.md §6): what the dock leaves of the column. */
+.tm-chat {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container: tm-chat / size;
+}
+
+/* At the 160 px the dock leaves at its tallest, the composer fits and its hints do not. */
+@container tm-chat (max-height: 200px) {
+  .tm-chat .key-hints {
+    display: none;
+  }
 }
 
 .place-body {
@@ -275,6 +370,28 @@
   height: 8px;
   border-radius: 50%;
   background: var(--attn);
+}
+
+/* The engine's last words, for who wants them */
+.banner-why summary {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.banner-why pre {
+  max-height: 160px;
+  margin: 4px 0 0;
+  overflow: auto;
+  font: var(--t-mono) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* In the app: the shell's settings could not be read */
+.notice.shell-unread {
+  max-width: 696px;
+  margin: 0 auto var(--space-5);
+  text-align: left;
 }
 
 /* ── The transcript column (744 = 696 of text + its gutters) and the dock ── */
@@ -405,7 +522,7 @@
 .toasts {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  bottom: calc(var(--tm-toast, 12px) + 12px); /* over the terminals when they are open */
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;

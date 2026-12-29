@@ -114,7 +114,7 @@ const unsaved = (t: ToolBlock): boolean => t.name === "snippet" && t.status !== 
 export function cutWords(t: ToolBlock, child = false): { word: string; ran: boolean } | null {
   if (notRun(t)) return { word: t.output === NOT_RUN ? "not run: you steered" : t.decision!, ran: false };
   if (t.status !== "error" || t.output !== CUT) return null;
-  return { word: child ? "stopped" : "stopped by you", ran: true };
+  return { word: child || t.cut ? "stopped" : "stopped by you", ran: true };
 }
 
 /** What a failed row says instead of "failed". */
@@ -160,7 +160,9 @@ export function turns(blocks: Block[]): Turn[] {
       out.push(turn);
       continue;
     }
-    if (!turn) {
+    // A line of the page stands outside the turn before it.
+    if (!turn || (b.kind === "line" && turn.request)) {
+      flush();
       turn = { key: `t-${b.id}`, items: [] };
       out.push(turn);
     }

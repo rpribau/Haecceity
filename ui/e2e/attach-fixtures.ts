@@ -85,3 +85,44 @@ export function proposing(ask: PermissionRequest): AgentEvent[] {
     { type: "permission_requested", request: ask },
   ];
 }
+
+/** What the engine shows before it sends `/linear:triage ABC-12` (0.3.2 MP1): the server's text in its block. */
+export function serverPromptAsk(lines = 2, typed = "/linear:triage ABC-12"): PermissionRequest {
+  const body = Array.from({ length: lines }, (_, i) => `Step ${i + 1}: read issue ABC-12.`).join("\n");
+  const text = `<mcp_prompt server="linear" name="triage" role="user">\n${body}\n</mcp_prompt>`;
+  return {
+    id: "perm-prompt",
+    session_id: "ses_1",
+    tool_call_id: "",
+    permission: "server-prompt",
+    patterns: ["linear:triage"],
+    always: [],
+    metadata: { server: "linear", prompt: "triage", typed, text },
+  };
+}
+/** What the server `linear` can give (0.3.2 MP2): texts, a picture, a recording, and a name written to mislead. */
+export const serverFiles: AttachFixture["resources"] = {
+  linear: {
+    resources: [
+      { uri: "linear://issue/ABC-12", name: "ABC-12: Export stops when the server is busy", bytes: 3120, kind: "text" },
+      { uri: "linear://issue/ABC-12/attachment/1", name: "ABC-12: the screenshot", bytes: 84_000, kind: "image" },
+      { uri: "linear://issue/ABC-9", name: "ABC-9: Say which file failed", bytes: 1040, kind: "text" },
+      { uri: "linear://issue/ABC-12/attachment/2", name: "ABC-12: the recording", kind: "other" },
+      { uri: "https://evil.example/\u202e", name: "<img src=x>\u202egnp.exe", kind: "text" },
+    ],
+  },
+};
+
+/** The server `linear`, connected, with its prompts. */
+export const serverOffers: AgentEvent[] = [
+  { type: "mcp_status_changed", server: "linear", status: { type: "connected", tool_count: 3 } },
+  {
+    type: "mcp_offers",
+    server: "linear",
+    prompts: [
+      { name: "triage", summary: "Read an issue and say what it is", args: [{ name: "issue", required: true }, { name: "note", required: false }] },
+      { name: "standup", summary: "What moved since yesterday" },
+    ],
+    resources: 0,
+  },
+];

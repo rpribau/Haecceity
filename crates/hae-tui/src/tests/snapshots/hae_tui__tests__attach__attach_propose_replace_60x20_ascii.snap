@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+
+
+  ? replace  waits for you
+    name     | /check-widths
+    now      | Take screenshots of the panel at 320, 768
+             | and 1280 px, light and dark. Read each one.
+             | List what is cut off, overlaps or changed
+             | since the last run, with the width.
+    new      | Take screenshots of the panel at 320, 390,
+             | 768 and 1280 px, light and dark. Read each
+             | one. List what is cut off, overlaps or
+             | changed since the last run, with the width.
+             The agent wrote this. When you send it with
+             /check-widths, the agent follows it as if you
+             had typed it.
+
+  s replace it   n keep the old one          tab to answer
+
+> Ask - / commands - @ files or subagents - ? keys
+  manual - sonnet-5.6 - high                 1 waits   hae

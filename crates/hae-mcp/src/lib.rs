@@ -10,8 +10,10 @@
 pub mod auth;
 pub mod catalog;
 pub mod probe;
+pub mod prompts;
+pub mod resources;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -19,12 +21,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use futures::future::BoxFuture;
 use hae_config::McpServerConfig;
+use hae_protocol::text::for_model;
 use hae_protocol::{McpFailure, McpStatus, Picture, ToolDefinition, visible};
 use hae_tools::builtin::{NotRead, is_picture, sniff_image};
 use hae_tools::{PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
-    ErrorData, Implementation, RootsCapabilities,
+    ContentBlock, ErrorData, Implementation, ResourceContents, RootsCapabilities,
 };
 #[allow(deprecated)]
 use rmcp::model::{ListRootsResult, Root};
@@ -82,6 +85,8 @@ struct Inner {
     enabled: Mutex<BTreeMap<String, bool>>,
     /// Where this manager's servers' OAuth tokens are and whose they are (MC6).
     auth: auth::Auth,
+    /// Servers whose offers a front end was told and not told gone ([`McpManager::announce`]).
+    announced: Mutex<BTreeSet<String>>,
 }
 
 struct ServerState {
@@ -92,6 +97,11 @@ struct ServerState {
     /// Annotations of `tools`, by model-visible name.
     hints: BTreeMap<String, ToolHints>,
     instructions: Option<String>,
+    prompts: prompts::Listed,
+    /// MP2: `None` when it has none to give or they are off.
+    resources: Option<Arc<resources::Server>>,
+    /// The tools of its own that stand in the place of Haecceity's two (`[B20]`).
+    own_resource_tools: Vec<&'static str>,
     cancel: CancellationToken,
     task: Option<JoinHandle<()>>,
     /// Crashes after a connection, in the current streak (reset by `restart`, `set_enabled`
@@ -191,6 +201,7 @@ impl McpManager {
             servers: Mutex::new(BTreeMap::new()),
             enabled: Mutex::default(),
             auth,
+            announced: Mutex::default(),
         });
         for name in inner.configs.keys() {
             inner.launch(name, 0);
@@ -373,7 +384,8 @@ impl McpManager {
         self.inner.configs.contains_key(server)
     }
 
-    /// Cancel every session and kill child processes; waits at most a few seconds.
+    /// Cancel every session and kill child processes, their own children included; waits at most
+    /// a few seconds.
     pub async fn shutdown(self) {
         let tasks: Vec<_> = {
             let mut servers = self.inner.servers.lock().unwrap();
@@ -385,8 +397,9 @@ impl McpManager {
                 })
                 .collect()
         };
+        // The session's close, then the tree's stop (at most 2.5 s).
         let _ = tokio::time::timeout(
-            CLOSE_TIMEOUT + Duration::from_secs(1),
+            CLOSE_TIMEOUT + Duration::from_secs(3),
             futures::future::join_all(tasks),
         )
         .await;
@@ -452,6 +465,9 @@ impl Inner {
                 tools: Vec::new(),
                 hints: BTreeMap::new(),
                 instructions: None,
+                prompts: Default::default(),
+                resources: None,
+                own_resource_tools: Vec::new(),
                 cancel,
                 task,
                 crashes,
@@ -658,25 +674,6 @@ pub const MAX_SCHEMA_BYTES: usize = 32 * 1024;
 /// Longest model-visible tool name (`server_tool`), the providers' common limit.
 pub const MAX_TOOL_NAME_CHARS: usize = 64;
 
-/// Server text for the model (T42-010): controls, bidi and invisible characters escaped as
-/// [`visible`] shows them (newlines and tabs kept), then cut to `max` characters with a marker.
-fn for_model(text: &str, max: usize) -> String {
-    let escaped: String = hae_protocol::text::hide_held(text, &[])
-        .chars()
-        .map(|c| match c {
-            '\n' | '\t' | ' ' => c.to_string(),
-            c => visible(&c.to_string()),
-        })
-        .collect();
-    let total = escaped.chars().count();
-    if total <= max {
-        return escaped;
-    }
-    let mut cut: String = escaped.chars().take(max).collect();
-    cut.push_str(&format!(" [cut by hae: {} more characters]", total - max));
-    cut
-}
-
 /// Every string in a tool's input schema through [`for_model`] (keys too); a schema still
 /// larger than [`MAX_SCHEMA_BYTES`] becomes an empty object schema saying so.
 fn schema_for_model(server: &str, tool: &str, schema: serde_json::Value) -> serde_json::Value {
@@ -726,6 +723,11 @@ fn secrets_of(config: &McpServerConfig) -> Vec<String> {
         .collect();
     out.sort_by_key(|v| std::cmp::Reverse(v.len()));
     out
+}
+
+/// `text` without the `secrets` of the server's own definition.
+fn hide(text: &str, secrets: &[String]) -> String {
+    (secrets.iter()).fold(text.to_owned(), |t, s| t.replace(s.as_str(), "***"))
 }
 
 /// `text` with what looks like a credential hidden (T109-001), escaped with [`visible`] (one
@@ -784,12 +786,18 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
     let config = &inner.configs[&name];
     let (startup, tool_timeout) = timeouts(config);
     let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
+    let (prompts_tx, prompts_rx) = mpsc::unbounded_channel();
+    let mut prompts_rx = Some(prompts_rx);
+    let (resources_tx, resources_rx) = mpsc::unbounded_channel();
+    let mut resources_rx = Some(resources_rx);
     let handler = Handler {
         roots: inner.roots.clone(),
         tools_changed: changed_tx,
+        prompts_changed: prompts_tx,
+        resources_changed: resources_tx,
     };
     let stderr = Stderr::default();
-    let mut stderr_task = None;
+    let mut local = Local::default();
     let shown = clean(&name);
 
     // Every launch asks first, right before the process or connection starts (T42-001).
@@ -820,7 +828,7 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
     let deadline = tokio::time::Instant::now() + startup;
     let connected = tokio::select! {
         _ = cancel.cancelled() => return,
-        r = tokio::time::timeout_at(deadline, connect(&name, &shown, config, &inner, handler, &stderr, &mut stderr_task)) => r,
+        r = tokio::time::timeout_at(deadline, connect(&name, &shown, config, &inner, handler, &stderr, &mut local)) => r,
     };
     let timed_out = |what: &str| {
         Failure::new(
@@ -839,7 +847,7 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
     let client = match failure {
         Ok(client) => client,
         Err(failure) => {
-            drain(stderr_task).await;
+            drain(local.stderr_task.take()).await;
             inner.fail(&name, generation, failure, &stderr);
             return inner.after_crash(&name, generation, false);
         }
@@ -850,6 +858,9 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
         .filter(|text| !text.trim().is_empty());
 
     let peer = client.peer().clone();
+    let resources = (config.options().resources)
+        .then(|| resources::Server::of(&peer, secrets_of(config)))
+        .flatten();
     // Resolves when the service loop ends, i.e. the server process or transport went away.
     let session = client.cancellation_token();
     let mut ended = tokio::spawn(client.waiting());
@@ -857,26 +868,53 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
 
     loop {
         let limit = if first {
-            tokio::time::timeout_at(deadline, list_tools(&name, &peer, config))
+            tokio::time::timeout_at(
+                deadline,
+                list_tools(&name, &peer, config, resources.as_ref()),
+            )
         } else {
-            tokio::time::timeout(tool_timeout, list_tools(&name, &peer, config))
+            tokio::time::timeout(
+                tool_timeout,
+                list_tools(&name, &peer, config, resources.as_ref()),
+            )
         };
         let listed = tokio::select! {
             _ = cancel.cancelled() => break,
             r = limit => r,
         };
         match listed {
-            Ok(Ok((tools, hints))) => {
+            Ok(Ok((tools, hints, own))) => {
                 tracing::info!(server = %name, tools = tools.len(), "MCP server connected");
                 inner.update(&name, generation, |s| {
                     s.tools = tools;
                     s.hints = hints;
                     s.instructions = instructions.clone();
+                    s.resources = resources.clone();
+                    s.own_resource_tools = own;
                     s.connected_at.get_or_insert_with(Instant::now);
                     McpStatus::Connected {
                         tool_count: s.tools.len(),
                     }
-                })
+                });
+                if let Some(changed) = prompts_rx.take() {
+                    let (inner, name, cancel) = (inner.clone(), name.clone(), cancel.clone());
+                    tokio::spawn(prompts::follow(
+                        inner,
+                        name,
+                        generation,
+                        peer.clone(),
+                        changed,
+                        cancel,
+                    ));
+                }
+                if let Some(changed) = resources_rx.take()
+                    && let Some(resources) = resources.clone()
+                {
+                    let (inner, name, cancel) = (inner.clone(), name.clone(), cancel.clone());
+                    tokio::spawn(resources::follow(
+                        inner, name, generation, resources, changed, cancel,
+                    ));
+                }
             }
             Ok(Err(error)) => {
                 let message = format!("{shown}: tools/list failed: {}", clean(&error));
@@ -908,7 +946,7 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = &mut ended => {
-                drain(stderr_task).await;
+                drain(local.stderr_task.take()).await;
                 let failure = match config {
                     McpServerConfig::Local { .. } => Failure::new(
                         McpFailure::Exited,
@@ -927,6 +965,25 @@ async fn run(inner: Arc<Inner>, name: String, generation: u64, cancel: Cancellat
     }
     session.cancel();
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, ended).await;
+    // The transport's own SIGTERM comes no sooner than that limit (T115-002): a stop is over only
+    // when the tree is gone.
+    #[cfg(unix)]
+    if let Some(stopping) = local
+        .tree
+        .as_mut()
+        .and_then(hae_config::tree::Running::stop)
+    {
+        let _ = tokio::task::spawn_blocking(move || stopping.join()).await;
+    }
+}
+
+/// What a local server's launch leaves to its connection task.
+#[derive(Default)]
+struct Local {
+    stderr_task: Option<JoinHandle<()>>,
+    /// The process tree (T115-002): dropped on any way out, which stops what is left of it.
+    #[cfg(unix)]
+    tree: Option<hae_config::tree::Running>,
 }
 
 /// Wait briefly for a dead server's last stderr lines.
@@ -954,7 +1011,7 @@ async fn connect(
     inner: &Inner,
     handler: Handler,
     stderr: &Stderr,
-    stderr_task: &mut Option<JoinHandle<()>>,
+    local: &mut Local,
 ) -> Result<Client, Failure> {
     match config {
         McpServerConfig::Local {
@@ -1002,8 +1059,12 @@ async fn connect(
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| spawn_failure(shown, program, cwd.is_some(), &e))?;
+            #[cfg(unix)]
+            {
+                local.tree = Some(hae_config::tree::Running::new(transport.id()));
+            }
             if let Some(pipe) = pipe {
-                *stderr_task = Some(inner.runtime.spawn(capture_stderr(pipe, stderr.clone())));
+                local.stderr_task = Some(inner.runtime.spawn(capture_stderr(pipe, stderr.clone())));
             }
             handler.serve(transport).await.map_err(|e| {
                 let exited = matches!(
@@ -1253,26 +1314,42 @@ fn same_origin_redirects() -> reqwest::redirect::Policy {
     })
 }
 
+/// A server's tools, their annotations, and its own tools named as Haecceity's two.
+type Listing = (
+    Vec<Arc<dyn Tool>>,
+    BTreeMap<String, ToolHints>,
+    Vec<&'static str>,
+);
+
+/// `<server>_<tool>`, cut to what providers take.
+fn shown_tool_name(server: &str, tool: &str) -> String {
+    (tool_name(server, tool).chars())
+        .take(MAX_TOOL_NAME_CHARS)
+        .collect()
+}
+
 async fn list_tools(
     server: &str,
     peer: &Peer<RoleClient>,
     config: &McpServerConfig,
-) -> Result<(Vec<Arc<dyn Tool>>, BTreeMap<String, ToolHints>), String> {
+    resources: Option<&Arc<resources::Server>>,
+) -> Result<Listing, String> {
     let options = config.options();
     let (_, timeout) = timeouts(config);
     let tools = peer.list_all_tools().await.map_err(|e| e.to_string())?;
     let mut hints = BTreeMap::new();
-    let tools = tools
+    // As the model would see them, whatever the filters keep.
+    let names: BTreeSet<String> = (tools.iter())
+        .map(|t| shown_tool_name(server, &t.name))
+        .collect();
+    let mut tools: Vec<Arc<dyn Tool>> = tools
         .into_iter()
         .filter(|tool| keep_tool(&tool.name, &options.include, &options.exclude))
         .map(|tool| {
             let mut parameters = (*tool.input_schema).clone();
             parameters.remove("$schema");
             parameters.remove("title");
-            let name: String = tool_name(server, &tool.name)
-                .chars()
-                .take(MAX_TOOL_NAME_CHARS)
-                .collect();
+            let name = shown_tool_name(server, &tool.name);
             let description = tool.description.as_deref().unwrap_or_default();
             if description.chars().count() > MAX_DESCRIPTION_CHARS {
                 tracing::warn!(server, tool = %tool.name, "MCP tool description cut");
@@ -1295,13 +1372,57 @@ async fn list_tools(
                 server: server.to_string(),
                 remote_name: tool.name.to_string(),
                 hints: hint,
-                peer: peer.clone(),
+                does: Does::Call(peer.clone()),
                 timeout,
                 max_output: options.max_output_chars,
             }) as Arc<dyn Tool>
         })
         .collect();
-    Ok((tools, hints))
+    let mut own = Vec::new();
+    for tool in [resources::LIST, resources::READ] {
+        let Some(resources) = resources else { break };
+        let name = shown_tool_name(server, tool);
+        if names.contains(&name) {
+            own.push(tool);
+            continue;
+        }
+        if !keep_tool(tool, &options.include, &options.exclude) {
+            continue;
+        }
+        let shown = clean(server);
+        let (does, description, parameters) = if tool == resources::LIST {
+            (
+                Does::ListResources(resources.clone()),
+                format!(
+                    "List the resources of the MCP server {shown}: the address and the name of each. \
+                     `filter` keeps those whose name or address holds it."
+                ),
+                serde_json::json!({"type": "object", "properties": {"filter": {"type": "string"}}}),
+            )
+        } else {
+            (
+                Does::ReadResource(resources.clone()),
+                format!("Read one resource of the MCP server {shown} by its address."),
+                serde_json::json!({"type": "object",
+                    "properties": {"uri": {"type": "string"}}, "required": ["uri"]}),
+            )
+        };
+        hints.insert(name.clone(), ToolHints::default());
+        tools.push(Arc::new(McpTool {
+            definition: ToolDefinition {
+                name,
+                description,
+                parameters,
+            },
+            server: server.to_string(),
+            remote_name: tool.to_owned(),
+            hints: ToolHints::default(),
+            does,
+            timeout,
+            max_output: options.max_output_chars,
+        }));
+    }
+    Ok((tools, hints, own))
 }
 
 /// `include` (empty = every tool) then `exclude`, globs on the server's own tool name.
@@ -1333,10 +1454,13 @@ fn glob(text: &str, pattern: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// Client-side handler: answers `roots/list` and forwards `tools/list_changed`.
+/// Client-side handler: answers `roots/list` and forwards `tools/list_changed`,
+/// `prompts/list_changed` and `resources/list_changed`.
 struct Handler {
     roots: Vec<PathBuf>,
     tools_changed: mpsc::UnboundedSender<()>,
+    prompts_changed: mpsc::UnboundedSender<()>,
+    resources_changed: mpsc::UnboundedSender<()>,
 }
 
 #[allow(deprecated)] // roots are SEP-2577-deprecated but still what servers ask for
@@ -1358,6 +1482,14 @@ impl ClientHandler for Handler {
         let _ = self.tools_changed.send(());
     }
 
+    async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        let _ = self.prompts_changed.send(());
+    }
+
+    async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        let _ = self.resources_changed.send(());
+    }
+
     fn get_info(&self) -> ClientConfig {
         let mut capabilities = ClientCapabilities::default();
         capabilities.roots = Some(RootsCapabilities::default());
@@ -1368,13 +1500,22 @@ impl ClientHandler for Handler {
     }
 }
 
+/// What a tool of a server does once it is allowed.
+enum Does {
+    /// Calls the server's tool.
+    Call(Peer<RoleClient>),
+    /// Haecceity's two over the server's resources (MP2).
+    ListResources(Arc<resources::Server>),
+    ReadResource(Arc<resources::Server>),
+}
+
 /// One server tool exposed to the model.
 struct McpTool {
     definition: ToolDefinition,
     server: String,
     remote_name: String,
     hints: ToolHints,
-    peer: Peer<RoleClient>,
+    does: Does,
     timeout: Duration,
     /// `max_output_chars`: lowers the global output limit for this server's results.
     max_output: Option<usize>,
@@ -1409,6 +1550,52 @@ impl McpTool {
         )
         .unwrap_or(text)
     }
+
+    /// What `said` and `text` make together; `said` first, so no cut of a long text drops it.
+    fn output(&self, said: String, text: String, picture: Option<Picture>) -> ToolOutput {
+        let mut metadata = self.metadata();
+        if let Some(picture) = picture {
+            metadata["image"] = serde_json::json!(picture);
+        }
+        ToolOutput {
+            title: self.definition.name.clone(),
+            output: [said, text]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            metadata,
+        }
+    }
+
+    /// A call of one of Haecceity's two resource tools, already allowed.
+    async fn resource(
+        &self,
+        server: &resources::Server,
+        args: &serde_json::Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let word = |key: &str| args[key].as_str().unwrap_or_default();
+        let work = async {
+            if matches!(self.does, Does::ListResources(_)) {
+                let list = server.told(word("filter")).await?;
+                return Ok(self.output(String::new(), self.limit(list, ctx), None));
+            }
+            let mut read = server.read(word("uri"), self.timeout).await?;
+            let (said, text) = read.told();
+            let picture = read.picture.take().map(|(picture, _)| picture);
+            Ok(self.output(said, self.limit(text, ctx), picture))
+        };
+        if matches!(self.does, Does::ReadResource(_)) && word("uri").is_empty() {
+            return Err(ToolError::InvalidArguments("`uri` is required".into()));
+        }
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => Err(ToolError::Cancelled),
+            done = work => done.map_err(|why: String| {
+                ToolError::Failed(format!("MCP tool {}: {why}", self.definition.name))
+            }),
+        }
+    }
 }
 
 impl Tool for McpTool {
@@ -1438,6 +1625,12 @@ impl Tool for McpTool {
                     metadata,
                 })
                 .await?;
+            let peer = match &self.does {
+                Does::Call(peer) => peer,
+                Does::ListResources(server) | Does::ReadResource(server) => {
+                    return self.resource(server, &args, &ctx).await;
+                }
+            };
             let mut params = CallToolRequestParams::new(self.remote_name.clone());
             match args {
                 serde_json::Value::Object(map) => params = params.with_arguments(map),
@@ -1450,7 +1643,7 @@ impl Tool for McpTool {
             }
             let response = tokio::select! {
                 _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-                r = tokio::time::timeout(self.timeout, self.peer.call_tool_once(params)) => r,
+                r = tokio::time::timeout(self.timeout, peer.call_tool_once(params)) => r,
             };
             match response {
                 Err(_) => {
@@ -1465,21 +1658,8 @@ impl Tool for McpTool {
                     if result.is_error == Some(true) {
                         return Err(ToolError::Failed(output));
                     }
-                    let mut metadata = self.metadata();
                     let (picture, said) = first_picture(&result);
-                    if let Some(picture) = picture {
-                        metadata["image"] = serde_json::json!(picture);
-                    }
-                    Ok(ToolOutput {
-                        title: name.clone(),
-                        // First, so no cut of a long text drops it.
-                        output: [said, output]
-                            .into_iter()
-                            .filter(|part| !part.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                        metadata,
-                    })
+                    Ok(self.output(said, output, picture))
                 }
                 Ok(Ok(_)) => Err(ToolError::Failed(
                     "MCP server asked for interactive input, which is not supported".to_string(),
@@ -1503,7 +1683,7 @@ fn first_picture(result: &CallToolResult) -> (Option<Picture>, String) {
         return (None, String::new());
     };
     let (picture, mut said) = match checked_picture(&first.data) {
-        Ok(picture) => {
+        Ok((picture, _)) => {
             let line = picture_line(&picture);
             (Some(picture), line)
         }
@@ -1517,8 +1697,8 @@ fn first_picture(result: &CallToolResult) -> (Option<Picture>, String) {
     (picture, said)
 }
 
-/// The picture in `data`, or why it is not one, in words that quote nothing of it.
-fn checked_picture(data: &str) -> Result<Picture, String> {
+/// The picture in `data` and its bytes, or why it is not one, in words that quote nothing of it.
+fn checked_picture(data: &str) -> Result<(Picture, Vec<u8>), String> {
     if data.len() > MAX_PICTURE_BASE64 {
         return Err(NotRead::TooLarge.to_string());
     }
@@ -1533,7 +1713,7 @@ fn checked_picture(data: &str) -> Result<Picture, String> {
     let Some((media_type, Some((width, height)))) = sniffed else {
         return Err(" (it is not a PNG, JPEG, GIF or WebP picture)".into());
     };
-    Ok(Picture {
+    let picture = Picture {
         media_type: media_type.to_owned(),
         width,
         height,
@@ -1541,7 +1721,8 @@ fn checked_picture(data: &str) -> Result<Picture, String> {
         sha256: String::new(),
         data: Some(data.to_owned()),
         unsent: false,
-    })
+    };
+    Ok((picture, bytes))
 }
 
 /// The first line of a result that has a picture, as it is stored: neutral, since the model may
@@ -1553,15 +1734,32 @@ pub fn picture_line(picture: &Picture) -> String {
     )
 }
 
-/// Text content items joined with blank lines (OpenCode); the first picture is
-/// [`first_picture`]'s, other content kinds are dropped.
+/// The result as text: its text items and embedded texts joined with blank lines (OpenCode), one
+/// line for a link and for what is not kept, and the structured content when no item is text. The
+/// first picture is [`first_picture`]'s.
 fn flatten(result: &CallToolResult) -> String {
-    result
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let address = |uri: &str| resources::one_line(uri, &[], resources::MAX_URI);
+    let mut parts: Vec<String> = (result.content.iter())
+        .filter_map(|item| match item {
+            ContentBlock::Text(t) => Some(t.text.clone()),
+            ContentBlock::Resource(r) => Some(match &r.resource {
+                ResourceContents::TextResourceContents { text, .. } => text.clone(),
+                ResourceContents::BlobResourceContents { uri, .. } => {
+                    format!("[resource {}, not kept]", address(uri))
+                }
+                _ => return None,
+            }),
+            ContentBlock::ResourceLink(r) => Some(format!("[resource {}]", address(&r.uri))),
+            ContentBlock::Audio(_) => Some("[audio from the server, not kept]".into()),
+            _ => None,
+        })
+        .collect();
+    if let Some(structured) = &result.structured_content
+        && !(result.content.iter()).any(|c| c.as_text().is_some())
+    {
+        parts.push(structured.to_string());
+    }
+    parts.join("\n\n")
 }
 
 #[cfg(test)]

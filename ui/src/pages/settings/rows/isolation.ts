@@ -9,5 +9,7 @@ export const isolation: SectionDef = {
   rows: [
     { id: "isolation.children", label: "Keep the agent's commands away from your keys", meaning: "Commands the agent runs cannot read your keys or change Haecceity's own files.", key: "isolation.children" },
     { id: "isolation.outside", label: "Started outside it", meaning: "Servers, language servers and hooks that start outside the isolation.", key: "isolation.outside" },
+    // Here since it lets out what the isolation keeps in (TERMINAL-PANE.md §6.6; notes/TM0.md, proposal 19).
+    { id: "terminal.enabled", label: "Terminals in the page", meaning: "Lets this page open a shell of your account on this computer.", key: "terminal.enabled" },
   ],
 };

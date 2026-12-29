@@ -20,6 +20,7 @@ import { openPage, refusalText } from "../../state/dialogs";
 import { connection, useStore } from "../../state/store";
 import { controller } from "../../start";
 import { visible } from "../../text/visible";
+import { ShellUnread } from "../../views/Connection";
 import { ErrorCode, RpcError, setupKeySet, setupLocal, setupModels, setupStatus } from "../../wire/client";
 import { saveSetting } from "../settings/save";
 import {
@@ -497,6 +498,7 @@ export function Setup() {
   return (
     // one element per step: a control is never reused across steps (no state or transition carried over)
     <div className="setup" key={`${step.s}:${"id" in step ? step.id : ""}`} ref={root} onKeyDown={onKeyDown}>
+      <ShellUnread />
       {body}
     </div>
   );

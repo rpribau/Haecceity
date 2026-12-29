@@ -15,6 +15,7 @@ import { connection, slot, useStore } from "../../state/store";
 import { controller } from "../../start";
 import { setTheme, useTheme, type ThemeChoice } from "../../theme";
 import { visible, visibleLines } from "../../text/visible";
+import { inApp } from "../../wire/app";
 import { trustWaiting } from "../../state/slot";
 import { catalogView } from "../../state/catalog";
 import { Catalog } from "./catalog/Catalog";
@@ -265,6 +266,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   const models = useStore(app, (s) => s.models);
   const agents = useStore(app, (s) => s.agents);
   const rev = useStore(app, (s) => s.settingsRev);
+  const connects = useStore(app, (s) => s.connects); // also a reconnect too quick to be seen in `ready`
   const sheet = useStore(pending, (p) => p.current);
   useStore(slot, (s) => s.settings); // the chat's model and mode rows follow the chat
   useStore(slot, (s) => s.mode);
@@ -282,7 +284,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
     if (!ready) return;
     reload();
     void controller?.refreshModels();
-  }, [ready, slotId]);
+  }, [ready, slotId, connects]);
   // §7.3: read the file again when the window comes back and when another window wrote (no file watcher).
   useEffect(() => {
     if (ready && rev) void (controller && reloadHost(controller));
@@ -443,7 +445,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
                     {folded.map(drawRow)}
                   </details>
                 )}
-                {tab === "server" && <FromATerminal />}
+                {tab === "server" && !inApp && <FromATerminal />}
               </>
             )}
           </>

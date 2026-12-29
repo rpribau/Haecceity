@@ -66,7 +66,7 @@ const button = (el: Element, name: string) => [...el.querySelectorAll("button")]
 describe("ST6r's words", () => {
   it("the terminal's rows say they apply when the terminal UI starts; Keys stays for the second step", () => {
     const t = SECTIONS.find((s) => s.id === "terminal")!;
-    for (const r of t.rows.filter((r) => r.id !== "tui.keybinds")) expect(r.meaning, r.id).toContain("Applies the next time the terminal UI starts.");
+    for (const r of t.rows.filter((r) => r.id.startsWith("tui.") && r.id !== "tui.keybinds")) expect(r.meaning, r.id).toContain("Applies the next time the terminal UI starts.");
     expect(defFor("tui.ascii")?.none).toBe("Automatic");
   });
 

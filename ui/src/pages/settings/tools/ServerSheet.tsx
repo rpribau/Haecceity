@@ -14,7 +14,7 @@ import { visible } from "../../../text/visible";
 import { liveStatus, mcpWords } from "../Connections";
 import { loadSettings, settingsData, type McpRow, type SettingsData } from "../data";
 import { ORIGIN_WORDS, Row, wordsFor, type ControlEnv } from "../Row";
-import { change, notes } from "../save";
+import { change, notes, type Note } from "../save";
 import type { RowDef } from "../sections";
 import { SignIn, signIn as flows, targetOf } from "../signin/SignIn";
 import { Secrets } from "./Secrets";
@@ -97,6 +97,8 @@ function ToolsOffered({ data, name, tools, env, blocked }: { data: SettingsData;
 
 const ROWS: { field: string; def: RowDef }[] = [
   { field: "required", def: { id: "srv-required", label: "Stop the chat when it cannot start", meaning: "Off: the chat goes on without its tools.", key: "mcp.*.required" } },
+  { field: "prompts", def: { id: "srv-prompts", label: "Prompts", meaning: "Offer this server's prompts as commands.", key: "mcp.*.prompts" } },
+  { field: "resources", def: { id: "srv-resources", label: "Resources", meaning: "Offer this server's resources.", key: "mcp.*.resources" } },
   { field: "startup_timeout_ms", def: { id: "srv-wait-start", label: "Wait to start", meaning: "How long a chat waits for it to start.", key: "mcp.*.startup_timeout_ms", more: true } },
   { field: "tool_timeout_ms", def: { id: "srv-wait-tool", label: "Wait for a tool", meaning: "How long one of its tools may take.", key: "mcp.*.tool_timeout_ms", more: true } },
   { field: "max_output_chars", def: { id: "srv-longest", label: "Longest result", meaning: "A longer result is cut, and the agent is told.", key: "mcp.*.max_output_chars", none: "The general limit", more: true } },
@@ -110,12 +112,14 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
   const h = useRef<HTMLHeadingElement>(null);
   useEffect(() => h.current?.focus({ preventScroll: true }), [name]);
   const removedNote = useStore(notes, (n) => n[`mcp.${name}`]);
-  const [asked, setAsked] = useState(false);
+  // The note there was when Remove was pressed (adding the server left one) is not the answer to it (T135-002).
+  const [asked, setAsked] = useState<{ name: string; was: Note | undefined } | null>(null);
+  const answer = asked?.name === name && removedNote !== asked.was ? removedNote : undefined;
   useEffect(() => {
-    if (!asked || removedNote?.kind !== "saved") return;
+    if (answer?.kind !== "saved") return;
     serverView.setState((s) => ({ ...s, screen: null, name: null, removed: [...s.removed, name] }));
     if (controller) void loadSettings(controller);
-  }, [removedNote, asked]);
+  }, [answer]);
   const listed: McpRow | undefined = data.mcp?.find((r) => r.server === name);
   const type = fieldRow(data, name, "type")?.value ?? (listed?.type === "local" ? "local" : "remote");
   const program = type === "local";
@@ -138,7 +142,7 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
   const needs = fieldRow(data, name, program ? "environment" : "headers");
   const from = ORIGIN_WORDS[serverOrigin(data, name) ?? "project"];
   const remove = (e: { isTrusted: boolean }) => {
-    setAsked(true);
+    setAsked({ name, was: notes.getState()[`mcp.${name}`] });
     void change([{ row: entryRow(data, name) }], e, { from: "connections", ...wordsFor(env) });
   };
   return (
@@ -197,9 +201,9 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
           </button>
         </div>
       )}
-      {asked && removedNote?.kind === "refused" && (
+      {answer?.kind === "refused" && (
         <p className="page-error" role="alert">
-          {visible(removedNote.text)}
+          {visible(answer.text)}
         </p>
       )}
     </>

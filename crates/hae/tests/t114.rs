@@ -21,6 +21,26 @@ async fn still(tick: &std::path::Path) {
     }
 }
 
+/// `hae run`, from the parent of a command's shell up. On macOS that parent is `hae`; on Linux
+/// it is the isolation's supervisor, which blocks every signal, under the process that waits for
+/// it, under `hae` (T115-008).
+fn hae_above(shell_parent: &str) -> String {
+    let mut pid = shell_parent.to_owned();
+    for _ in 0..4 {
+        let out = std::process::Command::new("ps")
+            .args(["-ww", "-o", "ppid=,command=", "-p", &pid])
+            .output()
+            .unwrap();
+        let line = String::from_utf8_lossy(&out.stdout);
+        let (parent, command) = line.trim().split_once(' ').expect("the process is there");
+        if command.trim_start().starts_with(&format!("{BIN} run")) {
+            return pid;
+        }
+        pid = parent.to_owned();
+    }
+    panic!("no `hae run` above {shell_parent}");
+}
+
 /// The writer ends by itself after 30 s, so a failure leaves nothing behind.
 const WRITER: &str = "i=0; while [ $i -lt 600 ]; do echo x >> tick; sleep 0.05; i=$((i+1)); done";
 
@@ -42,7 +62,7 @@ async fn a_signal_to_hae_stops_the_running_command() {
             while !tick.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            let pid = std::fs::read_to_string(pid).unwrap();
+            let pid = hae_above(std::fs::read_to_string(pid).unwrap().trim());
             let sent = std::process::Command::new("kill")
                 .args([&format!("-{signal}"), pid.trim()])
                 .status()

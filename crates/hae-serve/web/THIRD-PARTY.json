@@ -5,6 +5,26 @@
     "license": "ISC"
   },
   {
+    "name": "@xterm/addon-fit",
+    "version": "0.11.0",
+    "license": "MIT"
+  },
+  {
+    "name": "@xterm/addon-unicode11",
+    "version": "0.9.0",
+    "license": "MIT"
+  },
+  {
+    "name": "@xterm/addon-web-links",
+    "version": "0.12.0",
+    "license": "MIT"
+  },
+  {
+    "name": "@xterm/xterm",
+    "version": "6.0.0",
+    "license": "MIT"
+  },
+  {
     "name": "Inter (font, src/fonts/)",
     "version": "Google Fonts v21",
     "license": "OFL-1.1"

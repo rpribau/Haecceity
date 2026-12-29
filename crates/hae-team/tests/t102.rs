@@ -141,3 +141,14 @@ fn a_card_pinned_to_done_is_not_proposed() {
     assert_eq!(proposed(), [""; 0]);
     assert!(lead.store.node(&card).unwrap().unwrap().live());
 }
+
+/// T119-004: the card's key, the form `hae` shows, withdraws it.
+#[test]
+fn a_card_is_withdrawn_by_its_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, _, alice) = team(tmp.path());
+    let card = put_card(&alice, NOW + 10);
+    alice.verb(Verb::Withdraw { packet: card }, NOW + 40);
+    alice.sync(NOW + 50);
+    assert_eq!(board(&alice), [""; 0]);
+}

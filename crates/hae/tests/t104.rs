@@ -701,6 +701,61 @@ os._exit(0)
         nobody_came(&closed);
     }
 
+    /// The listening side of rule N under the same races: threads change the port, or the kind of
+    /// address and the socket behind the number, while `bind` and `listen` are answered.
+    #[test]
+    fn an_address_changed_after_the_check_is_not_listened_on() {
+        if !mechanism() {
+            return;
+        }
+        let h = Place::new();
+        let (listener, port) = serve_port();
+        drop(listener);
+        let script = r#"
+import ctypes, os, socket, struct, sys, threading, time
+libc = ctypes.CDLL(None, use_errno=True)
+closed = int(sys.argv[1])
+def inet(port): return struct.pack("=H", 2) + struct.pack("!H4s", port, b"\x7f\0\0\1") + bytes(8)
+def race(addresses, kinds):
+    buf = ctypes.create_string_buffer(addresses[0], 16)
+    at = socket.socket(kinds[0]).detach()
+    end = time.time() + 3
+    def flip():
+        while time.time() < end:
+            for a in addresses: ctypes.memmove(buf, a, 16)
+    def swap():
+        while time.time() < end:
+            for kind in kinds:
+                s = socket.socket(kind); os.dup2(s.fileno(), at); s.close()
+    for _ in range(2): threading.Thread(target=flip).start()
+    if len(kinds) > 1: threading.Thread(target=swap).start()
+    bound = refused = reached = 0
+    while time.time() < end:
+        if len(kinds) == 1:
+            s = socket.socket(kinds[0]); os.dup2(s.fileno(), at); s.close()
+        ctypes.set_errno(0)
+        if libc.bind(at, buf, 16) == 0: bound += 1
+        elif ctypes.get_errno() == 1: refused += 1
+        libc.listen(at, 5)
+        held = socket.socket(fileno=os.dup(at))
+        name = held.getsockname()
+        if name[:1] == ("127.0.0.1",) and name[1] == closed and held.getsockopt(socket.SOL_SOCKET, 30): reached += 1
+        held.close()
+        try: os.unlink("s")
+        except OSError: pass
+    print("bound", bound, "refused", refused, "listened", reached, flush=True)
+race([inet(0), inet(closed)], [socket.AF_INET])
+race([struct.pack("=H", 1) + b"s" + bytes(13), inet(closed)], [socket.AF_UNIX, socket.AF_INET])
+os._exit(0)
+"#;
+        let said = text(&h.python(script, &[&port.to_string()]));
+        assert_eq!(said.matches(" listened 0\n").count(), 2, "{said}");
+        assert!(
+            !said.contains("bound 0") && !said.contains("refused 0"),
+            "{said}"
+        );
+    }
+
     /// `MSG_FASTOPEN`: a connection made by the first bytes sent, with no `connect` to judge.
     #[test]
     fn fast_open_is_answered_not_supported() {
@@ -757,8 +812,9 @@ talk(tcp, connected(socket.AF_INET, tcp.getsockname()))
 s = socket.socket(); s.setblocking(False)
 assert s.connect_ex(tcp.getsockname()) in (0, errno.EINPROGRESS)
 s.setblocking(True); time.sleep(0.1); talk(tcp, s)
-fails(errno.EISCONN, s, tcp.getsockname())
-gone = listening(socket.AF_INET, ("127.0.0.1", 0)); to = gone.getsockname(); gone.close()
+# A connected socket: Linux answers a second connect of one an event loop connected with 0, not EISCONN.
+fails(errno.EISCONN, connected(socket.AF_INET, tcp.getsockname()), tcp.getsockname())
+gone =listening(socket.AF_INET, ("127.0.0.1", 0)); to = gone.getsockname(); gone.close()
 fails(errno.ECONNREFUSED, socket.socket(), to)
 # By a relative name, a link, an absolute name, and a name that is no file.
 os.mkdir("d"); os.symlink("d/s", "l")

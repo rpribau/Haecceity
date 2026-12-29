@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+
+  Which of these does the panel      1
+  still use?
+
+  ? list
+      waits for you
+    path
+      ┃ ~/notes/panel-specs/
+    why
+      outside the project; you
+      attached it. The agent would get
+      a list of its files
+
+  o list once   r don't list
+                         tab to answer
+
+▌ Ask · / commands · @ files or subag…
+  manual · sonnet-5.6    1 waits   hae

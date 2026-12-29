@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▌ @docs/upload.md   2 KB
+  @panel/src/Uploa… 6 KB
+  @crates/tamarind… 9 files · in the …
+  @crates/tamarind… 3 KB
+
+  ↑↓ choose · tab completes
+  enter attaches · esc closes
+
+  Why does it stop here? @upl
+  manual · sonnet-5.6 · high       hae

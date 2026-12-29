@@ -2,11 +2,13 @@
 import type { Attached } from "./Attached";
 import type { ChildStart } from "./ChildStart";
 import type { KnowledgeRef } from "./KnowledgeRef";
+import type { McpPrompt } from "./McpPrompt";
 import type { McpStatus } from "./McpStatus";
 import type { Message } from "./Message";
 import type { PermissionMode } from "./PermissionMode";
 import type { PermissionReply } from "./PermissionReply";
 import type { PermissionRequest } from "./PermissionRequest";
+import type { QueueChange } from "./QueueChange";
 import type { ReminderKind } from "./ReminderKind";
 import type { ReplyFormat } from "./ReplyFormat";
 import type { Todo } from "./Todo";
@@ -18,6 +20,7 @@ import type { TrustKind } from "./TrustKind";
 import type { TurnEnd } from "./TurnEnd";
 import type { Usage } from "./Usage";
 import type { Verdict } from "./Verdict";
+import type { WentBack } from "./WentBack";
 import type { JsonValue } from "./serde_json/JsonValue";
 
 /**
@@ -102,7 +105,12 @@ name: string, format: ReplyFormat, text: string, is_error: boolean,
 /**
  * Structured form of `text` for a UI to render its own way; `null` when there is none.
  */
-data?: JsonValue, } | { "type": "session_loaded", session_id: string, title?: string | null, messages: Array<Message>, } | { "type": "mode_changed", mode: PermissionMode, } | { "type": "knowledge_updated", nodes: number, edges: number, model_nodes: number, building: boolean, rejected_items: number, 
+data?: JsonValue, } | { "type": "session_loaded", session_id: string, title?: string | null, messages: Array<Message>, 
+/**
+ * The same chat after the person went back, or brought turns back (0.3.2). A front end
+ * replaces the transcript as for any `SessionLoaded` and says what happened.
+ */
+went_back?: WentBack | null, } | { "type": "mode_changed", mode: PermissionMode, } | { "type": "knowledge_updated", nodes: number, edges: number, model_nodes: number, building: boolean, rejected_items: number, 
 /**
  * The nodes a session's re-extraction or model pass just added (UID-W4, additive under
  * protocol 5; at most 50, absent after a build): what the page marks as new.
@@ -112,4 +120,4 @@ added?: Array<KnowledgeRef> | null,
  * `knowledge.max_nodes` is reached: later nodes of a build are not stored (additive under
  * protocol 5; absent when false).
  */
-capped?: boolean, } | { "type": "knowledge_attached", hits: number, paths?: Array<string>, } | { "type": "attached", attachments: Array<Attached>, } | { "type": "steered", text: string, cancelled: number, } | { "type": "team_updated", syncing: boolean, directives: number, new_directives: number, cards: number, withheld: number, pending_publish: boolean, } | { "type": "card_proposed", request_id: string, card: string, title: string, share: number, reasons: Array<string>, };
+capped?: boolean, } | { "type": "knowledge_attached", hits: number, paths?: Array<string>, } | { "type": "attached", attachments: Array<Attached>, } | { "type": "steered", text: string, cancelled: number, } | { "type": "queue_changed", nth: number, change: QueueChange, text?: string | null, } | { "type": "mcp_offers", server: string, prompts: Array<McpPrompt>, resources: number, } | { "type": "team_updated", syncing: boolean, directives: number, new_directives: number, cards: number, withheld: number, pending_publish: boolean, } | { "type": "card_proposed", request_id: string, card: string, title: string, share: number, reasons: Array<string>, };

@@ -223,17 +223,14 @@ impl Hooks {
             duration_ms: started.elapsed().as_millis() as u64,
             stdout,
         };
-        let (class, line, git) = match class {
+        let (class, line) = match class {
             // T84-003: a line whose program a command could replace starts inside, as a server
-            // does. T91-001: one that runs git gets Haecceity's own git environment, or starts
-            // inside.
-            Class::Outside => match crate::isolation::outside_line(&hook.command).and_then(|line| {
-                crate::isolation::outside_git(&hook.command, &self.dir).map(|git| (line, git))
-            }) {
-                Ok((line, git)) => (class, Some(line), git),
-                Err(_) => (Class::Model, None, Vec::new()),
+            // does; T118-001: so does one that runs git.
+            Class::Outside => match crate::isolation::outside_line(&hook.command) {
+                Ok(line) => (class, Some(line)),
+                Err(_) => (Class::Model, None),
             },
-            _ => (class, None, Vec::new()),
+            _ => (class, None),
         };
         // shortcut: POSIX `sh` only, as `command.rs::run_shell`; add `cmd /C` with Windows.
         let mut cmd = CommandWrap::from(hae_config::child::command_as("sh", class));
@@ -252,12 +249,6 @@ impl Hooks {
                 c.env_remove(name);
             }
             c.env(hae_protocol::UNDER_SESSION, "1");
-            for (name, value) in &git {
-                match value {
-                    Some(value) => c.env(name, value),
-                    None => c.env_remove(name),
-                };
-            }
             if let Some(dir) = &hook.plugin_dir {
                 c.env("HAE_PLUGIN_DIR", dir);
             }
@@ -277,6 +268,12 @@ impl Hooks {
         // T114: a dropped hook takes its whole tree with it.
         #[cfg(unix)]
         let mut running = hae_config::tree::Running::new(child.id());
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            running.output(child.stdout().as_ref().map(AsFd::as_fd));
+            running.output(child.stderr().as_ref().map(AsFd::as_fd));
+        }
         if let Some(mut stdin) = child.stdin().take() {
             let line = format!("{input}\n");
             // A hook that never reads its stdin must not block the engine on a full pipe.

@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+  Go back to before turn 3: "Never wait longer than 60
+  seconds."
+
+  Your files changed while this was open. Below is how it
+  is now; nothing was done.
+
+  3 turns leave this chat.
+
+    put back crates/tamarind-http/src/upload/retry.rs
+             crates/tamarind-core/src/config.rs
+             tamarind.toml
+             crates/tamarind-cli/src/upload.rs
+             crates/tamarind-http/tests/ceiling.rs
+               deleted: the agent made it
+
+  lines 1-15 of 25 - pgdn
+> go back: the chat and the files
+  enter goes back - left/right chat only, files only
+  a the changed one too - pgdn more - esc the list
+  manual - sonnet-5.6 - high                           hae

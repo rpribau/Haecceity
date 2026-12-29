@@ -43,7 +43,7 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     // T65-001: a reader that is not a person gets the tool's capped, framed form (the same
     // predicate as `query::guard`).
     if !hae_knowledge::query::reader_is_person(ctx.config_write) {
-        let framed = search::for_model(query, all, &found);
+        let framed = search::for_model(all, &found);
         return Ok(Reply::plain(framed.clone())
             .with_data(serde_json::json!({ "matches": null, "framed": framed })));
     }

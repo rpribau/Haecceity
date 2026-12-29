@@ -11,6 +11,7 @@ pub mod build;
 pub mod cards;
 pub mod chat;
 pub mod directive;
+pub mod export;
 mod history;
 pub mod identity;
 pub mod kanban;
@@ -258,6 +259,12 @@ pub fn run_verb(team: &TeamPaths, author: &str, verb: &Verb, now: u64) -> Result
                 // lead (T48-001; readers check the same). A record removed by hand is still one
                 // (T48-009). T98-001: an id no record has withdraws nothing.
                 let packet = packet.strip_prefix("directive:").unwrap_or(packet);
+                // A team card's key, as `/card new` shows it (T119-004); an issue's is left whole.
+                let packet = (packet.strip_prefix("card:"))
+                    .and_then(|card| card.split_once('/'))
+                    .map(|(_, id)| id)
+                    .filter(|id| !id.contains(['/', '#']))
+                    .unwrap_or(packet);
                 let files = build::Reader::open(clone, head)?.files;
                 let named = |f: &String| match build::classify(f) {
                     Some(build::Kind::Packet { id, .. } | build::Kind::ChatPiece { id, .. }) => {

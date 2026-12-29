@@ -18,6 +18,8 @@ use crate::theme::{self, Depth, Look, Motion, Theme};
 
 /// Security round B (T82).
 mod round_b;
+/// The retest of T91, T92 and T89's second set (T118).
+mod t118;
 /// The retest of T82 (T87).
 mod t87;
 /// The retest of T87 (T89).
@@ -633,6 +635,7 @@ fn frame(s: &mut AppState, w: u16, h: u16, ascii: bool) -> String {
         depth: Depth::None,
         ascii,
         motion: Motion::Full,
+        reader: false,
     };
     theme::with_look(look, || {
         for e in &mut s.entries {
@@ -874,6 +877,7 @@ fn a_rate_limit_is_a_status_not_an_error() {
         session_id: "ses_2".into(),
         title: None,
         messages: vec![],
+        went_back: None,
     });
     assert!(!frame(&mut s, 120, 40, false).contains("one at a time"));
 }

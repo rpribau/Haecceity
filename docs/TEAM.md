@@ -26,7 +26,9 @@ When a session ends (you quit, start a new chat, switch chats, close the web UI'
 `team.idle_minutes`, 30 by default) Haecceity builds that session's **work record**: one small JSON file, signed with
 your publishing key. It is published only if you say yes (the default, `team.publish: "ask"`), and only if the
 session's repository is in the team's scope. You see it before it leaves: `/team publish --view` prints it exactly as
-it would leave; `/team publish` (or **Publish it** in the web UI's Team place) sends it. In a chat both mean that chat, or,
+it would leave, with its hash; `/team publish` (or **Publish it** in the web UI's Team place) sends it, and `/team publish <chat> --yes
+<hash>` sends it only while it is still the record you read. The chat that is working is refused until its turn ends. A chat's place on the map says `Published to the team on <day>`, `Waiting to be
+sent to the team` or `Not published`, with **Publish** (`p` in the terminal's map). In a chat both mean that chat, or,
 when it has nothing to publish, the last finished chat of the same folder that waits; `/team publish <chat id>` names one.
 `/team` lists every chat that waits. One made in another folder is listed with that folder: open `hae` there to publish it. A web chat ends when you start
 a new chat or switch to another one (the last tab on it leaves), and about ten seconds after its tab is closed (a reload
@@ -49,7 +51,7 @@ repair: each member's store shows the newest at its next sync, and after `hae te
 | the last verdict | `checked`, `verified`, … or nothing |
 | the repository | its remote (`github.com/acme/billing`), the branch, its base and the head commit. The branch is the one the chat's last commit was made on (one, if it worked on two), and the head is that commit; with no commit, what is checked out when the record is built. The base is the name of the branch yours was made from, as your clone's git remembers it (a branch you never pushed too), else the repository's default branch; empty on the default branch itself. Records published by 0.3.1-prerelease-5 or earlier have none |
 | touched files | up to 200 repository-relative paths, each with `edited`, `created` or `read`, and the names of the symbols the edits were in: at most 20 a file, and past those **how many more** there were (a number, no name). A file a shell command made says `edited`. A file named through a link to the project (`/tmp/…` for `/private/tmp/…` on macOS) is listed by its path in the repository. What the chat touched stays in its record when the file is no longer in the folder (another branch checked out, or deleted later) |
-| commits | the ids of the commits this session made, or that hold what it wrote, whoever committed it (up to 50), as of when the record is built |
+| commits | the ids of the commits this session made, or that hold what it wrote, whoever committed it (up to 50), as of when the record is built. A commit that holds only [a part](KNOWLEDGE.md#chats-on-the-map-031) of what the chat wrote counts too, by its id alone: not that it is a part, nor how much; `/team publish --view` says so under the record |
 | cards | the issue or pull request the session is linked to, and how (branch name, confirmed by you, or proposed) |
 | concepts and labels | the labels the agent named (topics, decisions) and the team's concepts those topics match; empty in a run where no model names topics. What the words of cards and files say is worked out by each reader ([below](#what-a-link-is)), not published |
 | note texts | **only** if you set `team.level: "notes"`: up to 300 characters per decision, scrubbed. The default level, `work`, sends labels only |
@@ -60,7 +62,7 @@ counts, usage, the number of turns, start or end times, machine or host names, t
 session id. A record with anything that looks like a credential is **not published**: `/team publish` shows the line
 that stopped it. A **piece** (a note or an excerpt you chose) holds the text you confirmed and nothing else of the
 chat. No setting, lead or program can make one for you. Paths matching `team.redact` (by default `.env*`, `*secret*`, `*credential*`, `id_*`, `*.pem`,
-`*.key`) are removed before it is built; `team.redact_labels` removes words from titles and labels.
+`*.key`) are removed before it is built, and a commit that changed only such files is not named; `team.redact_labels` removes words from titles and labels.
 
 **Also leaves**, when you act: a pin or a link you make on the board (a signed line in your own file), a concept you
 propose, a team card you write with `/card new` (from typed text or from one of your notes, shown as the exact file
@@ -99,7 +101,8 @@ text>` (last on the line); an excerpt may only be cut, and a text you rewrote le
 its reference ride along **only when that chat's work record is already published** (`--no-title` blanks the
 title); `--about <path>[:<a>-<b>]` adds a file it is about (none by default). The last line is the command that sends
 it, with the hash of what you read: `/team share note <id> --yes <hash>`. If anything changed since, it is refused
-and you look again.
+and you look again. In the terminal's map, `s` on a note, or on lines selected in a turn, shows the same and Enter
+sends it, once its last line was on screen.
 
 **Refused**, with the reason on one line: sharing off; text shaped like a credential (a token, a key, slashes in it or
 not: take it out, nothing is masked and sent; a path made of words that starts at `/Users/`, `./` or `~/`, or ends in
@@ -117,7 +120,7 @@ link to a commit, a file at a commit or an article is fine.
 
 **Who may share:** you, at the terminal or on a paired browser page. Not `hae run`, `--auto`, an automatic slot,
 `hae serve --stdio`, an editor over ACP, a hook, a skill or the model: no tool shares, a model's text is never read
-for commands, and there is no `hae team share` shell command in 0.3.1.
+for commands, and there is no `hae team share` shell command.
 
 **A piece** is one signed file, `people/<login>/chat/<yyyy>/<mm>/<id>.json` (8 KiB at most), holding your account and
 key, `note` or `excerpt`, the hour it was built, the chat's day (and its title and reference when published), the
@@ -299,6 +302,14 @@ its private repositories show (GitHub asks the organization's owners). A GitHub 
 app and names it with `forge.<host>.client_id` in your user config; the same key for `github.com` replaces Haecceity's
 app with yours. A project's `hae.jsonc` can never set any `forge.*` key.
 
+<a id="the-team-clones-git"></a>
+**The team clone's git and your git settings.** It runs no program that a git setting names: no filter, hook, alias, credential
+helper or `core.sshCommand`. From your global git config it takes only how to reach the forge: `http.proxy`, your certificate
+files (`http.sslCAInfo`, `sslCAPath`, `sslCert`, `sslKey`; paths only), a few more `http.*` settings of that kind, and
+`url.<base>.insteadOf`. `http.sslVerify=false` has no effect. For an SSH remote your `~/.ssh/config` works as always; put there what
+you had in `core.sshCommand`. Your sign-in is given to git only when it goes over `https`: an `insteadOf` that leads to SSH uses
+your SSH key alone.
+
 **The alternative: a personal access token** kept in an environment variable (`hae forge login github.com
 --pat-env GITHUB_TOKEN` checks it once; `forge.github.com.token_env = "GITHUB_TOKEN"` in your user config makes
 Haecceity use it, and it wins over a stored sign-in). A classic token needs the same scopes, **`repo`** and
@@ -400,13 +411,14 @@ program of that machine. TLS is always verified: there is no switch to turn it o
 never the answer. When git, not Haecceity, refuses the certificate, Haecceity says so and names the page's row (or
 `git config --global http.https://<host>/.sslCAInfo <root.pem>`).
 
-**Signing in.** `hae forge login <host>` opens your browser on the Gitea's own page
+**Signing in.** In the page: **Settings › Team and forges**, the host, its **sign-in app** (the client id above), **Sign in**. Or
+`hae forge login <host>`. Either opens your browser on the Gitea's own page
 (`https://<host>/login/oauth/authorize?…`, also printed), you approve, and the browser comes back to a one-time
 listener on `127.0.0.1` on a random port. On a machine without a browser (`--no-browser`, or over SSH) open the
 printed address anywhere and paste the address the browser ends on back into the terminal. The token is stored as on
 GitHub (`<data_dir>/forge-auth/<host>/<login>.json`, 0600, never printed); it lives one hour and is refreshed with the
 refresh token as needed, also by the git of the team clone. Two processes never refresh at once (a lock file beside
-it), so a Gitea that invalidates a used refresh token signs nobody out. Gitea has no device code flow in 0.3.1.
+it), so a Gitea that invalidates a used refresh token signs nobody out. Gitea has no device code flow here.
 
 **What the sign-in can reach.** It asks for `read:user read:organization read:issue write:issue read:repository
 write:repository`. Gitea has nothing narrower that can push, so **the sign-in can read and write every repository
@@ -425,7 +437,7 @@ line `join` prints). Adding the key to your Gitea account (Settings › SSH / GP
 way; it then also opens SSH access to your account. The lead of a team repository you own is you by definition; for
 anyone else's role a member cannot ask Gitea (it answers only admins), so the roster decides.
 
-**Not supported on Gitea in 0.3.1:** a **Forgejo** with the browser sign-in (its OAuth tokens reach the whole
+**Not supported on Gitea:** a **Forgejo** with the browser sign-in (its OAuth tokens reach the whole
 account; with a scoped personal access token it may work, untested, and `forge check` warns); a Gitea older than
 1.23 (no scoped tokens); a Gitea under a sub-path; a Gitea reached by an IPv6 literal (use a name); a server's own
 self-signed certificate as `ca_file`; writing board fields back to Gitea (cards mirror it one way); signed team
@@ -539,6 +551,25 @@ different one, **No card** marks them. Work done on the branch later comes to Tr
 in the repository, so everyone who syncs, joins later or rebuilds has it. A proposal marked "proposed on the author's
 machine" is the one the record itself carries.
 
+### The board as a file
+
+For somebody without Haecceity: `hae team export`, or **Export the board…** on the Team page's board, saves the board as one
+HTML file. It opens in any browser from disk, prints, and loads and runs nothing.
+
+```sh
+hae team export                          # every repository of the team, ./hae-board-<team>-<day>.html
+hae team export acme/billing --out board.html
+```
+
+In it: the lanes, each card's title, number, state, labels, assignees, pull requests, whether it is stalled or pinned, since when
+it is in its lane, and its address on the forge; the team's name; when the file was made, when the forge was last read and when the team was last
+synced (UTC). The desktop app's window saves no files: use the command there. Not in it: anything of a chat or a note, how many sessions a card has, who pinned or moved it. Anyone who gets the
+file reads titles and logins that so far only the readers of your repositories saw.
+
+It is made from what this machine has: nothing is synced or asked. A board read more than a day ago says how old it is. A file
+that is there already is kept unless you say `--force`, and one is never written through a link. The command is yours: a session's
+own commands cannot run it. An address becomes a link only when it is `https` on the card's own forge; any other is shown as text.
+
 ## Directives
 
 A directive is a short decision a lead writes (`/directive new <title> | <body>`, or **Team › Directives › New
@@ -632,7 +663,7 @@ Five views:
 A person's name anywhere opens their page in place (Esc goes back): their repositories, cards, files and decisions, up
 to 200 of each.
 
-## Limits (0.3.1)
+## Limits
 
 - The team repository must be made, empty, on the forge first; Haecceity does not create it.
 - A team started with `/team start` is scoped to the repository it was started from; other repositories join with

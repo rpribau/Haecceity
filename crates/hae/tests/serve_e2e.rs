@@ -667,6 +667,15 @@ async fn config_set_from_a_paired_browser_only() {
             "team",
             "join https://github.com/acme/team-knowledge --confirm sha256:00",
         ),
+        // RW1: going back, the bare forms too.
+        ("undo", ""),
+        ("redo", ""),
+        ("retry", ""),
+        ("rewind", ""),
+        ("rewind", "1 --files"),
+        // B0: a side question and a stopped command.
+        ("btw", "what is this?"),
+        ("tasks", "stop 1"),
     ]
     .into_iter()
     .enumerate()
@@ -1870,5 +1879,29 @@ async fn open_never_puts_the_secret_in_an_argument() {
                 assert!(within(&|| !page.exists(), 20), "the file is still there");
             }
         });
+    }
+}
+
+/// T119-001: a new chat starts in `--permission-mode`, over the config's `tui.permission_mode`.
+#[tokio::test]
+async fn serve_starts_chats_in_the_permission_mode_given() {
+    let server = MockNvidia::start(vec![]).await;
+    for (config_mode, flag, want) in [
+        (json!({"tui": {"permission_mode": "auto"}}), "plan", "plan"),
+        (json!({}), "accept-edits", "accept-edits"),
+    ] {
+        let p = Project::new();
+        let cfg = config(&server, config_mode);
+        let args = ["--stdio", "--permission-mode", flag];
+        let mut c = Stdio2::new(serve(&p, &cfg, &args, &[]));
+        c.send(
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,
+            "client":{"name":"t","version":"0"},"capabilities":{}}}),
+        )
+        .await;
+        c.send(&json!({"jsonrpc":"2.0","id":2,"method":"session/open","params":{}}))
+            .await;
+        let opened = c.until(|v| v["id"] == 2).await;
+        assert_eq!(opened["result"]["snapshot"]["mode"], want, "{opened}");
     }
 }

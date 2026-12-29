@@ -173,14 +173,27 @@ fn result_content(content: &str, metadata: &Value, send: bool) -> Value {
         return json!(content);
     }
     if !send {
-        return json!(format!(
-            "{content}\n(The picture is no longer sent; read the file again to see it.)"
-        ));
+        return json!(no_longer_sent(content));
     }
     json!([
         { "type": "text", "text": content },
         image_block(&image["media_type"], &image["data"]),
     ])
+}
+
+fn no_longer_sent(content: &str) -> String {
+    format!("{content}\n(The picture is no longer sent; read the file again to see it.)")
+}
+
+/// A tool result's text for a dialect that sends its picture apart: it says so when the picture
+/// is not in this request.
+pub(crate) fn result_text<'a>(content: &'a str, metadata: &Value) -> std::borrow::Cow<'a, str> {
+    let image = &metadata["image"];
+    if image.is_object() && !image["data"].is_string() {
+        no_longer_sent(content).into()
+    } else {
+        content.into()
+    }
 }
 
 fn image_block(media_type: &Value, data: &Value) -> Value {

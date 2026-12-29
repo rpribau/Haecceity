@@ -882,6 +882,9 @@ pub struct Hunk {
 /// read by `made`): its value is the [`ChangeKind`] name; the edge's evidence `start`/`end` are
 /// the hunk's lines. A read's `touches` edge has no such key.
 pub const CHANGE_KEY: &str = "change";
+/// T133-003: the `extra` key of a git `Commit` that lists the changed files with no `touches` edge
+/// (hidden, ignored or deleted ones).
+pub const OTHER_FILES_KEY: &str = "other_files";
 /// What the engine's trace writes for a path outside the project: no file has it (T98-005).
 pub const OUTSIDE: &str = "<outside>";
 

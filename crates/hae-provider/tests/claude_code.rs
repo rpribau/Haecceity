@@ -1189,6 +1189,7 @@ async fn the_frames_carry_the_picture_and_the_shape_log_does_not() {
         content: "look\n\n[picture 1: \"a.png\"]".into(),
         attachments: vec![serde_json::from_value(picture).unwrap()],
         steer: false,
+        typed: None,
     };
     collect(&fake.provider(settings(&server)), request(vec![message]))
         .await

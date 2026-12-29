@@ -9,7 +9,8 @@ import { app, commandInTurn, errorText } from "../state/app";
 import { slot } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
-import { attachDrop, attachPut } from "../wire/client";
+import { inApp } from "../wire/app";
+import { attachDrop, attachPut, blobGet } from "../wire/client";
 
 export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 export const STEER_KEY = MAC ? "⌘↵" : "Ctrl+↵";
@@ -30,7 +31,7 @@ export const SAY = {
   outsideFolder: "outside the project: a list only, and it asks first",
   outsideFile: "outside the project: it asks first",
   drop: "Drop to attach",
-  droppedFolder: (name: string) => `A browser does not say where a dropped folder is, so “${name}” was not attached.`,
+  droppedFolder: (name: string) => `${inApp ? "The window" : "A browser"} does not say where a dropped folder is, so “${name}” was not attached.`,
   findDropped: (name: string) => `Find “${name}” in this project`,
   attachPage: "Attach this page",
   offerWhy: "so the agent reads it, not only its address",
@@ -47,9 +48,9 @@ export const SAY = {
   pictureTooLarge: (size: string) => `it is ${size}, and a picture from your computer can be at most 3 MB. Save it smaller and attach it again.`,
   pdf: "PDF files cannot be attached yet. Paste the part that matters.",
   kind: "only text files and PNG, JPEG, GIF or WebP pictures can be.",
-  unread: "this browser could not read it.",
+  unread: inApp ? "it could not be read here." : "this browser could not read it.",
   failed: "did not arrive",
-  gone: "not kept when hae serve stopped",
+  gone: inApp ? "not kept when the engine stopped" : "not kept when hae serve stopped",
   again: "attach it again",
   onItsWay: "What you attached is still on its way",
   attachAgain: "Attach it again, or remove it",
@@ -57,16 +58,27 @@ export const SAY = {
   privateHost: (host: string) => `${host} is a private or local address. Haecceity does not fetch those.`,
   pagePicture: "That address is a picture. Save it and attach the file.",
   webOff: "The web is off in this chat, so this page cannot be read. You can still write its address in the message.",
+  resAsking: (server: string) => `Asking the server ${server} for its files…`,
+  resEmpty: (server: string) => `The server ${server} has no files to give.`,
+  resFailed: (server: string) => `The server ${server} did not give its list. Type on to ask again.`,
+  resNone: (server: string) => `The server ${server} has none by that name.`,
+  resMany: (shown: number, of: number) => `The first ${shown.toLocaleString("en-US")} of ${of.toLocaleString("en-US")}. Type part of the name to find the rest`,
+  resKind: "only text and pictures are read from a server",
   queue: "Queue",
   queueTitle: "Send after this turn (Enter)",
   steer: "Steer",
   steerTitle: `Stop what is running and follow this now (${MAC ? "⌘" : "Ctrl"}+Enter)`,
 } as const;
 
+/** The server a reference names (`mcp:<server>:<address>`, 0.3.2 MP2); null for a page. */
+export const serverOf = (ref: string, from: string): string | null => (from === "url" && /^mcp:([^:]+):/.exec(ref)?.[1]) || null;
+
 /** What stands after a chip's name. */
 export function secondWord(c: Chip): string {
   if (c.state === "up") return "…";
-  if (c.state !== "ready") return SAY[c.state];
+  if (c.state !== "ready") return c.old ? "" : SAY[c.state];
+  const server = serverOf(c.ref, c.from);
+  if (server !== null) return [c.bytes === undefined ? "" : sizeWords(c.bytes), `from ${visible(server)}`].filter(Boolean).join(" · ");
   if (c.kind === "url") return "read when you send";
   if (c.folder) return c.folder.state === "listed" ? SAY.listed : SAY[c.folder.state](c.folder.files ?? 0);
   if (c.scaled) return SAY.scaled;
@@ -171,6 +183,45 @@ export async function addPage(address: string): Promise<string | null> {
   if ((web?.data as { enabled?: unknown } | null | undefined)?.enabled === false) return SAY.webOff;
   addChip(session, { kind: "url", name: host, from: "url", ref: url, state: "ready" });
   return null;
+}
+
+// ── A server's resources (V0.3.2-PART-B.md §5.3) ──
+/** One row of `/mcp resources`: the server's text, escaped and cut by the engine. */
+export interface ServerResource {
+  uri: string;
+  name: string;
+  bytes?: number;
+  kind: "text" | "image" | "other";
+}
+export interface ResourcesFound {
+  state: "loading" | "ready" | "failed";
+  total: number;
+  matches: number;
+  resources: ServerResource[];
+}
+
+/** `@server:` and what is typed after it, at the end of the draft; `at` is where it starts. */
+export function typedResource(draft: string): { server: string; filter: string; at: number } | null {
+  const m = /(^|\s)@([A-Za-z0-9_-]+):([^\n]*)$/.exec(draft);
+  return m && { server: m[2]!, filter: m[3]!.trim(), at: m.index + m[1]!.length };
+}
+
+/** What the engine knows of the server's resources; it answers from its last list, beside a turn too. */
+export async function askResources(server: string, filter: string): Promise<ResourcesFound> {
+  const none: ResourcesFound = { state: "failed", total: 0, matches: 0, resources: [] };
+  try {
+    const reply = controller && (await commandInTurn(controller, "mcp", `resources ${server} ${filter}`.trim()));
+    return (reply && !reply.is_error && (reply.data as unknown as ResourcesFound | null)) || none;
+  } catch {
+    return none;
+  }
+}
+
+/** Attach a chosen one: read by its server when the message goes. What the server says is neither text nor a picture is
+ * refused now; the engine judges the rest by their bytes. */
+export function addResource(server: string, r: ServerResource): void {
+  if (r.kind === "other") return note({ text: SAY.refused(visible(r.name), SAY.resKind) });
+  addChip(slot.getState().sessionId, { kind: r.kind === "image" ? "image" : "file", name: r.name, from: "url", ref: `mcp:${server}:${r.uri}`, state: "ready", bytes: r.bytes });
 }
 
 // ── Files of the person's computer: read in this tab, judged by the engine ──
@@ -299,6 +350,31 @@ export function attachAgain(session: string, c: Chip): boolean {
   patchChip(session, c.key, { state: "up" });
   line = line.then(() => put(session, c.key));
   return true;
+}
+
+/** What an earlier message carried, back as chips (REWIND.md §7): what the project or the web still has by its name, a
+ * picture by its bytes, which the chat keeps; a text file of the person's computer is nowhere, so it is attached again. */
+export function bringBack(session: string, list: Attached[]): void {
+  for (const a of list) {
+    if (a.refused) continue;
+    if (a.url) addChip(session, { kind: a.kind, name: a.name, from: "url", ref: a.url, state: "ready", bytes: a.bytes });
+    else if (a.path && a.kind === "folder") addFolder(a.path);
+    else if (a.path) addFile(a.path, a.bytes);
+    else {
+      const { picture } = a;
+      const key = addChip(session, { kind: a.kind, name: a.name, from: "upload", ref: "", state: picture ? "up" : "gone", old: true, bytes: a.bytes });
+      if (key && picture) line = line.then(() => pictureBack(session, key, picture.sha256));
+    }
+  }
+}
+async function pictureBack(session: string, key: string, sha256: string): Promise<void> {
+  try {
+    const { data } = await blobGet(controller!.client!, { slot: slot.getState().slot, sha256 });
+    patchChip(session, key, { data });
+  } catch {
+    return patchChip(session, key, { state: "gone" });
+  }
+  await put(session, key);
 }
 
 // ── What a paste or a drop holds ──

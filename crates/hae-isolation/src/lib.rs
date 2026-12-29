@@ -26,6 +26,7 @@ pub use linux::run;
 pub fn run(
     _: hae_config::child::Policy,
     _: &[std::ffi::CString],
+    _: &[std::ffi::CString],
 ) -> Result<std::convert::Infallible, String> {
     Err("not built for this system".into())
 }

@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use hae_protocol::wire::{PromptEcho, SeqEvent, Settings, Snapshot, UsageSnapshot};
+use hae_protocol::wire::{McpOffer, PromptEcho, SeqEvent, Settings, Snapshot, UsageSnapshot};
 use hae_protocol::{
-    AgentEvent, McpStatus, Message, PermissionMode, PermissionReply, PermissionRequest, Todo,
-    TrustEntry, Verdict,
+    AgentEvent, McpStatus, Message, PermissionMode, PermissionReply, PermissionRequest,
+    QueueChange, Todo, TrustEntry, Verdict,
 };
 
 use crate::slots::Notice;
@@ -20,6 +20,9 @@ pub(crate) struct State {
     pub(crate) seq: u64,
     pub(crate) session_id: String,
     pub(crate) title: Option<String>,
+    /// PG2: the title a person gave the chat since it was loaded (empty: none). The engine says nothing
+    /// when it takes one, and while a turn runs it takes it only after, so its file is behind.
+    pub(crate) renamed: Option<String>,
     pub(crate) settings: Option<Settings>,
     pub(crate) mode: PermissionMode,
     pub(crate) busy: bool,
@@ -33,6 +36,7 @@ pub(crate) struct State {
     /// +1 per `TrustState`: a `trust/list` older than the current version shows a stale view.
     pub(crate) trust_version: u64,
     pub(crate) mcp: BTreeMap<String, McpStatus>,
+    pub(crate) offers: BTreeMap<String, McpOffer>,
     pub(crate) todos: Vec<Todo>,
     pub(crate) usage: Option<UsageSnapshot>,
     pub(crate) verdict: Option<Verdict>,
@@ -49,6 +53,7 @@ impl State {
             seq: 0,
             session_id,
             title: None,
+            renamed: None,
             settings: None,
             mode,
             busy: false,
@@ -59,6 +64,7 @@ impl State {
             trust: Vec::new(),
             trust_version: 0,
             mcp: BTreeMap::new(),
+            offers: BTreeMap::new(),
             todos: Vec::new(),
             usage: None,
             verdict: None,
@@ -84,6 +90,24 @@ impl State {
                     },
                     false,
                 ));
+                return;
+            }
+            Notice::QueueChanged {
+                prompt,
+                change,
+                text,
+                ..
+            } => {
+                match change {
+                    QueueChange::Withdrawn => self.prompts.retain(|(p, _)| p.seq != *prompt),
+                    QueueChange::Edited => {
+                        let row = self.prompts.iter_mut().find(|(p, _)| p.seq == *prompt);
+                        if let (Some((p, _)), Some(text)) = (row, text) {
+                            p.text.clone_from(text);
+                        }
+                    }
+                    QueueChange::Started => {}
+                }
                 return;
             }
             Notice::Event { seq, event } => (*seq, event),
@@ -155,6 +179,21 @@ impl State {
             AgentEvent::McpStatusChanged { server, status } => {
                 self.mcp.insert(server.clone(), status.clone());
             }
+            AgentEvent::McpOffers {
+                server,
+                prompts,
+                resources,
+            } => {
+                if prompts.is_empty() && *resources == 0 {
+                    self.offers.remove(server);
+                } else {
+                    let offer = McpOffer {
+                        prompts: prompts.clone(),
+                        resources: *resources,
+                    };
+                    self.offers.insert(server.clone(), offer);
+                }
+            }
             AgentEvent::TodosUpdated { todos } => self.todos.clone_from(todos),
             AgentEvent::UsageUpdated {
                 usage,
@@ -179,9 +218,11 @@ impl State {
                 session_id,
                 title,
                 messages,
+                ..
             } => {
                 self.session_id.clone_from(session_id);
                 self.title.clone_from(title);
+                self.renamed = None;
                 self.history.clone_from(messages);
                 self.turn.clear();
                 self.pending.clear();
@@ -217,11 +258,25 @@ impl State {
         }
     }
 
+    /// A person gave the chat this title.
+    pub(crate) fn rename(&mut self, title: &str) {
+        self.renamed = Some(title.trim().to_owned());
+        self.title = self.title_over(None);
+    }
+
+    /// The title the chat has or will have, over the one in its file.
+    pub(crate) fn title_over(&self, saved: Option<String>) -> Option<String> {
+        match &self.renamed {
+            Some(title) => (!title.is_empty()).then(|| title.clone()),
+            None => saved,
+        }
+    }
+
     /// An idle point (WIRE §5.1): the session file becomes `history`, `turn` starts empty.
     fn idle(&mut self, _seq: u64, reload: Reload<'_>) {
         if let Some((messages, title)) = reload(&self.session_id) {
             self.history = messages;
-            self.title = title;
+            self.title = self.title_over(title);
         }
         self.turn.clear();
     }
@@ -266,6 +321,7 @@ impl State {
             usage: self.usage,
             verdict: self.verdict.clone(),
             prompts: self.prompts.iter().map(|(p, _)| p.clone()).collect(),
+            offers: self.offers.clone(),
         }
     }
 }
@@ -436,6 +492,30 @@ mod tests {
             let left: Vec<&str> = s.prompts.iter().map(|(p, _)| p.text.as_str()).collect();
             assert_eq!(left, ["queued"], "steered: {steered}");
         }
+    }
+
+    /// 0.3.2 B0: a tab that attaches after the idle point still knows a server's prompts.
+    #[test]
+    fn a_late_tab_gets_what_each_server_offers_now() {
+        let reload = |_: &str| None;
+        let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
+        let offers = |names: &[&str], resources| AgentEvent::McpOffers {
+            server: "linear".into(),
+            prompts: (names.iter())
+                .map(|n| hae_protocol::McpPrompt {
+                    name: (*n).into(),
+                    summary: String::new(),
+                    args: Vec::new(),
+                })
+                .collect(),
+            resources,
+        };
+        s.apply(&ev(1, offers(&["old", "triage"], 0)), &reload);
+        s.apply(&ev(2, offers(&["triage"], 3)), &reload);
+        let offer = &s.snapshot("s1", false).offers["linear"];
+        assert_eq!((offer.prompts.len(), offer.resources), (1, 3));
+        s.apply(&ev(3, offers(&[], 0)), &reload);
+        assert!(s.snapshot("s1", false).offers.is_empty());
     }
 
     #[test]

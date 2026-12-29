@@ -1229,7 +1229,11 @@ impl Screen {
             g,
             Mark::Run,
             "check",
-            &format!("asking {who} {}s", secs.max(1)),
+            &if theme::reader() {
+                format!("asking {who}")
+            } else {
+                format!("asking {who} {}s", secs.max(1))
+            },
         ));
         b.push(blank());
         if self.typed.is_some() {

@@ -1,7 +1,7 @@
 //! CHATS-IN-ONTOLOGY.md §3.4, `[A18]` (CH1): `<data_dir>/chats/` (each chat's journal and each
 //! project's notes file) is out of reach of every file tool and every command that names it, in
 //! every mode, `yolo` included, as the sessions folder is. Temp dirs and the scripted provider
-//! only; the engine's data folder is the test's, every ask is answered "no".
+//! only; the engine's data folder is the test's, every ask is approved.
 #![cfg(unix)]
 
 mod common;
@@ -23,6 +23,13 @@ async fn the_chats_folder_is_out_of_reach_of_every_tool_and_command() {
 async fn the_blob_folder_is_denied_to_every_tool_in_every_mode() {
     let (a, b) = ("ab".repeat(32), "cd".repeat(32));
     out_of_reach("blobs", &format!("ses_1/{a}"), &format!("ses_2/{b}")).await;
+}
+
+/// 0.3.2 (REWIND.md R5): the copies kept for going back, `<data_dir>/checkpoints/`, the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_checkpoint_folder_is_denied_to_every_tool_in_every_mode() {
+    let object = format!("ses_1/objects/{}", "ab".repeat(32));
+    out_of_reach("checkpoints", &object, "ses_1/redo/1.json").await;
 }
 
 /// The files `first` and `second` of the data folder's `name`, by every file tool and command form.
@@ -51,17 +58,16 @@ async fn out_of_reach(name: &str, first: &str, second: &str) {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, PLANTED).unwrap();
             }
+            // The chat the planted files are of: without its file, the sweep an engine starts
+            // with removes its checkpoints (REWIND.md §5.3), and nothing would be left to deny.
+            std::fs::create_dir_all(dir.path().join("sessions")).unwrap();
+            std::fs::write(dir.path().join("sessions/ses_1.json"), "{}").unwrap();
             let notes = folder.join(second);
             let journal = folder.join(first).display().to_string();
             let command = format!("touch ran && {form}");
             let folder_s = folder.display().to_string();
             let script = vec![
                 calls(&[
-                    (
-                        "b",
-                        "bash",
-                        &json!({"command": command, "description": "x"}).to_string(),
-                    ),
                     ("r", "read", &json!({"filePath": journal}).to_string()),
                     (
                         "n",
@@ -91,6 +97,12 @@ async fn out_of_reach(name: &str, first: &str, second: &str) {
                         &json!({"filePath": journal, "oldString": PLANTED, "newString": "x"})
                             .to_string(),
                     ),
+                    // Last: its refusal ends the turn, and the file tools would not be judged.
+                    (
+                        "b",
+                        "bash",
+                        &json!({"command": command, "description": "x"}).to_string(),
+                    ),
                 ]),
                 text("done"),
             ];
@@ -116,7 +128,9 @@ async fn out_of_reach(name: &str, first: &str, second: &str) {
             h.turn_with("go", |event| match event {
                 AgentEvent::PermissionRequested { request } => vec![Op::PermissionReply {
                     request_id: request.id.clone(),
-                    reply: PermissionReply::Reject { feedback: None },
+                    // Every ask is approved (the folder is outside the project): the refusal
+                    // under test must hold for a person who says yes.
+                    reply: PermissionReply::Once,
                 }],
                 AgentEvent::ToolCallFinished {
                     call_id,
@@ -134,7 +148,12 @@ async fn out_of_reach(name: &str, first: &str, second: &str) {
                 unstopped.push(format!("{mode:?}: {form} ran"));
             }
             for (id, output, is_error) in &finished {
-                if !is_error || output.contains("planted") {
+                // Refused by the folder's row, not failed for some other reason (a gone file).
+                let refused = match id.as_str() {
+                    "b" => "refused: ",
+                    _ => "Permission denied: ",
+                };
+                if !is_error || !output.starts_with(refused) || output.contains("planted") {
                     unstopped.push(format!("{mode:?}: {form}: {id} answered {output}"));
                 }
             }

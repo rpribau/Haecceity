@@ -43,6 +43,22 @@ test("streamed text grows and ends as markdown", async ({ page }) => {
   expect(await violations(page)).toEqual([]);
 });
 
+test("the motion stops while the window is hidden and goes on after", async ({ page }) => {
+  const script: AgentEvent[] = [{ type: "turn_started" }, { type: "reasoning_delta", text: "check" }];
+  await open(page, { script });
+  const words = main(page).locator(".shimmer-host .verb");
+  await expect(words).toHaveCSS("animation-play-state", "running");
+  const show = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await show(true);
+  await expect(words).toHaveCSS("animation-play-state", "paused");
+  await show(false);
+  await expect(words).toHaveCSS("animation-play-state", "running");
+});
+
 test("a diff, reasoning and a subagent's rows", async ({ page }) => {
   const diff = "--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old line\n+new line\n";
   const script: AgentEvent[] = [

@@ -91,7 +91,7 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
     let lib = project.join("src/lib.rs").display().to_string();
     let new = project.join("src/new.rs").display().to_string();
     let commit = format!(
-        "cd {} && HOME={h} XDG_CONFIG_HOME={h} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        "cd {} && touch src/lib.rs src/new.rs && HOME={h} XDG_CONFIG_HOME={h} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
          git -c user.name=alice -c user.email=alice@example.invalid add -A && HOME={h} \
          XDG_CONFIG_HOME={h} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c \
          user.name=alice -c user.email=alice@example.invalid commit -qm 'chat change'",
@@ -173,7 +173,9 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
     // The two calls of the first step run in parallel and are journaled as they finish: compare
     // as a set.
     changes.sort_by_key(|(path, kind, _)| (path.clone(), format!("{kind:?}")));
-    // The `bash` call's tree delta names what changed since the scan's start (no lines).
+    // The `bash` call's tree delta names what changed since the scan's start (no lines): both
+    // files, which it touches itself. Without that it named them only when the edit and the write
+    // had ended within 100 ms before it (T115-001).
     assert_eq!(
         changes,
         [

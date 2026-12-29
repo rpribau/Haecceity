@@ -303,8 +303,9 @@ async fn t54c_017_the_claude_probe_has_no_controlling_terminal() {
         cmd.env("HAE_CONFIG_CONTENT", r#"{"provider":{"max_retries":0}}"#);
         cmd.cwd(&p.dir);
         cmd.env_clear();
-        // A fixed PATH: no real `claude` can ever start here.
+        // A fixed PATH, and the fake named: a debug `hae` with this HOME starts no other (T117-003).
         cmd.env("PATH", "/usr/bin:/bin");
+        cmd.env("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND", &fake);
         cmd.env("HOME", p.home.path());
         for (var, dir) in [
             ("XDG_CONFIG_HOME", "config"),

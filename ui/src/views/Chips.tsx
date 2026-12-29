@@ -7,7 +7,7 @@ import { app } from "../state/app";
 import { attach, dropNote, openPop, type Chip } from "../state/attach";
 import { useStore } from "../state/store";
 import { visible } from "../text/visible";
-import { attachAgain, removeChip, SAY, secondWord } from "./attach";
+import { attachAgain, removeChip, SAY, secondWord, serverOf } from "./attach";
 import { AttPop } from "./PlusMenu";
 
 const editorOf = (from: Element) => from.closest("form")?.querySelector<HTMLElement>("textarea");
@@ -129,6 +129,8 @@ const listed = (names: string[], total: number) => {
 
 /** The card's rows; null for one Haecceity is still finding. */
 function rowsOf(c: Chip, most: number): [string, string | null][] {
+  const server = serverOf(c.ref, c.from);
+  if (server !== null) return [["Server", visible(server)], ["Address", visible(c.ref.slice(`mcp:${server}:`.length))], ["Now", "read when you send"]];
   if (c.kind === "url") return [["Address", visible(c.ref)], ["Text", "read when you send; its pictures are not"]];
   if (!c.folder) {
     const size = c.bytes === undefined ? null : sizeWords(c.bytes);

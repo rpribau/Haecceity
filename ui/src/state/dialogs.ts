@@ -2,6 +2,7 @@
 // host can send, and the open Capabilities page or Evidence drawer. The host is the gate (UI3); these helpers only
 // make sure the page sends what the person chose, once.
 import type { PermissionMode, PermissionReply, PermissionRequest, TrustRefusal } from "../gen";
+import { inApp } from "../wire/app";
 import { RpcError } from "../wire/client";
 import { createStore } from "./store";
 
@@ -68,7 +69,7 @@ export function refusalText(error: unknown): string {
           ? "This window cannot answer: the session belongs to another client."
           : error.message;
       case -32008:
-        return "YOLO is off: hae serve was started without --yolo.";
+        return inApp ? "YOLO is not offered in the app." : "YOLO is off: hae serve was started without --yolo.";
       case -32004:
         return "This session is no longer open here. Reload the page.";
     }

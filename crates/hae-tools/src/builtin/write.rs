@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use futures::future::BoxFuture;
 use hae_protocol::{ToolDefinition, keys};
 use schemars::JsonSchema;
@@ -5,7 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::FileText;
-use crate::{Tool, ToolContext, ToolError, ToolOutput};
+use super::opened::Opened;
+use crate::{Replaced, Tool, ToolContext, ToolError, ToolOutput};
 
 /// `write`: create/overwrite a file (parent dirs created, BOM/line endings preserved).
 /// Permission `edit` (pattern = project-relative path, metadata `{filepath, diff}`).
@@ -59,7 +62,7 @@ impl Tool for WriteTool {
                 )));
             }
             // T87-001/002: judged on what the path names now, and written through what was opened.
-            let opened = super::opened::Opened::open_for_write(&path).await?;
+            let opened = Opened::open_for_write(&path).await?;
             super::check_external(&ctx, &opened.real, false).await?;
             let exists = opened.exists();
             let old = FileText::decode(&String::from_utf8_lossy(
@@ -77,9 +80,7 @@ impl Tool for WriteTool {
             )
             .await?;
 
-            opened
-                .write_async(&path, old.encode(&new).into_bytes())
-                .await?;
+            replace(&ctx, opened, &path, old.encode(&new).into_bytes()).await?;
             Ok(ToolOutput {
                 title: rel,
                 output: "Wrote file successfully.".into(),
@@ -87,4 +88,31 @@ impl Tool for WriteTool {
             })
         })
     }
+}
+
+/// Writes `bytes` over the file `edit` or `write` opened, and tells the gate just before and just
+/// after (REWIND.md D6). The old content is read here, not when the ask was raised: a person may
+/// have changed the file while the ask was open, and what is replaced is what must be kept.
+pub(super) async fn replace(
+    ctx: &ToolContext,
+    opened: Opened,
+    path: &Path,
+    bytes: Vec<u8>,
+) -> Result<(), ToolError> {
+    use std::os::unix::fs::MetadataExt;
+    let real = opened.real.clone();
+    let before = opened.read(u64::MAX).ok();
+    let meta = opened.handle().and_then(|f| f.metadata().ok());
+    ctx.permissions
+        .before_write(Replaced {
+            real: &real,
+            existed: opened.exists(),
+            linked: meta.as_ref().is_some_and(|m| m.nlink() > 1),
+            mode: meta.as_ref().map(|m| m.mode() & 0o7777),
+            bytes: before.as_deref(),
+        })
+        .await;
+    opened.write_async(path, bytes.clone()).await?;
+    ctx.permissions.after_write(&real, &bytes).await;
+    Ok(())
 }

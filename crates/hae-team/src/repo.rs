@@ -4,9 +4,12 @@
 //!
 //! Every command here, like every read of the **code** repository, is built by
 //! `hae_knowledge::safe_git` (T49-001). The team clone's commands need the person's own
-//! credentials, so they run in its team scope (the person's global git config and environment,
-//! no system config, no repository key that names a program), plus the flags below; readers take
+//! credentials, so they run in its team scope (the person's environment, of their global git config
+//! the network settings only, no system config, no repository key that names a program; T134-005),
+//! plus the flags below; readers take
 //! file contents from the object store (`git show HEAD:<path>`), never from the working tree.
+
+use hae_knowledge::safe_git::Scope;
 
 /// Before the subcommand on every team-clone call. `file` is allowed besides `https` and `ssh`
 /// (TK0 amendment: a remote the person names may be a local path, and every test uses `file://`
@@ -249,12 +252,28 @@ impl Git {
 /// repository would undo the email hash pseudonym of §3.5. Git's commit time is still stamped.
 pub const COMMIT_AUTHOR: (&str, &str) = ("hae", "hae@users.noreply.invalid");
 
-/// Every team-clone command starts here: `hae_knowledge::safe_git` in its team scope (the
-/// person's global config and credentials, no system config, refused when the clone's own config
-/// names a program, every fixed-name program key overridden; T49-001).
-fn git_command(dir: &std::path::Path) -> crate::Result<std::process::Command> {
-    use hae_knowledge::safe_git;
-    safe_git::command(dir, safe_git::Scope::Team, &[]).map_err(|e| refuse(&e))
+/// Every team-clone command starts here: `hae_knowledge::safe_git` in a team scope (of the
+/// person's global config the network settings only, no system config, refused when the clone's own
+/// config names a program, every fixed-name program key overridden; T49-001, T134-005).
+fn git_command(dir: &std::path::Path, scope: Scope) -> crate::Result<std::process::Command> {
+    hae_knowledge::safe_git::command(dir, scope, &[]).map_err(|e| refuse(&e))
+}
+
+/// T134-005: whether `git` talks to its remote over `https`, the person's `url.<base>.insteadOf`
+/// applied, as git itself says. Only then is there a prompt for the sign-in to answer; over `ssh`
+/// or to a local repository git runs programs that hae did not choose, so it runs without it.
+fn over_https(cwd: &std::path::Path, git: &Git) -> crate::Result<bool> {
+    let ask: &[&str] = match git {
+        Git::Clone { remote, .. } | Git::ProbeClone { remote, .. } | Git::LsRemote { remote } => {
+            &["ls-remote", "--get-url", "--", remote]
+        }
+        Git::Fetch => &["ls-remote", "--get-url", REMOTE],
+        Git::Push { .. } => &["remote", "get-url", "--push", REMOTE],
+        _ => return Ok(false),
+    };
+    let out = (git_command(cwd, Scope::TeamRemote)?.args(ask).output())
+        .map_err(|e| crate::TeamError::Git(format!("cannot run git: {e}")))?;
+    Ok(out.stdout.starts_with(b"https://"))
 }
 
 /// Haecceity as its own `GIT_ASKPASS` for the team clone's network commands (§5.2, audit F13):
@@ -395,20 +414,28 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
             .ok_or_else(|| refuse("a clone needs a folder"))?,
         (None, _) => return Err(refuse("git needs the team clone")),
     };
-    let mut command = git_command(&cwd)?;
-    // Held until git exits: the ticket's file goes with it.
-    let mut _ticket = None;
-    let mut host = None;
-    if matches!(
+    let askpass = ASKPASS.read().ok().and_then(|a| a.clone());
+    let network = matches!(
         git,
         Git::Clone { .. }
             | Git::Fetch
             | Git::Push { .. }
             | Git::LsRemote { .. }
             | Git::ProbeClone { .. }
-    ) && let Some(a) = ASKPASS.read().ok().and_then(|a| a.clone())
-    {
-        if let (Some(program), Some(tickets)) = (&a.program, &a.tickets) {
+    );
+    let askpass = askpass.filter(|_| network);
+    let signed_in = askpass.as_ref().is_some_and(|a| a.program.is_some()) && over_https(&cwd, git)?;
+    let scope = match signed_in {
+        true => Scope::TeamSignedIn,
+        false if network => Scope::TeamRemote,
+        false => Scope::Team,
+    };
+    let mut command = git_command(&cwd, scope)?;
+    // Held until git exits: the ticket's file goes with it.
+    let mut _ticket = None;
+    let mut host = None;
+    if let Some(a) = askpass {
+        if signed_in && let (Some(program), Some(tickets)) = (&a.program, &a.tickets) {
             let ticket = issue_ticket(tickets, &a.host)
                 .map_err(|e| crate::TeamError::Git(format!("cannot prepare git's sign-in: {e}")))?;
             command
@@ -610,7 +637,7 @@ fn network_failure(stderr: &str, host: Option<&str>) -> Option<Why> {
 /// The host of the clone's `origin` when it is `https`: the host a certificate or sign-in advice
 /// names when the askpass does not carry one (T58-013).
 fn remote_host(dir: &std::path::Path) -> Option<String> {
-    let out = git_command(dir)
+    let out = git_command(dir, Scope::Team)
         .ok()?
         .args(["config", "--get", "remote.origin.url"])
         .output()
@@ -745,7 +772,7 @@ pub(crate) fn cat_many_ids(
     if paths.is_empty() {
         return Ok(out);
     }
-    let mut command = git_command(clone)?;
+    let mut command = git_command(clone, Scope::Team)?;
     let mut child = command
         .args(Git::CatFileBatch.args())
         .envs(GIT_ENV.iter().copied())

@@ -1,11 +1,24 @@
 //! The words the system draws: the window's title and the closing question (DESKTOP-APP.md §3.1; the
 //! other counts are the mock's, `docs/design/ui-mock-3/desktop.js`).
 
+use std::path::Path;
+
 use crate::page::Running;
 
 pub const STOP: &str = "Stop and close";
 pub const STOP_RELOAD: &str = "Stop and reload";
 pub const KEEP: &str = "Keep the window";
+pub const KEEP_ALL: &str = "Keep the windows";
+
+/// A folder's name as the system shows it.
+pub fn folder(path: &Path) -> String {
+    name(
+        &path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy(),
+    )
+}
 
 /// A project's name as the system shows it: nothing hidden in it, 60 characters at most.
 pub fn name(raw: &str) -> String {
@@ -16,9 +29,19 @@ pub fn name(raw: &str) -> String {
     shown.chars().take(59).chain(['…']).collect()
 }
 
+/// A name with a space could read as part of the sentence that holds it (`x. Nothing runs here`), so
+/// it is quoted; one without stands bare.
+fn in_sentence(name: &str) -> String {
+    if !name.contains(char::is_whitespace) {
+        return name.to_owned();
+    }
+    format!("“{}”", name.replace(['“', '”'], "'"))
+}
+
 /// The question before `act` ("Closing", "Reloading") stops what runs in `project`; `None`: nothing
 /// runs, so nothing is asked. `running` is `None` when the page did not answer.
 pub fn question(project: &str, act: &str, running: Option<Running>) -> Option<(String, String)> {
+    let project = in_sentence(project);
     let Some(Running {
         turns, terminals, ..
     }) = running
@@ -51,4 +74,34 @@ pub fn question(project: &str, act: &str, running: Option<Running>) -> Option<(S
             format!("{act} stops {what}."),
         )
     })
+}
+
+/// The one question before quitting stops what runs in several projects (proposal 9 of the mock's
+/// notes): each is named with what runs in it. With one it is [`question`].
+pub fn quitting(projects: &[(String, Option<Running>)]) -> Option<(String, String)> {
+    let mut each: Vec<(String, String)> = projects
+        .iter()
+        .filter_map(|(project, running)| question(project, "Closing", *running))
+        .collect();
+    if each.len() < 2 {
+        return each.pop();
+    }
+    let head = format!("Something is running in {} projects.", each.len());
+    let lines: Vec<String> = each.into_iter().map(|(line, _)| line).collect();
+    Some((
+        head,
+        format!("{}\nClosing stops all of it.", lines.join("\n")),
+    ))
+}
+
+/// What runs in two windows on one project; `None`: a page did not answer and nothing is known to run.
+pub fn both(a: Option<Running>, b: Option<Running>) -> Option<Running> {
+    let (x, y) = (a.unwrap_or_default(), b.unwrap_or_default());
+    let all = Running {
+        // T131-005: counts a page says, so they must not wrap to "nothing runs".
+        turns: x.turns.saturating_add(y.turns),
+        terminals: x.terminals.saturating_add(y.terminals),
+        waiting: x.waiting || y.waiting,
+    };
+    (a.is_some() && b.is_some() || all.turns.saturating_add(all.terminals) > 0).then_some(all)
 }

@@ -1,6 +1,6 @@
 # v0.1 extensions: measurement round (F15)
 
-**Date:** 2026-11-20 to 2026-11-21. **Design:** `../design/V0.1-EXTENSIONS.md`, eval plans of
+**Date:** 2026-11-20 to 2026-11-21. **Design:** the V0.1 extensions design, eval plans of
 §B2 (skills), §B3 (subagents), §B4 (hooks), §B6 (`learned.md`), §B7 (LSP) and the cut triggers of §F.
 **Raw logs:** `eval/results/f15-*` (gitignored), one directory per run, named `f15-<model>-<task>-<arm>-r<round>`.
 

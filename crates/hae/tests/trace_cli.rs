@@ -80,6 +80,23 @@ turn step class  exit       command or path
     );
 }
 
+/// 0.3.2 RW2 (REWIND.md §6.2): a turn the person went back over is marked and its rows stay.
+#[test]
+fn show_marks_a_turn_that_left_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let rewind = r#"{"kind":"rewind","turn":1,"from":2,"cut":2,"what":"chat","turns":1,"back":0,"left":0,"ts":1}"#;
+    let show = |trace: String| {
+        std::fs::write(&path, trace).unwrap();
+        stdout(hae(&["trace", "show", path.to_str().unwrap()], dir.path()))
+    };
+    let whole = show(TRACE.to_owned());
+    let table = show(format!("{TRACE}{rewind}\n"));
+    assert!(!whole.contains("left the chat"), "{whole}");
+    assert_eq!(table.replace("2    left the chat\n", ""), whole);
+    assert_eq!(table.matches("left the chat").count(), 1, "{table}");
+}
+
 #[test]
 fn replay_recomputes_each_turn_from_a_trace_file_or_an_event_stream() {
     let dir = tempfile::tempdir().unwrap();

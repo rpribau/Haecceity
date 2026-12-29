@@ -40,5 +40,5 @@ expression: "frame(&mut s, w, h, false)"
              ┃ ~/.cargo/registry/*
   o allow once   a always   r don't allow   f don't, say why                         tab to answer
 
-▌ enter queues a message                                                                 esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · 1 subagent 31s · nemotron-3-ultra · high                                                      1 waits   hae

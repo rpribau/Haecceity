@@ -35,6 +35,8 @@ export interface Chip {
   /** An upload: the slot whose host holds it. */
   slot?: string;
   bytes?: number;
+  /** Back from an earlier message: nothing here ever held it, so it only asks to be attached again. */
+  old?: boolean;
   /** Made smaller to send. */
   scaled?: boolean;
   picture?: Picture;
@@ -100,6 +102,19 @@ export function slotOpened(session: string, slot: string, joined: boolean): void
     setChips(session, (chips) => chips.map((c) => (c.from === "upload" && c.ref && (!joined || c.slot !== slot) ? { ...c, ref: "", state: "gone" } : c)));
 }
 
+export const draftKey = (session: string) => `hae.draft.${session}`;
+/** A chat that was never saved comes back as another one: what waits in the editor goes along. `text`: when nothing does. */
+export function carryDraft(from: string, to: string, text = ""): void {
+  setChips(to, () => chipsOf(from));
+  slotOpened(to, "", false);
+  try {
+    const draft = sessionStorage.getItem(draftKey(from)) || text;
+    if (draft) sessionStorage.setItem(draftKey(to), draft);
+  } catch {
+    // not kept
+  }
+}
+
 /** What the message carries: a chip that is not ready holds the message back, so it is never here. */
 export const refsOf = (chips: Chip[]): AttachRef[] =>
   chips.filter((c) => c.state === "ready").map((c) => (c.from === "path" ? { from: "path", path: c.ref } : c.from === "url" ? { from: "url", url: c.ref } : { from: "upload", id: c.ref }));
@@ -113,6 +128,12 @@ export interface Compose {
   text: string;
   caret?: number;
   note?: string;
+  /** What is in the editor by now stays. */
+  ifEmpty?: boolean;
+  /** Only in the place of exactly this text, whose chips go with it. */
+  instead?: string;
+  /** Hears what the editor held. */
+  was?: (text: string) => void;
 }
 /** Put `text` in the editor and the focus with it (a chosen prompt snippet, AT7w). */
 export const fillEditor = (detail: Compose) => window.dispatchEvent(new CustomEvent("hae:compose", { detail }));

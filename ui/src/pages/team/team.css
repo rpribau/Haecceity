@@ -111,6 +111,11 @@
   color: var(--ink-2);
 }
 
+.board-saved {
+  margin: 0 0 var(--space-3);
+  overflow-wrap: anywhere;
+}
+
 .team-sub {
   margin: var(--space-6) 0 var(--space-2);
   font-size: var(--t-ui);

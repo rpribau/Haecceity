@@ -8,22 +8,25 @@
 // running turn Queue (Enter), Steer (⌘ or Ctrl+Enter) and Stop.
 import "./composer.css";
 import { useEffect, useRef, useState } from "react";
-import { atFile, atRows, enterOnRow, slashRows } from "../commands";
-import type { CommandInfo, PermissionMode, SubagentInfo, UsageSnapshot } from "../gen";
+import { atFile, atRows, enterOnRow, slashRows, withServerPrompts, type SlashRow } from "../commands";
+import type { PermissionMode, SubagentInfo, UsageSnapshot } from "../gen";
 import { Icon, type IconName } from "../icons/Icon";
-import { app, levelWord, MODE_WORDS, modeCycle, type AppState } from "../state/app";
-import { attach, note, openPop, refsOf, setChips, type Chip, type Compose } from "../state/attach";
+import { app, levelWord, tooBig, MODE_WORDS, modeCycle, type AppState } from "../state/app";
+import { attach, draftKey, note, openPop, refsOf, setChips, type Chip, type Compose } from "../state/attach";
 import { findModel, nameOf } from "../state/models";
 import type { SlotState } from "../state/slot";
 import { slot as current, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
-import { addPage, attachFiles, carries, dropped, held, pastedAddress, pastedFiles, SAY, STEER_KEY } from "./attach";
+import { addPage, addResource, attachFiles, carries, dropped, held, pastedAddress, pastedFiles, SAY, STEER_KEY, typedResource, type ServerResource } from "./attach";
 import { ChipCard, Chips, Notes } from "./Chips";
 import { Finder } from "./Finder";
 import { PlusMenu, UrlField } from "./PlusMenu";
+import { forgetLate, Queue } from "./Queue";
 import { webActions } from "./webActions";
-import { AT_NOTE_ID, AtPopup, atRowId } from "./AtPopup";
+import { bandWords, SAY as BACK } from "../state/rewind";
+import { cancelEdit, editOf, openEditSheet, rewinding, sendEdited } from "./rewind";
+import { AT_NOTE_ID, AtPopup, atRowId, ServerFilesPopup, useServerFiles } from "./AtPopup";
 import { POPUP_ID, rowId, SlashPopup } from "./SlashPopup";
 
 export const MODE_ICONS: Record<PermissionMode, IconName> = {
@@ -45,8 +48,6 @@ export const MODE_NAMES: Record<PermissionMode, string> = {
 
 /** Send's reason while the connection is down. */
 export const SEND_WAITS = "Sends when the connection is back";
-
-const draftKey = (session: string) => `hae.draft.${session}`;
 
 function loadDraft(session: string): string {
   try {
@@ -80,7 +81,9 @@ const NONE: Chip[] = [];
 export function KeyHints({ busy }: { busy: boolean }) {
   const steers = useStore(app, (s: AppState) => s.attach !== null);
   const typed = useStore(attach, (s) => s.typed);
-  const idle = [["↵", "send"], ["⇧↵", "new line"], ["/", "commands"], ["@", "files and subagents"], ["⇧⇥", "next mode"], ["Esc", "stop"]];
+  const session = useStore(current, (s) => s.sessionId);
+  const editing = useStore(rewinding, (s) => !!editOf(s.edit, session));
+  const idle = editing ? [["↵", "go back and send"], ["Esc", "cancel"]] : [["↵", "send"], ["⇧↵", "new line"], ["/", "commands"], ["@", "files and subagents"], ["⇧⇥", "next mode"], ["Esc", "stop"]];
   const hints = !busy || !steers ? idle : typed ? [["↵", "queue"], [STEER_KEY, "steer"], ["Esc", "stop"]] : [["Esc", "stop"], ["↵", "queues what you type"]];
   return (
     <p className="key-hints">
@@ -132,9 +135,14 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   useEffect(() => {
     const put = (e: Event) => {
       const detail = (e as CustomEvent<unknown>).detail as string | Compose | null;
-      const { text, caret, note: line } = typeof detail === "string" ? { text: detail } : (detail ?? {}) as Partial<Compose>;
-      if (typeof text !== "string") return;
+      const { text, caret, note: line, ifEmpty, instead, was } = typeof detail === "string" ? { text: detail } : (detail ?? {}) as Partial<Compose>;
+      if (typeof text !== "string" || (ifEmpty && live.current) || (instead !== undefined && live.current !== instead)) return;
+      const { sessionId } = current.getState();
+      if (instead !== undefined) setChips(sessionId, () => []);
+      was?.(live.current);
       setLocalDraft(text);
+      live.current = text;
+      saveDraft(sessionId, text);
       setFilled(line ?? null);
       requestAnimationFrame(() => {
         editor.current?.focus();
@@ -153,12 +161,14 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
     if (!moving && slot.sessionId) saveDraft(slot.sessionId, text);
   };
 
-  const rows: CommandInfo[] = dismissed === draft || slot.busy ? [] : slashRows(commands, draft);
+  const rows: SlashRow[] = dismissed === draft || slot.busy ? [] : slashRows(withServerPrompts(commands, slot.offers, slot.mcp), draft);
   // The `@` list: `@` and a name completes it; after a name that is a file here, one line says so and takes no key.
   const named = slot.busy ? undefined : atFile(subagents, draft);
   const noted = named && !dismissed?.trimStart().startsWith(`@${named.name}`) ? named : undefined;
   const ats: SubagentInfo[] = dismissed === draft || slot.busy ? [] : atRows(subagents, draft, slot.settings?.agent);
-  const count = rows.length || ats.length;
+  // `@server:` lists what a connected server can give, while a turn runs too: it goes with a queued message.
+  const files = useServerFiles(limits && dismissed !== draft ? draft : "", slot.mcp);
+  const count = rows.length || ats.length || files?.rows.length || 0;
   const active = count ? Math.min(selected, count - 1) : -1;
 
   const send = (text: string, steer = false) => {
@@ -166,16 +176,26 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
     if (!controller || !ready) return;
     // A command of the page or the engine takes no chips: they stay for the message.
     const taken = carries(text) ? chips : NONE;
-    if (held(taken)) return;
+    if (held(taken) || (slot.hold && carries(text))) return;
+    if (edit && carries(text)) {
+      if (edit.sending || (!text.trim() && !taken.length)) return;
+      if (tooBig(text)) return void controller.submit(text, webActions); // it says why
+      attach.setState({ notes: [] });
+      return void sendEdited(() => deliver(text, taken, false));
+    }
+    deliver(text, taken, steer);
+  };
+  const deliver = (text: string, taken: Chip[], steer: boolean) => {
     // It had not gone after all: what was typed and attached comes back, unless something else is there by now.
     const refused = () => {
       if (taken.length) setChips(session, (now) => (now.length ? now : taken));
       if (current.getState().sessionId !== session) return loadDraft(session) ? undefined : saveDraft(session, text);
       if (!live.current && (steer || taken.length)) setDraft(text);
     };
-    if (controller.submit(text, webActions, { attachments: refsOf(taken), steer, refused })) {
+    if (controller?.submit(text, webActions, { attachments: refsOf(taken), steer, refused })) {
       setDraft("");
       setDismissed(null);
+      forgetLate();
       if (taken.length) {
         setChips(session, () => []);
         attach.setState({ notes: [] });
@@ -183,7 +203,16 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
     }
   };
 
+  /** What was typed for a waiting message that had started: after what the editor holds by now. */
+  const giveBack = (text: string) => {
+    const all = live.current.trim() ? `${live.current}\n${text}` : text;
+    setDraft(all);
+    live.current = all;
+    editor.current?.focus();
+  };
+
   const typed = !!draft.trim() || chips.length > 0;
+  const edit = useStore(rewinding, (s) => editOf(s.edit, session));
   useEffect(() => void attach.setState({ typed }), [typed]);
 
   /** Closes the popover over the +; the person goes on writing. */
@@ -244,7 +273,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
     };
   }, [limits]);
 
-  const choose = (row: CommandInfo) => {
+  const choose = (row: SlashRow) => {
     const { text, send: now } = enterOnRow(row, draft, commands);
     setDraft(text);
     setSelected(0);
@@ -255,6 +284,14 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   /** Completes the name; the person writes what to find and sends it. */
   const chooseAt = (row: SubagentInfo) => {
     setDraft(`@${row.name} `);
+    setSelected(0);
+    editor.current?.focus();
+  };
+
+  /** A server's resource becomes a chip in the place of its `@server:…`. */
+  const chooseFile = (row: ServerResource) => {
+    addResource(files!.server, row);
+    setDraft(draft.slice(0, typedResource(draft)?.at));
     setSelected(0);
     editor.current?.focus();
   };
@@ -270,7 +307,8 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
       if (e.key === "Tab" && !e.shiftKey) {
         e.preventDefault();
         if (rows.length) setDraft(`/${rows[active]!.name} `);
-        else chooseAt(ats[active]!);
+        else if (ats.length) chooseAt(ats[active]!);
+        else chooseFile(files!.rows[active]!);
         return;
       }
       if (e.key === "Escape") {
@@ -281,11 +319,16 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         if (rows.length) choose(rows[active]!);
-        else chooseAt(ats[active]!);
+        else if (ats.length) chooseAt(ats[active]!);
+        else chooseFile(files!.rows[active]!);
         return;
       }
     }
-    if (noted && e.key === "Escape") {
+    if (files?.looking && e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault(); // the row it is meant for is on its way
+      return;
+    }
+    if ((noted || files) && e.key === "Escape") {
       e.preventDefault();
       setDismissed(draft);
       return;
@@ -309,6 +352,9 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
       const order = modeCycle(yoloAllowed);
       const next = order[(order.indexOf(slot.mode) + 1) % order.length] ?? "manual";
       void controller?.op({ type: "set_mode", mode: next, approve: null });
+    } else if (e.key === "Escape" && edit) {
+      e.preventDefault();
+      cancelEdit();
     } else if (e.key === "Escape" && slot.busy) {
       e.preventDefault();
       void controller?.op({ type: "interrupt" });
@@ -323,7 +369,8 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   const level = settings && row?.reasoning !== false ? levelWord({ thinking: settings.thinking, budget: settings.reasoning_budget }) : null;
   const mode = slot.mode;
   const used = contextUse(slot.usage);
-  const why = carries(draft) ? held(chips) : null;
+  const holds = slot.hold ? (slot.hold.kind === "half" ? BACK.halfHold : BACK.otherHold) : null;
+  const why = carries(draft) ? (holds ?? held(chips)) : null;
   const blind = row?.images === false;
   const card = pop?.kind === "card" ? chips.find((c) => c.key === pop.chip) : undefined;
   const plusOpen = !!pop && pop.kind !== "card";
@@ -335,19 +382,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   const tone = mode === "auto" ? " attn" : mode === "yolo" ? " fail" : "";
   return (
     <>
-      {slot.waiting.length > 0 && (
-        <ol className="next" aria-label="Queued prompts">
-          {slot.waiting.map((q, i) => (
-            <li key={i}>
-              <span className="next-word">Next:</span>
-              <span className="next-text">
-                {visible(q.text).slice(0, 200)}
-                {!!q.attachments?.length && ` · ${q.attachments.length} ${q.attachments.length === 1 ? "attachment" : "attachments"}`}
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
+      <Queue slot={slot} may={!!limits} ready={ready} giveBack={giveBack} toEditor={() => editor.current?.focus()} />
       <form
         className={dropping ? "composer att-dropping" : "composer"}
         aria-label="Composer"
@@ -360,10 +395,44 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
         {rows.length > 0 && <SlashPopup rows={rows} selected={active} typed={draft.slice(1)} onPick={choose} />}
         {ats.length > 0 && <AtPopup rows={ats} selected={active} typed={draft.trimStart().slice(1)} models={models} onPick={chooseAt} />}
         {noted && <AtPopup rows={[noted]} selected={-1} typed={noted.name} models={models} onPick={() => editor.current?.focus()} />}
+        {files && !rows.length && !ats.length && <ServerFilesPopup files={files} selected={active} onPick={chooseFile} />}
         {limits && pop?.kind === "menu" && <PlusMenu key={opened} most={chips.length >= limits.max_attachments ? limits.max_attachments : null} pickImages={() => pick(limits.media_types.join(","))} />}
         {limits && pop?.kind === "find" && <Finder key={opened} only={pop.only} first={pop.q} chips={chips} pickFiles={() => pick("")} done={backToEditor} />}
         {limits && pop?.kind === "url" && <UrlField key={opened} done={backToEditor} />}
         {card && <ChipCard key={card.key} chip={card} />}
+        {edit && (
+          <div
+            className="rw-band"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              cancelEdit();
+            }}
+          >
+            <p role="status">
+              <b>{BACK.bandHead}</b> {bandWords(edit.plan, edit.first)}
+            </p>
+            <p className="rw-band-acts">
+              <button
+                type="button"
+                className="link"
+                onClick={() => openEditSheet(edit, ready && typed && !why && carries(draft) && !tooBig(draft) ? () => deliver(draft, chips, false) : undefined)}
+              >
+                {BACK.see}
+              </button>
+              <button type="button" className="link" onClick={cancelEdit}>
+                {BACK.cancel}
+              </button>
+            </p>
+          </div>
+        )}
+        {holds && (
+          <div className="att-notes">
+            <p className="att-note att-attn">
+              <span>{holds}</span>
+            </p>
+          </div>
+        )}
         <Chips session={session} chips={chips} blind={blind} pick={() => pick("")} />
         {limits && <Notes blindModel={blind && chips.some((c) => c.kind === "image") ? modelText : null} />}
         <textarea
@@ -371,11 +440,12 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
           aria-label="Message"
           placeholder="Tell Haecceity what to do"
           value={draft}
+          readOnly={edit?.sending}
           rows={1}
           role="combobox"
-          aria-expanded={count > 0 || !!noted}
-          aria-controls={count || noted ? POPUP_ID : undefined}
-          aria-activedescendant={rows.length ? rowId(rows[active]!.name) : ats.length ? atRowId(active) : undefined}
+          aria-expanded={count > 0 || !!noted || !!files}
+          aria-controls={count || noted || files ? POPUP_ID : undefined}
+          aria-activedescendant={rows.length ? rowId(rows[active]!.name) : count ? atRowId(active) : undefined}
           aria-describedby={noted || ats.some((a) => a.file) ? AT_NOTE_ID : undefined}
           aria-autocomplete="list"
           onChange={(e) => {
@@ -460,7 +530,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
             <Icon name="chevron-down" className="chev" />
           </button>
           {!slot.busy ? (
-            <button type="submit" className="send" aria-label="Send" title={!ready ? SEND_WAITS : (why ?? "Send (Enter)")} disabled={!ready || !!why || !typed}>
+            <button type="submit" className="send" aria-label="Send" title={!ready ? SEND_WAITS : (why ?? (edit ? BACK.goSendTip : "Send (Enter)"))} disabled={!ready || !!why || !typed || !!edit?.sending}>
               <Icon name="arrow-up" />
             </button>
           ) : !limits || !typed ? (

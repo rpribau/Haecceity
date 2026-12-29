@@ -534,7 +534,9 @@ test("never from the page: the isolation off, YOLO, a provider or its address, a
   await openSettings(page);
   // The page offers no control for them, and says so.
   await section(page, "Isolation");
-  await expect(page.locator(".sbody").getByRole("switch")).toHaveCount(0);
+  // The one switch there is the terminals', not the isolation's (TM4).
+  await expect(page.locator(".sbody").getByRole("switch")).toHaveCount(1);
+  await expect(page.locator(".sbody").getByRole("switch", { name: "Terminals in the page" })).toBeVisible();
   await expect(row(page, "isolation.children")).toContainText("The isolation can be turned off only in your settings file, by hand.");
   await section(page, "Permissions");
   await expect(row(page, "tui.permission_mode").getByRole("radio")).toHaveCount(4);
@@ -634,7 +636,7 @@ test("team and forges against the fixture Gitea: added in the page, said at the 
 
     // The next start says the loosened protection once, in the terminal; the page says it until it is kept.
     await bob.restart();
-    expect(bob.stderr).toContain("Since you last looked: ");
+    await bob.printed("Since you last looked: "); // printed after the pairing link
     expect(bob.stderr).toContain("allow_private");
     await pair(page, bob);
     await openSettings(page);

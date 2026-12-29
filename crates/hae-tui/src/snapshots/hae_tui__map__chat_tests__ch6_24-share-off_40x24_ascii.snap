@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 40, 24, true)"
+---
+  Turn 4 of 6  Retry the export - o...
+
+  Said in a past chat. Text, not in...
+
+    you
+      | Make the export wait and try
+      | again when the server says it
+      | is busy.
+    edit
+      crates/tamarind-export/src/run.r
+      s (lines 40-61)
+    answer
+>     | The export now tries three
+>     | times and doubles the wait
+  lines 1-12 of 23 - pgdn
+
+  x share
+      chat sharing is off: the web
+      page turns it on, in Settings >
+      Team and forges > Sharing from
+      a chat
+
+  n note - esc drop it
+  manual - high                    hae

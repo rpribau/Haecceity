@@ -73,6 +73,11 @@ impl Steers {
         Some(steer)
     }
 
+    /// A steer waits that no step has taken.
+    pub fn pending(&self) -> bool {
+        !self.slot().waiting.is_empty()
+    }
+
     /// The turn op returned: a steer it did not take is the next turn. `None` ends the turn here, in
     /// one step with the look at the slot, so [`Self::put`] never leaves one nobody will take.
     pub fn after_turn(&self) -> Option<Steer> {

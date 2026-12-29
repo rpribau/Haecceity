@@ -22,6 +22,8 @@ import type {
   Notification,
   RpcError as RpcErrorBody,
   SessionEventParams,
+  SessionQueueEditParams,
+  SessionRenameParams,
   SetupLocalResult,
   SetupModelsParams,
   SetupKeyRemoveParams,
@@ -47,8 +49,11 @@ import type {
   SignInStatusResult,
   SkillInstallParams,
   SkillInstallResult,
+  TeamExportParams,
+  TeamExportResult,
 } from "../gen";
 import { WIRE_VERSION } from "../gen/methods";
+import { inApp, type End } from "./app";
 
 /** The codes of WIRE-V1 §7 the client acts on (the generated types carry no constants). */
 export const ErrorCode = {
@@ -73,7 +78,8 @@ export interface SocketLike {
   close(code?: number, reason?: string): void;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
-  onclose: ((event: { code?: number }) => void) | null;
+  /** `end`: in the app, why the engine's lines ended. */
+  onclose: ((event: { code?: number; end?: End }) => void) | null;
   onerror: ((event: unknown) => void) | null;
 }
 
@@ -93,8 +99,11 @@ export class RpcError extends Error {
 
 /** The connection closed (or never opened); pending requests fail with this. */
 export class ClosedError extends Error {
-  constructor(readonly code?: number) {
-    super("the connection to hae serve closed");
+  constructor(
+    readonly code?: number,
+    readonly end?: End,
+  ) {
+    super(inApp ? "the engine stopped" : "the connection to hae serve closed");
     this.name = "ClosedError";
   }
 }
@@ -103,8 +112,7 @@ const MAX_IN_FLIGHT = 64; // WIRE §2
 /** The host's limit on one message (`hae-serve` `MAX_MESSAGE_BYTES`); a larger one closes the socket (1009). */
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 /** The words for a message over the limit (UI.md §11 row 57): refused in the page, the connection kept. */
-export const TOO_BIG =
-  "That message is over the 4 MiB limit of hae serve, so it was not sent. Shorten it, or save the text to a file in the project and name the file.";
+export const TOO_BIG = `That message is over the 4 MiB limit${inApp ? "" : " of hae serve"}, so it was not sent. Shorten it, or save the text to a file in the project and name the file.`;
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 
@@ -120,7 +128,7 @@ export class WireClient {
     socket.onmessage = (event) => {
       if (typeof event.data === "string") this.receive(event.data);
     };
-    socket.onclose = (event) => this.fail(new ClosedError(event.code));
+    socket.onclose = (event) => this.fail(new ClosedError(event.code, event.end));
     socket.onerror = () => {};
   }
 
@@ -129,7 +137,7 @@ export class WireClient {
     return new Promise((resolve, reject) => {
       const socket = factory(url);
       socket.onopen = () => resolve(new WireClient(socket));
-      socket.onclose = (event) => reject(new ClosedError(event.code));
+      socket.onclose = (event) => reject(new ClosedError(event.code, event.end));
       socket.onerror = () => {};
     });
   }
@@ -207,10 +215,11 @@ export class WireClient {
 
 export const CLIENT_INFO = { name: "hae-web", version: "0.3.2-dev" };
 
-/** Open the socket and send `initialize` with the token (WIRE §3). A refused token is `RpcError(-32003)`. */
+/** Open the socket and send `initialize` with the token (WIRE §3), which the app has not. A refused token is
+ * `RpcError(-32003)`. */
 export async function connect(
   url: string,
-  token: string,
+  token: string | undefined,
   factory?: SocketFactory,
 ): Promise<{ client: WireClient; info: InitializeResult }> {
   const client = await WireClient.open(url, factory);
@@ -292,3 +301,11 @@ export const skillInstall = (c: Requester, params: SkillInstallParams) =>
 export const attachPut = (c: Requester, params: AttachPutParams) => c.request<AttachPutResult>("attach/put", params);
 export const attachDrop = (c: Requester, params: AttachDropParams) => c.request<Empty>("attach/drop", params);
 export const blobGet = (c: Requester, params: BlobGetParams) => c.request<BlobGetResult>("blob/get", params);
+
+// 0.3.2 B0 (V0.3.2-PART-B.md §2.3, §4): a host that has not built one answers `MethodNotFound`. A waiting prompt
+// changes on the `session/queue_changed` notice, never on this answer.
+export const sessionRename = (c: Requester, params: SessionRenameParams) => c.request<Empty>("session/rename", params);
+export const queueEdit = (c: Requester, params: SessionQueueEditParams) =>
+  c.request<Empty>("session/queue_edit", params);
+export const teamExport = (c: Requester, params: TeamExportParams = {}) =>
+  c.request<TeamExportResult>("team/export", params);

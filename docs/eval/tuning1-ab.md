@@ -1,7 +1,7 @@
 # Nemotron eval: tuning round 1, A/B experiments
 
 **Date:** 2026-11-12. **Question:** [tuning1.md](tuning1.md) recommendations 2 and 3. Does round 1 cause Bolt's pseudo
-tool-call markup (T6-001 (`docs/bugs/T6-001.md`))? Which Lightning `reasoning_budget` should ship?
+tool-call markup (T6-001)? Which Lightning `reasoning_budget` should ship?
 
 **Harness:** 5 `cargo build --release` binaries from `8ecbf45` (this branch's HEAD; the same code as `860f6cb` under
 `crates/`), each copied to a temp dir. The source changes were temporary and not committed:

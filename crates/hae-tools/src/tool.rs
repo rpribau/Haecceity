@@ -7,7 +7,7 @@
 //! what Nemotron was tuned on; `tests/snapshots/registry__builtin_definitions.snap` pins them,
 //! so renaming one is a deliberate change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -76,6 +76,19 @@ pub struct PermissionAsk {
     pub metadata: serde_json::Value,
 }
 
+/// The file `write` or `edit` is about to replace, as it opened it (docs/design/REWIND.md §11.4).
+pub struct Replaced<'a> {
+    /// The real path of what was opened.
+    pub real: &'a Path,
+    pub existed: bool,
+    /// The file has more than one name (a hard link).
+    pub linked: bool,
+    /// Unix permission bits of the opened file.
+    pub mode: Option<u32>,
+    /// Its bytes, empty when it did not exist; `None`: it could not be read.
+    pub bytes: Option<&'a [u8]>,
+}
+
 /// Permission decision point, implemented by core.
 pub trait PermissionGate: Send + Sync {
     /// Resolve against the rules; may wait for the user. `Ok(())` = proceed; otherwise
@@ -90,10 +103,7 @@ pub trait PermissionGate: Send + Sync {
     /// Environment changes for a process the call starts in `dir` once its asks are through
     /// (`None`: removed): plan mode's git hardening, which pins git to the repository of that
     /// folder (T49-009, T108-001), and the session mark (T49-014).
-    fn child_env(
-        &self,
-        _dir: &std::path::Path,
-    ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    fn child_env(&self, _dir: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         Vec::new()
     }
 
@@ -108,6 +118,17 @@ pub trait PermissionGate: Send + Sync {
     /// it; a gate without rules has nothing to say.
     fn ask_quote(&self, _read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// `write` and `edit` call this after their asks passed and before they write, with the file
+    /// as they opened it (REWIND.md D6). A gate that keeps nothing does nothing.
+    fn before_write<'a>(&'a self, _file: Replaced<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    /// After the write: what was written. Not called when the write failed or was cut.
+    fn after_write<'a>(&'a self, _real: &'a Path, _bytes: &'a [u8]) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 }
 

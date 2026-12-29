@@ -788,7 +788,7 @@ fn cut(text: &str, max: usize) -> String {
 
 /// Stored text as the model sees it: credential shapes hidden, cut to `max` characters,
 /// JSON-quoted, S2-escaped (one line, no control tag, no role-like start).
-fn quote(text: &str, max: usize) -> String {
+pub(crate) fn quote(text: &str, max: usize) -> String {
     let shown = cut(&hae_protocol::text::hide_credentials(text), max);
     hae_web::injection::clean_line(
         &serde_json::to_string(&shown).unwrap_or_default(),

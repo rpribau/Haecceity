@@ -399,6 +399,7 @@ async fn the_instruction_is_stored_with_its_mark_and_is_not_a_turn_start() {
         if let Message::User {
             content,
             steer: true,
+            typed: None,
             ..
         } = m
         {

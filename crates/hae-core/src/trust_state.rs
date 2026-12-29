@@ -149,6 +149,11 @@ pub(crate) fn label(kind: TrustKind, id: &str) -> String {
     }
 }
 
+/// The key of `kind`/`id`'s answer in [`PermissionManager::trust_answered`].
+fn answer_key(kind: TrustKind, id: &str) -> String {
+    format!("{}\0{id}", kind.as_str())
+}
+
 impl TrustState {
     pub fn new(
         rules: Arc<PermissionManager>,
@@ -690,6 +695,14 @@ impl TrustState {
             let store = lock(self.store_of(item.kind(), &item.id));
             let mut entries = lock(&self.entries);
             let entry = entries.entry((item.kind(), item.id.clone())).or_default();
+            if self
+                .rules
+                .was_taken_back(&answer_key(item.kind(), &item.id))
+            {
+                // `/permissions revoke`: asked again, as an item never approved.
+                entry.session = None;
+                entry.announced = None;
+            }
             if entry.rejected {
                 return Status::Rejected;
             }
@@ -831,6 +844,7 @@ impl TrustState {
             return false;
         }
         let mut write_error = None;
+        let (key, words) = (answer_key(kind, id), self.answer_words(kind, id));
         {
             let mut store = lock(self.store_of(kind, id));
             let mut entries = lock(&self.entries);
@@ -842,6 +856,7 @@ impl TrustState {
                     entry.rejected = true;
                     entry.session = None;
                     entry.bound.clear();
+                    self.rules.trust_ended(&key);
                 }
                 TrustDecision::Session | TrustDecision::Remember => {
                     if decision == TrustDecision::Remember
@@ -850,6 +865,12 @@ impl TrustState {
                         write_error = Some(e.to_string());
                     }
                     entry.session = Some((now, fields));
+                    // A remembered approval is the store's: `/trust` takes it back.
+                    if store.approves(&candidate.item) {
+                        self.rules.trust_ended(&key);
+                    } else {
+                        self.rules.trust_answered(key, words);
+                    }
                     entry.rejected = false;
                     entry.revoked = None;
                     entry.announced = None;
@@ -863,6 +884,7 @@ impl TrustState {
                     entry.revoked = None;
                     entry.announced = None;
                     entry.bound.clear();
+                    self.rules.trust_ended(&key);
                 }
             }
         }
@@ -882,6 +904,21 @@ impl TrustState {
             .await;
         // Approved items are started by the caller after a fresh check (the run-time re-check).
         self.check(candidate).await == Status::Approved
+    }
+
+    /// How `/permissions` names `kind`/`id`: its kind and id, nothing of its content.
+    fn answer_words(&self, kind: TrustKind, id: &str) -> String {
+        let name = match kind {
+            TrustKind::Mcp => format!("MCP server \"{id}\""),
+            kind => label(kind, id),
+        };
+        let yours = matches!(kind, TrustKind::Skill | TrustKind::TeamKey)
+            || kind == TrustKind::Mcp && lock(&self.user_mcp).contains(id);
+        if yours {
+            name
+        } else {
+            format!("{name} of this project")
+        }
     }
 
     /// This engine honours a remembered approval of `kind`/`id` whose store file is gone: a
@@ -916,6 +953,7 @@ impl TrustState {
             }
             entry.session = None;
             entry.bound.clear();
+            self.rules.trust_ended(&answer_key(kind, id));
             entry.candidate.clone()
         };
         if !known {
@@ -980,6 +1018,7 @@ impl TrustState {
         for key in &items {
             let entry = entries.entry(key.clone()).or_default();
             entry.session = None;
+            self.rules.trust_ended(&answer_key(key.0, &key.1));
             entry.revoked = Some(path.to_owned());
             entry.announced = None;
             entry.bound.clear();
@@ -1144,6 +1183,38 @@ mod tests {
         ] {
             assert_eq!(state.check(&other).await, Status::Pending);
         }
+    }
+
+    /// `/permissions revoke`: the item asks again at its next check, a new answer holds, and an
+    /// approval that ended elsewhere leaves the list.
+    #[tokio::test]
+    async fn a_trust_answer_taken_back_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, mut rx) = state(dir.path());
+        let a = hook(dir.path(), "echo a", "x.jsonc");
+        let listed = || state.rules.approved_list(&mut state.rules.last_answer());
+        state.check(&a).await;
+        assert!(approve(&state, &a, TrustDecision::Session).await);
+        assert_eq!(listed()[0].words, "hook fmt of this project");
+        while rx.try_recv().is_ok() {}
+        assert!(state.rules.revoke(listed()[0].n).is_some());
+        assert_eq!(state.check(&a).await, Status::Pending);
+        let asked = std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|e| matches!(e, AgentEvent::TrustPending { .. }));
+        assert!(asked && listed().is_empty());
+
+        // taken back and answered again before any check
+        assert!(approve(&state, &a, TrustDecision::Session).await);
+        state.rules.revoke(listed()[0].n);
+        assert!(approve(&state, &a, TrustDecision::Session).await);
+        assert_eq!(state.check(&a).await, Status::Approved);
+        state
+            .withdraw(TrustKind::Hook, "fmt", TrustDecision::Forget)
+            .await;
+        assert!(listed().is_empty());
+        assert!(approve(&state, &a, TrustDecision::Session).await);
+        state.unapprove(&[(TrustKind::Hook, "fmt".into())], "x");
+        assert!(listed().is_empty());
     }
 
     /// Nothing announces twice for one hash; a new hash is announced with what changed.

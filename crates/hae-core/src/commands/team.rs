@@ -30,7 +30,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /team [status | sync | publish [<chat id>] [--view] | outbox [drop <id>|all] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo key> <branch|-> <card key> | triage none <repo key> <branch|->] [--json]";
+const USAGE: &str = "usage: /team [status | sync | publish [<chat id>] [--view | --yes <hash>] | outbox [drop <id>|all] | withdraw <packet> | share note <id> | share turn <n> [--from <a> --to <b>] | show <id> | mute|unmute|allow <id> | distrust|trust <account> | triage [--evaluate] | triage confirm <repo key> <branch|-> <card key> | triage none <repo key> <branch|->] [--json]";
 
 /// The team, or the line that says there is none.
 pub(super) fn core(ctx: &CommandCtx) -> Result<&TeamCore, String> {
@@ -63,15 +63,32 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         [] | ["status"] => Ok(status(team)),
         ["sync"] => Ok(Reply::plain("syncing the team…").then(Op::TeamSync {})),
         ["publish", rest @ ..] => {
-            let named: Vec<&&str> = rest.iter().filter(|w| **w != "--view").collect();
+            let mut named: Vec<&&str> = rest.iter().filter(|w| **w != "--view").collect();
+            let mut shown = None;
+            if let Some(at) = named.iter().position(|w| **w == "--yes") {
+                shown = Some(**named.get(at + 1).ok_or(USAGE)?);
+                named.drain(at..at + 2);
+            }
             let session = match named.as_slice() {
                 [] => team.to_publish(&ctx.live.session_id),
                 [chat] if !chat.starts_with('-') => team.named_to_publish(chat)?,
                 _ => return Err(USAGE.into()),
             };
+            // T119-008: with no chat named, say which command publishes an earlier one.
+            let said = |why: String| {
+                let empty = named.is_empty() && why == hae_team::packet::Refusal::Empty.to_string();
+                match empty.then(|| team.earlier_to_publish(&session)).flatten() {
+                    Some(id) => format!(
+                        "nothing to publish in this chat; an earlier one: /team publish {}",
+                        visible(&id)
+                    ),
+                    None => why,
+                }
+            };
             if rest.contains(&"--view") {
-                let packet = team.build(&session).map_err(|e| e.to_string())?;
-                let data = serde_json::to_value(&packet).unwrap_or_default();
+                let packet = team.build(&session).map_err(|e| said(e.to_string()))?;
+                let mut data = serde_json::to_value(&packet).unwrap_or_default();
+                data["hash"] = packet.view_hash().into();
                 // shortcut: the JSON is the view until TK2's `packet::view` lands, then that text.
                 let mut text = match hae_team::packet::view(&packet) {
                     t if t.is_empty() => serde_json::to_string_pretty(&packet).unwrap_or_default(),
@@ -85,7 +102,9 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             }
             // shortcut: git runs on the command's thread (seconds at most); a background job with
             // a reply event when the protocol has one.
-            team.publish_now(&session).map(Reply::plain)
+            (team.publish_now(&session, shown))
+                .map(Reply::plain)
+                .map_err(said)
         }
         ["outbox"] => Ok(outbox(team)),
         ["outbox", "drop", id] => team.outbox_drop(id).map(Reply::plain),
@@ -554,7 +573,7 @@ fn turn_text(
     let start = starts[at].1;
     let end = starts.get(at + 1).map_or(session.messages.len(), |s| s.1);
     let prompt = match session.messages.get(start)? {
-        Message::User { content, .. } => crate::knowledge::raw_prompt(content).trim().to_owned(),
+        m @ Message::User { .. } => crate::knowledge::said(m).trim().to_owned(),
         _ => return None,
     };
     let answer = (session.messages.get(start + 1..end)?.iter().rev())

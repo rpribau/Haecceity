@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+    2   Respect Retry-After, and make the number of…  no change
+    3   Never wait longer than 60 seconds.            no change
+
+  Read that limit from tamarind.toml too, and write a test for it.           4
+
+  Answer 4.
+
+  Show the wait in the command line.                                         5
+
+  Answer 5.
+
+    run      cargo xtask gen --client                      stopped by you · 0s
+    run      rm -rf target/gen                                   exit 0 · 0.0s
+
+  /retry
+
+  Ask again, and maybe run these again?
+    commands ┃ cargo xtask gen --client
+             ┃ rm -rf target/gen
+  The answer you have now is replaced at once, and /redo cannot bring it back.
+  /retry --yes asks again · /branch first keeps this answer
+
+▌ Ask · / commands · @ files or subagents · ? keys
+  manual · sonnet-5.6 · high                                               hae

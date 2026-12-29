@@ -176,7 +176,7 @@ describe("in the chat", () => {
       { role: "assistant", content: "Done." },
     ];
     const blocks = fromHistory(old).blocks;
-    expect(blocks[0]).toEqual({ kind: "user", id: "b0", text: 'look at @a.md\n\n<file path="a.md">\nits text\n</file>' });
+    expect(blocks[0]).toEqual({ kind: "user", id: "b0", message: 0, text: 'look at @a.md\n\n<file path="a.md">\nits text\n</file>' });
     const root = await mount(<Transcript blocks={blocks} />);
     expect(root.querySelector(".att-pic, .att-pics, .att-sent, .att-steer")).toBeNull();
     expect(root.querySelector(".tool-output")?.textContent).toBe("1: its text");

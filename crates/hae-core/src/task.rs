@@ -439,6 +439,8 @@ impl TaskTool {
         // Dropped after the grace: its trace record and ledger line are lost, its tokens
         // are not (`ChildStop::add` counted them as they came).
         let run = run.unwrap_or_else(|| stop.dropped());
+        // `/tasks` of this chat goes on naming what the child's `bash` left running.
+        hae_tools::builtin::adopt_background_jobs(&run.session_id, &ctx.session_id);
         let cut = stop.cause();
         let (status, closing) = match &run.end {
             TurnEnd::Completed | TurnEnd::MaxSteps | TurnEnd::Interrupted

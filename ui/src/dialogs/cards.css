@@ -490,6 +490,17 @@
   font-weight: var(--weight-semibold);
 }
 
+.install-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.install-line > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .pairing .pair-message {
   color: var(--fail);
   font-size: var(--t-ui);

@@ -62,6 +62,29 @@ test("a chat's place: what came out of it, a turn read in full, a note on it, th
   await expect(inspector(page).locator(".ch-now")).toContainText("changed since the last chat by something else");
 });
 
+test("a chat's place says its lines, a partly commit and its work record; Publish takes a person's click", async ({ page }) => {
+  const mock = await boot(page, {
+    knowledge: true,
+    chats: { record: { state: "none", publish: true }, ranges: [[40, 61], [80, 80]], partly: { runs: 3, of: 5, lines: 41 } },
+  });
+  await knowledge(page);
+  await openChat(page, K.ses);
+  const record = inspector(page).locator(".ch-record");
+  await expect(record.getByRole("status")).toHaveText("Not published");
+  await expect(inspector(page)).toContainText("crates/hae-core/src/permission.rs · lines 40-61, 80");
+  await expect(inspector(page)).toContainText("partly from this chat: 3 of 5 runs of its lines (41 lines) are in this commit");
+  const scan = await new AxeBuilder({ page }).include('aside[aria-label="Selected"]').analyze();
+  expect(scan.violations).toEqual([]);
+  const publish = record.getByRole("button", { name: "Publish" });
+  await publish.evaluate((b) => (b as HTMLButtonElement).click());
+  await page.waitForTimeout(200);
+  expect(mock.chats.writes).toEqual([]);
+  await publish.click();
+  await expect(record.getByRole("status")).toHaveText("Published to the team on 2026-12-27");
+  await expect(record.getByRole("button")).toHaveCount(0);
+  expect(mock.chats.writes).toEqual(["publish ses_1"]);
+});
+
 test("Save a note from a selection of the transcript: the box prefilled, saved on a person's click", async ({ page }) => {
   const mock = await boot(page, { knowledge: true, chats: {} });
   const box = page.getByRole("combobox", { name: "Message" });
@@ -109,6 +132,28 @@ test("a note on the board and shared with the team: each file shown exactly, sig
   await expect(sheet(page)).toHaveCount(0);
   expect(mock.chats.writes).toEqual(["share note 019b3c41-0000-7000-8000-00000000n001"]);
   await expect(page.getByRole("status", { name: "Notifications" })).toContainText("shared piece");
+});
+
+test("a note as an issue: the engine's view, one click opens one issue, axe clean", async ({ page }) => {
+  const mock = await boot(page, { knowledge: true, chats: { issue: {} }, team: teamFixture() });
+  await knowledge(page);
+  await openChat(page, K.ses);
+  await inspector(page).locator(".ch-row", { hasText: "Keep the ask in all modes" }).click();
+  await inspector(page).getByRole("button", { name: "Open an issue…" }).click();
+  await expect(sheet(page).locator(".ch-json")).toContainText("This issue would be opened in acme/tamarind on git.example.com, as you (alice):");
+  await expect(sheet(page).locator(".ch-json")).toContainText("will notify: @bob");
+  const scan = await new AxeBuilder({ page }).include(".ch-dlg").analyze();
+  expect(scan.violations).toEqual([]);
+  const go = sheet(page).getByRole("button", { name: "Open the issue" });
+  await go.evaluate((b) => (b as HTMLButtonElement).click());
+  await page.waitForTimeout(200);
+  expect(mock.chats.writes).toEqual([]);
+  await go.dblclick();
+  await expect(sheet(page).getByRole("status")).toContainText("opened acme/tamarind#57");
+  await expect(sheet(page).getByRole("link", { name: "Open it on git.example.com" })).toHaveAttribute("href", "https://git.example.com/acme/tamarind/issues/57");
+  expect(mock.chats.writes).toHaveLength(1);
+  await sheet(page).getByRole("button", { name: "Close" }).click();
+  await expect(inspector(page).getByRole("button", { name: "Open an issue…" })).toHaveCount(0);
 });
 
 test("the board: Came from on a teammate's card; New card, a credential shape refused in the engine's words", async ({ page }) => {

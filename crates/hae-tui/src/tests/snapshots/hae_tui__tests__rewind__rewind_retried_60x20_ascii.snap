@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+
+
+
+
+    1   Where does the upload c...  no change
+    2   Respect Retry-After, an...  no change
+    3   Never wait longer than ...  no change
+
+  Read that limit from tamarind.toml too, and write a    4
+  test for it.
+
+  Answer 4.
+
+  Show the wait in the command line.                     5
+
+  Asked again. The first answer was replaced; 1 file put
+  back.
+
+> enter queues - ctrl+s steers - esc stops
+  manual - working 0s - sonnet-5.6 - high              hae

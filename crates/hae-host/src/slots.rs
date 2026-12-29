@@ -10,15 +10,17 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hae_core::CoreError;
 use hae_protocol::catalog::SessionSummary;
 use hae_protocol::wire::{
     AttachResult, CloseReason, ClosedParams, Notification, ResyncParams, ResyncReason, RpcError,
     SessionEventParams, SessionListParams, SessionListResult, SessionOpenParams, SessionOpenResult,
-    SessionPromptParams, Snapshot, TrustListResult, codes,
+    SessionPromptParams, SessionQueueChangedParams, SessionQueueEditParams, SessionRenameParams,
+    Snapshot, TeamExportParams, TeamExportResult, TrustListResult, codes,
 };
 use hae_protocol::{
-    AgentEvent, AttachKind, AttachRef, Attached, Op, PermissionMode, TrustDecision, TrustKind,
-    keys, visible,
+    AgentEvent, AttachKind, AttachRef, Attached, Op, PermissionMode, QueueChange, TrustDecision,
+    TrustKind, keys, visible,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -46,12 +48,21 @@ pub enum Notice {
         /// Kind and name only.
         attachments: Vec<Attached>,
     },
+    /// `session/queue_changed`: what became of the waiting prompt whose own `seq` is `prompt`.
+    QueueChanged {
+        seq: u64,
+        prompt: u64,
+        change: QueueChange,
+        text: Option<String>,
+    },
 }
 
 impl Notice {
     pub fn seq(&self) -> u64 {
         match self {
-            Self::Event { seq, .. } | Self::Prompt { seq, .. } => *seq,
+            Self::Event { seq, .. } | Self::Prompt { seq, .. } | Self::QueueChanged { seq, .. } => {
+                *seq
+            }
         }
     }
 
@@ -83,6 +94,21 @@ impl Notice {
                     steer: *steer,
                 }),
             ),
+            Self::QueueChanged {
+                seq,
+                prompt,
+                change,
+                text,
+            } => (
+                "session/queue_changed",
+                serde_json::to_value(SessionQueueChangedParams {
+                    slot: slot.to_owned(),
+                    seq: *seq,
+                    prompt: *prompt,
+                    change: *change,
+                    text: text.clone(),
+                }),
+            ),
         };
         Notification {
             jsonrpc: hae_protocol::wire::JsonRpc::V2,
@@ -98,6 +124,7 @@ impl Notice {
             Self::Prompt {
                 text, attachments, ..
             } => text.len() + 64 + attachments.iter().map(|a| a.name.len() + 64).sum::<usize>(),
+            Self::QueueChanged { text, .. } => text.as_ref().map_or(0, String::len) + 64,
         }
     }
 }
@@ -131,6 +158,8 @@ pub struct SlotsConfig {
     pub ring_events: usize,
     /// The server started with `--yolo` and passed its checks.
     pub yolo_allowed: bool,
+    /// `--permission-mode`: how a new chat starts, over `tui.permission_mode` (T119-001).
+    pub start_mode: Option<PermissionMode>,
     /// How long a closing slot's engine gets to stop.
     pub close_wait: Duration,
 }
@@ -145,6 +174,7 @@ impl Default for SlotsConfig {
             ring_bytes: RING_BYTES,
             ring_events: RING_EVENTS,
             yolo_allowed: false,
+            start_mode: None,
             close_wait: Duration::from_secs(5),
         }
     }
@@ -189,6 +219,9 @@ struct Live {
     started: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     /// Set by `close_slot`: the reason `session/closed` gives.
     closing: Option<CloseReason>,
+    /// The `seq` of each `Op::UserInput` sent to this slot's engine, in the order it gets them: the
+    /// engine's `nth` is the place here, from 1. A slot has one engine, so a new engine counts anew.
+    numbered: Vec<u64>,
 }
 
 struct Slot {
@@ -254,6 +287,11 @@ fn echo_of(r: &AttachRef, uploads: &hae_core::attach::Uploads) -> Attached {
     let (kind, name) = match r {
         AttachRef::Path { path } if path.ends_with('/') => (AttachKind::Folder, path.as_str()),
         AttachRef::Path { path } => (AttachKind::File, path.as_str()),
+        // MP2: a server's resource, by the server alone; its address is the server's text.
+        AttachRef::Url { url } if url.starts_with(hae_core::attach::RESOURCE) => {
+            let rest = &url[hae_core::attach::RESOURCE.len()..];
+            (AttachKind::File, rest.split(':').next().unwrap_or_default())
+        }
         AttachRef::Url { url } => {
             let rest = url.split_once("://").map_or("", |(_, rest)| rest);
             let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
@@ -588,9 +626,9 @@ impl Slots {
         }
         // S2: a new chat starts with the config as it is now (`/config set` may have saved).
         let loaded = self.host.current();
-        let mode = params.mode.unwrap_or_else(|| {
-            (loaded.config.tui.permission_mode).unwrap_or(PermissionMode::Manual)
-        });
+        let mode = (params.mode.or(self.config.start_mode))
+            .or(loaded.config.tui.permission_mode)
+            .unwrap_or(PermissionMode::Manual);
         let auto = info.auto_respond;
         // T64-001: a person only where the person gate (T54B) says so, never stdio or ACP.
         let person = gate::config_write(&info, auto);
@@ -631,6 +669,7 @@ impl Slots {
                 touched: Instant::now(),
                 started: Some(started_tx),
                 closing: None,
+                numbered: Vec::new(),
             }),
         });
         lock(&self.table).slots.insert(id.clone(), slot.clone());
@@ -850,7 +889,17 @@ impl Slots {
     }
 
     fn receive(&self, slot: &Slot, event: AgentEvent) {
-        let loaded = matches!(event, AgentEvent::SessionLoaded { .. });
+        let mut listed = matches!(event, AgentEvent::SessionLoaded { .. });
+        // `/rename`, in any window: the engine sends itself the title after this answer.
+        let renamed = match &event {
+            AgentEvent::CommandReply {
+                name,
+                is_error: false,
+                data,
+                ..
+            } if name == "rename" => data["title"].as_str().map(str::to_owned),
+            _ => None,
+        };
         let started = matches!(event, AgentEvent::SessionStarted { .. });
         // An error before `SessionStarted` is why the engine will not start (T94-001).
         let failed = match &event {
@@ -860,14 +909,34 @@ impl Slots {
         {
             let mut live = lock(&slot.live);
             let seq = live.state.seq + 1;
-            self.publish(slot, &mut live, Notice::Event { seq, event });
+            let notice = match event {
+                // A tab knows a prompt by its `seq`, never by the engine's number.
+                AgentEvent::QueueChanged { nth, change, text } => {
+                    let at = usize::try_from(nth).unwrap_or(0).checked_sub(1);
+                    let Some(prompt) = at.and_then(|at| live.numbered.get(at)).copied() else {
+                        return;
+                    };
+                    Notice::QueueChanged {
+                        seq,
+                        prompt,
+                        change,
+                        text,
+                    }
+                }
+                event => Notice::Event { seq, event },
+            };
+            self.publish(slot, &mut live, notice);
+            if let Some(title) = renamed {
+                live.state.rename(&title);
+                listed = true;
+            }
             if (started || failed.is_some())
                 && let Some(tx) = live.started.take()
             {
                 let _ = tx.send(failed.map_or(Ok(()), Err));
             }
         }
-        if loaded {
+        if listed {
             self.broadcast(Control::SessionsChanged);
         }
     }
@@ -912,6 +981,15 @@ impl Slots {
                 return Err(error(
                     codes::OP_NOT_ALLOWED,
                     "use session/close to stop a slot",
+                    None,
+                ));
+            }
+            // 0.3.2 B0: only the host knows which of the engine's prompts a row is, and it has its own
+            // gate (`gate::queue_edit`).
+            Op::ChangeQueued { .. } => {
+                return Err(error(
+                    codes::OP_NOT_ALLOWED,
+                    "use session/queue_edit to change a waiting prompt",
                     None,
                 ));
             }
@@ -1055,7 +1133,11 @@ impl Slots {
                 }
             }
             Op::UserInput { text, attachments } | Op::Steer { text, attachments } => {
-                // Every subscriber sees the prompt, numbered before the turn it starts.
+                // Every subscriber sees the prompt, numbered before the turn it starts. The place in the
+                // engine's channel comes first: echo, count and send are then one step, so two tabs
+                // that send at once are counted in the order the engine gets them, and a call that is
+                // given up while it waits for a place counts nothing.
+                let place = (slot.ops.reserve().await).map_err(|_| unknown_slot(slot_id))?;
                 let mut live = lock(&slot.live);
                 let seq = live.state.seq + 1;
                 let steer = matches!(op, Op::Steer { .. });
@@ -1078,10 +1160,172 @@ impl Slots {
                             .collect(),
                     },
                 );
+                // A steer has no number, even when it becomes a message.
+                if !steer {
+                    live.numbered.push(seq);
+                }
+                place.send(op);
+                return Ok(());
+            }
+            Op::SetTitle { title } => {
+                if !self.set_title(&slot, title).await {
+                    return Err(unknown_slot(slot_id));
+                }
+                return Ok(());
             }
             _ => {}
         }
         slot.ops.send(op).await.map_err(|_| unknown_slot(slot_id))
+    }
+
+    /// Gives the chat of `slot` a title through its engine, and tells every tab to read the list again.
+    /// `false`: the engine is gone.
+    async fn set_title(&self, slot: &Slot, title: &str) -> bool {
+        let Ok(place) = slot.ops.reserve().await else {
+            return false;
+        };
+        {
+            let mut live = lock(&slot.live);
+            live.state.rename(title);
+            place.send(Op::SetTitle {
+                title: title.to_owned(),
+            });
+        }
+        self.broadcast(Control::SessionsChanged);
+        true
+    }
+
+    /// `session/rename` (V0.3.2-PART-B.md §4.2): a person gives any chat of this project a title. A live one
+    /// takes it through its engine; the file of a closed one is changed here ([`SessionStore::retitle`]).
+    ///
+    /// [`SessionStore::retitle`]: hae_core::SessionStore::retitle
+    pub async fn rename(&self, conn: &str, p: SessionRenameParams) -> Result<(), RpcError> {
+        let info = self.conn_info(conn)?;
+        // A chat is not opened while its file is changed here.
+        let _opening = self.opening.lock().await;
+        // The engine of a closing slot takes nothing more and may still save: its end is awaited (at
+        // most `close_wait`).
+        let live = loop {
+            match self.slot_of_session(&p.id) {
+                Some(s) if lock(&s.live).closing.is_some() => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                live => break live,
+            }
+        };
+        let auto = live.as_ref().is_some_and(|s| s.auto_owner.is_some());
+        if !gate::session_rename(&info, auto)
+            || std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
+        {
+            return Err(error(
+                codes::OP_NOT_ALLOWED,
+                "renaming a chat is a person's act: not taken here",
+                None,
+            ));
+        }
+        let title = hae_core::commands::clean_title(&p.title);
+        if let Some(slot) = live
+            && self.set_title(&slot, &title).await
+        {
+            return Ok(());
+        }
+        (self.host.store())
+            .retitle(self.host.project_root(), &p.id, &title)
+            .map_err(|e| match e {
+                CoreError::SessionNotFound(_) => error(
+                    codes::UNKNOWN_SLOT_OR_SESSION,
+                    "unknown session",
+                    Some(json!({ "session": visible(&p.id) })),
+                ),
+                CoreError::SessionBusy => error(codes::BUSY, e.to_string(), None),
+                e => error(
+                    codes::INTERNAL_ERROR,
+                    format!("the chat was not renamed: {}", visible(&e.to_string())),
+                    None,
+                ),
+            })?;
+        self.broadcast(Control::SessionsChanged);
+        Ok(())
+    }
+
+    /// `team/export` (V0.3.2-PART-B.md §2): the team's board as one page, for a tab a person drives. The
+    /// browser saves it: no file is written here.
+    pub async fn team_export(
+        &self,
+        conn: &str,
+        p: TeamExportParams,
+    ) -> Result<TeamExportResult, RpcError> {
+        if !gate::team_export(&self.conn_info(conn)?)
+            || std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
+        {
+            return Err(error(
+                codes::OP_NOT_ALLOWED,
+                "saving the board is a person's act: not taken here",
+                None,
+            ));
+        }
+        let host = self.host.clone();
+        let board = tokio::task::spawn_blocking(move || {
+            hae_core::commands::export_board(
+                &host.current().config.team,
+                host.data_dir(),
+                p.repository.as_deref(),
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .map_err(|e| {
+            error(
+                codes::INTERNAL_ERROR,
+                format!("the board was not saved: {e}"),
+                None,
+            )
+        })?;
+        Ok(TeamExportResult {
+            name: board.name,
+            html: board.html,
+        })
+    }
+
+    /// `session/queue_edit`: a person changes the text of a waiting prompt, or withdraws it. The
+    /// engine decides (it may have started by now) and every tab hears it as `session/queue_changed`.
+    pub async fn queue_edit(&self, conn: &str, p: SessionQueueEditParams) -> Result<(), RpcError> {
+        let info = self.subscribed(conn, &p.slot)?.conn;
+        let slot = self.visible_slot(conn, &p.slot)?;
+        if !slot.person
+            || !gate::queue_edit(&info, slot.auto_owner.is_some())
+            || std::env::var_os(hae_protocol::UNDER_SESSION).is_some()
+        {
+            return Err(error(
+                codes::OP_NOT_ALLOWED,
+                "changing a waiting prompt is a person's act: not taken here",
+                None,
+            ));
+        }
+        if p.text.as_ref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(error(
+                codes::INVALID_PARAMS,
+                "an empty text is refused: remove it instead",
+                Some(json!({ "field": "text" })),
+            ));
+        }
+        let nth = {
+            let live = lock(&slot.live);
+            let waits = (live.state.prompts.iter()).any(|(e, started)| e.seq == p.seq && !started);
+            (live.numbered.binary_search(&p.seq).ok()).filter(|_| waits)
+        };
+        let Some(at) = nth else {
+            return Err(error(
+                codes::ALREADY_ANSWERED,
+                "it had already started: Stop ends it",
+                Some(json!({ "reason": "started" })),
+            ));
+        };
+        let op = Op::ChangeQueued {
+            nth: at as u64 + 1,
+            text: p.text,
+        };
+        (slot.ops.send(op).await).map_err(|_| unknown_slot(&p.slot))
     }
 
     /// Accepts one answer to pending ask `request_id` from an entitled subscriber, once: the
@@ -1161,12 +1405,11 @@ impl Slots {
                 Some(json!({ "message": e.to_string() })),
             )
         })?;
-        let live: HashMap<String, String> = {
+        let live: HashMap<String, Arc<Slot>> = {
             let slots: Vec<Arc<Slot>> = lock(&self.table).slots.values().cloned().collect();
-            slots
-                .iter()
+            (slots.into_iter())
                 .filter(|s| s.auto_owner.is_none())
-                .map(|s| (lock(&s.live).state.session_id.clone(), s.id.clone()))
+                .map(|s| (lock(&s.live).state.session_id.clone(), s.clone()))
                 .collect()
         };
         let query = params.query.as_deref().map(str::to_lowercase);
@@ -1177,14 +1420,22 @@ impl Slots {
             .filter_map(|s| store.load(&s.id).ok())
             .map(|session| {
                 let first_prompt = session.messages.iter().find_map(|m| match m {
-                    hae_protocol::Message::User { content, .. } => {
-                        Some(visible(content).chars().take(120).collect::<String>())
-                    }
+                    // T134-001: listed without an ask, so what the person typed only.
+                    hae_protocol::Message::User { .. } => Some(
+                        visible(hae_core::knowledge::said(m))
+                            .chars()
+                            .take(120)
+                            .collect::<String>(),
+                    ),
                     _ => None,
                 });
+                let slot = live.get(&session.id);
                 SessionSummary {
-                    live_slot: live.get(&session.id).cloned(),
-                    title: session.title.clone(),
+                    live_slot: slot.map(|s| s.id.clone()),
+                    title: match slot {
+                        Some(s) => lock(&s.live).state.title_over(session.title.clone()),
+                        None => session.title.clone(),
+                    },
                     updated_ms: session.updated_at * 1000,
                     created_ms: session.created_at * 1000,
                     model: config.model_ref(&session.provider, &session.model),

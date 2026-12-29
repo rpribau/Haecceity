@@ -10,7 +10,9 @@ import { trustedOk } from "../../dialogs/gesture";
 import { refusalText } from "../../state/dialogs";
 import { slot, useStore } from "../../state/store";
 import { visible, visibleLines } from "../../text/visible";
-import { chatCommand, dayText, howWord, loginOf, parseMade, parseNotes, parseSharing, parseShownTurn, turnText, W, type CameFrom, type Made, type NoteRow, type Sharing, type ShownTurn } from "./chats";
+import { chatCommand, dayText, howWord, loginOf, parseMade, parseNotes, parseSharing, parseShownTurn, turnText, W, wordOf, type CameFrom, type Made, type ChatRecord, type NoteRow, type Sharing, type ShownTurn } from "./chats";
+import { Icon } from "../../icons/Icon";
+import { useAct } from "../team/useAct";
 import { count, type Group, type Ref } from "./data";
 import type { ExplorerApi } from "./Explorer";
 
@@ -93,6 +95,29 @@ function Ref_({ api, r, dot, kind }: { api: ExplorerApi; r: Ref; dot: string; ki
   );
 }
 
+/** Whether the chat's work record is with the team, as the engine says it, with Publish when that is what it waits for. */
+function RecordLine({ api, id, record }: { api: ExplorerApi; id: string; record: ChatRecord }) {
+  const publish = useAct(api.reload);
+  return (
+    <div className="ch-record">
+      <p role="status">
+        {record.state === "published" && <Icon name="check" className="icon-sm" />}
+        <span>{publish.busy ? W.publishing : record.state === "published" ? W.recordPublished(record.day) : record.state === "waiting" ? W.recordWaiting : W.recordNone}</span>
+      </p>
+      {record.publish && (
+        <button type="button" className="btn btn-secondary btn-sm" disabled={publish.busy} onClick={(e) => publish.act(e.nativeEvent, "team", `publish ${id}`)}>
+          {W.publish}
+        </button>
+      )}
+      {publish.error && (
+        <p className="page-error" role="alert">
+          {visible(publish.error)}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** A chat's place (§4.3): "what came out of it" first, then its turns; Open chat; Forget this chat…. */
 export function ChatPlace({ api, k }: { api: ExplorerApi; k: string }) {
   const t = api.tree.get(k);
@@ -113,6 +138,7 @@ export function ChatPlace({ api, k }: { api: ExplorerApi; k: string }) {
   const noteRefs = members(g, "records", false, "memory_entry");
   const cards = members(g, "links", true, "card");
   const commits = o?.commits ?? [];
+  const lines = new Map(o?.changed.map((c) => [`file:${c.path}`, c.ranges]));
   const sortedTurns = [...turns.nodes].sort((a, b) => turnOf(a.key) - turnOf(b.key));
   const total = Math.max(turns.total, sortedTurns.length);
   const isOpen = open === id;
@@ -130,6 +156,7 @@ export function ChatPlace({ api, k }: { api: ExplorerApi; k: string }) {
           {visible(k)}
         </div>
       </header>
+      {t.record && <RecordLine key={k} api={api} id={id} record={t.record} />}
       <div className="prov p-conv">
         <div className="pv-head">{W.observed}</div>
         {verdicts.nodes[0] && <p className="ch-verdict">{visible(verdicts.nodes[0].display ?? verdicts.nodes[0].label)}</p>}
@@ -143,9 +170,18 @@ export function ChatPlace({ api, k }: { api: ExplorerApi; k: string }) {
       <Sec title={W.changed(files.total)}>
         {files.nodes.length ? (
           <>
-            {files.nodes.map((r) => (
-              <Row key={r.key} dot="files" mono title={visible(r.evidence.path ?? r.display ?? r.label)} onClick={() => (api.tree.add(r), api.select(r.key))} />
-            ))}
+            {files.nodes.map((r) => {
+              const at = lines.get(r.key);
+              return (
+                <Row
+                  key={r.key}
+                  dot="files"
+                  mono
+                  title={visible(r.evidence.path ?? r.display ?? r.label) + (at?.length ? ` · ${W.ranges(at)}` : "")}
+                  onClick={() => (api.tree.add(r), api.select(r.key))}
+                />
+              );
+            })}
             <p className="fine">{W.changedFine}</p>
           </>
         ) : (
@@ -167,10 +203,14 @@ export function ChatPlace({ api, k }: { api: ExplorerApi; k: string }) {
               dot="git"
               title={visible(c.commit.display ?? c.commit.label)}
               meta={
-                <>
-                  <HowChip how={c.how} />
-                  {c.how === "probable" ? ` · ${W.probableFine}` : ""}
-                </>
+                c.partly ? (
+                  W.partlyLine(c.partly)
+                ) : (
+                  <>
+                    <HowChip how={c.how} />
+                    {c.how === "probable" ? ` · ${W.probableFine}` : ""}
+                  </>
+                )
               }
               onClick={() => (api.tree.add(c.commit), api.select(c.commit.key))}
             />
@@ -301,17 +341,17 @@ export function MadeBlock({ api, k }: { api: ExplorerApi; k: string }) {
       </div>
     );
   if (kind === "commit") {
-    const by = (c: (typeof made.chats)[number]) => c.commits.find((m) => m.commit.key === k)?.how ?? "probable";
-    const first = made.chats[0]!;
-    const how = by(first);
-    const head = how === "made" ? W.madeInHead : how === "carried" ? W.carriesHead : how === "listed" ? W.listedHead : W.probablyHead;
+    const by = (c: (typeof made.chats)[number]) => c.commits.find((m) => m.commit.key === k);
+    const first = by(made.chats[0]!);
+    const how = first ? wordOf(first) : "probable";
+    const head = how === "partly" ? W.partlyHead : how === "made" ? W.madeInHead : how === "carried" ? W.carriesHead : how === "listed" ? W.listedHead : W.probablyHead;
     return (
       <div className={`prov ch-made ${how === "probable" ? "ch-probably" : "p-conv"}`}>
         <div className="pv-head">
           {head} <HowChip how={how} />
         </div>
         {made.chats.map((c) => (
-          <ChatLine key={c.session.key} api={api} c={c} line={c.turns.map(turnText).join(" · ")} />
+          <ChatLine key={c.session.key} api={api} c={c} line={[...c.turns.map(turnText), ...[by(c)?.partly].flatMap((p) => (p ? [W.partlyLine(p)] : []))].join(" · ")} />
         ))}
       </div>
     );
@@ -333,7 +373,7 @@ export function MadeBlock({ api, k }: { api: ExplorerApi; k: string }) {
                 {c.commits.map((m, i) => (
                   <span key={m.commit.key}>
                     {(i > 0 || c.change || c.turns.length > 0) && " · "}
-                    <span className="mono">{visible(m.commit.key.replace(/^commit:/, "").slice(0, 7))}</span> <HowChip how={m.how} />
+                    <span className="mono">{visible(m.commit.key.replace(/^commit:/, "").slice(0, 7))}</span> <HowChip how={wordOf(m)} />
                   </span>
                 ))}
               </>
@@ -472,11 +512,14 @@ export function NoteView({ api, k }: { api: ExplorerApi; k: string }) {
       </div>
       <Sec title={W.onTheBoard}>
         {card ? (
-          <Ref_ api={api} r={card} dot="files" kind="team board" />
+          <Ref_ api={api} r={card} dot="files" kind={card.key.startsWith("card:team/") ? "team board" : "issue"} />
         ) : (
           <>
             <button type="button" className="btn btn-secondary btn-sm" disabled={!sharing.team} onClick={() => openSheet({ kind: "card", note: id, done: api.reload })}>
               {W.putOnBoard}
+            </button>{" "}
+            <button type="button" className="btn btn-secondary btn-sm" disabled={!sharing.team} onClick={() => openSheet({ kind: "issue", note: id, done: api.reload })}>
+              {W.openIssue}
             </button>
             {!sharing.team && <p className="fine">{W.joinFirst}</p>}
           </>

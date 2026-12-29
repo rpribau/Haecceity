@@ -1,6 +1,7 @@
 // Settings › Terminal (SETTINGS-UI.md §9.7): the terminal UI's look, for people who also use it. Owner of the words: ST6r.
 import type { SectionDef } from "../sections";
 import { Ascii } from "../terminal/Ascii";
+import { InPage } from "../terminal/InPage";
 
 const NEXT = "Applies the next time the terminal UI starts.";
 
@@ -17,5 +18,6 @@ export const terminal: SectionDef = {
     { id: "tui.mouse", label: "The mouse wheel scrolls", meaning: NEXT, key: "tui.mouse" },
     // The keys table is the second step (the mock's screen 17): the row shows its value and "Not in this page yet".
     { id: "tui.keybinds", label: "Keys", meaning: "Each action and its keys.", key: "tui.keybinds", more: true },
+    { id: "terminals-in-the-page", label: "Terminals in the page", meaning: "Not the terminal UI: a shell of your account under the chat.", control: InPage },
   ],
 };

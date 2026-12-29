@@ -177,6 +177,13 @@ impl Responder {
             // Only the user or a non-project rule approves project code; an allow rule in a
             // trusted layer never reaches here.
             refused(REFUSED)
+        } else if request.permission == keys::MEMORY_FILE && request.metadata["command"].is_string()
+        {
+            // T119-010: a command also asks for reading there, or a folder above it (the keys).
+            refused(
+                "refused: the command names the memory folder, or a folder that holds it and the \
+                 stored keys; nobody is here to allow that, to read or to write",
+            )
         } else if let Unattended::Store(feedback) | Unattended::Feedback(feedback) = row {
             // AG3, KC0b, TK0: nobody reviews unattended what later sessions read; `--auto` too.
             refused(feedback)

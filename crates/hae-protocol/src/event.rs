@@ -19,7 +19,8 @@ use crate::{
 /// One version per release (scope rule c): within a release, a new variant or an optional field
 /// is additive under that release's version (0.3.0 is 5: CM6's session ops, MC3's `McpRestart`,
 /// UI9's `ModeChanged`, KC0b's `KnowledgeUpdated` and `KnowledgeRebuild`, TK0's `TeamUpdated`,
-/// `CardProposed`, `TeamSync` and `CardLink`, RETR's `KnowledgeAttached`; 0.3.2: AT1's `Attached`, `Steered` and `Op::Steer`), and every reader ignores an unknown `type`; a removal, a rename or a
+/// `CardProposed`, `TeamSync` and `CardLink`, RETR's `KnowledgeAttached`; 0.3.2: AT1's `Attached`, `Steered` and `Op::Steer`, RW1's `SessionLoaded.went_back`,
+/// B0's `QueueChanged`, `McpOffers` and `Op::ChangeQueued`), and every reader ignores an unknown `type`; a removal, a rename or a
 /// new required field bumps it, at most once per release. The generated
 /// `schema/wire-v1.schema.json` pins the shape (`x-protocol` is this number);
 /// `tests/wire_contract.rs` and `tests/serde_contract.rs` fail until it is regenerated.
@@ -212,6 +213,10 @@ pub enum AgentEvent {
         title: Option<String>,
         #[serde(default)]
         messages: Vec<crate::Message>,
+        /// The same chat after the person went back, or brought turns back (0.3.2). A front end
+        /// replaces the transcript as for any `SessionLoaded` and says what happened.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        went_back: Option<crate::WentBack>,
     },
     /// The engine's permission mode changed (UI9, additive under protocol 5): `Op::SetMode`,
     /// `/mode`, `/plan`, a plan approval, `/agent plan`. Not sent for the start mode, which the
@@ -257,6 +262,26 @@ pub enum AgentEvent {
         text: String,
         cancelled: u32,
     },
+    /// The answer to one `Op::ChangeQueued` (0.3.2, additive under protocol 5): what became of the
+    /// waiting prompt `nth`. `text` is the new text of an edited one. Sent before the prompt's own
+    /// `TurnStarted`. Not part of a turn.
+    QueueChanged {
+        nth: u64,
+        change: QueueChange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// What a connected MCP server offers a person besides its tools (0.3.2, additive under protocol
+    /// 5): its prompts, each run as `/server:prompt`, and how many resources it lists. It replaces
+    /// what the server offered before. The server's text, escaped and cut by the engine; shown as
+    /// text.
+    McpOffers {
+        server: String,
+        #[serde(default)]
+        prompts: Vec<McpPrompt>,
+        #[serde(default)]
+        resources: u32,
+    },
     /// The team store changed (sync, publish, pin, directive): counts and what is new for this
     /// person (docs/design/KNOWLEDGE-CORE-2.md §10.4, additive under protocol 5). Not part of a
     /// turn.
@@ -278,6 +303,39 @@ pub enum AgentEvent {
         share: f32,
         reasons: Vec<String>,
     },
+}
+
+/// What became of a waiting prompt a person changed (`AgentEvent::QueueChanged`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum QueueChange {
+    /// It keeps its place and its attachments and starts with the new text.
+    Edited,
+    /// It never starts.
+    Withdrawn,
+    /// It had already started: nothing changed.
+    Started,
+}
+
+/// One prompt of an MCP server (`AgentEvent::McpOffers`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct McpPrompt {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<McpPromptArg>,
+}
+
+/// One declared argument of an [`McpPrompt`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct McpPromptArg {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
 }
 
 /// A knowledge node as `KnowledgeUpdated.added` names it: its key (what `/knowledge open` takes),
@@ -450,6 +508,15 @@ pub enum Op {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachRef>,
+    },
+    /// Change or withdraw a prompt that waits for the running turn (0.3.2, additive under protocol
+    /// 5). `nth` counts the `UserInput`s sent to this engine, from 1; `text: None` withdraws. A
+    /// person's act, answered by `QueueChanged`; refused with an `Error` elsewhere, and for a text
+    /// with nothing in it.
+    ChangeQueued {
+        nth: u64,
+        #[serde(default)]
+        text: Option<String>,
     },
     /// Cancel the running turn (Esc).
     Interrupt,

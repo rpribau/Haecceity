@@ -251,13 +251,15 @@ export function Pictures({ list, how, caption }: { list: Shown[]; how: "one" | "
 
 /** What a sent thing says after its name: how much of it went, or its size; a page with a title says its host. */
 function second(a: Attached): string {
+  // A server's resource says whose it is (MP2).
+  const server = /^mcp:([^:]+):/.exec(a.url ?? "")?.[1];
   let host = "";
   try {
     host = a.kind === "url" && a.url ? new URL(a.url).hostname : "";
   } catch {
     // the engine hides an address it does not show
   }
-  return [host !== a.name && host, a.note ?? (a.kind !== "url" && a.bytes ? sizeWords(a.bytes) : "")].filter(Boolean).join(" · ");
+  return [host !== a.name && host, a.note ?? (a.kind !== "url" && a.bytes ? sizeWords(a.bytes) : ""), server && `from ${server}`].filter(Boolean).join(" · ");
 }
 
 /** What went with a message: its words, then its pictures; then what did not go, and why; a page still on its way. */

@@ -21,7 +21,7 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
 use crate::AppState;
-use crate::chats::{self, AskForm, CONV, NoteForm, TurnView, words};
+use crate::chats::{self, AskForm, CONV, NoteForm, Record, TurnView, words};
 use crate::chrome::{
     self, Grid, L, MARGIN, cut, lead, lr, pad, pad_to, place, styled, width, wrap,
 };
@@ -108,6 +108,8 @@ pub(crate) struct Page {
     pub mark: Mark,
     /// Where it comes from, as one quiet sentence.
     pub place: String,
+    /// TT1: a chat's work record, as the engine says it; its own line under `place`.
+    pub record: Option<Record>,
     /// The node's own text (model or project text: drawn behind the gutter).
     pub text: String,
     pub groups: Vec<Group>,
@@ -184,7 +186,7 @@ pub(crate) enum Mode {
     Turn(TurnView),
     /// CH6: the box of a note on a turn (`n`).
     Note(NoteForm),
-    /// CH6: the engine's ask on the grid (keep, forget), or its refusal.
+    /// CH6: the engine's ask on the grid (keep, forget, an issue), or its refusal.
     Ask(AskForm),
 }
 
@@ -239,6 +241,26 @@ enum Want {
     },
     /// CH6: a note saved.
     Saved,
+    /// FI2: `/card new --forge --from <note>` (the view), and the issue's one attempt.
+    Issue {
+        note: String,
+    },
+    /// TT1: `/note show <note>`: whether it already is a card or an issue, before its view.
+    Linked {
+        note: String,
+    },
+    /// TT1: `/team`: what this person may share, once per map.
+    Sharing,
+    /// TT1: what `/team share` or `/team publish --view` says would leave; `args` sends it (with
+    /// the view's hash, when it has one). `lines`: the lines chosen in a turn and their place.
+    View {
+        title: &'static str,
+        args: String,
+        lines: Option<(usize, Vec<String>)>,
+    },
+    /// The one attempt of what an ask on Enter sent (an issue, a piece, a record): its title and
+    /// its args.
+    Sent(&'static str, String),
 }
 
 /// Which row `x` is on.
@@ -278,7 +300,7 @@ pub(crate) struct MapPlace {
     pub(crate) note: Option<String>,
     /// The ops in flight and the command each was sent as (a reply names its command).
     wants: VecDeque<(&'static str, Want)>,
-    outbox: VecDeque<(String, Want)>,
+    outbox: VecDeque<(&'static str, String, Want)>,
     cache: HashMap<String, Page>,
     undo: Option<Undo>,
     /// The last frame was wide enough for the glimpse.
@@ -287,6 +309,12 @@ pub(crate) struct MapPlace {
     pub(crate) stale: bool,
     /// CH6: where Esc in the note's box returns (the turn it was opened from).
     behind: Option<Box<Mode>>,
+    /// TT1: whether notes, and lines of a turn, may be shared (`None`: not asked yet). It only
+    /// says whether the key row names `s`: the engine decides.
+    share: Option<(bool, bool)>,
+    /// TT1: what the engine refused to share or publish (a label and its sentence), drawn under
+    /// the body until the next key.
+    refused: Option<(&'static str, String)>,
 }
 
 /// Store text as the screen may draw it: control characters made visible (T45 rules), the
@@ -304,7 +332,7 @@ fn s(v: &Value) -> &str {
 }
 
 /// A number with thousands separators, as the design writes them (`9,412`).
-fn count(x: u64) -> String {
+pub(crate) fn count(x: u64) -> String {
     let d = x.to_string();
     let mut out = String::new();
     for (i, c) in d.chars().enumerate() {
@@ -499,6 +527,7 @@ pub(crate) fn page_of(data: &Value) -> Option<Page> {
         name: clean(s(&node["label"])),
         kind: clean(s(&node["detail"])).replace('_', " "),
         place: place_of(node, mark),
+        record: None,
         text: clean(s(&node["text"])),
         mark,
         key,
@@ -536,6 +565,7 @@ fn list_page(name: &str, verb: &str, data: &Value) -> Option<Page> {
         kind: "found".to_owned(),
         mark: Mark::Fact,
         place: String::new(),
+        record: None,
         text: String::new(),
         groups: vec![Group {
             verb: verb.to_owned(),
@@ -600,7 +630,7 @@ fn link_verb(relation: &str) -> String {
 }
 
 /// "2 min ago", "3 hours ago", "4 days ago".
-fn ago(now: u64, then: u64) -> String {
+pub(crate) fn ago(now: u64, then: u64) -> String {
     let d = now.saturating_sub(then);
     match d {
         0..60 => "just now".to_owned(),
@@ -632,6 +662,8 @@ impl MapPlace {
             wide: false,
             stale: false,
             behind: None,
+            share: None,
+            refused: None,
         };
         map.stack.push(Stop {
             page: map.root(),
@@ -794,6 +826,7 @@ impl MapPlace {
             kind: "project".into(),
             mark: Mark::Fact,
             place,
+            record: None,
             text: String::new(),
             groups,
         }
@@ -838,6 +871,7 @@ impl MapPlace {
             kind: "concept".into(),
             mark: Mark::Fact,
             place: place.into(),
+            record: None,
             text: String::new(),
             groups: vec![Group {
                 verb: "holds".into(),
@@ -911,6 +945,7 @@ impl MapPlace {
     /// TD7: open the page of `key` as the first step (Enter on a person or a card in `/team`).
     pub(crate) fn open_at(&mut self, key: String) {
         self.outbox.push_back((
+            "knowledge",
             format!("open {key}"),
             Want::Open {
                 verb: String::new(),
@@ -918,21 +953,82 @@ impl MapPlace {
         ));
     }
 
-    /// A reply of command `name` is the map's: the oldest op in flight was sent as it.
-    pub(crate) fn waits_for(&self, name: &str) -> bool {
-        self.wants.front().is_some_and(|(n, _)| *n == name)
+    /// Show an ask; over a turn being read, Esc goes back to the turn.
+    fn ask(&mut self, a: AskForm) {
+        let under = std::mem::replace(&mut self.mode, Mode::Ask(a));
+        match under {
+            Mode::Turn(_) => self.behind = Some(Box::new(under)),
+            Mode::Walk => self.behind = None,
+            _ => {}
+        }
     }
 
-    /// A reply to one of the map's own ops.
-    pub(crate) fn reply(&mut self, text: &str, is_error: bool, data: &Value) {
-        let Some((_, want)) = self.wants.pop_front() else {
+    /// An issue's view or attempt is on its way: a second one could open it twice.
+    fn issue_waits(&self) -> bool {
+        self.waits_for("card") || self.outbox.iter().any(|(name, ..)| *name == "card")
+    }
+
+    /// TT1: ask the engine what would leave. One at a time: the team's answers can come out of
+    /// order, and a view must not be taken for the answer of an attempt.
+    fn ask_view(
+        &mut self,
+        title: &'static str,
+        view: String,
+        args: String,
+        lines: Option<(usize, Vec<String>)>,
+    ) -> Option<Op> {
+        if self.waits_for("team") {
+            self.note = Some(words::TEAM_WAITS.into());
+            return None;
+        }
+        self.note = Some(words::SHARE_ASKS.into());
+        self.send_to("team", view, Want::View { title, args, lines })
+    }
+
+    /// TT1: the map closes with `/team` asked for its own use: its answer is not the Team place.
+    fn left_team(&self) -> bool {
+        self.wants.iter().any(|(_, w)| *w == Want::Sharing)
+    }
+
+    /// A reply of command `name` is the map's: an op in flight was sent as it.
+    pub(crate) fn waits_for(&self, name: &str) -> bool {
+        self.wants.iter().any(|(n, _)| *n == name)
+    }
+
+    /// A reply to the oldest of the map's own ops sent as `name`: an issue on its way (FI2) can
+    /// take 20 seconds, and the pages opened meanwhile answer before it.
+    pub(crate) fn reply(&mut self, name: &str, text: &str, is_error: bool, data: &Value) {
+        let at = self.wants.iter().position(|(n, _)| *n == name);
+        let Some((_, want)) = at.and_then(|at| self.wants.remove(at)) else {
             return;
         };
         let kind = s(&data["answer"]["kind"]);
         if is_error {
             match want {
                 Want::Glimpse { .. } | Want::Made { .. } => {}
-                Want::Forget => self.mode = Mode::Ask(AskForm::refused(words::FORGET, text)),
+                Want::Forget => self.ask(AskForm::refused(words::FORGET, text)),
+                // The attempt's answer is shown wherever the person went: it may say that the
+                // issue is there.
+                Want::Issue { .. } => {
+                    self.note = None;
+                    self.ask(AskForm::refused(words::ISSUE, text));
+                }
+                // T133-004: the record is not the one shown any more: it is shown again.
+                Want::Sent(title, args) if text == hae_protocol::text::RECORD_CHANGED => {
+                    let args = args.split(" --yes ").next().unwrap_or_default().to_owned();
+                    self.mode = self.behind.take().map_or(Mode::Walk, |m| *m);
+                    self.note = Some(first_line(text));
+                    let view = format!("{args} --view");
+                    let lines = None;
+                    let want = Want::View { title, args, lines };
+                    self.outbox.push_back(("team", view, want));
+                }
+                Want::Sent(title, _) => {
+                    self.note = None;
+                    self.ask(AskForm::refused(title, text));
+                }
+                Want::Sharing => self.share = Some((false, false)),
+                Want::View { title, .. } => self.refuse(title, text),
                 _ => self.note = Some(first_line(text)),
             }
             return;
@@ -964,9 +1060,11 @@ impl MapPlace {
                     }
                 }
                 // not a name: the words, ranked
-                _ => self
-                    .outbox
-                    .push_back((format!("find {name}"), Want::FindHits { text: name })),
+                _ => self.outbox.push_back((
+                    "knowledge",
+                    format!("find {name}"),
+                    Want::FindHits { text: name },
+                )),
             },
             Want::FindHits { text: name } => match list_page(&clean(&name), "found", data) {
                 Some(page) if !page.groups[0].members.is_empty() => {
@@ -1072,13 +1170,78 @@ impl MapPlace {
                 }
             }
             Want::Keep => match AskForm::keep(text, data) {
-                Some(a) => self.mode = Mode::Ask(a),
+                Some(a) => self.ask(a),
                 None => self.note = Some(first_line(text)),
             },
             Want::Forget => match AskForm::forget(text, data) {
-                Some(a) => self.mode = Mode::Ask(a),
+                Some(a) => self.ask(a),
                 None => self.note = Some(first_line(text)),
             },
+            // An ask Enter answers comes up only where the person waits for it.
+            Want::Issue { note } if self.mode == Mode::Walk => {
+                match AskForm::issue(text, data, &note) {
+                    Some(a) => {
+                        self.note = None;
+                        self.mode = Mode::Ask(a);
+                    }
+                    None => self.note = Some(first_line(text)),
+                }
+            }
+            Want::Issue { .. } => {}
+            Want::Sent(title, _) => {
+                self.note = None;
+                let right = match title {
+                    words::ISSUE => words::OPENED,
+                    _ => "",
+                };
+                self.ask(AskForm::told(title, right, text));
+                if let Some(Mode::Turn(t)) = self.behind.as_deref_mut() {
+                    t.from = None;
+                }
+                self.cache.clear();
+                self.stale = true;
+            }
+            Want::Linked { note } => match data["card"].as_str() {
+                Some(card) => self.note = Some(clean(&words::already(card))),
+                None if self.mode == Mode::Walk && !self.issue_waits() => {
+                    let args = format!("new --forge --from {note}");
+                    self.outbox.push_back(("card", args, Want::Issue { note }));
+                }
+                None => {}
+            },
+            Want::Sharing => {
+                let level = s(&data["chats_share"]);
+                let lines = level == "excerpts" && data["chats_excerpts"] == true;
+                self.share = Some((matches!(level, "notes" | "excerpts"), lines));
+            }
+            // As for an issue: the form comes up only where the person waits for it.
+            Want::View { title, args, lines } => {
+                let wanted = match &self.mode {
+                    Mode::Walk => lines.is_none(),
+                    Mode::Turn(t) => t.chosen_text() == lines.as_ref().map(|(_, l)| l.clone()),
+                    _ => false,
+                };
+                if !wanted {
+                    return;
+                }
+                if lines.is_some_and(|(from, l)| !chats::same_lines(data, from, &l)) {
+                    return self.refuse(title, words::NOT_THIS_CHAT);
+                }
+                self.note = None;
+                let form = match (title, data["hash"].as_str(), text.rsplit_once('\n')) {
+                    // T133-004: bound to what is drawn; with no hash the engine refuses.
+                    (words::PUBLISH, hash, _) => {
+                        let hash = hash.unwrap_or("-");
+                        AskForm::leaves(title, text, format!("{args} --yes {hash}"))
+                    }
+                    // the last line is the command to type, which Enter sends
+                    (_, Some(hash), Some((shown, _))) => {
+                        AskForm::leaves(title, shown, format!("{args} --yes {hash}"))
+                    }
+                    _ => return self.refuse(title, text),
+                };
+                self.ask(form);
+            }
             Want::Done { forgot } => {
                 self.note = Some(first_line(text));
                 self.mode = Mode::Walk;
@@ -1097,6 +1260,9 @@ impl MapPlace {
             Want::Saved => {
                 self.note = Some(first_line(text));
                 self.mode = self.behind.take().map_or(Mode::Walk, |m| *m);
+                if let Mode::Turn(t) = &mut self.mode {
+                    t.from = None;
+                }
                 self.cache.clear();
                 self.stale = true;
             }
@@ -1183,6 +1349,7 @@ impl MapPlace {
                     kind: "you".into(),
                     mark: Mark::Fact,
                     place: "your projects on this machine".into(),
+                    record: None,
                     text: String::new(),
                     groups,
                 };
@@ -1196,6 +1363,17 @@ impl MapPlace {
         }
     }
 
+    /// The engine's sentence for what it would not show, under what is on screen.
+    fn refuse(&mut self, title: &str, text: &str) {
+        self.note = None;
+        let label = if title == words::PUBLISH {
+            "publish"
+        } else {
+            "share"
+        };
+        self.refused = Some((label, text.to_owned()));
+    }
+
     /// The op the map sends without a key: a reject whose undo ran out, a follow-up of a reply,
     /// the glimpse of the selection.
     pub(crate) fn due(&mut self, now: Instant) -> Option<Op> {
@@ -1206,8 +1384,8 @@ impl MapPlace {
         {
             return self.commit_reject();
         }
-        if let Some((args, want)) = self.outbox.pop_front() {
-            return self.send(args, want);
+        if let Some((name, args, want)) = self.outbox.pop_front() {
+            return self.send_to(name, args, want);
         }
         // TD7: the store changed; once nothing is in flight, the page on screen is read again
         // (the first page from the bare reply). shortcut: the pages behind it in the trail keep
@@ -1226,6 +1404,11 @@ impl MapPlace {
             }
             return None;
         }
+        // TT1: a note or a turn is on screen: may it be shared?
+        let shares = matches!(self.mode, Mode::Turn(_)) || self.note_target().is_some();
+        if self.share.is_none() && self.wants.is_empty() && shares {
+            return self.send_to("team", "status".into(), Want::Sharing);
+        }
         if !self.wide || !self.wants.is_empty() || self.mode != Mode::Walk {
             return None;
         }
@@ -1242,6 +1425,7 @@ impl MapPlace {
             && (key.starts_with("file:") || key.starts_with("commit:"))
         {
             self.outbox.push_back((
+                "knowledge",
                 format!("made {key}"),
                 Want::Made {
                     key: key.to_owned(),
@@ -1282,19 +1466,46 @@ impl MapPlace {
         key.strip_prefix("ses:").map(str::to_owned)
     }
 
+    /// FI2: the note `i` opens an issue from: the selected row, else the note whose page this is.
+    fn note_target(&self) -> Option<String> {
+        let id = |key: &str| key.strip_prefix("mem:note/").map(str::to_owned);
+        (self.selected().and_then(|m| id(m.key.as_deref()?)))
+            .or_else(|| id(self.here().page.key.as_deref()?))
+    }
+
+    /// TT1: the chat `p` publishes: the one whose page this is, when its record waits for that.
+    fn publishes(&self) -> Option<String> {
+        self.here().page.record.as_ref()?.publish.clone()
+    }
+
     /// CH6: the keys of a turn read in full, the note's box and an ask. `None`: not one.
     fn chat_key(&mut self, key: &KeyEvent, now: Instant) -> Option<Option<Op>> {
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match &mut self.mode {
             Mode::Turn(t) => {
                 match key.code {
+                    KeyCode::Esc if t.from.is_some() => t.from = None,
                     KeyCode::Esc | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('o') => {
                         self.mode = Mode::Walk;
                     }
-                    KeyCode::Up => t.top = t.top.saturating_sub(1),
-                    KeyCode::Down => t.top += 1,
-                    KeyCode::PageUp => t.top = t.top.saturating_sub(10),
-                    KeyCode::PageDown => t.top += 10,
+                    KeyCode::Up => t.step(false),
+                    KeyCode::Down => t.step(true),
+                    KeyCode::PageUp => t.page(false),
+                    KeyCode::PageDown => t.page(true),
+                    KeyCode::Char('v') if plain => t.select(),
+                    KeyCode::Char('s') if plain => match (t.chosen(), t.chosen_text()) {
+                        (Some(at), Some(lines)) => {
+                            let args = format!(
+                                "share turn {} --from {} --to {}",
+                                t.turn,
+                                at.start + 1,
+                                at.end
+                            );
+                            let lines = Some((at.start, lines));
+                            return Some(self.ask_view(words::SHARE, args.clone(), args, lines));
+                        }
+                        _ => self.note = Some(words::CHOOSE_FIRST.into()),
+                    },
                     KeyCode::Char('[') if t.turn > 1 => {
                         let (at, of) = (format!("turn:{}/{}", t.session, t.turn - 1), t.of);
                         return Some(self.send(format!("show {at}"), Want::Turn { of }));
@@ -1304,11 +1515,15 @@ impl MapPlace {
                         return Some(self.send(format!("show {at}"), Want::Turn { of }));
                     }
                     KeyCode::Char('n') if plain => {
+                        // TT1: the selected lines are the note's text, on one line as a paste is.
+                        let chosen = t.chosen_text().unwrap_or_default();
+                        let words = chosen.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
                         let form = NoteForm {
                             turn: t.key(),
                             n: t.turn,
                             chat: t.title.clone(),
-                            text: String::new(),
+                            text: words.collect::<Vec<_>>().join(" "),
+                            lines: chosen.len(),
                         };
                         let back = std::mem::replace(&mut self.mode, Mode::Note(form));
                         self.behind = Some(Box::new(back));
@@ -1335,24 +1550,34 @@ impl MapPlace {
                 Some(None)
             }
             Mode::Ask(a) => {
+                let last_key = a.last_key.replace(now);
                 match key.code {
-                    KeyCode::Esc | KeyCode::Backspace => self.mode = Mode::Walk,
+                    KeyCode::Esc | KeyCode::Backspace => {
+                        self.mode = self.behind.take().map_or(Mode::Walk, |m| *m);
+                    }
                     KeyCode::Up => a.top = a.top.saturating_sub(1),
                     KeyCode::Down => a.top += 1,
                     KeyCode::PageUp => a.top = a.top.saturating_sub(10),
                     KeyCode::PageDown => a.top += 10,
-                    KeyCode::Char(c) if plain => {
+                    KeyCode::Char(_) | KeyCode::Enter if plain => {
+                        let c = key.code.as_char().unwrap_or(chats::ENTER);
                         // T61-004: after the ask was drawn and a pause since the last key.
                         let settle = |t: Option<Instant>| {
                             t.is_some_and(|t| now.saturating_duration_since(t) >= ASK_SETTLE)
                         };
                         let waited = !a.slow
-                            || (settle(a.drawn) && a.last_key.is_none_or(|k| settle(Some(k))));
-                        a.last_key = Some(now);
-                        if !waited {
+                            || (settle(a.drawn) && last_key.is_none_or(|k| settle(Some(k))));
+                        if !waited || (c == chats::ENTER && !a.seen) {
                             return Some(None);
                         }
                         if let Some(confirm) = a.confirms.iter().find(|x| x.key == c).cloned() {
+                            if confirm.key == chats::ENTER {
+                                // The form stays, with nothing to confirm: sent once.
+                                a.confirms.clear();
+                                a.keys = words::sending(a.title);
+                                let sent = Want::Sent(a.title, confirm.args.clone());
+                                return Some(self.send_to(confirm.name, confirm.args, sent));
+                            }
                             self.mode = Mode::Walk;
                             let forgot = confirm.name == "knowledge";
                             return Some(self.send_to(
@@ -1378,6 +1603,7 @@ impl MapPlace {
     /// A key while the map is open. `Err(op)`: the map closes, `op` (a pending reject) still goes.
     pub(crate) fn key(&mut self, key: &KeyEvent, now: Instant) -> Result<Option<Op>, Option<Op>> {
         self.note = None;
+        self.refused = None;
         if let Some(op) = self.chat_key(key, now) {
             return Ok(op);
         }
@@ -1478,6 +1704,12 @@ impl MapPlace {
                     self.stack.pop();
                 }
             }
+            KeyCode::Char('p') if plain && self.publishes().is_some() => {
+                if let Some(chat) = self.publishes() {
+                    let args = format!("publish {chat}");
+                    return Ok(self.ask_view(words::PUBLISH, format!("{args} --view"), args, None));
+                }
+            }
             KeyCode::Char('p') if plain => {
                 let from = (self
                     .here()
@@ -1517,6 +1749,7 @@ impl MapPlace {
                     n,
                     chat,
                     text: String::new(),
+                    lines: 0,
                 });
             }
             KeyCode::Char('k')
@@ -1526,6 +1759,21 @@ impl MapPlace {
             {
                 if let Some(key) = self.selected().and_then(|m| m.key.clone()) {
                     return Ok(self.send_to("note", format!("keep {key}"), Want::Keep));
+                }
+            }
+            KeyCode::Char('i') if plain && self.note_target().is_some() => {
+                // Two views, or a view behind the attempt, could open the issue twice.
+                if self.issue_waits() {
+                    self.note = Some(words::ISSUE_WAITS.into());
+                } else if let Some(note) = self.note_target() {
+                    self.note = Some(words::ISSUE_ASKS.into());
+                    return Ok(self.send_to("note", format!("show {note}"), Want::Linked { note }));
+                }
+            }
+            KeyCode::Char('s') if plain && self.note_target().is_some() => {
+                if let Some(note) = self.note_target() {
+                    let args = format!("share note {note}");
+                    return Ok(self.ask_view(words::SHARE, args.clone(), args, None));
                 }
             }
             KeyCode::Char('f') if plain && self.forget_target().is_some() => {
@@ -1636,6 +1884,7 @@ impl MapPlace {
                         mark: Mark::Fact,
                         place: "the team's shared map is not read here yet; /team shows the team"
                             .into(),
+                        record: None,
                         text: String::new(),
                         groups: Vec::new(),
                     },
@@ -1682,7 +1931,26 @@ impl MapPlace {
         let g = Grid::wide(w);
         self.wide = g.w >= GLIMPSE;
         let dot = theme::glyph(theme::SEP);
-        let (title_row, body, keys) = match &self.mode {
+        // TT1: a refusal stands under the body, which gives it the room.
+        let mut foot = match &self.refused {
+            Some((label, text)) => chats::refusal(g, label, text),
+            None => Vec::new(),
+        };
+        foot.truncate(usize::from(h).saturating_sub(5) / 2);
+        if !foot.is_empty() {
+            foot.insert(0, Line::default());
+        }
+        let room = usize::from(h).saturating_sub(5 + foot.len());
+        if let Mode::Ask(a) = &mut self.mode {
+            let rows = a.body(g).len();
+            // `window` keeps a row for its own line when not all fit
+            a.seen |= rows <= room || a.top + room.saturating_sub(1).max(1) >= rows;
+        }
+        let turn = match &mut self.mode {
+            Mode::Turn(t) => Some(t.body(g, room)),
+            _ => None,
+        };
+        let (title_row, mut body, keys) = match &self.mode {
             Mode::Path(p) => {
                 let sep = theme::glyph(theme::TRAIL);
                 let title = chrome::title(
@@ -1724,19 +1992,17 @@ impl MapPlace {
                 (title, body, self.key_row(g, &keys, "", true))
             }
             Mode::Turn(t) => {
-                let room = usize::from(h).saturating_sub(5);
-                let body = chats::window(t.body(g), t.top, room);
-                let keys = self.key_row(g, words::KEYS_TURN, "", true);
-                (t.title_row(g), body, keys)
+                let (body, lit) = turn.unwrap_or_default();
+                let hints = t.keys(g, self.share.is_some_and(|(_, lines)| lines));
+                (t.title_row(g), body, self.key_row(g, &hints, "", !lit))
             }
             Mode::Note(f) => {
                 let keys = self.key_row(g, words::KEYS_NOTE, "", false);
                 (f.title_row(g), f.body(g), keys)
             }
             Mode::Ask(a) => {
-                let room = usize::from(h).saturating_sub(5);
                 let body = chats::window(a.body(g), a.top, room);
-                let keys = self.key_row(g, a.keys, "", true);
+                let keys = self.key_row(g, a.keys(), "", true);
                 (a.title_row(g), body, keys)
             }
             Mode::Keys => {
@@ -1750,9 +2016,9 @@ impl MapPlace {
                     ("→ enter", "open it"),
                     ("← bksp", "back to exactly where you were"),
                     ("/ or type", "find a thing by name"),
-                    ("p", "the path from here to another thing"),
+                    ("p", "the path to another thing; a chat: publish"),
                     ("o", "the lines it comes from; on a turn, the turn"),
-                    ("n", "save a note on a turn"),
+                    ("n i s", "a note on a turn; a note: issue, share it"),
                     ("k", "keep what the model suggested as a note"),
                     ("f", "forget a chat; it asks first"),
                     ("x", "reject what the model proposed"),
@@ -1780,7 +2046,6 @@ impl MapPlace {
                 (title, body, self.key_row(g, "", "esc map", true))
             }
             Mode::Walk | Mode::Find(_) | Mode::PathTo { .. } => {
-                let room = usize::from(h).saturating_sub(5);
                 let lit = self.mode == Mode::Walk;
                 let body = self.walk_body(g, room, lit);
                 let long = format!(
@@ -1798,6 +2063,15 @@ impl MapPlace {
                 let page = &self.here().page;
                 let chatty = page.key.as_deref() == Some(CONV) || page.kind == words::CHAT;
                 let hints = match (page.key.as_deref() == Some(CONV), page.kind == words::CHAT) {
+                    _ if self.note_target().is_some() => {
+                        match (self.share.is_some_and(|(notes, _)| notes), g.narrow) {
+                            (true, true) => words::KEYS_OF_NOTE_SHARE_NARROW,
+                            (true, false) => words::KEYS_OF_NOTE_SHARE,
+                            (false, true) => words::KEYS_OF_NOTE_NARROW,
+                            (false, false) => words::KEYS_OF_NOTE,
+                        }
+                        .to_owned()
+                    }
                     (true, _) if g.narrow => words::KEYS_LIST_NARROW.to_owned(),
                     (true, _) => words::KEYS_LIST.to_owned(),
                     (_, true) if g.narrow => words::KEYS_CHAT_NARROW.to_owned(),
@@ -1818,6 +2092,7 @@ impl MapPlace {
                 (self.trail(g), body, keys)
             }
         };
+        body.extend(foot);
         place(usize::from(h), title_row, body, vec![keys], status)
     }
 
@@ -2038,6 +2313,14 @@ fn page_lines(g: Grid, page: &Page, sel: Option<usize>) -> (Vec<L>, usize) {
         if !l.is_empty() {
             out.push(Line::from(vec![pad(MARGIN + 2), styled(l, Role::Quiet)]));
         }
+    }
+    if let Some(r) = &page.record {
+        let right = match r.publish {
+            Some(_) => vec![styled(words::P_PUBLISH, Role::Strong)],
+            None => vec![],
+        };
+        let word = vec![styled(r.word.clone(), Role::Ink)];
+        out.extend(chrome::row(g, None, "record", word, right));
     }
     if !page.text.is_empty() && page.text != page.name {
         // model or project text: behind the gutter, a few lines at most
@@ -2277,6 +2560,7 @@ impl AppState {
         if map.mode == Mode::Walk && key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
             let reference = map.reference();
             let op = map.commit_reject();
+            self.map_left_team |= map.left_team();
             self.map = None;
             if let Some(r) = reference {
                 self.input.insert_str(r);
@@ -2286,6 +2570,7 @@ impl AppState {
         match map.key(key, now) {
             Ok(op) => op,
             Err(op) => {
+                self.map_left_team |= map.left_team();
                 self.map = None;
                 op
             }
@@ -2304,6 +2589,12 @@ impl AppState {
             });
         }
         let now = (self.clock)();
+        if let Some(op) = self.attach_due(now) {
+            return Some(op);
+        }
+        if let Some(op) = self.rewind_due() {
+            return Some(op);
+        }
         let op = self.map.as_mut()?.due(now);
         self.dirty |= op.is_some();
         op

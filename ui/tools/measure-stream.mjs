@@ -1,6 +1,8 @@
-// What a streamed answer costs (DESKTOP-APP.md §5.2): a 30,000-character markdown answer arrives 16 characters at a
-// time into the real `Markdown` component (production build) in headless Chrome; prints, as JSON, the time React and
-// the markdown reader take per piece, the characters read and the page nodes changed. Layout and paint are not in it.
+// What a streamed answer costs (DESKTOP-APP.md §5.2): 30,000 characters arrive 32 at a time, one piece a frame, into the
+// real `Markdown` component (production build) in headless Chrome. Four answers: mixed markdown, one long code block,
+// one long list, and mixed markdown with a footnote defined at its start. Prints for each, as JSON, the time React and
+// the markdown reader take per piece and when the turn ends, the characters read, the page nodes changed, and from
+// Chrome itself the share of a core the page's main thread used (layout and paint too, this bare page only).
 //   HAE_UI_HOST_NODE=1 tools/node.sh node tools/measure-stream.mjs [another Markdown.tsx in src/render/]
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
@@ -13,7 +15,7 @@ const ui = join(dirname(fileURLToPath(import.meta.url)), "..");
 const component = join(ui, process.argv[2] ?? "src/render/Markdown.tsx");
 const out = mkdtempSync(join(tmpdir(), "hae-measure-"));
 
-function page() {
+async function page(kind) {
   const part = (i) => `## Part ${i}
 
 The parser keeps **one** state for each file, and \`reset()\` clears it between runs (see https://example.com/${i}). The
@@ -38,7 +40,13 @@ fn part_${i}(input: &str) -> Result<usize, Error> {
 
 `;
   let text = "";
-  for (let i = 1; text.length < 30000; i++) text += part(i);
+  if (kind === "code") text = "```rust\n";
+  if (kind === "definition") text = "One[^1].\n\n[^1]: a note\n\n";
+  for (let i = 1; text.length < 30000; i++) {
+    if (kind === "code") text += `fn part_${i}(input: &str) -> usize {\n    input.lines().count() + ${i} // how many\n}\n\n`;
+    else if (kind === "list") text += `- the *first* item of ${i}, with \`code\`\n  - and a nested one\n`;
+    else text += part(i);
+  }
   text = text.slice(0, 30000);
   const box = document.createElement("div");
   document.body.append(box);
@@ -49,14 +57,20 @@ fn part_${i}(input: &str) -> Result<usize, Error> {
   const count = () => {
     for (const m of seen.takeRecords()) nodes += m.type === "characterData" ? 1 : m.addedNodes.length + m.removedNodes.length;
   };
+  const draw = (props) => {
+    const t0 = performance.now();
+    flushSync(() => root.render(createElement(Markdown, props)));
+    return performance.now() - t0;
+  };
   const ms = [];
   window.charactersRead = 0;
-  for (let end = 16; end <= text.length; end += 16) {
-    const t0 = performance.now();
-    flushSync(() => root.render(createElement(Markdown, { text: text.slice(0, end) })));
-    ms.push(performance.now() - t0);
+  for (let end = 32; end < text.length + 32; end += 32) {
+    await new Promise(requestAnimationFrame);
+    ms.push(draw({ text: text.slice(0, end), streaming: true }));
     count();
   }
+  const read = window.charactersRead;
+  const end_ms = +draw({ text, streaming: false }).toFixed(3);
   const mean = (list) => +(list.reduce((a, b) => a + b, 0) / list.length).toFixed(3);
   const sorted = [...ms].sort((a, b) => a - b);
   return {
@@ -68,7 +82,8 @@ fn part_${i}(input: &str) -> Result<usize, Error> {
     last_tenth_mean_ms: mean(ms.slice(-ms.length / 10)),
     p95_ms: +sorted[Math.floor(ms.length * 0.95)].toFixed(3),
     max_ms: +sorted.at(-1).toFixed(3),
-    characters_read_per_piece: Math.round(window.charactersRead / ms.length),
+    end_ms,
+    characters_read_per_piece: Math.round(read / ms.length),
     page_nodes_changed_per_piece: +(nodes / ms.length).toFixed(2),
   };
 }
@@ -101,10 +116,25 @@ window.measure = ${page};`,
   });
   // Playwright gives Chrome a profile of its own and keeps it off the macOS Keychain; the flags say so again.
   browser = await chromium.launch({ channel: "chrome", args: ["--use-mock-keychain", "--password-store=basic"] });
-  const tab = await browser.newPage();
-  await tab.addScriptTag({ type: "module", content: readFileSync(join(out, "dist/page.js"), "utf8") });
-  await tab.waitForFunction(() => "measure" in window);
-  console.log(JSON.stringify({ load: +loadavg()[0].toFixed(1), ...(await tab.evaluate(() => window.measure())) }, null, 2));
+  const results = {};
+  for (const kind of ["mixed", "code", "list", "definition"]) {
+    const tab = await browser.newPage();
+    await tab.addScriptTag({ type: "module", content: readFileSync(join(out, "dist/page.js"), "utf8") });
+    await tab.waitForFunction(() => "measure" in window);
+    const chrome = await tab.context().newCDPSession(tab);
+    await chrome.send("Performance.enable");
+    const used = async () => {
+      const { metrics } = await chrome.send("Performance.getMetrics");
+      const of = (name) => metrics.find((m) => m.name === name).value;
+      return [of("TaskDuration"), of("Timestamp")];
+    };
+    const [task, at] = await used();
+    const result = await tab.evaluate((k) => window.measure(k), kind);
+    const [task2, at2] = await used();
+    results[kind] = { load: +loadavg()[0].toFixed(1), share_of_a_core: `${((100 * (task2 - task)) / (at2 - at)).toFixed(1)} %`, seconds: +(at2 - at).toFixed(1), ...result };
+    await tab.close();
+  }
+  console.log(JSON.stringify(results, null, 2));
 } finally {
   await browser?.close();
   rmSync(out, { recursive: true, force: true });

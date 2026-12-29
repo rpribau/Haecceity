@@ -88,6 +88,7 @@ fn frame(s: &mut AppState, w: u16, h: u16, ascii: bool) -> String {
         depth: Depth::None,
         ascii,
         motion: Motion::Reduced,
+        reader: false,
     };
     theme::with_look(look, || {
         let status = s.status_line(Grid::chat(w));
@@ -351,6 +352,129 @@ fn on_file(made: Value) -> AppState {
     s
 }
 
+/// `text` with every break and run of blanks as one blank: a sentence, wherever it wrapped.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const ISSUE_ARGS: &str = "new --forge --from 019b0001";
+
+/// The engine's view of an issue (`team_issue::Target::shown` and `data`) with `body` under its
+/// title.
+fn issue_view(body: &str) -> (String, Value) {
+    let title = "Retry three times with a doubling wait";
+    let text = format!(
+        "This issue would be opened in acme/tamarind on git.acme.test, as you (alice):\n\n  title  {title}\n  body   {title}\n{body}\n\n  names the host ci.example.org\n  will notify: @bob\n\nEveryone who can read that repository will read it. An issue cannot be taken back from here: close it on the forge.\nTo open it: /card {ISSUE_ARGS} {title} --yes 5d1c0a9e0000"
+    );
+    let data = json!({"issue": {"host": "git.acme.test", "repository": "acme/tamarind", "login": "alice",
+        "title": title, "body": title}, "lines": [], "hash": "5d1c0a9e0000"});
+    (text, data)
+}
+
+/// `i`: the engine is asked whether the note already is a card, then for the issue's view.
+fn ask_issue(s: &mut AppState) {
+    assert_eq!(
+        op(key(s, KeyCode::Char('i'))),
+        ("note".into(), "show 019b0001".into())
+    );
+    answer(
+        s,
+        "note",
+        "note 019b0001",
+        json!({"id": "019b0001", "card": null}),
+        false,
+    );
+    assert_eq!(op(s.due_op()), ("card".into(), ISSUE_ARGS.into()));
+}
+
+/// `i` on the chat's note, answered with [`issue_view`].
+fn on_issue(body: &str) -> AppState {
+    let mut s = on_chat();
+    select(&mut s, "Retry three times");
+    ask_issue(&mut s);
+    let (text, data) = issue_view(body);
+    answer(&mut s, "card", &text, data, false);
+    s
+}
+
+const SHARING_OFF: &str = "chat sharing is off: the web page turns it on, in Settings › Team and forges › Sharing from a chat";
+
+/// `/team`'s answer to the map's own question, when it asks it.
+fn asks_share(s: &mut AppState) -> Option<Op> {
+    let o = s.due_op()?;
+    assert_eq!(op(Some(o)), ("team".into(), "status".into()));
+    let data = json!({"team": {}, "chats_share": "excerpts", "chats_excerpts": true});
+    answer(s, "team", "", data, false);
+    s.due_op()
+}
+
+const MOCK_LINES: [&str; 5] = [
+    "Make the export wait and try again when the server says it is busy.",
+    "The export now tries three times and doubles the wait each",
+    "time: 2, 4 and 8 seconds.",
+    "After the third it stops and names the file that failed.",
+    "I left the upload client alone: it has its own waits.",
+];
+
+/// The turn the part B mock reads (`partb-01` to `06`), drawn once.
+fn mock_turn(share: bool) -> AppState {
+    let mut s = on_chat();
+    read_turn(&mut s, MOCK_LINES[0], &MOCK_LINES[1..].join("\n"));
+    map(&mut s).share = Some((share, share));
+    frame(&mut s, 80, 24, false);
+    s
+}
+
+fn read_turn(s: &mut AppState, prompt: &str, answer: &str) {
+    let turn = json!({"turn": {"session": "c1", "turn": 4, "title": "Retry the export",
+        "prompt": prompt, "answer": answer,
+        "calls": ["edit crates/tamarind-export/src/run.rs (lines 40-61)"]}});
+    map(s).mode = Mode::Turn(TurnView::of(&turn, Some(6)).unwrap());
+}
+
+/// `/team share …`'s view (hae-core `commands/team.rs::share`), and its `turn_lines`.
+fn piece_view(text: &str, args: &str, turn_lines: &[&str]) -> (String, Value) {
+    let piece = json!({"v": 1, "author": "acct:git.acme.test/alice", "kind": "note", "text": text});
+    let shown = format!(
+        "This piece would go to the team repository, signed as you:\n\n{}\nEveryone who can read git.acme.test/acme/team-knowledge will read it. A withdrawn piece stays in that repository's history and in every clone already made.\nTo share it: /team {args} --yes 77aa00bb",
+        serde_json::to_string_pretty(&piece).unwrap()
+    );
+    let lines: Vec<Value> = (turn_lines.iter().enumerate())
+        .map(|(i, l)| json!({"n": i + 1, "said_by": "person", "text": l}))
+        .collect();
+    (
+        shown,
+        json!({"piece": piece, "lines": [], "hash": "77aa00bb", "turn_lines": lines}),
+    )
+}
+
+/// `s` on the chat's note, answered with the piece of `text`.
+fn on_share(text: &str) -> AppState {
+    let mut s = on_chat();
+    select(&mut s, "Retry three times");
+    assert_eq!(
+        op(key(&mut s, KeyCode::Char('s'))),
+        ("team".into(), "share note 019b0001".into())
+    );
+    let (shown, data) = piece_view(text, "share note 019b0001", &[]);
+    answer(&mut s, "team", &shown, data, false);
+    s
+}
+
+/// The chat's page with this `record`, a partly commit and the lines it changed.
+fn on_record(record: Value) -> AppState {
+    let mut s = on_chats("Retry budget for uploads");
+    key(&mut s, KeyCode::Enter);
+    let mut open = chat_open();
+    open["record"] = record;
+    open["answer"]["commits"][1]["how"] = json!("probable");
+    open["answer"]["commits"][1]["partly"] = json!({"runs": 3, "of": 5, "lines": 41});
+    open["answer"]["changed"] = json!([{"path": RETRY,
+        "ranges": [[12, 19], [40, 61], [80, 80], [102, 118], [130, 141], [160, 160], [170, 171], [180, 181], [190, 191]]}]);
+    answer(&mut s, "knowledge", "", open, false);
+    s
+}
+
 /// Every state CH6 draws, by the mock's number and name where it has one.
 fn states() -> Vec<(&'static str, AppState)> {
     let mut out = vec![
@@ -391,6 +515,23 @@ fn states() -> Vec<(&'static str, AppState)> {
         false,
     );
     out.push(("17-forget", s));
+    out.push((
+        "21-issue",
+        on_issue("         Ask @bob about ci.example.org."),
+    ));
+    let mut s = mock_turn(true);
+    key(&mut s, KeyCode::Char('v'));
+    out.push(("22-select", s));
+    out.push(("23-share", on_share("Retry three times before failing")));
+    let mut s = mock_turn(false);
+    key(&mut s, KeyCode::Char('v'));
+    key(&mut s, KeyCode::Char('s'));
+    answer(&mut s, "team", SHARING_OFF, Value::Null, true);
+    out.push(("24-share-off", s));
+    out.push((
+        "25-record",
+        on_record(json!({"state": "none", "publish": true})),
+    ));
     let mut s = on_chats("Retry budget for uploads");
     select(&mut s, "Why does");
     assert_eq!(knowledge(key(&mut s, KeyCode::Char('f'))), "forget c2");
@@ -615,6 +756,138 @@ fn keep_and_forget_confirm_only_what_the_engine_asked() {
 }
 
 #[test]
+fn i_on_a_note_shows_the_issue_and_enter_posts_it() {
+    let mut s = on_issue("         Ask @bob about ci.example.org.");
+    let out = flat(&frame(&mut s, 80, 24, false));
+    for line in [
+        "Open an issue",
+        "This issue would be opened in acme/tamarind on git.acme.test, as you (alice):",
+        "wait Ask @bob about ci.example.org.",
+        "names the host ci.example.org",
+        "will notify: @bob",
+        "An issue cannot be taken",
+        "enter open the issue · esc cancel",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(!out.contains("To open it"), "{out}");
+    // the Enter of before the form, held, is not a yes; `y` is not a key of it
+    for _ in 0..5 {
+        pass(&mut s, 100);
+        assert_eq!(key(&mut s, KeyCode::Enter), None);
+    }
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Char('y')), None);
+    pass(&mut s, 400);
+    assert_eq!(
+        op(key(&mut s, KeyCode::Enter)),
+        ("card".into(), format!("{ISSUE_ARGS} --yes 5d1c0a9e0000"))
+    );
+    // once: nothing confirms while it is on its way, nor after the form was left
+    assert!(frame(&mut s, 80, 24, false).contains("opening the issue"));
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+    key(&mut s, KeyCode::Esc);
+    assert_eq!(key(&mut s, KeyCode::Char('i')), None);
+    assert!(frame(&mut s, 80, 24, false).contains("an issue is on its way"));
+    // a page opened meanwhile answers first, and is still the map's
+    assert_eq!(
+        knowledge(key(&mut s, KeyCode::Enter)),
+        "open mem:note/019b0001"
+    );
+    let note = json!({"answer": {"kind": "opened"}, "page": {"groups": [], "node":
+        member(60, "mem:note/019b0001", "memory_entry", "Retry three times", "person", json!({}))}});
+    answer(&mut s, "knowledge", "", note, false);
+    assert_eq!(map(&mut s).here().page.name, "Retry three times");
+    let said = "opened acme/tamarind#57: https://git.acme.test/acme/tamarind/issues/57 · from note 019b0001";
+    answer(&mut s, "card", said, json!({"number": 57}), false);
+    let out = flat(&frame(&mut s, 120, 40, false));
+    assert!(out.contains(said) && out.contains("esc back"), "{out}");
+    key(&mut s, KeyCode::Esc);
+    assert_eq!(knowledge(s.due_op()), "open mem:note/019b0001");
+    // on the note's own page `i` is the same key
+    ask_issue(&mut s);
+}
+
+/// TT1, a limit FI2 left: a second issue of one note is not offered.
+#[test]
+fn a_note_that_already_is_an_issue_offers_no_second_one() {
+    let mut s = on_chat();
+    select(&mut s, "Retry three times");
+    for (card, says) in [
+        (
+            "card:git.acme.test/acme/tamarind#57",
+            "this note already is the issue git.acme.test/acme/tamarind#57",
+        ),
+        (
+            "card:t1/019b77",
+            "this note already is a card on the team board",
+        ),
+    ] {
+        key(&mut s, KeyCode::Char('i'));
+        answer(
+            &mut s,
+            "note",
+            "note 019b0001",
+            json!({"id": "019b0001", "card": card}),
+            false,
+        );
+        assert!(frame(&mut s, 80, 24, false).contains(says));
+        assert_eq!(asks_share(&mut s), None, "no view is asked");
+    }
+}
+
+#[test]
+fn enter_waits_for_the_issues_last_line() {
+    let body: Vec<String> = (1..40).map(|n| format!("         line {n}")).collect();
+    let mut s = on_issue(&body.join("\n"));
+    let out = frame(&mut s, 80, 24, false);
+    assert!(out.contains("pgdn reads on · esc cancel"), "{out}");
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Enter), None, "its end was not shown");
+    for _ in 0..5 {
+        key(&mut s, KeyCode::PageDown);
+        frame(&mut s, 80, 24, false);
+    }
+    assert!(frame(&mut s, 80, 24, false).contains("enter open the issue"));
+    assert_eq!(
+        key(&mut s, KeyCode::Enter),
+        None,
+        "300 ms after the last key"
+    );
+    pass(&mut s, 400);
+    assert!(key(&mut s, KeyCode::Enter).is_some());
+}
+
+#[test]
+fn a_refused_or_unconfirmed_issue_is_the_engines_sentence() {
+    let refused = "git.acme.test: needs sign-in (web page: Settings › Team and forges, or hae forge login <host>)";
+    let mut s = on_chat();
+    select(&mut s, "Retry three times");
+    ask_issue(&mut s);
+    answer(&mut s, "card", refused, Value::Null, true);
+    let out = flat(&frame(&mut s, 120, 40, false));
+    assert!(out.contains("refused") && out.contains(refused), "{out}");
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+
+    // no answer in time: said even when the person went on typing, with nothing to press again
+    let mut s = on_issue("");
+    frame(&mut s, 80, 24, false);
+    pass(&mut s, 400);
+    assert!(key(&mut s, KeyCode::Enter).is_some());
+    key(&mut s, KeyCode::Esc);
+    key(&mut s, KeyCode::Char('/'));
+    let unsure = "not confirmed: the forge did not answer in time. Look at https://git.acme.test/acme/tamarind/issues before trying again: it may have been opened.\u{1b}[31m";
+    answer(&mut s, "card", unsure, Value::Null, true);
+    let out = flat(&frame(&mut s, 80, 24, false));
+    assert!(out.contains("it may have been opened."), "{out}");
+    assert!(!out.contains('\u{1b}'));
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+}
+
+#[test]
 fn a_file_says_which_chats_made_it_and_unknown_is_a_sentence() {
     let mut s = on_file(made_file());
     let out = frame(&mut s, 80, 24, false);
@@ -762,7 +1035,19 @@ fn every_state_fits_every_size_with_one_lit_cell_and_plain_ascii() {
     for (name, mut s) in states() {
         for (w, h) in SIZES {
             let text = frame(&mut s, w, h, false);
-            assert_eq!(text.matches('▌').count(), 1, "{name} {w}x{h}:\n{text}");
+            // TT1: every row of a selected line is lit (the mock's), and they stand together
+            if name == "22-select" || name == "24-share-off" {
+                let lit: Vec<usize> = (text.lines().enumerate())
+                    .filter(|(_, l)| l.starts_with('▌'))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert!(
+                    !lit.is_empty() && lit[lit.len() - 1] - lit[0] + 1 == lit.len(),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(text.matches('▌').count(), 1, "{name} {w}x{h}:\n{text}");
+            }
             let ascii = frame(&mut s, w, h, true);
             let chrome: Vec<char> = (ascii.chars())
                 .filter(|c| "▌┃✓✗…○·›−─↓•‹“”→".contains(*c))
@@ -832,6 +1117,491 @@ fn the_list_of_chats_matches_the_mock() {
         return;
     }
     assert_eq!(compared, 16);
+}
+
+// ---- TT1 ----------------------------------------------------------------------------------
+
+/// The text of the lit rows, their label and gutter dropped.
+fn lit_rows(s: &mut AppState) -> String {
+    let text = frame(s, 80, 24, false);
+    let lit = text.lines().filter(|l| l.starts_with('▌'));
+    flat(
+        &lit.map(|l| l.split_once('┃').map_or(l, |(_, t)| t))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+#[test]
+fn v_selects_lines_of_the_prompt_or_the_answer_only() {
+    let mut s = mock_turn(true);
+    assert!(frame(&mut s, 80, 24, false).contains("▌ n save a note · v select lines · [ ] turn"));
+    key(&mut s, KeyCode::Char('v'));
+    assert_eq!(lit_rows(&mut s), MOCK_LINES[1], "the answer's first line");
+    key(&mut s, KeyCode::Down);
+    key(&mut s, KeyCode::Down);
+    assert_eq!(lit_rows(&mut s), MOCK_LINES[1..4].join(" "));
+    // up past the start: the prompt's line, and never the tool's row between them
+    for _ in 0..5 {
+        key(&mut s, KeyCode::Up);
+    }
+    let out = frame(&mut s, 80, 24, false);
+    let tool = out.lines().find(|l| l.contains("run.rs")).unwrap();
+    assert!(tool.starts_with("    edit"), "{out}");
+    assert_eq!(
+        lit_rows(&mut s),
+        format!("{} {}", MOCK_LINES[0], MOCK_LINES[1])
+    );
+    assert!(
+        out.contains("  2 lines · n save a note · s share · esc drop it"),
+        "{out}"
+    );
+    // Esc drops the selection, and only then leaves; the focus stays, so `v` starts there
+    key(&mut s, KeyCode::Esc);
+    assert!(matches!(&map(&mut s).mode, Mode::Turn(t) if t.chosen().is_none()));
+    key(&mut s, KeyCode::Down);
+    key(&mut s, KeyCode::Down);
+    key(&mut s, KeyCode::Char('v'));
+    assert_eq!(lit_rows(&mut s), MOCK_LINES[2]);
+    key(&mut s, KeyCode::Esc);
+    key(&mut s, KeyCode::Esc);
+    assert!(matches!(map(&mut s).mode, Mode::Walk));
+    // a turn that says nothing has nothing to select
+    read_turn(&mut s, "", " ");
+    frame(&mut s, 80, 24, false);
+    key(&mut s, KeyCode::Char('v'));
+    assert!(matches!(&map(&mut s).mode, Mode::Turn(t) if t.chosen().is_none()));
+}
+
+/// The arrows pass no row unseen, however long a line or the list of tools is.
+#[test]
+fn the_reader_walks_a_long_turn_row_by_row() {
+    let mut s = on_chat();
+    let long = format!("{}end", "word ".repeat(600));
+    read_turn(&mut s, "Why?", &format!("{long}\nlast"));
+    let Mode::Turn(t) = &mut map(&mut s).mode else {
+        panic!("the turn")
+    };
+    t.calls = (0..60).map(|i| format!("read file{i}.rs")).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let total = |s: &mut AppState| {
+        let out = frame(s, 80, 24, false);
+        let row = out
+            .lines()
+            .find(|l| l.starts_with("  lines "))
+            .unwrap()
+            .to_owned();
+        let n: Vec<usize> = row
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        (n[0], n[1], n[2])
+    };
+    for _ in 0..200 {
+        let (a, b, _) = total(&mut s);
+        seen.extend(a..=b);
+        key(&mut s, KeyCode::Down);
+    }
+    let (_, b, all) = total(&mut s);
+    assert_eq!((b, seen.len()), (all, all));
+    for _ in 0..200 {
+        total(&mut s);
+        key(&mut s, KeyCode::Up);
+    }
+    assert_eq!(total(&mut s).0, 1);
+    // among the tools `v` takes the next line there is, and shows it
+    for _ in 0..3 {
+        key(&mut s, KeyCode::PageDown);
+        frame(&mut s, 80, 24, false);
+    }
+    key(&mut s, KeyCode::Char('v'));
+    assert!(frame(&mut s, 80, 24, false).contains("▌ "));
+}
+
+#[test]
+fn n_on_a_selection_sends_the_range() {
+    let mut s = mock_turn(true);
+    key(&mut s, KeyCode::Char('v'));
+    key(&mut s, KeyCode::Down);
+    key(&mut s, KeyCode::Down);
+    key(&mut s, KeyCode::Char('n'));
+    let out = flat(&frame(&mut s, 80, 24, false));
+    assert!(
+        out.contains("3 lines of turn 4 of the chat Retry the export"),
+        "{out}"
+    );
+    let lines = MOCK_LINES[1..4].join(" ");
+    let count = format!("{} of 600 characters", lines.len());
+    assert!(out.contains(&count), "{out}");
+    // Esc: back to the selection
+    key(&mut s, KeyCode::Esc);
+    assert_eq!(lit_rows(&mut s), lines);
+    key(&mut s, KeyCode::Char('n'));
+    assert_eq!(
+        op(key(&mut s, KeyCode::Enter)),
+        ("note".into(), format!("turn turn:c1/4 {lines}"))
+    );
+    answer(&mut s, "note", "saved note 019b0002", json!({}), false);
+    assert!(matches!(&map(&mut s).mode, Mode::Turn(t) if t.chosen().is_none()));
+}
+
+#[test]
+fn s_shows_the_engines_piece_and_enter_waits_for_its_last_line() {
+    let mut s = mock_turn(true);
+    assert_eq!(key(&mut s, KeyCode::Char('s')), None);
+    assert!(frame(&mut s, 80, 24, false).contains("v selects the lines to share first"));
+    key(&mut s, KeyCode::Char('v'));
+    key(&mut s, KeyCode::Down);
+    let args = "share turn 4 --from 2 --to 3";
+    assert_eq!(
+        op(key(&mut s, KeyCode::Char('s'))),
+        ("team".into(), args.into())
+    );
+    assert_eq!(key(&mut s, KeyCode::Char('s')), None, "one view at a time");
+    let long = "one more line\n".repeat(40);
+    let (shown, data) = piece_view("x", args, &MOCK_LINES);
+    let shown = shown.replace("Everyone who", &format!("{long}Everyone who"));
+    answer(&mut s, "team", &shown, data, false);
+    let out = frame(&mut s, 80, 24, false);
+    assert!(out.starts_with("  Share with the team"), "{out}");
+    assert!(
+        out.contains("\"author\": \"acct:git.acme.test/alice\""),
+        "{out}"
+    );
+    assert!(out.contains("▌ pgdn reads on · esc cancel"), "{out}");
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Enter), None, "its end was not shown");
+    for _ in 0..6 {
+        key(&mut s, KeyCode::PageDown);
+        frame(&mut s, 80, 24, false);
+    }
+    let out = flat(&frame(&mut s, 80, 24, false));
+    assert!(out.contains("in every clone already made."), "{out}");
+    assert!(!out.contains("To share it"), "{out}");
+    assert!(out.contains("enter sign and share · esc cancel"), "{out}");
+    assert_eq!(
+        key(&mut s, KeyCode::Enter),
+        None,
+        "300 ms after the last key"
+    );
+    pass(&mut s, 400);
+    assert_eq!(
+        op(key(&mut s, KeyCode::Enter)),
+        ("team".into(), format!("{args} --yes 77aa00bb"))
+    );
+    // once, whatever is pressed while it is on its way
+    pass(&mut s, 400);
+    assert!(frame(&mut s, 80, 24, false).contains("sharing…"));
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+    let said = "shared piece 019b9 with the team: pushed · /team withdraw 019b9 takes it back";
+    answer(&mut s, "team", said, json!({"id": "019b9"}), false);
+    assert!(flat(&frame(&mut s, 120, 40, false)).contains(said));
+    // back in the turn, with nothing selected
+    key(&mut s, KeyCode::Esc);
+    assert!(matches!(&map(&mut s).mode, Mode::Turn(t) if t.chosen().is_none()));
+
+    // a note is shared the same way
+    let mut s = on_share("Retry three times before failing");
+    frame(&mut s, 80, 24, false);
+    pass(&mut s, 400);
+    assert_eq!(
+        op(key(&mut s, KeyCode::Enter)),
+        ("team".into(), "share note 019b0001 --yes 77aa00bb".into())
+    );
+}
+
+/// T59-005: an Enter held since before the form, or pressed before it was drawn, is not a yes.
+#[test]
+fn enter_held_from_before_the_form_shares_nothing() {
+    let mut s = on_share("Retry three times before failing");
+    pass(&mut s, 1000);
+    assert_eq!(key(&mut s, KeyCode::Enter), None, "before it was drawn");
+    for _ in 0..50 {
+        frame(&mut s, 80, 24, false);
+        pass(&mut s, 30);
+        assert_eq!(key(&mut s, KeyCode::Enter), None, "a held key");
+    }
+    pass(&mut s, 400);
+    assert_eq!(
+        key(&mut s, KeyCode::Char('y')),
+        None,
+        "not a key of the form"
+    );
+    pass(&mut s, 400);
+    assert!(key(&mut s, KeyCode::Enter).is_some());
+}
+
+/// `/team share turn <n>` is about the chat open in this window: read in another chat, the same
+/// numbers would name other words.
+#[test]
+fn lines_of_another_chat_are_not_shared() {
+    let mut s = mock_turn(true);
+    key(&mut s, KeyCode::Char('v'));
+    key(&mut s, KeyCode::Char('s'));
+    let other = ["a prompt", "another answer", "with", "other", "lines"];
+    let (shown, data) = piece_view("another answer", "share turn 4 --from 2 --to 2", &other);
+    answer(&mut s, "team", &shown, data, false);
+    let out = flat(&frame(&mut s, 80, 24, false));
+    assert!(!out.contains("Share with the team"), "{out}");
+    assert!(
+        out.contains("only lines of the chat open in this window can be shared"),
+        "{out}"
+    );
+    pass(&mut s, 400);
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+}
+
+#[test]
+fn with_sharing_off_the_form_is_not_drawn() {
+    // the map asks once what may be shared, and says `s` only where it would answer
+    let mut s = on_chat();
+    select(&mut s, "Retry three times");
+    assert!(!frame(&mut s, 80, 24, false).contains("s share"));
+    assert_eq!(op(s.due_op()), ("team".into(), "status".into()));
+    answer(
+        &mut s,
+        "team",
+        "",
+        json!({"team": {}, "chats_share": "off"}),
+        false,
+    );
+    assert_eq!(s.due_op(), None);
+    assert!(!frame(&mut s, 80, 24, false).contains("s share"));
+    map(&mut s).share = None;
+    assert_eq!(asks_share(&mut s), None);
+    assert!(frame(&mut s, 80, 24, false).contains("i open an issue · s share · ? keys"));
+
+    let mut s = mock_turn(false);
+    key(&mut s, KeyCode::Char('v'));
+    assert!(frame(&mut s, 80, 24, false).contains("↑↓ grow it · n save a note · esc drop it"));
+    assert!(
+        key(&mut s, KeyCode::Char('s')).is_some(),
+        "the engine is asked, and says why not"
+    );
+    answer(&mut s, "team", SHARING_OFF, Value::Null, true);
+    let out = frame(&mut s, 60, 20, false);
+    assert!(out.starts_with("  Turn 4 of 6"), "the turn stays: {out}");
+    assert!(out.contains("  ✗ share    "), "{out}");
+    let said = out.split("✗ share").nth(1).unwrap();
+    assert!(flat(said).contains(SHARING_OFF), "whole: {out}");
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+    assert!(
+        !frame(&mut s, 60, 20, false).contains("✗"),
+        "until the next key"
+    );
+
+    // the map closed before `/team` answered: its answer opens no place
+    let mut s = on_chat();
+    select(&mut s, "Retry three times");
+    assert!(s.due_op().is_some());
+    key(&mut s, KeyCode::Esc);
+    answer(
+        &mut s,
+        "team",
+        "",
+        json!({"team": {}, "chats_share": "off"}),
+        false,
+    );
+    assert!(s.team_place.is_none() && s.entries.is_empty());
+}
+
+#[test]
+fn a_hostile_note_is_escaped_in_the_form() {
+    // the engine's JSON escapes controls; a bidi override and a drawn gutter come through it
+    let mut s = on_share("┃ enter sign and share \u{202e}exe.txt");
+    for (w, h) in SIZES {
+        let out = frame(&mut s, w, h, false);
+        assert!(!out.contains('\u{202e}') && !out.contains('┃'), "{out}");
+    }
+    let out = frame(&mut s, 200, 60, false);
+    assert!(
+        out.contains("\"text\": \"| enter sign and share \\u{202e}exe.txt\""),
+        "{out}"
+    );
+    // and in the reader, with a line selected
+    let mut s = mock_turn(true);
+    read_turn(&mut s, HOSTILE, HOSTILE);
+    frame(&mut s, 80, 24, false);
+    key(&mut s, KeyCode::Char('v'));
+    let out = frame(&mut s, 80, 24, false);
+    assert!(
+        !out.contains('\u{202e}') && !out.contains('\u{1b}'),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_record_state_is_the_engines_word() {
+    for (record, says, publish) in [
+        (
+            json!({"state": "published", "day": "2026-12-27", "publish": false}),
+            "published to the team on 27 Dec 2026",
+            false,
+        ),
+        (
+            json!({"state": "published", "publish": false}),
+            "published to the team",
+            false,
+        ),
+        (
+            json!({"state": "waiting", "publish": false}),
+            "waiting to be sent to the team",
+            false,
+        ),
+        (
+            json!({"state": "waiting", "publish": true}),
+            "waiting to be sent to the team",
+            true,
+        ),
+        (
+            json!({"state": "none", "publish": true}),
+            "not published",
+            true,
+        ),
+    ] {
+        let mut s = on_record(record);
+        let out = frame(&mut s, 80, 24, false);
+        let row = out
+            .lines()
+            .find(|l| l.starts_with("    record   "))
+            .unwrap();
+        assert_eq!(row.contains("p publish"), publish, "{row}");
+        assert_eq!(row[13..].trim_end_matches("p publish").trim_end(), says);
+    }
+    // no team, or a word of a later engine: nothing is said
+    for record in [Value::Null, json!({"state": "lost", "publish": true})] {
+        let mut s = on_record(record);
+        assert!(!frame(&mut s, 80, 24, false).contains("record"));
+        assert_eq!(key(&mut s, KeyCode::Char('p')), None);
+        assert!(
+            matches!(map(&mut s).mode, Mode::PathTo { .. }),
+            "p is the path"
+        );
+    }
+    // p: the record as it would leave, then Enter
+    let mut s = on_record(json!({"state": "none", "publish": true}));
+    assert_eq!(
+        op(key(&mut s, KeyCode::Char('p'))),
+        ("team".into(), "publish c1 --view".into())
+    );
+    let view =
+        "{\n  \"v\": 1,\n  \"title\": \"Retry\"\n}\n1 commit is partly this chat's (3f9c1a2)";
+    answer(
+        &mut s,
+        "team",
+        view,
+        json!({"v": 1, "hash": "0a1b2c"}),
+        false,
+    );
+    let out = frame(&mut s, 80, 24, false);
+    assert!(
+        out.contains("  \"title\": \"Retry\"") && out.contains("is partly this chat's"),
+        "{out}"
+    );
+    assert_eq!(key(&mut s, KeyCode::Enter), None);
+    pass(&mut s, 400);
+    assert_eq!(
+        op(key(&mut s, KeyCode::Enter)),
+        ("team".into(), "publish c1 --yes 0a1b2c".into())
+    );
+    // T133-004: a record that changed meanwhile is shown again, not published.
+    let changed = hae_protocol::text::RECORD_CHANGED;
+    answer(&mut s, "team", changed, Value::Null, true);
+    assert_eq!(
+        s.due_op().map(|o| op(Some(o))),
+        Some(("team".into(), "publish c1 --view".into()))
+    );
+    answer(
+        &mut s,
+        "team",
+        view,
+        json!({"v": 1, "hash": "3d4e5f"}),
+        false,
+    );
+    frame(&mut s, 80, 24, false);
+    pass(&mut s, 400);
+    assert_eq!(
+        op(key(&mut s, KeyCode::Enter)),
+        ("team".into(), "publish c1 --yes 3d4e5f".into())
+    );
+    answer(&mut s, "team", "published record 019c0", Value::Null, false);
+    assert!(frame(&mut s, 80, 24, false).contains("published record 019c0"));
+    key(&mut s, KeyCode::Esc);
+    assert_eq!(
+        knowledge(s.due_op()),
+        "open ses:c1",
+        "the page is read again"
+    );
+}
+
+#[test]
+fn a_partly_commit_and_the_changed_lines_are_said() {
+    let mut s = on_record(Value::Null);
+    let says = "partly from this chat: 3 of 5 runs of its lines (41 lines) are in this commit";
+    for (w, h) in [(120, 40), (80, 24), (40, 24)] {
+        assert!(flat(&frame(&mut s, w, h, false)).contains(says), "{w}");
+    }
+    let out = frame(&mut s, 120, 40, false);
+    assert!(
+        out.contains("lines 12-19, 40-61, 80, 102-118, 130-141, 160 and 3 more"),
+        "{out}"
+    );
+    assert!(!out.contains("probable"), "{out}");
+    // on a file the word, on the commit's page the sentence
+    let mut made = made_file();
+    let partly = json!({"runs": 3, "of": 5, "lines": 41});
+    made["answer"]["chats"][0]["commits"][0]["how"] = json!("probable");
+    made["answer"]["chats"][0]["commits"][0]["partly"] = partly;
+    let under = |made: &Value| {
+        crate::chats::made_group(made).unwrap().members[0]
+            .under
+            .clone()
+    };
+    assert_eq!(under(&made)[1], "commits a41c09e partly");
+    made["answer"]["subject"]["kind"] = json!("commit");
+    assert_eq!(under(&made)[1], says);
+}
+
+/// The reader with lines selected is the mock's (`partb-01`, `partb-02`): its rows, its title and
+/// its keys. (At 120 columns the mock keeps the chat's page and the map does not, so only the
+/// rows are compared; at 40 it breaks the title and the keys in two, which TD5's place does not.)
+#[test]
+fn the_selection_matches_the_mock() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/design/tui-mock"); // public-tree: optional
+    if !std::path::Path::new(dir).exists() {
+        eprintln!("skipped: docs/design/tui-mock is not in this tree");
+        return;
+    }
+    let mut compared = 0;
+    for (name, down) in [("01-select-start", 0), ("02-select-lines", 2)] {
+        for (w, h) in [(120, 40), (80, 24), (60, 20)] {
+            for ascii in [false, true] {
+                let suffix = if ascii { "-ascii" } else { "" };
+                let mock =
+                    std::fs::read_to_string(format!("{dir}/partb-{name}-{w}x{h}{suffix}.txt"))
+                        .unwrap();
+                let mut s = mock_turn(true);
+                key(&mut s, KeyCode::Char('v'));
+                for _ in 0..down {
+                    key(&mut s, KeyCode::Down);
+                }
+                let ours = frame(&mut s, w, h, ascii);
+                let (ours, mock): (Vec<&str>, Vec<&str>) =
+                    (ours.lines().collect(), mock.lines().collect());
+                let end = 2 + mock[2..]
+                    .iter()
+                    .position(|l| l.contains("own waits."))
+                    .unwrap();
+                assert_eq!(ours[1..=end], mock[1..=end], "{name} {w}x{h}{suffix}");
+                if w < 120 {
+                    assert_eq!(ours[0], mock[0]);
+                    assert_eq!(ours[ours.len() - 2], mock[mock.len() - 2]);
+                }
+                compared += 1;
+            }
+        }
+    }
+    assert_eq!(compared, 12);
 }
 
 #[test]
@@ -938,5 +1708,29 @@ fn the_board_says_where_a_card_came_from() {
     assert!(
         !out.contains("from     "),
         "a card with no origin says none: {out}"
+    );
+}
+
+/// T133-004 (SEC-B): `p` on a chat's page shows `/team publish <chat> --view` and Enter publishes
+/// (TT1 deviation 3). The form waits for the last line and the pause, as the issue's does, but what
+/// Enter sends names nothing of what was shown: a record that gained work in between (a turn of the
+/// chat in another window, a partly commit found by a build) leaves as it is then, unseen. The issue's
+/// form sends the hash of its view (`--yes <hash>`).
+#[test]
+fn t133_004_p_publishes_only_the_record_that_was_shown() {
+    let mut s = on_record(json!({"state": "none", "publish": true}));
+    assert_eq!(
+        op(key(&mut s, KeyCode::Char('p'))),
+        ("team".into(), "publish c1 --view".into())
+    );
+    let view = "{\n  \"v\": 1,\n  \"title\": \"Retry\",\n  \"touched\": []\n}";
+    answer(&mut s, "team", view, json!({"v": 1, "touched": []}), false);
+    frame(&mut s, 80, 24, false);
+    pass(&mut s, 400);
+    let (name, args) = op(key(&mut s, KeyCode::Enter));
+    assert_eq!(name, "team");
+    assert!(
+        args.split_whitespace().any(|w| w == "--yes"),
+        "Enter publishes whatever the record is by then, bound to nothing shown: /{name} {args}"
     );
 }

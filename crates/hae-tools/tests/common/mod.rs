@@ -17,6 +17,9 @@ pub struct RecordingGate {
     pub reject: Mutex<Vec<String>>,
     /// The gate says the model reads images.
     pub images: std::sync::atomic::AtomicBool,
+    /// Each `before_write` and `after_write`, as one line, with how many asks came before it and
+    /// what the file held on the disk at that moment.
+    pub writes: Mutex<Vec<String>>,
 }
 
 impl RecordingGate {
@@ -32,6 +35,30 @@ impl RecordingGate {
 impl PermissionGate for RecordingGate {
     fn reads_images(&self) -> bool {
         self.images.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn before_write<'a>(&'a self, file: hae_tools::Replaced<'a>) -> BoxFuture<'a, ()> {
+        let bytes = String::from_utf8_lossy(file.bytes.unwrap()).into_owned();
+        let on_disk = std::fs::read_to_string(file.real).unwrap_or_default();
+        self.writes.lock().unwrap().push(format!(
+            "before {} existed={} mode={:o} linked={} asks={} {bytes:?} disk={on_disk:?}",
+            file.real.file_name().unwrap().display(),
+            file.existed,
+            file.mode.unwrap_or(0),
+            file.linked,
+            self.asks.lock().unwrap().len(),
+        ));
+        Box::pin(async {})
+    }
+
+    fn after_write<'a>(&'a self, real: &'a Path, bytes: &'a [u8]) -> BoxFuture<'a, ()> {
+        let on_disk = std::fs::read_to_string(real).unwrap();
+        self.writes.lock().unwrap().push(format!(
+            "after {} {:?} disk={on_disk:?}",
+            real.file_name().unwrap().display(),
+            String::from_utf8_lossy(bytes),
+        ));
+        Box::pin(async {})
     }
 
     fn ask(&self, request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {

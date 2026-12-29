@@ -34,6 +34,7 @@ fn source_files(ui: &Path) -> Vec<String> {
     }
     let mut files: Vec<String> = [
         "index.html",
+        "terminal.html",
         "package.json",
         "package-lock.json",
         "vite.config.ts",
@@ -101,20 +102,23 @@ fn row_licences_the_notices_cover_every_bundled_entry() {
 #[test]
 fn index_html_is_safe_under_the_csp_and_complete() {
     let web = repo().join("crates/hae-serve/web");
-    let html = std::fs::read_to_string(web.join("index.html")).unwrap();
+    for name in ["index.html", "terminal.html"] {
+        document_is_safe(&web, name);
+    }
+    for file in ["THIRD-PARTY.json", "THIRD-PARTY-NOTICES.txt"] {
+        assert!(web.join(file).is_file(), "{file} missing");
+    }
+}
+
+fn document_is_safe(web: &Path, name: &str) {
+    let html = std::fs::read_to_string(web.join(name)).unwrap();
     let lower = html.to_ascii_lowercase();
     for (at, _) in lower.match_indices("<script") {
         let tag = &lower[at..at + lower[at..].find('>').unwrap()];
-        assert!(
-            tag.contains(" src="),
-            "inline <script> in index.html: {tag}"
-        );
+        assert!(tag.contains(" src="), "inline <script> in {name}: {tag}");
     }
-    assert!(
-        !lower.contains("style="),
-        "a style= attribute in index.html"
-    );
-    assert!(!lower.contains("<style"), "a <style> element in index.html");
+    assert!(!lower.contains("style="), "a style= attribute in {name}");
+    assert!(!lower.contains("<style"), "a <style> element in {name}");
     let mut referenced = 0;
     for quote in ["src=\"", "href=\""] {
         for (at, _) in html.match_indices(quote) {
@@ -123,24 +127,18 @@ fn index_html_is_safe_under_the_csp_and_complete() {
             if let Some(asset) = value.strip_prefix('/') {
                 assert!(
                     web.join(asset).is_file(),
-                    "index.html names a missing file: {value}"
+                    "{name} names a missing file: {value}"
                 );
                 referenced += 1;
             } else {
                 assert!(
                     value.starts_with("data:"),
-                    "index.html loads from elsewhere: {value}"
+                    "{name} loads from elsewhere: {value}"
                 );
             }
         }
     }
-    assert!(
-        referenced >= 2,
-        "index.html references no script or stylesheet"
-    );
-    for file in ["THIRD-PARTY.json", "THIRD-PARTY-NOTICES.txt"] {
-        assert!(web.join(file).is_file(), "{file} missing");
-    }
+    assert!(referenced >= 2, "{name} references no script or stylesheet");
 }
 
 #[test]
@@ -160,7 +158,8 @@ fn the_bundle_stays_small() {
     }
     let total = size(&repo().join("crates/hae-serve/web"));
     assert!(
-        total <= 1536 * 1024,
-        "web bundle is {total} bytes (limit 1.5 MiB)"
+        // 0.3.2: the terminal emulator's document is 0.36 MiB of it (TERMINAL-PANE.md).
+        total <= 2048 * 1024,
+        "web bundle is {total} bytes (limit 2 MiB)"
     );
 }

@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ? attached 320-before.png
+             nemotron-3-ultra cannot see pictures: it gets
+             the name only - /model
+> Why is the message cut off?
+  manual - nemotron-3-ultra - high                     hae

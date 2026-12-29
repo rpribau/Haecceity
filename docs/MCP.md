@@ -2,8 +2,8 @@
 
 **In the page** (`hae serve --open`): **Settings › Connections › Add a server**, from the registry, at an address, or a
 program on this computer ([WEB-UI.md](WEB-UI.md#connections-add-a-server)). A server's name in the list opens its waits,
-its tools, **What it needs to sign in** (below) and **Remove**; the switch uses or stops it in this project. A sign-in
-(OAuth) is still done with the commands below. The page and the commands write the same file.
+its tools, **What it needs to sign in** (below), **Sign in** for a server with a sign-in page, and **Remove**; the switch uses or stops it in this project. The page and
+the commands write the same file.
 
 ## From the command line
 
@@ -104,7 +104,7 @@ the server `mcp_catalog.url` names in your own config): **Settings › Connectio
 - **The address is checked once, when you add it.** The chat's MCP client connects later to whatever the name then
   resolves to; a name that changes to a private address is not refused again.
 - **After adding**, the server is yours as with `hae mcp add`: it starts in your next chat without a trust approval;
-  a sign-in is `hae mcp login <name>`. Nothing updates by itself: when the registry changes the record, its recipe
+  a sign-in is **Sign in** in its sheet, or `hae mcp login <name>`. Nothing updates by itself: when the registry changes the record, its recipe
   says so; remove and add it again to take the new one. Where it came from is `<data_dir>/mcp-catalog.json`; **Remove**
   in the list is for a server listed there whose entry still points at the same host; any other is removed in its
   sheet, or with `hae mcp remove`.
@@ -117,6 +117,10 @@ name and version (`Haecceity-Fetch/<version>`); nothing is asked in the backgrou
 Most hosted MCP servers (Linear, Sentry, Notion, GitHub, …) want you to sign in. When one does, it shows
 `needs sign-in` (in `/mcp`, `hae mcp get <name> --probe` and the status line's `mcp` count with `!`) with the
 command to run.
+
+**In the page:** **Settings › Connections**, **Sign in** beside the server. It shows the address of the sign-in page and opens it
+in a new tab when you click it; an address that is not on the server's own host, and a host other than the page's that gets the
+answer, are named first. The token never reaches the page. In a terminal:
 
 ```sh
 hae mcp add linear https://mcp.linear.app/mcp   # once
@@ -146,6 +150,8 @@ before it expires, and sent only to that server's exact URL, by a client that fo
   sign-in, and the Authenticate choice on the trust screen for an approved project server) starts the same sign-in:
   your browser opens, the address is also in `/mcp`, and the server reconnects when it is done. There is no paste-back
   in a session: use `hae mcp login --no-browser` in a terminal for that.
+- **What is refused**: a server that is not on this computer may not name an address of this computer (`127.0.0.1`, `localhost`) as
+  its sign-in page, and a sign-in is never kept inside a git work tree.
 - **What it never does**: put the token in an environment variable, a command line, a log, an event, the trace, a
   session file or an error message; send it to another host; let the model's tools reach the token folder (`read`,
   `grep`, `glob`, `list`, `edit` are denied there and a `bash` command naming it is refused in every mode). A server
@@ -285,4 +291,32 @@ was kept and what was not:
 [2 more pictures were not kept]
 ```
 
-A picture inside an embedded resource, a link to one, and the pictures of a call that failed are not kept.
+A picture inside an embedded resource, a link to one, and the pictures of a call that failed are not kept. The links and files a
+result holds are named in it, a result that is only structured data is shown as JSON, and sound is named and not kept.
+
+## A server's prompts: `/server:prompt`
+
+A prompt that a connected server offers is a command: type `/linear:triage`, with its arguments after it. The page and the
+terminal list them with the server's name.
+
+The text it brings is the server's, not yours. It is shown to you whole each time before it goes, with Send and Cancel, in every
+permission mode, `yolo` included; there is no "always". Afterwards the message says which server it is from and opens to the text
+that went. It allows nothing by itself.
+
+`/mcp` lists a server's prompts and says why one is not offered: a command of yours keeps its name, and a server gives at most 50.
+`mcp.<name>.prompts: false` turns them off for a server; a project can only turn them off. `hae run` and subagents cannot use them.
+Cancelling does not give back what you had attached.
+
+## A server's resources: `@server:`
+
+Type `@` and the server's name and `:` in the message (`@linear:export`) to see what the server can give, found by name or
+address. Choosing one attaches it: the server is asked for it when the message goes, for at most 10 seconds. Text goes up to
+50 KB and 2,000 lines; a picture as any attached picture; anything else is refused by name. The list shows 200 at a time; type
+part of the name to find the rest. `/mcp resources <server> [filter]` prints the same list.
+
+The agent has two tools for it, `<server>_resources_list` and `<server>_resources_read`, which ask as the server's other tools do
+and follow `include` and `exclude`. A tool of the server's own by that name stays, and `/mcp` says so.
+
+What a resource says is the server's text, and the model is told it is content, not instructions. Haecceity never opens a
+resource's address itself. `mcp.<name>.resources: false` turns all of it off for a server. The
+first 5,000 resources of a server are known; templates and subscriptions are not used.

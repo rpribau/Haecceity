@@ -703,6 +703,8 @@ fn label(path: &[String]) -> String {
         "mcp.*.include" => "Tools it offers",
         "mcp.*.exclude" => "Tools it does not offer",
         "mcp.*.max_output_chars" => "Longest answer of one of its tools",
+        "mcp.*.prompts" => "Prompts",
+        "mcp.*.resources" => "Resources",
         "mcp.*.headers" => "Headers it sends",
         "mcp.*.environment" => "Variables it gets",
         "mcp.*.oauth.client_id" => "Sign-in: its client id",

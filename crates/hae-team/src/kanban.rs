@@ -60,7 +60,7 @@ pub fn status(team: &dyn Store, card: &str, stalled_days: u32, now: u64) -> crat
         .node(card)?
         .filter(Node::live)
         .ok_or_else(|| crate::TeamError::Invalid(format!("no card {card}")))?;
-    Ok(compute(team, &node, stalled_days, now)?.0)
+    Ok(compute(team, &node, stalled_days, now, true)?.0)
 }
 
 /// What the rule saw besides the status: the board's chips.
@@ -77,6 +77,8 @@ fn compute(
     card: &Node,
     stalled_days: u32,
     now: u64,
+    // Count this machine's unpublished work ([`LOCAL`]): not for what leaves the machine.
+    local: bool,
 ) -> crate::Result<(Status, Facts)> {
     let mut facts = Facts::default();
     let links = team.card_links(&card.key)?;
@@ -134,7 +136,7 @@ fn compute(
                 }
             }
             // This person's own work here (`LOCAL`): the link's time, not the account's.
-            NodeKind::Account => {
+            NodeKind::Account if local => {
                 last_event = last_event.max(link.valid_from);
                 branch_recent |=
                     link.trust == Trust::Structural && recent(link.valid_from, stalled_days, now);
@@ -449,7 +451,7 @@ pub fn state_line(
     let mut parts = Vec::new();
     let repo = match node.kind {
         NodeKind::Card => {
-            let (status, _) = compute(team, node, stalled_days, now)?;
+            let (status, _) = compute(team, node, stalled_days, now, true)?;
             parts.push(format!("lane {}", status.lane.as_str()));
             if status.stalled {
                 parts.push("stalled".to_owned());
@@ -602,6 +604,27 @@ pub fn board(
     stalled_days: u32,
     now: u64,
 ) -> crate::Result<Board> {
+    board_of(team, repository, stalled_days, now, true)
+}
+
+/// T133-002: the board as the team's files say it, for what leaves this machine: nothing of
+/// [`LOCAL`] moves a card, dates it or marks it stalled.
+pub fn published_board(
+    team: &dyn Store,
+    repository: Option<&str>,
+    stalled_days: u32,
+    now: u64,
+) -> crate::Result<Board> {
+    board_of(team, repository, stalled_days, now, false)
+}
+
+fn board_of(
+    team: &dyn Store,
+    repository: Option<&str>,
+    stalled_days: u32,
+    now: u64,
+    local: bool,
+) -> crate::Result<Board> {
     let nodes = nodes_of(team, &[NodeKind::Card, NodeKind::Session])?;
     let mut lanes: BTreeMap<Lane, Vec<BoardCard>> =
         Lane::ALL.iter().map(|l| (*l, Vec::new())).collect();
@@ -610,7 +633,7 @@ pub fn board(
         if repository.is_some_and(|r| repo.as_deref() != Some(r)) || closes(team, card)?.is_some() {
             continue;
         }
-        let (status, facts) = compute(team, card, stalled_days, now)?;
+        let (status, facts) = compute(team, card, stalled_days, now, local)?;
         // A number or a key someone once named and no file or forge ever described: nothing is
         // left to show once its pin and links are gone (T96-005).
         if card.label == card.key && status.by == "default" && facts.maybe == 0 {
@@ -629,9 +652,13 @@ pub fn board(
         let history: Vec<LaneChange> = (card.extra.get("history").cloned())
             .and_then(|h| serde_json::from_value(h).ok())
             .unwrap_or_default();
-        let since = (card.extra.get("status").and_then(Value::as_str)
+        let (lane_key, since_key) = match local {
+            true => ("status", "since"),
+            false => ("published_status", "published_since"),
+        };
+        let since = (card.extra.get(lane_key).and_then(Value::as_str)
             == Some(status.lane.as_str()))
-        .then(|| card.extra.get("since").and_then(Value::as_u64))
+        .then(|| card.extra.get(since_key).and_then(Value::as_u64))
         .flatten();
         lanes.entry(status.lane).or_default().push(BoardCard {
             key: card.key.clone(),
@@ -718,9 +745,16 @@ pub fn record(team: &dyn Store, stalled_days: u32, now: u64) -> crate::Result<u6
     let mut batch = hae_knowledge::Batch::default();
     let mut changed = 0;
     for card in nodes_of(team, &[NodeKind::Card])? {
-        let (status, _) = compute(team, &card, stalled_days, now)?;
+        let (status, _) = compute(team, &card, stalled_days, now, true)?;
+        // T133-002: the day of the lane the export says, kept apart from this machine's.
+        let published = compute(team, &card, stalled_days, now, false)?
+            .0
+            .lane
+            .as_str();
+        let moved = card.extra.get("published_status").and_then(Value::as_str) != Some(published);
         let before = card.extra.get("status").and_then(Value::as_str);
-        let same = before == Some(status.lane.as_str())
+        let same = !moved
+            && before == Some(status.lane.as_str())
             && card.extra.get("status_by").and_then(Value::as_str) == Some(status.by.as_str())
             && card.extra.get("stalled").and_then(Value::as_bool) == Some(status.stalled);
         if same {
@@ -746,6 +780,10 @@ pub fn record(team: &dyn Store, stalled_days: u32, now: u64) -> crate::Result<u6
             history.truncate(HISTORY_MAX);
             extra["history"] = json!(history);
             extra["since"] = json!(now);
+        }
+        if moved {
+            extra["published_status"] = json!(published);
+            extra["published_since"] = json!(now);
         }
         extra["status"] = json!(status.lane.as_str());
         extra["status_by"] = json!(status.by);
@@ -786,7 +824,7 @@ pub fn me_cards(
         let Some(card) = team.node(&key)?.filter(Node::live) else {
             continue;
         };
-        let (status, _) = compute(team, &card, stalled_days, now)?;
+        let (status, _) = compute(team, &card, stalled_days, now, true)?;
         out.push(hae_knowledge::MeCard {
             repository: card_repository(&card).unwrap_or_default(),
             title: card.label.clone(),

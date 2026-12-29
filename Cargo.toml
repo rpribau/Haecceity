@@ -166,6 +166,8 @@ wiremock = "0.6"
 insta = { version = "1.49", features = ["json", "redactions"] }
 vt100 = "0.18"
 portable-pty = "0.9"
+# `poll` on a descriptor without `unsafe` (T124-004); `portable-pty` already builds it
+filedescriptor = "0.8"
 rstest = "0.28"
 tempfile = "3.27"
 assert_cmd = "2"

@@ -455,7 +455,8 @@ pub fn is_picture(bytes: &[u8]) -> Result<bool, NotRead> {
     image_or_text(Path::new(""), bytes, true).map(|image| image.is_some())
 }
 
-/// PNG, JPEG, GIF or WebP by their first bytes, with width and height when the header has them.
+/// PNG, JPEG, GIF or WebP by their first bytes, with the width and height they are drawn at when
+/// the headers say it.
 pub fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
@@ -470,10 +471,14 @@ pub fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
     let le32 = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         let be32 = |i: usize| Some(be16(i)? << 16 | be16(i + 2)?);
-        return Some(("image/png", be32(16).zip(be32(20))));
+        // Only an `IHDR` in first place holds the size a decoder obeys.
+        let size = (b.get(12..16) == Some(b"IHDR"))
+            .then(|| be32(16).zip(be32(20)))
+            .flatten();
+        return Some(("image/png", size));
     }
     if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        return Some(("image/gif", le16(6).zip(le16(8))));
+        return Some(("image/gif", gif_size(b)));
     }
     if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
         let size = match b.get(12..16) {
@@ -498,6 +503,9 @@ pub fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
             break None;
         };
         match marker {
+            // Not a segment: a decoder scans on past `FF 00`, so a "length" here would skip over
+            // the frame header it reads.
+            0x00 => break None,
             0xff => i += 1,
             0x01 | 0xd0..=0xd9 => i += 2,
             0xc0..=0xcf if ![0xc4, 0xc8, 0xcc].contains(&marker) => {
@@ -510,6 +518,60 @@ pub fn sniff_image(b: &[u8]) -> Option<(&'static str, Option<(u32, u32)>)> {
         }
     };
     Some(("image/jpeg", size))
+}
+
+/// The size a GIF is drawn at: the logical screen and every frame's right and bottom edges, since
+/// a decoder draws a frame larger than its screen (T121-002). No pixel is decoded. `None`: a block
+/// decoders do not agree on, so no size can be trusted.
+fn gif_size(b: &[u8]) -> Option<(u32, u32)> {
+    let le16 = |i: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            b.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let table = |flags: u8| {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            3usize << ((flags & 7) + 1)
+        }
+    };
+    let (mut width, mut height) = (le16(6)?, le16(8)?);
+    let mut i = 13 + b.get(10).map_or(0, |&flags| table(flags));
+    loop {
+        match b.get(i) {
+            // The trailer, or a file that stops short: decoders draw what came.
+            None | Some(0x3b) => break,
+            Some(0x00) => {
+                i += 1;
+                continue;
+            }
+            Some(0x2c) => {
+                if let (Some(x), Some(w)) = (le16(i + 1), le16(i + 5)) {
+                    width = width.max(x + w);
+                }
+                if let (Some(y), Some(h)) = (le16(i + 3), le16(i + 7)) {
+                    height = height.max(y + h);
+                }
+                // the descriptor, its colour table and the LZW code size
+                i += 11 + b.get(i + 9).map_or(0, |&flags| table(flags));
+            }
+            // A graphic control block shorter than 4 is read as 4 by some decoders.
+            Some(0x21) if b.get(i + 1) == Some(&0xf9) && b.get(i + 2).is_some_and(|&n| n < 4) => {
+                return None;
+            }
+            Some(0x21) => i += 2,
+            Some(_) => return None,
+        }
+        // Sub-blocks, to the empty one.
+        while let Some(&n) = b.get(i) {
+            i += 1 + usize::from(n);
+            if n == 0 {
+                break;
+            }
+        }
+    }
+    Some((width, height))
 }
 
 /// Extension list, a NUL byte, or > 30 % non-printable bytes in the first 4 KiB.

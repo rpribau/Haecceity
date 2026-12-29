@@ -9,7 +9,10 @@ use hae_protocol::{PermissionMode, PermissionRequest, keys};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, DialogView, is_plan, is_question, question_options};
+use crate::app::{
+    AppState, DialogView, is_attach, is_plan, is_question, is_server_prompt, is_snippet,
+    question_options,
+};
 use crate::chrome::{self, Grid, L, MARGIN, lead, lr, pad, quoted, row, styled};
 use crate::render::{diff_visible, trust_lines, visible};
 use crate::theme::{self, Role};
@@ -164,7 +167,7 @@ fn words(request: &PermissionRequest) -> Words {
 /// gutter), an indentation of up to 16 spaces stays as it is, every other hidden character is
 /// shown (T45-013); a deeper indentation is shown as its count, so padding cannot push the rest
 /// of a line out of sight.
-fn lines_visible(text: &str) -> String {
+pub(crate) fn lines_visible(text: &str) -> String {
     let line = |l: &str| {
         let body = l.trim_start_matches(' ');
         match l.len() - body.len() {
@@ -197,6 +200,36 @@ fn quote(g: Grid, label: &str, text: &str, exact: bool) -> Vec<L> {
         out.remove(0);
     }
     out
+}
+
+/// A line a screen reader hears, wrapped to the width and never cut.
+fn spoken_wrap(g: Grid, text: &str) -> Vec<String> {
+    chrome::wrap(text, g.w.saturating_sub(MARGIN).max(1))
+}
+
+/// Text of theirs between the harness's quotes: no character of it ends them (T82-007, T87-010).
+fn unquoted(text: &str) -> String {
+    one_quote(&visible(text).replace(quote_like, "'"))
+}
+
+/// For a screen reader: the command or the file an ask is about, when it can stand whole and exact
+/// between quotes in the question's own line; anything else stays in the form above it.
+fn spoken_object(request: &PermissionRequest) -> Option<String> {
+    let meta = |k: &str| request.metadata.get(k).and_then(|v| v.as_str());
+    if !theme::reader() || trust_lines(request).is_some() || request.metadata.get("mcp").is_some() {
+        return None;
+    }
+    let text = if request.permission == keys::BASH {
+        meta("command").map_or_else(|| request.patterns.join("\n"), str::to_owned)
+    } else {
+        meta("filepath")?.to_owned()
+    };
+    let exact = text.len() <= 200
+        && !text.is_empty()
+        && text == text.trim()
+        && !text.contains("  ")
+        && unquoted(&text) == text;
+    exact.then_some(text)
 }
 
 /// `text` cut to `max` characters; `Some` with the shown text when it was cut.
@@ -234,6 +267,33 @@ fn counts(diff: &str) -> String {
         }
     }
     format!("+{add} {}{del}", theme::glyph(theme::MINUS))
+}
+
+/// The harness's own sentence at the value column, wrapped at words.
+fn told(g: Grid, label: &str, text: &str) -> Vec<L> {
+    let indent = if g.narrow { MARGIN + 4 } else { g.vcol() };
+    let avail = g.w.saturating_sub(indent + MARGIN).max(1);
+    let mut lines = chrome::wrap(text, avail).into_iter();
+    let first = match (g.narrow, label.is_empty()) {
+        // the label stands on its own line, or there is none
+        (true, true) => String::new(),
+        (true, false) => String::new(),
+        _ => lines.next().unwrap_or_default(),
+    };
+    let mut out = if g.narrow && label.is_empty() {
+        Vec::new()
+    } else {
+        field(g, label, &first, Role::Ink)
+    };
+    out.extend(lines.map(|l| Line::from(vec![pad(indent), styled(l, Role::Ink)])));
+    out
+}
+
+/// What the person attached is a folder outside the project: its files would be listed.
+fn lists(request: &PermissionRequest) -> bool {
+    request.permission == keys::EXTERNAL_DIRECTORY
+        && (request.metadata.get("filepath").and_then(|p| p.as_str()))
+            .is_some_and(|p| p.ends_with('/') || std::path::Path::new(p).is_dir())
 }
 
 /// An engine field: label at the margin, the engine's words from the value column.
@@ -285,6 +345,30 @@ impl AppState {
                 Act::Feedback,
             ));
             return out;
+        }
+        // AT6: a snippet is saved or not, a person's own reference read or not: never always.
+        if is_snippet(request) {
+            return if request.metadata.get("old_text").is_some() {
+                vec![
+                    c("s", "replace it", Act::Once),
+                    c("n", "keep the old one", Act::Reject),
+                ]
+            } else {
+                vec![
+                    c("s", "save it", Act::Once),
+                    c("n", "don't save", Act::Reject),
+                ]
+            };
+        }
+        if is_server_prompt(request) {
+            return vec![c("s", "send", Act::Once), c("c", "cancel", Act::Reject)];
+        }
+        if is_attach(request) {
+            let verb = if lists(request) { "list" } else { "read" };
+            return vec![
+                c("o", &format!("{verb} once"), Act::Once),
+                c("r", &format!("don't {verb}"), Act::Reject),
+            ];
         }
         let w = words(request);
         let mut out = vec![c("o", w.once, Act::Once)];
@@ -372,6 +456,14 @@ impl AppState {
             }
         };
         let mark = || Some(styled(theme::glyph(theme::WAIT), Role::Attn));
+        // §10.2: the line `Question: …` under the form says this, but not how many wait
+        let state = |verb: &str, value: Vec<Span<'static>>, only: bool| {
+            if theme::reader() && more == 1 && !only {
+                Vec::new()
+            } else {
+                row(g, mark(), verb, value, Vec::new())
+            }
+        };
         let mut head = vec![Line::default()];
         let mut region = Vec::new();
         let mut tail = Vec::new();
@@ -393,15 +485,20 @@ impl AppState {
                 ),
             ];
             of(&mut value);
-            head.extend(row(g, mark(), "plan", value, Vec::new()));
-            region = self.plan_rows(request, g);
+            head.extend(state("plan", value, false));
+            if !theme::reader() {
+                region = self.plan_rows(request, g);
+            }
             return Form { head, region, tail };
         }
 
         if is_question(request) {
             let mut value = vec![styled("a question for you", Role::Attn)];
             of(&mut value);
-            head.extend(row(g, mark(), "ask", value, Vec::new()));
+            head.extend(state("ask", value, false));
+            if theme::reader() {
+                return Form { head, region, tail };
+            }
             let (question, cut) = capped(text("question").unwrap_or_default(), QUESTION_MAX);
             region.extend(quote(g, "", &visible(&question), false));
             if cut {
@@ -439,6 +536,93 @@ impl AppState {
             return Form { head, region, tail };
         }
 
+        if is_snippet(request) {
+            let old = text("old_text");
+            let mut value = vec![wait()];
+            of(&mut value);
+            let verb = if old.is_some() { "replace" } else { "snippet" };
+            head.extend(row(g, mark(), verb, value, Vec::new()));
+            let name = text("name").unwrap_or_default();
+            head.extend(code(g, "name", &format!("/{}", visible(name))));
+            let does = text("description").unwrap_or_default();
+            let was = text("old_description").unwrap_or(does);
+            if does != was {
+                head.extend(quoted(g, None, "was", &visible(was), false));
+            }
+            if !does.is_empty() && (old.is_none() || does != was) {
+                head.extend(quoted(g, None, "does", &visible(does), false));
+            }
+            if let Some(old) = old {
+                region.extend(quoted(g, None, "now", &lines_visible(old), false));
+            }
+            let label = if old.is_some() { "new" } else { "text" };
+            let new = text("text").unwrap_or_default();
+            region.extend(quoted(g, None, label, &lines_visible(new), false));
+            // the engine's sentence (`because`), its name only when it is one
+            let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            let by = if plain {
+                format!("/{name}")
+            } else {
+                "its name".to_owned()
+            };
+            let what = format!(
+                "The agent wrote this. When you send it with {by}, the agent follows it as if you had typed it."
+            );
+            tail.extend(told(g, "", &what));
+            tail.push(Line::default());
+            return Form { head, region, tail };
+        }
+
+        if is_server_prompt(request) {
+            let mut value = vec![styled("this as your message?", Role::Attn)];
+            of(&mut value);
+            head.extend(row(g, mark(), "send", value, Vec::new()));
+            // the config's name, checked by the engine; anything else is not the engine's to say
+            let server = text("server").unwrap_or_default();
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            let who = match server {
+                "" => "The server".to_owned(),
+                s if s.chars().all(plain) => format!("The server {s}"),
+                _ => "The server".to_owned(),
+            };
+            let what =
+                format!("{who} wrote it, not you. The agent follows it as if you had typed it.");
+            head.extend(told(g, "", &what));
+            let sent = text("text").unwrap_or_default();
+            region.extend(quoted(g, None, "text", &lines_visible(sent), false));
+            tail.push(Line::default());
+            return Form { head, region, tail };
+        }
+
+        if is_attach(request) {
+            let list = lists(request);
+            let mut value = vec![wait()];
+            of(&mut value);
+            let verb = if list { "list" } else { "read" };
+            head.extend(row(g, mark(), verb, value, Vec::new()));
+            let paths = match text("filepath") {
+                Some(path) => vec![path],
+                None => request.patterns.iter().map(String::as_str).collect(),
+            };
+            let shown: Vec<String> = (paths.iter())
+                .map(|p| visible(&crate::attach::home_short(p)))
+                .collect();
+            region.extend(code(g, "path", &shown.join("\n")));
+            let outside = request.permission == keys::EXTERNAL_DIRECTORY;
+            let why = if list {
+                "outside the project; you attached it. The agent would get a list of its files"
+            } else if outside {
+                "outside the project; you attached it. What it says would go to the model and stay in this session"
+            } else if paths.iter().any(|p| hae_config::guarded_read(p)) {
+                "usually holds secrets; what it says would go to the model and stay in this session"
+            } else {
+                "you attached it; what it says would go to the model and stay in this session"
+            };
+            tail.extend(told(g, "why", why));
+            tail.push(Line::default());
+            return Form { head, region, tail };
+        }
+
         let w = words(request);
         let mut value = vec![wait()];
         let web = matches!(
@@ -461,7 +645,7 @@ impl AppState {
             value.push(styled(format!(" {dot} {}", counts(diff)), Role::Quiet));
         }
         of(&mut value);
-        head.extend(row(g, mark(), &w.verb, value, Vec::new()));
+        head.extend(state(&w.verb, value, web));
         // SUBAGENTS §7.2, S9 (SA7a W8): an ask from a subagent names it; the label is model
         // text, quoted, cut at 60
         let child = self.child_of(request);
@@ -497,7 +681,8 @@ impl AppState {
                 &lines_visible(&request.patterns.join("\n")),
             ));
         } else {
-            if let Some(path) = text("filepath") {
+            let spoken = spoken_object(request);
+            if let Some(path) = text("filepath").filter(|p| spoken.as_deref() != Some(*p)) {
                 head.extend(code(g, "file", &visible(path)));
             }
             if let Some(mcp) = meta.get("mcp") {
@@ -506,7 +691,9 @@ impl AppState {
                 head.extend(code(g, "tool", &visible(get("tool"))));
             }
             let mut what = false;
-            if let Some(command) = text("command") {
+            if request.permission == keys::BASH && spoken.is_some() {
+                what = true;
+            } else if let Some(command) = text("command") {
                 region.extend(code(g, "runs", &lines_visible(command)));
                 what = true;
             } else if request.permission == keys::BASH {
@@ -664,6 +851,20 @@ impl AppState {
     /// approving keys do not act yet. The feedback editor takes its place while open.
     pub(crate) fn keys_row(&self, request: &PermissionRequest, g: Grid) -> Vec<L> {
         let focus = self.ask_has_keys();
+        if theme::reader() {
+            // the empty composer says it itself
+            if !focus && self.input.is_empty() {
+                return Vec::new();
+            }
+            let text = self.spoken_keys(request, self.dialog_end_shown());
+            return (spoken_wrap(g, &text).into_iter().enumerate())
+                .map(|(i, l)| {
+                    let mut spans = lead(focus && i == 0);
+                    spans.push(styled(l, Role::Ink));
+                    Line::from(spans)
+                })
+                .collect();
+        }
         if let Some(fb) = &self.feedback {
             let label = if is_plan(request) {
                 "what to change: "
@@ -777,6 +978,10 @@ impl AppState {
     /// The most rows the key row can take for this ask at this width (its note included), so
     /// the composer's place can be sized before the frame decides what is live.
     pub(crate) fn keys_row_height(&self, request: &PermissionRequest, g: Grid) -> usize {
+        if theme::reader() {
+            let rows = |shown| spoken_wrap(g, &self.spoken_keys(request, shown)).len();
+            return rows(true).max(rows(false));
+        }
         // Measured with every choice drawn and the longest note: never shorter than a frame.
         let items: Vec<String> = if is_plan(request) || self.feedback.is_some() {
             return 1;
@@ -836,7 +1041,20 @@ impl AppState {
             self.keys_row_height(request, g)
         };
         let room = max.saturating_sub(keys_h);
-        let Form { head, region, tail } = self.form(request, g);
+        let Form {
+            mut head,
+            region,
+            mut tail,
+        } = self.form(request, g);
+        let reader = theme::reader();
+        if reader {
+            head.retain(|l| l.width() > 0);
+            tail.retain(|l| l.width() > 0);
+            tail.extend(
+                (spoken_wrap(g, &self.spoken_question(request)).into_iter())
+                    .map(|l| Line::from(styled(l, Role::Ink))),
+            );
+        }
         let (lines, window, at_end) = self.fit(g, head, region, tail, room);
         let too_small = window == 0 && !at_end;
         let seen = at_end || (!too_small && previous.as_ref().is_some_and(|v| v.seen));
@@ -850,9 +1068,11 @@ impl AppState {
             wait,
         });
         // Redrawn on the next tick so the key row changes when the keys go live.
-        self.dirty |= at_end && !self.approve_live();
+        self.dirty |= at_end && !self.approve_live() && !reader;
         // The plan's rows are drawn with what this frame made live.
-        let lines = if is_plan(request) && !too_small {
+        let lines = if reader {
+            crate::transcript::linear(lines)
+        } else if is_plan(request) && !too_small {
             let Form { head, region, tail } = self.form(request, g);
             self.fit(g, head, region, tail, room).0
         } else {
@@ -864,6 +1084,119 @@ impl AppState {
         } else {
             ([lines, keys].concat(), Vec::new())
         }
+    }
+
+    /// §10.2: the ask as one line: what it asks, then every choice with its key. What is too long or too
+    /// odd to stand between quotes is above it, behind the gutter.
+    fn spoken_question(&self, request: &PermissionRequest) -> String {
+        let text = |k: &str| request.metadata.get(k).and_then(|v| v.as_str());
+        let object = spoken_object(request);
+        let does = words(request);
+        let does = does.once.strip_suffix(" once").unwrap_or(does.once);
+        let what = if is_plan(request) {
+            "start the plan above?".to_owned()
+        } else if is_question(request) {
+            let (question, cut) = capped(text("question").unwrap_or_default(), QUESTION_MAX);
+            let more = if cut { " (it is longer)" } else { "" };
+            format!("\"{}\"{more}", unquoted(&question))
+        } else if is_snippet(request) && text("old_text").is_some() {
+            "replace the snippet above?".to_owned()
+        } else if is_snippet(request) {
+            "save the snippet above?".to_owned()
+        } else if is_server_prompt(request) {
+            "send the text above as your message?".to_owned()
+        } else if is_attach(request) {
+            let verb = if lists(request) { "list" } else { "read" };
+            format!("{verb} the path above?")
+        } else if let Some(object) = object {
+            let does = if request.permission == keys::BASH {
+                does.to_owned()
+            } else {
+                visible(&request.permission)
+            };
+            format!("{does} \"{object}\"?")
+        } else {
+            format!("{does} what is shown above?")
+        };
+        let choices = self.spoken_choices(request);
+        let sep = if choices.iter().any(|(_, w)| w.contains(',')) {
+            "; "
+        } else {
+            ", "
+        };
+        let choices: Vec<String> = choices.iter().map(|(k, w)| format!("{k} {w}")).collect();
+        format!("Question: {what} Choices: {}.", choices.join(sep))
+    }
+
+    /// The choices in words, each with the key that takes it: a digit where digits answer.
+    fn spoken_choices(&self, request: &PermissionRequest) -> Vec<(String, String)> {
+        let own = |k: &str, w: &str| (k.to_owned(), w.to_owned());
+        if is_question(request) {
+            let options = question_options(request);
+            let mut out: Vec<(String, String)> = (options.iter().enumerate())
+                .map(|(i, o)| {
+                    let (shown, cut) = capped(o, OPTION_MAX);
+                    let more = if cut { " (it is longer)" } else { "" };
+                    (
+                        (i + 1).to_string(),
+                        format!("\"{}\"{more}", unquoted(&shown)),
+                    )
+                })
+                .collect();
+            out.push(own("w", "write your own answer"));
+            out.push(own("r", "skip and end the turn"));
+            return out;
+        }
+        let digits = !(is_plan(request)
+            || is_snippet(request)
+            || is_server_prompt(request)
+            || is_attach(request));
+        (self.choices(request).into_iter())
+            .filter_map(|c| {
+                Some(match c.act {
+                    Act::Once if digits => own("1", "once"),
+                    Act::Always if digits => own("2", "always"),
+                    Act::Reject if digits => own("3", "no"),
+                    Act::Feedback if digits => return None,
+                    _ => own(c.key, &c.word),
+                })
+            })
+            .collect()
+    }
+
+    /// The line that stands still while an ask waits: which keys answer it, and what has to come
+    /// first (Tab, the rest of a tall ask).
+    pub(crate) fn spoken_keys(&self, request: &PermissionRequest, shown: bool) -> String {
+        if let Some(fb) = &self.feedback {
+            let label = if is_plan(request) {
+                "What to change"
+            } else if is_question(request) {
+                "Your answer"
+            } else {
+                "Why not"
+            };
+            return format!("{label}, Enter sends, Escape goes back: {fb}");
+        }
+        let choices = self.spoken_choices(request);
+        let mut keys: Vec<&str> = choices.iter().map(|(k, _)| k.as_str()).collect();
+        let last = keys.pop().unwrap_or_default();
+        let keys = format!("{} or {last}", keys.join(", "));
+        if !self.ask_has_keys() {
+            return if self.input.is_empty() {
+                format!("Waiting for your answer: press Tab, then {keys}.")
+            } else {
+                format!("To answer, press Tab, then {keys}.")
+            };
+        }
+        if !shown {
+            return format!("Page Down reads on. After the last line: {keys}.");
+        }
+        let mut out = format!("Waiting for your answer: {keys}.");
+        // Enter takes the choice the arrows moved to: said unless it refuses
+        if let Some(c) = self.selected().filter(|c| c.act != Act::Reject) {
+            out += &format!(" Enter: {}.", c.word);
+        }
+        out
     }
 
     /// The form in `room` rows: whole when it fits; else its quoted region in a window with the
@@ -915,10 +1248,13 @@ impl AppState {
     fn marker(&self, g: Grid, a: usize, b: usize, n: usize) -> Vec<L> {
         let dot = theme::glyph(theme::SEP);
         let (text, role) = if b < n {
+            let what = match self.front_request() {
+                Some(r) if is_snippet(r) => "saving",
+                Some(r) if is_server_prompt(r) => "sending",
+                _ => "the choice",
+            };
             (
-                format!(
-                    "lines {a}-{b} of {n} {dot} pgdn scrolls; the choice waits for the last line"
-                ),
+                format!("lines {a}-{b} of {n} {dot} pgdn scrolls; {what} waits for the last line"),
                 Role::Attn,
             )
         } else {

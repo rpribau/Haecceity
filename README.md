@@ -31,7 +31,8 @@ project, and the harness works to know *this* project, not projects in general.
   a key, kept on your machine. The agent reads it through a tool that answers with `file:line` evidence.
 - **It uses any model.** NVIDIA (the default), OpenRouter, OpenAI, Anthropic, local servers such as Ollama, or any
   OpenAI-compatible endpoint.
-- **It works where you do.** A terminal UI, a web UI, a headless command for scripts, and an editor protocol.
+- **It works where you do.** A terminal UI, a web UI, a desktop app on macOS, a headless command for scripts, and an editor
+  protocol.
 
 ## Install
 
@@ -42,10 +43,15 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/
 The script picks the build for your machine (macOS arm64 or x86_64; Linux x86_64 or aarch64 with glibc 2.35 or
 newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in `~/.local/bin`. It never uses `sudo`
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
-picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
+picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes what it installed.
+
+On macOS, from 0.3.2 on, it also installs the **desktop app**, `Haecceity` in the Applications folder of your home
+(`~/Applications`); put `HAE_NO_APP=1` before `sh` to leave it out. The app is not signed by Apple, so this line is the only
+way to get it: there is no app to download with a browser. Linux has no desktop app yet.
 
 **0.3.1 is the stable release**, and it is what the line above installs. To update from an earlier version, 0.3.0 or a
-0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are.
+0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are. Quit the
+desktop app first. If `~/.local/bin/hae` is a link you made yourself, remove it before: the script does not write through a link.
 What changed and the known limits are in the release notes ([`CHANGELOG.md`](CHANGELOG.md)).
 
 ### Building from source
@@ -109,6 +115,7 @@ Then, in the project folder:
 
 ```sh
 hae serve --open                                          # the web UI, on 127.0.0.1, paired with a one-time link
+hae app                                                   # the same page in a window of its own (macOS)
 hae run --check "cargo test" "fix the failing test"       # one headless turn; exit 4 if your check fails
 hae --model openrouter/<model>                            # any provider/model
 ```
@@ -193,7 +200,7 @@ observed. This is the interface playing a scripted turn, one frame every 0.7 s:
 <tr>
 <td width="50%" valign="top">
 
-**Knowledge map.** The web UI draws the graph; the terminal prints it as a tree. A sample map shaped like this
+**Knowledge map.** The web UI draws the graph; the terminal has a map you walk with the keys, and `hae knowledge` prints it as a tree. A sample map shaped like this
 repository's.<br><br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-knowledge-dark.png">
@@ -234,7 +241,9 @@ repository's.<br><br>
 </table>
 
 - **Terminal UI** (`hae`): streamed answers, tool calls and diffs, permission modes on Shift+Tab, `/help` for the
-  slash commands, `hae --continue` to resume. The first run, the empty screen of a project, and a turn waiting on
+  slash commands, `hae --continue` to resume. `@path` and `/attach` send files and pictures with a message, Ctrl+S steers a
+  running turn, `/rewind` goes back in the chat and puts the files back. `HAE_SCREEN_READER=1` makes it linear for a screen
+  reader (not tried with one by a person yet). The first run, the empty screen of a project, and a turn waiting on
   an edit, as the tests draw them (test data):
 
 <p align="center">
@@ -255,14 +264,18 @@ repository's.<br><br>
 </p>
 
 - **Web UI** (`hae serve`): the same engine in your browser, on `127.0.0.1` only, paired with a one-time link, no
-  cookies. Every ask goes through the same rules as the terminal. Alpha: [`docs/WEB-UI.md`](docs/WEB-UI.md).
+  cookies. Every ask goes through the same rules as the terminal. Files, pictures and pages go with a message, a message can
+  steer a running turn, you can go back in a chat, and a terminal of your own opens under it. Alpha:
+  [`docs/WEB-UI.md`](docs/WEB-UI.md).
+- **Desktop app** (`hae app`, macOS): that page in a window, with no port and no pairing.
+  [`docs/WEB-UI.md`](docs/WEB-UI.md#the-desktop-app-macos).
 - **Headless** (`hae run`): one turn, the answer on stdout; `--format json` prints one event per line; `--check` runs
   your command after the turn and sets the exit code. It starts in auto mode, where only the harness's own guards
   ask (see Safety). Editors that speak the Agent Client Protocol use `hae acp`.
 - **Knowledge core**: modules, files, symbols, documents, config keys, dependencies, commits and your past sessions,
   each fact with its evidence and where it came from. Symbols come from Rust, TypeScript, JavaScript, Python, Go,
-  Bash, Swift, C, C++ and C#; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make and .NET projects. Secrets the harness knows of are scrubbed before anything is
-  stored. Your past chats are on the map too: which chat made a file or a commit, your notes, forget; a
+  Bash, Swift, C, C++, C#, Java, Kotlin, Ruby and PHP; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make,
+  .NET, Maven, Gradle, Bundler and Composer projects. Secrets the harness knows of are scrubbed before anything is stored. Your past chats are on the map too: which chat made a file or a commit, your notes, forget; a
   model reads of them only a short, framed quote.
   [`docs/KNOWLEDGE.md`](docs/KNOWLEDGE.md).
 - **Web engine**: the model gets `web_search` and `webfetch`, answered by asking public sites' own search interfaces
@@ -315,7 +328,7 @@ repository's.<br><br>
 - `bash` is not confined to the project: once a command is allowed it runs as you. For a repository you do not trust,
   keep `"bash": "ask"` and avoid auto mode (the default of `hae run`), `--auto` and `--yolo`.
 - On macOS and Linux, every command the agent runs is under a policy that keeps it from Haecceity's own
-  stored keys, sign-ins and settings, and from `.env` files (it still reads and writes your other files). It is a layer beside the other
+  stored keys, sign-ins and settings, from `.env` files, and from your browsers' folders (it still reads and writes your other files). It is a layer beside the other
   checks, not a guarantee. On Linux it needs kernel 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9) and a
   user that is not root; where it is off, Haecceity says so at start. Its tests run on Ubuntu 22.04 and 24.04 only.
   Windows has no such isolation yet.
@@ -334,6 +347,7 @@ Haecceity is **alpha**: commands, settings and on-disk formats may change before
 | Agent loop, prompt and tuning | Measured on NVIDIA Nemotron only |
 | OpenRouter, OpenAI, Anthropic, local servers | Tested against mock servers, not measured live |
 | Web UI | Alpha; tested in Chrome on macOS only |
+| Desktop app | Alpha; macOS only, not signed by Apple |
 | Knowledge core, web engine | Alpha; web search quality not measured with a real model |
 | Teams | Experimental; GitHub (github.com) and your own Gitea; tested with two accounts on a real self-hosted Gitea, and with a fake GitHub |
 | `claude-subscription` provider | Experimental; uses your Claude Code CLI |

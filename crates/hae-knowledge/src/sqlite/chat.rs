@@ -242,14 +242,14 @@ fn is_change(e: &Edge) -> bool {
 /// (files, by its calls' changes), Symbols (its turns' `touches`), Used (MCP servers, pages),
 /// Subagents, Notes (saved from its turns), Verdicts. Each is a group of the relation that
 /// reaches the members and their kind, so `more` pages it like any other group. And the
-/// `produced` commits with their word.
+/// `produced` commits with their word, and the lines of the files of Changed.
 pub(super) fn groups(
     c: &Connection,
     ses: &Node,
     limit: usize,
-) -> Sql<(Vec<Group>, Vec<MadeCommit>)> {
+) -> Sql<(Vec<Group>, Vec<MadeCommit>, Vec<ChatChange>)> {
     let Some(sid) = ses.key.strip_prefix("ses:") else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Default::default());
     };
     let own = edges_where(c, "evidence_session = ?1", [sid])?;
     let of = |relation: Relation, src: NodeKind| -> Sql<Vec<Edge>> {
@@ -364,7 +364,11 @@ pub(super) fn groups(
             partly,
         })
         .collect();
-    Ok((out, commits))
+    let changed = (out.iter())
+        .find(|g| g.relation == Relation::Touches && g.kind == Some(NodeKind::File))
+        .map(|g| crate::query::changed(&g.nodes, changes.iter()))
+        .unwrap_or_default();
+    Ok((out, commits, changed))
 }
 
 /// §6.1: the shape of every hit of kind `turn` or `session`: its chat, the day, the turn, at
@@ -420,6 +424,7 @@ pub(super) fn hits(c: &Connection, found: &Found) -> Sql<Vec<ChatHit>> {
                 path,
                 start: e.evidence.start,
                 end: e.evidence.end,
+                ranges: Vec::new(),
             });
         }
         let commits = (produced(c, ses.id)?.into_iter())

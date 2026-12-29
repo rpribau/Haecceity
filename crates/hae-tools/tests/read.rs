@@ -290,3 +290,35 @@ async fn a_persons_path_is_opened_once_capped_and_asked_as_read_asks() {
         Err(ToolError::Rejected { .. })
     ));
 }
+
+/// T121-002: the size told is the one a decoder draws, not the one a header claims.
+#[test]
+fn a_picture_is_sized_as_it_is_drawn() {
+    use hae_tools::builtin::sniff_image;
+    let size = |b: &[u8]| sniff_image(b).and_then(|(_, size)| size);
+    // A 1x1 screen, a graphic control block, a 1x1 frame, then a 2x1 frame at x 9000.
+    let mut gif = b"GIF89a\x01\0\x01\0\0\0\0".to_vec();
+    gif.extend(b"\x21\xf9\x04\0\0\0\0\0");
+    gif.extend(b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
+    gif.extend(b"\x2c\x28\x23\0\0\x02\0\x01\0\0\x02\x02\x44\x01\0\x3b");
+    assert_eq!(size(&gif), Some((9002, 1)));
+    // Cut short after the second descriptor: still judged by it.
+    assert_eq!(size(&gif[..gif.len() - 5]), Some((9002, 1)));
+    // A block no decoders agree on: no size.
+    assert_eq!(size(b"GIF89a\x01\0\x01\0\0\0\0\x07"), None);
+    assert_eq!(size(b"GIF89a\x01\0\x01\0\0\0\0\x21\xf9\x01\0\0"), None);
+    // PNG: only an IHDR in first place.
+    assert_eq!(
+        size(b"\x89PNG\r\n\x1a\n\0\0\0\x04CgBI\0\0\0\x01\0\0\0\x01"),
+        None
+    );
+    // JPEG: `FF 00` is no segment, so its "length" cannot skip the real frame header.
+    let sof = |side: u16| {
+        let [h, l] = side.to_be_bytes();
+        vec![0xff, 0xc0, 0, 11, 8, h, l, h, l, 1, 1, 0x11, 0]
+    };
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0x00, 0, 15];
+    jpeg.extend(sof(9000));
+    jpeg.extend(sof(1));
+    assert_eq!(size(&jpeg), None);
+}

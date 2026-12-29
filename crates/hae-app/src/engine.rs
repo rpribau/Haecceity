@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::channel::{Channel, End};
+use crate::shell::Env;
 
 /// The last bytes of the engine's stderr kept for "The engine stopped".
 const DETAIL: usize = 4096;
@@ -79,12 +80,15 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts `program` on `folder`; how that goes is told by `channel` and `news`. `input`: the
-    /// page's lines, one message each. Call it on the thread that starts the window's other
+    /// Starts `program` on `folder`; how that goes is told by `channel` and `news`. `env`:
+    /// what the login shell adds to this process's environment. `input`: the page's lines, one
+    /// message each. Call it on the thread that starts the window's other
     /// children: the pair is close-on-exec only once this returns.
     pub fn start(
         program: &Path,
         folder: &Path,
+        mode: Option<&str>,
+        env: &Env,
         input: Receiver<String>,
         channel: Arc<Channel>,
         news: impl Fn(News) + Send + 'static,
@@ -94,7 +98,9 @@ impl Engine {
         let mut command = Command::new(program);
         command
             .args(["serve", "--app"])
+            .args(mode.into_iter().flat_map(|m| ["--permission-mode", m]))
             .current_dir(folder)
+            .envs(env.iter().map(|(name, value)| (name, value)))
             .stdin(OwnedFd::from(theirs.try_clone()?))
             .stdout(OwnedFd::from(theirs))
             .stderr(Stdio::piped());

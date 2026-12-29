@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+  Where does the upload client       1
+  decide to wait after a 429?
+
+  Answer 1.
+
+  Respect Retry-After, and make      2
+  the number of tries configurable.
+
+  Answer 2.
+
+  Never wait longer than 60          3
+  seconds.
+
+  Answer 3.
+
+  A copy of "Retry budget for uploads"
+  up to turn 3. That chat stays as it
+  was. Your files are as they are now,
+  not as they were then.
+
+▌ Ask · / commands · @ files or subag…
+  manual · sonnet-5.6 · high       hae

@@ -1,7 +1,7 @@
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use hae_protocol::{ToolDefinition, keys};
@@ -333,6 +333,8 @@ async fn run(
     timeout_ms: u64,
     ctx: &ToolContext,
 ) -> Result<RunResult, ToolError> {
+    #[cfg(unix)]
+    let started = Instant::now();
     let (shell, flag) = shell();
     let child_env = ctx.permissions.child_env(workdir);
     let reads = ctx.permissions.env_reads();
@@ -365,6 +367,15 @@ async fn run(
         .spawn()
         .map_err(|e| ToolError::Failed(format!("failed to start {shell}: {e}")))?;
 
+    // Declared after `child`: a dropped call (Esc, a Steer) stops the tree while the shell is there.
+    #[cfg(unix)]
+    let mut running = hae_config::tree::Running::new(child.id());
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        running.output(child.stdout().as_ref().map(AsFd::as_fd));
+        running.output(child.stderr().as_ref().map(AsFd::as_fd));
+    }
     // stdout and stderr are captured into one buffer as chunks arrive (T21-001: bounded by the
     // output limits). Taking it when the call returns seals it: a background job's later output is
     // still drained, but not kept.
@@ -381,9 +392,6 @@ async fn run(
             .map(|s| pump(s, buffer.clone(), progress.clone())),
     ];
     let mut readers: Vec<_> = readers.into_iter().flatten().collect();
-    // Declared after `child`: a dropped call (Esc, a Steer) stops the tree while the shell is there.
-    #[cfg(unix)]
-    let mut running = hae_config::tree::Running::new(child.id());
 
     let (mut timed_out, mut cancelled) = (false, false);
     let status = {
@@ -407,7 +415,13 @@ async fn run(
             }
             #[cfg(unix)]
             if let Some(left) = running.ended() {
-                hae_config::tree::keep(left);
+                let job = hae_config::tree::Job {
+                    session: ctx.session_id.clone(),
+                    number: 0,
+                    command: first_line(command).to_owned(),
+                    started,
+                };
+                hae_config::tree::keep(left, Some(job));
             }
             status
         };
@@ -490,6 +504,70 @@ pub async fn stop_background_jobs() {
 /// Windows: background jobs share a job object with their shell; nothing is tracked here.
 #[cfg(not(unix))]
 pub async fn stop_background_jobs() {}
+
+/// A command that `bash` left running (`/tasks`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundJob {
+    /// Its number in its chat, never given again: a button drawn earlier stops its own or nothing.
+    pub number: u32,
+    /// The first line of the command, as the model wrote it.
+    pub command: String,
+    pub started: Instant,
+}
+
+#[cfg(unix)]
+impl From<hae_config::tree::Job> for BackgroundJob {
+    fn from(job: hae_config::tree::Job) -> Self {
+        Self {
+            number: job.number,
+            command: job.command,
+            started: job.started,
+        }
+    }
+}
+
+/// What the `bash` calls of the session `chat`, and of its subagents' sessions `children`, left
+/// running and still runs. Windows: nothing is tracked.
+pub fn background_jobs(chat: &str, children: &[String]) -> Vec<BackgroundJob> {
+    #[cfg(unix)]
+    let jobs = hae_config::tree::jobs(chat, children);
+    #[cfg(not(unix))]
+    let jobs: Vec<BackgroundJob> = {
+        let _ = (chat, children);
+        Vec::new()
+    };
+    jobs.into_iter().map(Into::into).collect()
+}
+
+/// Stops one of [`background_jobs`]: the job and the pids that did not end, or `None` when no job
+/// of this chat that still runs has the number. Blocks for at most some seconds.
+pub fn stop_background_job(
+    chat: &str,
+    children: &[String],
+    number: u32,
+) -> Option<(BackgroundJob, Vec<i32>)> {
+    #[cfg(unix)]
+    return hae_config::tree::stop_job(chat, children, number)
+        .map(|(job, left)| (job.into(), left));
+    #[cfg(not(unix))]
+    {
+        let _ = (chat, children, number);
+        None
+    }
+}
+
+/// What the ended subagent `child` left running is `chat`'s.
+pub fn adopt_background_jobs(child: &str, chat: &str) {
+    #[cfg(unix)]
+    hae_config::tree::adopt(child, chat);
+    #[cfg(not(unix))]
+    let _ = (child, chat);
+}
+
+#[cfg(unix)]
+fn first_line(command: &str) -> &str {
+    command.trim().lines().next().unwrap_or_default()
+}
 
 fn pump(
     mut source: impl AsyncRead + Unpin + Send + 'static,

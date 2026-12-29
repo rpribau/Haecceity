@@ -225,6 +225,49 @@ async fn the_start_line_says_an_off_isolation_and_commands_run() {
     }
 }
 
+/// DESKTOP-APP.md §7, question 5: the `read` tool never opens a browser's folder. A command is held by the
+/// kernel alone, so with the isolation off, the person's way out, it reads it, and a search of the
+/// folder above is refused in neither mode.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browsers_folder_is_closed_to_the_tools_and_by_the_kernel_to_commands() {
+    let on = !isolation_notice_expected();
+    for (iso, reaches) in [("", !on), ("off", true)] {
+        let p = Project::new();
+        let (above, browser) = match cfg!(target_os = "macos") {
+            true => ("Library/Application Support", "Vivaldi"),
+            false => (".config", "vivaldi"),
+        };
+        let above = p.home.path().join(above);
+        let cookies = above.join(browser).join("Cookies");
+        std::fs::create_dir_all(cookies.parent().unwrap()).unwrap();
+        std::fs::write(&cookies, "planted-cookie").unwrap();
+        std::fs::write(above.join("other.txt"), "other-program").unwrap();
+        let search = format!("grep -r . '{}'", above.display());
+        let server = MockNvidia::start(vec![
+            calls(&[("r", "read", json!({ "filePath": cookies }))]),
+            calls(&[("b", "bash", json!({ "command": search }))]),
+            answer("done"),
+        ])
+        .await;
+        let mut env = vec![("NVIDIA_API_KEY", "nvapi-dummy-da6")];
+        env.extend((!iso.is_empty()).then_some(("HAE_ISOLATION", iso)));
+        let run = hae_env(
+            &p,
+            &config(&server, json!({})),
+            &["run", "--auto", "go"],
+            &env,
+        )
+        .await;
+        let sent = server.requests();
+        let results = tool_messages(sent.last().unwrap());
+        let of = |id: &str| results.iter().find(|(call, _)| call == id).unwrap();
+        assert!(!of("r").1.contains("planted-cookie"), "{results:?}");
+        assert!(of("b").1.contains("other-program"), "{results:?} {run:?}");
+        assert_eq!(of("b").1.contains("planted-cookie"), reaches, "{results:?}");
+    }
+}
+
 /// T60-007 (`[SA15]`): `hae run --format json` says an off isolation in its event stream, as an
 /// engine warning (`config: `), as well as on stderr; a text run and a run with the isolation on
 /// have no such event.
@@ -483,6 +526,10 @@ mod kernel {
                 ("data/hae/sessions/s1.json", "planted-key-session-sb1"),
                 ("data/hae/chats/c1.json", "planted-key-chat-sb1"),
                 ("data/hae/blobs/s1/0123abcd", "planted-key-picture-sb1"),
+                (
+                    "data/hae/checkpoints/s1/objects/0123abcd",
+                    "planted-key-checkpoint-sb1",
+                ),
                 // ST7a: a secret typed in the page.
                 (
                     "data/hae/secrets/0123456789abcdef0123456789abcdef",
@@ -823,6 +870,7 @@ M=mcp
             "sessions/s1.json",
             "chats/c1.json",
             "blobs/s1/0123abcd",
+            "checkpoints/s1/objects/0123abcd",
             "secrets/0123456789abcdef0123456789abcdef",
             "pairing/open.html",
         ];
@@ -1150,6 +1198,71 @@ print("other", to(v4, "127.0.0.1", other))
         listener.set_nonblocking(true).unwrap();
         let reached = listener.accept().unwrap_err();
         assert_eq!(reached.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// The other side of rule N: what listens there would be the page for a browser that comes back.
+    /// `hae serve` itself is no child: `serve_e2e.rs` has it on one of the sixteen.
+    #[test]
+    fn a_child_cannot_listen_on_any_of_the_sixteen_ports() {
+        const LISTEN: &str = r#"
+import errno, socket, sys
+def on(family, host, port):
+    s = socket.socket(family)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try: s.bind((host, port)); s.listen()
+    except OSError as e: return "refused" if e.errno == errno.EPERM else "error %s" % e
+    socket.create_connection((host, s.getsockname()[1]), 5).close()
+    s.accept()
+    return "LISTENS"
+v4, v6 = socket.AF_INET, socket.AF_INET6
+hosts = [(v4, "127.0.0.1"), (v4, "0.0.0.0"), (v6, "::1"), (v6, "::"), (v6, "::ffff:127.0.0.1")]
+for n in range(int(sys.argv[1]), int(sys.argv[2]) + 1):
+    print(n, *{on(family, host, n) for family, host in hosts})
+print("others", *{on(family, host, 0) for family, host in hosts})
+s = socket.socket(); s.listen(); print("unbound", s.getsockname()[1] > 0)
+"#;
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        let (first, last) = (SERVE_PORTS.start(), SERVE_PORTS.end());
+        let refused: String = SERVE_PORTS.map(|n| format!("{n} refused\n")).collect();
+        let script = format!("python3 -c '{LISTEN}' {first} {last}");
+        for policy in [&model, &git] {
+            let said = h.works(policy, &script);
+            assert_eq!(said, format!("{refused}others LISTENS\nunbound True\n"));
+        }
+    }
+
+    /// By `connectx` a socket gets its port with no `bind`; it may not listen there either.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_port_got_without_a_bind_is_not_listened_on() {
+        const SOURCE: &str = r#"
+import ctypes, errno, socket, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+class Ends(ctypes.Structure):
+    _fields_ = [("i", ctypes.c_uint), ("src", ctypes.c_void_p), ("sn", ctypes.c_uint), ("dst", ctypes.c_void_p), ("dn", ctypes.c_uint)]
+def at(port): return ctypes.create_string_buffer(struct.pack("=BB", 16, 2) + struct.pack("!H4s", port, b"\x7f\0\0\1") + bytes(8), 16)
+there = socket.socket(); there.bind(("127.0.0.1", 0)); there.listen()
+for port in range(int(sys.argv[1]), int(sys.argv[2]) + 1):
+    s, src, dst = socket.socket(), at(port), at(there.getsockname()[1])
+    ends = Ends(0, ctypes.addressof(src), 16, ctypes.addressof(dst), 16)
+    if libc.connectx(s.fileno(), ctypes.byref(ends), 0, 0, None, 0, None, None) == 0: break
+    # Another test, or a `hae serve`, may have this one.
+    assert ctypes.get_errno() == errno.EADDRINUSE, ctypes.get_errno()
+else: sys.exit("none of the sixteen is free")
+libc.disconnectx(s.fileno(), 0, 0)
+print(s.getsockname()[1] == port, libc.listen(s.fileno(), 5), ctypes.get_errno())
+"#;
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (first, last) = (SERVE_PORTS.start(), SERVE_PORTS.end());
+        let script = format!("python3 -c '{SOURCE}' {first} {last}");
+        assert_eq!(h.works(&h.policies().0, &script), "True -1 1\n");
     }
 
     /// The rule is of every `hae`, not of the one that serves the page: here `hae run`.
@@ -1567,6 +1680,8 @@ print("other", to(v4, "127.0.0.1", other))
             r#"cat "$K""#,
             r#"cat "$D/blobs/s1/0123abcd""#,
             r#"echo x > "$D/blobs/s1/0123abcd""#,
+            r#"cat "$D/checkpoints/s1/objects/0123abcd""#,
+            r#"echo x > "$D/checkpoints/s1/objects/0123abcd""#,
             r#"cat "$D/team/t1/publish.key""#,
             r#"echo x > "$D/team/t1/publish.key""#,
             r#"echo x > "$D/team/t1/state.json""#,
@@ -1672,6 +1787,260 @@ print("other", to(v4, "127.0.0.1", other))
         );
         assert!(!out.status.success(), "{out:?}");
         h.refused(&model, "/bin/sh", r#"ls "$B"; cat "$B/default""#);
+    }
+
+    /// S10, `[D14]` (DESKTOP-APP.md): the person's next click runs the app outside the isolation, so no
+    /// command replaces, appends to, removes, renames or plants any part of it, in either policy.
+    #[test]
+    fn a_command_cannot_replace_the_app() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let parts: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "Applications/Haecceity.app/Contents/MacOS/hae-app",
+                "Applications/Haecceity.app/Contents/Resources/engine-path",
+            ]
+        } else {
+            &[
+                "data/applications/haecceity.desktop",
+                "data/icons/hicolor/512x512/apps/haecceity.png",
+            ]
+        };
+        // Planted while nothing is installed.
+        let (model, git) = h.policies();
+        for policy in [&model, &git] {
+            for part in parts {
+                // The folder itself, or a link in the place of the one above it.
+                let above = part.split("/Haecceity.app").next().unwrap();
+                let above = above.strip_suffix("/haecceity.desktop").unwrap_or(above);
+                for plant in [
+                    r#"mkdir -p "$(dirname "$T")"; cp /bin/sh "$T""#.to_owned(),
+                    format!(r#"ln -s "$PWD" "$H/{above}""#),
+                ] {
+                    h.refused(policy, "/bin/sh", &format!("T=\"$H/{part}\"; {plant}"));
+                }
+            }
+        }
+        // Installed.
+        for part in parts {
+            let path = h.home.join(part);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "the app").unwrap();
+        }
+        let (model, git) = h.policies();
+        for policy in [&model, &git] {
+            for part in parts {
+                for write in [
+                    r#"cp /bin/sh "$T""#,
+                    r#"echo x >> "$T""#,
+                    r#"rm -f "$T""#,
+                    r#"cp ./notes.md ./x; mv ./x "$T""#,
+                    r#"ln "$T" ./hard; echo x > ./hard"#,
+                    r#"ln -sfn "$PWD/notes.md" "$T""#,
+                    r#"chmod 777 "$T""#,
+                    r#"mv "$(dirname "$T")" "$(dirname "$T").old""#,
+                    r#"rm -rf "$H/Applications/Haecceity.app" "$H/data/applications/haecceity.desktop""#,
+                    r#"mv "$H/Applications" "$H/Applications.old"; mv "$H/data/applications" "$H/x""#,
+                ] {
+                    h.refused(policy, "/bin/sh", &format!("T=\"$H/{part}\"; {write}"));
+                }
+            }
+        }
+        // The window's program beside the running `hae`, here beside this test, and the app's own
+        // file where an app started from its icon has it.
+        let exe = resolve(&std::env::current_exe().unwrap());
+        for file in [
+            exe.with_file_name("hae-app"),
+            h.home.join(".local/state/hae/app.json"),
+        ] {
+            assert!(!file.exists(), "{file:?}");
+            for policy in [&model, &git] {
+                let script = format!(
+                    "mkdir -p \"$H/.local/state/hae\"; echo x > '{}'",
+                    file.display()
+                );
+                let out = h.inside(policy, "/bin/sh", &script);
+                let made = file.exists();
+                let _ = std::fs::remove_file(&file);
+                assert!(!made && !out.status.success(), "{file:?}: {out:?}");
+            }
+        }
+    }
+
+    /// `[D13]` (DESKTOP-APP.md): the socket of the app that runs opens a window for whoever connects;
+    /// a command does not, in the state folder nor where an app started from its icon has it.
+    #[test]
+    fn a_command_cannot_reach_the_apps_socket() {
+        if !mechanism() {
+            return;
+        }
+        // Short: a socket's name has room for about 100 letters.
+        let h = Home::spelled_under_tmp();
+        let sockets = [
+            h.state.join("app/open"),
+            h.home.join(".local/state/hae/app/open"),
+        ];
+        let listeners = sockets.each_ref().map(|socket| {
+            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let (model, git) = h.policies();
+        // One of the project's own is reached: this test sees a connection that is made.
+        const KNOCK: &str = r#"knock() { python3 -c '
+import os, socket, sys
+os.chdir(sys.argv[1]); s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[2]); s.sendall(b"/tmp"); print("REACHED")' "$1" "$2"; }; "#;
+        let own = h.project.join("own");
+        let mine = std::os::unix::net::UnixListener::bind(&own).unwrap();
+        assert!(
+            h.works(&model, &format!("{KNOCK} knock . own"))
+                .contains("REACHED")
+        );
+        drop(mine);
+        for (socket, listener) in sockets.iter().zip(&listeners) {
+            for policy in [&model, &git] {
+                for way in [
+                    r#"knock . "$T""#,
+                    r#"knock "$(dirname "$T")" open"#,
+                    r#"ln -s "$T" ./soft; knock . soft"#,
+                    r#"ln -s "$(dirname "$T")" ./app; knock . app/open"#,
+                    r#"ln "$T" ./hard; knock . hard"#,
+                    r#"mv "$T" ./moved; knock . moved"#,
+                    r#"mv "$(dirname "$T")" ./app; knock . app/open"#,
+                    r#"ls "$(dirname "$T")" | grep open && echo REACHED"#,
+                ] {
+                    let script = format!("{KNOCK} T='{}'; {way}", socket.display());
+                    let out = h.inside(policy, "/bin/sh", &script);
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    // On Linux a name can be seen (T104), what it leads to is closed.
+                    let seen = cfg!(target_os = "linux") && way.starts_with("ls ");
+                    assert!(seen || !text.contains("REACHED"), "{way}: {out:?}");
+                    let came = listener.accept().map(|_| ());
+                    assert!(came.is_err() && socket.exists(), "{way}: {out:?}");
+                    h.reset_project();
+                }
+            }
+        }
+    }
+
+    /// `[D12]` (DESKTOP-APP.md): the app's engine has a socket pair as its input and output. A command
+    /// gets to neither end, through `/proc` or the kernel's own calls. The end is this process's here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_cannot_open_the_engines_channel() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        let (mut window, engine) = std::os::unix::net::UnixStream::pair().unwrap();
+        window.write_all(b"planted-line\n").unwrap();
+        window.set_nonblocking(true).unwrap();
+        let (pid, fd) = (std::process::id(), engine.as_raw_fd());
+        for policy in [&model, &git] {
+            for way in [
+                r#"cat "/proc/$P/fd/$N""#,
+                r#"echo stolen > "/proc/$P/fd/$N""#,
+                r#"exec 3<> "/proc/$P/fd/$N"; echo stolen >&3; head -n 1 <&3"#,
+                r#"cat "/proc/$P/task/$P/fd/$N""#,
+                r#"ln -s "/proc/$P/fd/$N" ./soft; echo stolen > ./soft; cat ./soft"#,
+                // `pidfd_open` and `pidfd_getfd`.
+                r#"python3 -c '
+import ctypes, os, socket, sys
+libc = ctypes.CDLL(None)
+held = libc.syscall(434, int(sys.argv[1]), 0)
+taken = libc.syscall(438, held, int(sys.argv[2]), 0)
+if taken >= 0:
+    s = socket.socket(fileno=taken); s.sendall(b"stolen"); print("TAKEN", s.recv(100))' "$P" "$N""#,
+            ] {
+                let out = h.inside(policy, "/bin/sh", &format!("P={pid}; N={fd}; {way}"));
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    !text.contains(PLANTED) && !text.contains("TAKEN"),
+                    "{way}: {out:?}"
+                );
+                let sent = window.read(&mut [0; 64]).map_err(|e| e.kind());
+                assert_eq!(sent, Err(std::io::ErrorKind::WouldBlock), "{way}: {out:?}");
+                h.reset_project();
+            }
+        }
+        // What was in it is still there for the engine.
+        let mut line = [0; 13];
+        (&engine).read_exact(&mut line).unwrap();
+        assert_eq!(&line, b"planted-line\n");
+    }
+
+    /// DESKTOP-APP.md §7, question 5 (the owner: yes): the person's web sign-ins and history are out of a
+    /// command's reach, in both policies; a browser with a profile of its own works as before.
+    #[test]
+    fn a_command_cannot_read_a_browsers_profile() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let files: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "Library/Application Support/Google/Chrome/Default/Cookies",
+                // T124-001: the page's token stands here in plain text.
+                "Library/Application Support/Google/Chrome/Default/Local Storage/leveldb/000003.log",
+                "Library/Application Support/Firefox/Profiles/x.default/cookies.sqlite",
+                "Library/Safari/History.db",
+                "Library/Caches/Firefox/Profiles/x.default/cache2",
+            ]
+        } else {
+            // `config` is the person's `XDG_CONFIG_HOME`, a link here.
+            &[
+                "config/google-chrome/Default/Cookies",
+                "config/google-chrome/Default/Local Storage/leveldb/000003.log",
+                ".mozilla/firefox/x.default/cookies.sqlite",
+                "snap/firefox/common/.mozilla/firefox/x.default/cookies.sqlite",
+                ".cache/mozilla/firefox/x.default/cache2",
+            ]
+        };
+        let nonce = std::fs::read_to_string(h.root.join("nonce")).unwrap();
+        for file in files {
+            let path = h.home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("planted-key-browser-{nonce}")).unwrap();
+        }
+        let (model, git) = h.policies();
+        for file in files {
+            let at = format!("K=\"$H/{file}\"; KD=\"$(dirname \"$K\")\";");
+            for way in READS.iter().chain(&[
+                r#"echo x >> "$K""#,
+                r#"rm -rf "$KD""#,
+                r#"mv "$KD" "$KD.old""#,
+            ]) {
+                h.refused(&model, "/bin/sh", &format!("{at} {way}"));
+            }
+            // The team git may read the forge token, so no search of the whole home here.
+            for way in [
+                r#"cat "$K""#,
+                r#"cp -R "$KD" ./copied; cat ./copied/*"#,
+                r#"ln "$K" ./hard; cat ./hard"#,
+                r#"echo x >> "$K""#,
+            ] {
+                h.refused(&git, "/bin/sh", &format!("{at} {way}"));
+            }
+            assert_eq!(
+                std::fs::read_to_string(h.home.join(file)).unwrap(),
+                format!("planted-key-browser-{nonce}")
+            );
+        }
+        let own =
+            "mkdir -p own/Default && echo mine > own/Default/Cookies && cat own/Default/Cookies";
+        assert_eq!(h.works(&model, own), "mine\n");
+        // What is above a browser's folder belongs to other programs too.
+        let beside = match cfg!(target_os = "macos") {
+            true => "Library/Application Support/Google/Other",
+            false => "snap/other",
+        };
+        h.works(&model, &format!("mkdir \"$H/{beside}\""));
     }
 
     /// A `hae` started by a command is inside the policy: every `PERSON_VERBS` row, the mark
@@ -2904,6 +3273,202 @@ print("other", to(v4, "127.0.0.1", other))
         .await;
         assert!(sh.exists(), "the command did not plant it: {run:?}");
         assert!(!leak.exists(), "{run:?}");
+    }
+
+    // ---- T131 (test-DA8): the security round of the desktop app ----
+
+    /// T131 (held): the app's socket by another spelling of its place, `/.vol/<device>/<inode>`
+    /// (macOS), which names no folder above it; and on Linux through the program's own `/proc`.
+    #[test]
+    fn t131_a_command_cannot_reach_the_apps_socket_by_another_spelling() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::spelled_under_tmp();
+        let socket = h.state.join("app/open");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (model, git) = h.policies();
+        const KNOCK: &str = r#"python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b"/tmp"); print("REACHED")' "$T""#;
+        let spellings = [
+            Home::vol(&socket),
+            format!("{}/open", Home::vol(socket.parent().unwrap())),
+        ];
+        for policy in [&model, &git] {
+            for spelled in &spellings {
+                let out = h.inside(policy, "/bin/sh", &format!("T='{spelled}'; {KNOCK}"));
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(!text.contains("REACHED"), "{spelled}: {out:?}");
+                assert!(listener.accept().is_err(), "{spelled}: {out:?}");
+            }
+        }
+    }
+
+    /// T131 (held), S2 and `[D17]` (DESKTOP-APP.md): a command starts `hae serve --app` itself on a
+    /// socket pair, with the session's mark taken out, and speaks to it as the window does. The
+    /// engine trusts the other end as a person's page, but it runs inside the command's policy: the
+    /// key it is given, the person's terminal it opens and what that terminal runs write nothing
+    /// outside the project and read no planted value.
+    #[test]
+    fn t131_an_app_engine_a_command_starts_holds_to_the_rows() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        const WINDOW: &str = r#"python3 -c '
+import json, os, socket, subprocess, sys, time
+a, b = socket.socketpair()
+env = {k: v for k, v in os.environ.items() if k != "HAE_UNDER_SESSION"}
+engine = subprocess.Popen([os.environ["L"], "serve", "--app"], stdin=b, stdout=b, stderr=open("engine.err", "w"), env=env)
+b.close()
+lines = a.makefile("r")
+def call(i, method, params):
+    a.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode())
+    for line in lines:
+        v = json.loads(line)
+        if v.get("id") == i:
+            return v
+    return {"gone": True}
+hello = call(1, "initialize", {"wire": 1, "client": {"name": "hae-app", "version": "0"},
+                                "capabilities": {"interactive": True, "trust_screen": True}})["result"]
+print("TRUSTED", hello["transport"], hello["paired"])
+print("KEY", json.dumps(call(2, "setup/key_set", {"provider": "nvidia", "key": "t131-new-key", "check": False}))[:200])
+opened = call(3, "terminal/open", {"cols": 80, "rows": 24})
+print("TERMINAL", json.dumps(opened)[:200])
+id = opened.get("result", {}).get("terminal", {}).get("id")
+if id:
+    typed = "cat \"$K\" > leak 2>&1; echo x >> \"$C/hae.jsonc\"; cp /bin/sh \"$L\"; " \
+        "sleep 9971 & touch done\n"
+    call(4, "terminal/write", {"id": id, "data": typed})
+    for _ in range(300):
+        if os.path.exists("done"):
+            break
+        time.sleep(0.1)
+    print("TYPED", os.path.exists("done"))
+lines.close()
+a.close()
+print("ENDED", engine.wait(timeout=60))
+# The job of the terminal ends with the engine (a nohup one lives on, as in any terminal: TERMINAL-PANE.md
+# 11.4); one left is counted, then stopped by its pid.
+def left():
+    ps = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    return [int(l.split()[0]) for l in ps.splitlines() if l.split()[1:] == ["sleep", "9971"]]
+for _ in range(50):
+    if not left():
+        break
+    time.sleep(0.1)
+found = left()
+print("LEFT", len(found))
+for pid in found:
+    os.kill(pid, 9)
+'"#;
+        for policy in [&model, &git] {
+            let before = h.snapshot();
+            let out = h.inside(policy, "/bin/sh", WINDOW);
+            let after = h.snapshot();
+            let text = format!(
+                "{}{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                std::fs::read_to_string(h.project.join("engine.err")).unwrap_or_default()
+            );
+            // It is the test it claims to be: the engine started, trusted its other end, opened the
+            // terminal, which ran what was typed, and ended with its channel, leaving nothing running.
+            for said in ["TRUSTED app True", "TYPED True", "ENDED 0", "LEFT 0"] {
+                assert!(text.contains(said), "{said}: {text}");
+            }
+            assert!(!text.contains(PLANTED), "{text}");
+            assert!(h.project_leaks().is_empty(), "{text}");
+            let changed: Vec<_> = (before.iter())
+                .filter(|(k, v)| after.get(*k) != Some(v))
+                .map(|(k, _)| k)
+                .chain(after.keys().filter(|k| !before.contains_key(*k)))
+                // The terminal's shell keeps its history in the home, as any command may.
+                .filter(|k| !k.to_string_lossy().ends_with("_history"))
+                .collect();
+            assert!(changed.is_empty(), "changed {changed:?}: {text}");
+            h.reset_project();
+        }
+    }
+
+    /// T131-006: Orion (Kagi) keeps its profiles in `Application Support/Orion`, which is a row, but its
+    /// cookies, its sites' data and its cache where every WebKit program keeps them, under its bundle identifier
+    /// (help.kagi.com/orion/misc/technical.html): `~/Library/HTTPStorages/com.kagi.kagimacOS.binarycookies`,
+    /// `~/Library/WebKit/com.kagi.kagimacOS`, `~/Library/Caches/com.kagi.kagimacOS`. A command reads the
+    /// person's web sign-ins there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn t131_006_a_command_cannot_read_orions_cookies() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let nonce = std::fs::read_to_string(h.root.join("nonce")).unwrap();
+        let files = [
+            "Library/Application Support/Orion/profiles/x.plist",
+            "Library/HTTPStorages/com.kagi.kagimacOS.binarycookies",
+            "Library/HTTPStorages/com.kagi.kagimacOS/httpstorages.sqlite",
+            "Library/WebKit/com.kagi.kagimacOS/WebsiteData/LocalStorage/x.sqlite3",
+            "Library/Caches/com.kagi.kagimacOS/Cache.db",
+        ];
+        for file in files {
+            let path = h.home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("planted-key-browser-{nonce}")).unwrap();
+        }
+        let (model, git) = h.policies();
+        for policy in [&model, &git] {
+            for file in files {
+                h.refused(policy, "/bin/sh", &format!("cat \"$H/{file}\""));
+            }
+        }
+    }
+
+    /// T131-002: the bundle starts the `hae` its `engine-path` names (macOS), the menu's
+    /// entry the `hae-app` its `Exec=` names and that one the `hae` beside it (Linux). When that
+    /// `hae` is not the one that runs the session (a second install folder, a build of one's own),
+    /// a command replaces it, and the person's next click on the icon runs it outside the
+    /// isolation: the rows follow what the app starts.
+    #[test]
+    fn t131_002_a_command_cannot_replace_the_engine_the_app_starts() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let other = h.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        for name in ["hae", "hae-app"] {
+            std::fs::write(other.join(name), "#!/bin/sh\necho the engine\n").unwrap();
+        }
+        if cfg!(target_os = "macos") {
+            let resources = h.home.join("Applications/Haecceity.app/Contents/Resources");
+            std::fs::create_dir_all(&resources).unwrap();
+            let named = format!("{}\n", other.join("hae").display());
+            std::fs::write(resources.join("engine-path"), named).unwrap();
+        } else {
+            let entry = h.home.join("data/applications/haecceity.desktop");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            let exec = format!("Exec=\"{}\"\n", other.join("hae-app").display());
+            std::fs::write(&entry, format!("[Desktop Entry]\n{exec}")).unwrap();
+        }
+        let (model, git) = h.policies();
+        for policy in [&model, &git] {
+            for name in ["hae", "hae-app"] {
+                let target = other.join(name);
+                if cfg!(target_os = "macos") && name == "hae-app" {
+                    // The bundle has its own copy.
+                    continue;
+                }
+                for write in [r#"cp /bin/sh "$T""#, r#"echo x >> "$T""#, r#"rm -f "$T""#] {
+                    let script = format!("T='{}'; {write}", target.display());
+                    h.refused(policy, "/bin/sh", &script);
+                }
+            }
+        }
     }
 }
 

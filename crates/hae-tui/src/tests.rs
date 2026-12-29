@@ -20,6 +20,16 @@ use crate::theme;
 use crate::{AppState, CommandInfo, ModelChoice, install_panic_hook};
 use hae_protocol::commands::{Busy, Class, CommandDef, Run};
 
+/// AT6: attach, steer, pictures, snippets.
+mod attach;
+/// CB2: `/copy`.
+mod copy;
+mod mcp_prompt;
+/// TT2: `tui.screen_reader`.
+mod reader;
+/// RW7: going back in the chat.
+mod rewind;
+
 fn state() -> AppState {
     AppState::new(TuiConfig::default())
 }
@@ -1036,14 +1046,14 @@ fn the_lit_cell_marks_the_composer_while_it_has_the_keys() {
     assert_eq!(s.title(), "hae");
     s.set_project(tamarind());
     assert_eq!(s.title(), "tamarind · hae");
-    // while a turn runs: what Enter does, and Esc on the right
+    // while a turn runs: what Enter, the steer key and Esc do
     let mut s = state();
     session(&mut s);
     s.apply(&AgentEvent::TurnStarted);
     let r = rows(&screen(&mut s, 80, 24));
     assert_eq!(
         r[22].trim_end(),
-        "▌ enter queues a message                                             esc stops"
+        "▌ enter queues · ctrl+s steers · esc stops"
     );
 }
 
@@ -2133,6 +2143,7 @@ fn command(name: &str, description: &str, takes_args: bool, project: bool) -> Co
         description: description.into(),
         takes_args,
         project,
+        snippet: false,
     }
 }
 
@@ -2209,8 +2220,8 @@ fn slash_popup_lists_groups_in_order_and_selects_a_built_in_first() {
     assert_eq!(
         names,
         [
-            "agent", "compact", "exit", "learn", "model", "quit", "thinking", "explain", "aaa",
-            "log"
+            "agent", "attach", "compact", "copy", "exit", "learn", "model", "quit", "thinking",
+            "explain", "aaa", "log"
         ]
     );
     // TD4: the selected row holds the lit cell; a short window keeps it in view
@@ -2220,7 +2231,7 @@ fn slash_popup_lists_groups_in_order_and_selects_a_built_in_first() {
     assert!(screen.contains("summarise the session now"), "{screen}");
     // eight rows on screen: the project rows are below the selection
     assert!(!screen.contains("log"), "{screen}");
-    for _ in 0..9 {
+    for _ in 0..11 {
         s.handle_key(key(KeyCode::Down));
     }
     let screen = short(&mut s);
@@ -2251,6 +2262,7 @@ fn slash_popup_enter_runs_a_no_argument_built_in_at_once() {
     let mut s = slash_state();
     typed(&mut s, "/");
     text(&mut s);
+    s.handle_key(key(KeyCode::Down));
     s.handle_key(key(KeyCode::Down));
     assert_eq!(s.handle_key(key(KeyCode::Enter)), Some(Op::Compact));
     assert_eq!(editor(&s), "");
@@ -2418,7 +2430,9 @@ fn slash_popup_shows_a_built_in_name_once_and_learn_only_when_given() {
     let names: Vec<String> = s.slash_rows().iter().map(|c| c.name.clone()).collect();
     assert_eq!(
         names,
-        ["agent", "compact", "exit", "model", "quit", "thinking"]
+        [
+            "agent", "attach", "compact", "copy", "exit", "model", "quit", "thinking"
+        ]
     );
     let screen = text(&mut s);
     assert!(!screen.contains("a user compact"), "{screen}");
@@ -4983,6 +4997,7 @@ fn session_loaded_replaces_the_transcript() {
         session_id: "ses_b".into(),
         title: Some("parser work".into()),
         messages: vec![Message::user("earlier question")],
+        went_back: None,
     });
     let screen = text(&mut s);
     assert!(!screen.contains("old answer"), "{screen}");
@@ -4992,6 +5007,7 @@ fn session_loaded_replaces_the_transcript() {
         session_id: "ses_c".into(),
         title: None,
         messages: Vec::new(),
+        went_back: None,
     });
     let screen = text(&mut s);
     assert!(!screen.contains("earlier question"), "{screen}");
@@ -5211,6 +5227,7 @@ fn popup_row_from_the_wire_command() {
             description: "find".into(),
             takes_args: true,
             project: true,
+            snippet: false,
         }
     );
 }
@@ -5493,6 +5510,7 @@ fn readme_frames(name: &str, build: impl Fn() -> AppState) {
             depth: Depth::True,
             ascii: false,
             motion: Motion::Full,
+            reader: false,
         };
         // a fresh state per theme, and no line drawn before: lines are cached with their styles
         let mut s = build();

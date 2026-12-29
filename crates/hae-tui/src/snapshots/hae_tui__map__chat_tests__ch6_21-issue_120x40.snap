@@ -1,0 +1,44 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 120, 40, false)"
+---
+  Open an issue                                                                            nothing is sent until enter
+
+  This issue would be opened in acme/tamarind on git.acme.test, as you (alice):
+
+    title  Retry three times with a doubling wait
+    body   Retry three times with a doubling wait
+           Ask @bob about ci.example.org.
+
+    names the host ci.example.org
+    will notify: @bob
+
+  Everyone who can read that repository will read it. An issue cannot be taken back from
+  here: close it on the forge.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▌ enter open the issue · esc cancel
+  manual · high                                                                                                    hae

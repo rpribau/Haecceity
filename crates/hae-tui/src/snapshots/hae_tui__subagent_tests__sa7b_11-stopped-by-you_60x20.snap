@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
     explore  retry wait and its callers                12s
              stopped by you · 5 calls · read 2 files
 
-▌ enter queues a message                         esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · working 12s · nemotron-3-ultra · high       hae

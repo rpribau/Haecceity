@@ -10,8 +10,8 @@ pub(crate) use hae_config::guarded_read;
 pub use hae_config::wildcard_match;
 use hae_protocol::WEBFETCH_UNSEEN;
 use hae_protocol::{
-    AgentEvent, ChildRef, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,
-    PermissionRule, Ruleset, keys,
+    AgentEvent, ChildRef, LeftWhy, PermissionAction, PermissionMode, PermissionReply,
+    PermissionRequest, PermissionRule, Ruleset, keys,
 };
 use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
 use hae_tools::{PermissionAsk, PermissionGate, ToolError};
@@ -221,8 +221,144 @@ pub(crate) struct Credential {
 /// are reached through the knowledge and session tools, other projects' only through their
 /// forced asks. The serve pairing secret is in a file only while `--open` hands it to a browser
 /// (T113-002); the web search keys are read from the environment and have no file to list.
+///
+/// And the browsers' folders that are there ([`browsers_in`]), which the text gate of a command leaves
+/// to the kernel (`run.rs::credentials`): with the isolation off the person means a command to have them.
 pub(crate) fn credentials() -> Vec<Credential> {
-    hae_config::data_dir().map_or_else(Vec::new, |data| credentials_in(&data))
+    let browsers = std::env::home_dir().map_or_else(Vec::new, |home| {
+        browsers_in(
+            &home,
+            hae_config::config_dir().as_deref(),
+            cfg!(target_os = "macos"),
+        )
+    });
+    hae_config::data_dir()
+        .map_or_else(Vec::new, |data| credentials_in(&data))
+        .into_iter()
+        .chain(browsers.iter().filter(|dir| dir.exists()).map(|dir| {
+            let dir = dir.display().to_string();
+            Credential {
+                name: dir.clone(),
+                label: BROWSER,
+                patterns: vec![dir.clone(), format!("{dir}/*")],
+            }
+        }))
+        .collect()
+}
+
+/// The label of a [`browsers_in`] row.
+pub(crate) const BROWSER: &str = "a web browser's own folder";
+
+/// DESKTOP-APP.md §7, question 5 (the owner: yes): the folders where the person's browsers keep their
+/// sign-ins and history. `config`: Haecceity's config folder, whose parent is the person's
+/// `XDG_CONFIG_HOME`. A folder that is not there yet counts when the one above it is: a missing row
+/// also keeps commands from making what is above it, which here belongs to other programs (`~/snap`).
+/// A cache counts only when it is there.
+// shortcut: the browsers and places known here; one started with `--user-data-dir`, or a browser not
+// listed, is not covered.
+pub(crate) fn browsers_in(home: &Path, config: Option<&Path>, macos: bool) -> Vec<PathBuf> {
+    // Under `Application Support` or the config folder, and under the same name in the caches.
+    let (bases, names, caches): (Vec<PathBuf>, &[&str], PathBuf) = if macos {
+        (
+            vec![home.join("Library/Application Support")],
+            &[
+                "Google/Chrome",
+                "Google/Chrome Beta",
+                "Google/Chrome Dev",
+                "Google/Chrome Canary",
+                "Chromium",
+                "Firefox",
+                "BraveSoftware",
+                "Microsoft Edge",
+                "Microsoft Edge Beta",
+                "Microsoft Edge Dev",
+                "Microsoft Edge Canary",
+                "Arc",
+                "Dia",
+                "Comet",
+                "com.openai.atlas",
+                "Vivaldi",
+                "com.operasoftware.Opera",
+                "com.operasoftware.OperaGX",
+                "Naver/Whale",
+                "Orion",
+                "zen",
+                "librewolf",
+                "Waterfox",
+                "TorBrowser-Data",
+                "com.apple.Safari",
+            ],
+            home.join("Library/Caches"),
+        )
+    } else {
+        let mut bases = vec![home.join(".config")];
+        bases.extend(config.and_then(Path::parent).map(Path::to_owned));
+        (
+            bases,
+            &[
+                "google-chrome",
+                "google-chrome-beta",
+                "google-chrome-unstable",
+                "chromium",
+                "mozilla",
+                "BraveSoftware",
+                "microsoft-edge",
+                "microsoft-edge-beta",
+                "microsoft-edge-dev",
+                "vivaldi",
+                "opera",
+                "naver-whale",
+                "zen",
+                "librewolf",
+                "epiphany",
+            ],
+            home.join(".cache"),
+        )
+    };
+    let own: &[&str] = if macos {
+        &[
+            "Library/Safari",
+            "Library/Cookies",
+            "Library/Containers/com.apple.Safari",
+            // T131-006: Orion's cookies, sites' data and cache, where every WebKit program keeps them.
+            "Library/HTTPStorages/com.kagi.kagimacOS",
+            "Library/HTTPStorages/com.kagi.kagimacOS.binarycookies",
+            "Library/WebKit/com.kagi.kagimacOS",
+            "Library/Caches/com.kagi.kagimacOS",
+        ]
+    } else {
+        &[
+            ".mozilla",
+            ".zen",
+            ".librewolf",
+            ".waterfox",
+            ".local/share/epiphany",
+            "snap/firefox",
+            "snap/chromium",
+            "snap/brave",
+            "snap/opera",
+            "snap/vivaldi",
+            ".var/app/org.mozilla.firefox",
+            ".var/app/com.google.Chrome",
+            ".var/app/org.chromium.Chromium",
+            ".var/app/com.brave.Browser",
+            ".var/app/com.microsoft.Edge",
+            ".var/app/com.vivaldi.Vivaldi",
+            ".var/app/com.opera.Opera",
+            ".var/app/io.gitlab.librewolf-community",
+            ".var/app/app.zen_browser.zen",
+            ".var/app/org.gnome.Epiphany",
+        ]
+    };
+    let mut folders: Vec<PathBuf> = (bases.iter())
+        .flat_map(|base| names.iter().map(move |name| base.join(name)))
+        .chain(own.iter().map(|name| home.join(name)))
+        .filter(|dir| dir.exists() || dir.parent().is_some_and(Path::is_dir))
+        .chain((names.iter().map(|name| caches.join(name))).filter(|dir| dir.exists()))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
 }
 
 /// [`credentials`] for the data folder `data` (the engine's own, which a test moves).
@@ -267,6 +403,12 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
         folder("chats", under("chats"), "the chats folder"),
         // ATTACH-STEER-IMAGES.md R9 (AT1): the pictures of every chat, which are part of it.
         folder("blobs", under("blobs"), "the pictures folder"),
+        // REWIND.md R4 (0.3.2): earlier contents of files, and turns taken back.
+        folder(
+            "checkpoints",
+            under("checkpoints"),
+            "the checkpoints folder",
+        ),
         // CHATS-IN-ONTOLOGY.md §8.3, `[A18]` (CH8): the teammates' shared pieces in every team
         // clone, chat text that is hostile to a model, out of reach as the chats folder is. The
         // name is the glob itself: no plain word of a command can spell every clone.
@@ -360,6 +502,7 @@ pub fn secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
     for p in std::iter::once(c.provider.clone()).chain(providers) {
         secrets.extend(p.api_key);
         secrets.extend(p.headers.into_values());
+        secrets.extend(crate::commands::address_secrets(p.base_url.as_str()));
     }
     // T91-005: a server's secrets by the settings page's one rule (headers, a secretish
     // environment value, a program's flag or `NAME=` word, a URL's user info or parameter).
@@ -779,7 +922,8 @@ fn with_base(mut rules: Vec<PermissionRule>, base: &[PermissionRule]) -> Vec<Per
 
 /// An ask yolo leaves an ask (v0.2.1 §B2 3): the doom-loop guard, `exit_plan`, trust, a write into
 /// the memory folder (`memory_file`, AG3), the knowledge store (`knowledge_file`, KC0b) or the team
-/// folder (`team_file`, TK0), a snippet the agent proposes (`snippet`, 0.3.2), and an edit of a
+/// folder (`team_file`, TK0), a snippet the agent proposes (`snippet`, 0.3.2), a server's prompt
+/// (`server-prompt`, 0.3.2), and an edit of a
 /// file that shapes future sessions
 /// ([`hae_config::CONFIG_FILES`]).
 fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
@@ -792,6 +936,7 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
         || permission == keys::KNOWLEDGE_FILE
         || permission == keys::TEAM_FILE
         || permission == keys::SNIPPET
+        || permission == keys::SERVER_PROMPT
         || is_trust(permission)
         || (permission == keys::EDIT && patterns.iter().any(|p| guarded_edit(p)))
 }
@@ -799,7 +944,7 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
 /// An `edit` of the trust store or of a file that shapes future sessions
 /// ([`hae_config::CONFIG_FILES`]), in any case; `[SA7]` (SB0) or of any place the isolation
 /// keeps children from writing (`isolation::no_write_rows`: the config, data and state folders,
-/// the running binary, macOS's launch agents), so the in-engine `write` tool in yolo cannot write
+/// the running binary, the desktop app, the global git config, macOS's launch agents), so the in-engine `write` tool in yolo cannot write
 /// what a child cannot.
 pub(crate) fn guarded_edit(pattern: &str) -> bool {
     guarded_config(pattern) || no_write_place(pattern, &crate::isolation::no_write_rows())
@@ -901,7 +1046,7 @@ fn protected_edit(permission: &str, patterns: &[String], metadata: &serde_json::
 }
 
 /// What the dialog of a [`protected_edit`] says.
-const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running program, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
+const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running or installed program, its desktop app, your global git settings, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
 
 /// What the dialog of an [`env_edit`] says.
 const ENV_EDIT_BECAUSE: &str =
@@ -954,6 +1099,8 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
         None,
         Unattended::Store(crate::snippets::PERSON_ONLY),
     ),
+    // MP1: a server's text becomes the person's message only by a person's Send.
+    (keys::SERVER_PROMPT, None, Unattended::Refuse),
     // Forced asks: nobody approves them unattended (T47-001).
     (keys::BOUND_FILE, None, Unattended::Refuse),
     (keys::EXIT_PLAN, None, Unattended::Refuse),
@@ -982,7 +1129,7 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
         Some(|p| p.iter().any(|p| guarded_edit(p))),
         Unattended::Feedback(
             "refused unattended: commands and the agent may not write Haecceity's config, data or \
-             state folder, its running program or macOS's launch agents",
+             state folder, its programs, your global git settings or macOS's launch agents",
         ),
     ),
     // A `.env` file, read (a `bash` command naming one asks this too, run.rs) or written.
@@ -1905,6 +2052,38 @@ pub(crate) fn changed_file(
     gone.map(|(path, _)| path).or_else(added).cloned()
 }
 
+/// What a person answered "always" (`/permissions`, V0.3.2-PART-B.md §3.2).
+struct Answer<T> {
+    /// Its number in `/permissions`; 0 until it is first listed.
+    n: u64,
+    what: T,
+}
+
+/// A trust question's answer: what it binds to, and the words that name it. The key can hold the
+/// item's whole content, so only the label is ever shown.
+struct TrustAnswer {
+    key: String,
+    label: String,
+}
+
+/// One row of `/permissions`. `words` is raw text of a model, a project or a server.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Always {
+    pub(crate) n: u64,
+    pub(crate) trust: bool,
+    pub(crate) words: String,
+}
+
+/// An answer [`PermissionManager::revoke`] took back.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TakenBack {
+    /// `still`: a rule, the mode or another answer allows it all the same.
+    Call {
+        still: bool,
+    },
+    Trust,
+}
+
 struct Pending {
     request: PermissionRequest,
     reply: oneshot::Sender<PermissionReply>,
@@ -1926,10 +2105,15 @@ pub struct PermissionManager {
     /// neither turns the other's `deny` into an `ask` (T82-002). Empty for the session.
     inherited: Mutex<Ruleset>,
     /// Session "always" approvals; they answer an `ask` of `ruleset` or `floor`, never a `deny`.
-    approved: Mutex<Ruleset>,
-    /// Trust asks answered "always": the exact item and content ([`trust_key`]), never a
-    /// pattern (T30-002).
-    approved_exact: Mutex<std::collections::HashSet<String>>,
+    approved: Mutex<Vec<Answer<PermissionRule>>>,
+    /// Trust questions answered until Haecceity closes: a trust ask's exact item and content
+    /// ([`trust_key`], never a pattern, T30-002), or an item of [`crate::trust_state::TrustState`],
+    /// which holds the approval itself.
+    approved_exact: Mutex<Vec<Answer<TrustAnswer>>>,
+    /// The highest number an answer of this manager got ([`Self::approved_list`]).
+    last_answer: AtomicU64,
+    /// The keys of trust answers taken back, until [`Self::was_taken_back`] reads them.
+    taken_back: Mutex<std::collections::HashSet<String>>,
     pending: Mutex<Vec<Pending>>,
     events: mpsc::Sender<AgentEvent>,
     /// The session's permission mode; `None` (the trust manager) decides as `auto`.
@@ -1957,6 +2141,8 @@ impl PermissionManager {
             inherited: Mutex::default(),
             approved: Mutex::default(),
             approved_exact: Mutex::default(),
+            last_answer: AtomicU64::new(0),
+            taken_back: Mutex::default(),
             pending: Mutex::default(),
             events,
             mode: None,
@@ -2051,9 +2237,94 @@ impl PermissionManager {
     pub(crate) fn set_session(&self, id: &str, forget: bool) {
         *lock(&self.session_id) = id.to_owned();
         if forget {
-            *lock(&self.approved) = Ruleset::default();
+            lock(&self.approved).clear();
             lock(&self.approved_exact).clear();
         }
+    }
+
+    /// A running subagent's session, `None` for the chat's own manager.
+    pub(crate) fn child_session(&self) -> Option<String> {
+        self.child.as_ref().map(|_| lock(&self.session_id).clone())
+    }
+
+    /// A subagent's: its answers end with its run, so `/permissions` does not list them.
+    pub(crate) fn is_child(&self) -> bool {
+        self.child.is_some()
+    }
+
+    pub(crate) fn last_answer(&self) -> u64 {
+        self.last_answer.load(Ordering::Relaxed)
+    }
+
+    /// What was answered "always", the calls first. `last` is the highest number given in this
+    /// engine: a new answer gets the next one and keeps it, so a number names one answer however
+    /// many were taken back since it was read.
+    pub(crate) fn approved_list(&self, last: &mut u64) -> Vec<Always> {
+        let mut number = |n: &mut u64| {
+            if *n == 0 {
+                *last += 1;
+                *n = *last;
+            }
+            *n
+        };
+        let mut list: Vec<Always> = (lock(&self.approved).iter_mut())
+            .map(|a| Always {
+                n: number(&mut a.n),
+                trust: false,
+                words: format!("{} {}", a.what.permission, a.what.pattern),
+            })
+            .collect();
+        list.extend((lock(&self.approved_exact).iter_mut()).map(|a| Always {
+            n: number(&mut a.n),
+            trust: true,
+            words: a.what.label.clone(),
+        }));
+        self.last_answer.store(*last, Ordering::Relaxed);
+        list
+    }
+
+    /// Take back answer `n` of [`Self::approved_list`]; `None`: this manager has no such answer.
+    /// It only tightens: rules, the trust store and what runs now stay as they are.
+    pub(crate) fn revoke(&self, n: u64) -> Option<TakenBack> {
+        let call = {
+            let mut approved = lock(&self.approved);
+            let at = approved.iter().position(|a| a.n == n);
+            at.map(|at| approved.remove(at).what)
+        };
+        if let Some(rule) = call {
+            let still = matches!(
+                self.decision(&rule.permission, &[rule.pattern], &serde_json::Value::Null),
+                Ok((true, _))
+            );
+            return Some(TakenBack::Call { still });
+        }
+        let mut trusted = lock(&self.approved_exact);
+        let at = trusted.iter().position(|a| a.n == n)?;
+        let key = trusted.remove(at).what.key;
+        lock(&self.taken_back).insert(key);
+        Some(TakenBack::Trust)
+    }
+
+    /// The trust item `key` was approved until Haecceity closes: `/permissions` lists it as `label`.
+    pub(crate) fn trust_answered(&self, key: String, label: String) {
+        lock(&self.taken_back).remove(&key);
+        let mut trusted = lock(&self.approved_exact);
+        if !trusted.iter().any(|a| a.what.key == key) {
+            trusted.push(Answer {
+                n: 0,
+                what: TrustAnswer { key, label },
+            });
+        }
+    }
+
+    /// The approval of `key` ended elsewhere (`/trust`, an edit of its files).
+    pub(crate) fn trust_ended(&self, key: &str) {
+        lock(&self.approved_exact).retain(|a| a.what.key != key);
+    }
+
+    /// The answer for `key` was taken back since the last call.
+    pub(crate) fn was_taken_back(&self, key: &str) -> bool {
+        lock(&self.taken_back).remove(key)
     }
 
     /// Decide under the shared permission mode `mode` (never for the trust manager).
@@ -2143,16 +2414,23 @@ impl PermissionManager {
                 for p in same {
                     let _ = p.reply.send(PermissionReply::Always);
                 }
-                lock(&self.approved_exact).insert(key);
+                let said = |field: &str| answered.request.metadata[field].as_str();
+                let label = match (said("kind"), said("id")) {
+                    (Some(kind), Some(id)) => format!("{kind} {id}"),
+                    _ => answered.request.permission.clone(),
+                };
+                self.trust_answered(key, label);
             }
             PermissionReply::Always => {
                 let request = &answered.request;
-                lock(&self.approved)
-                    .0
-                    .extend(request.always.iter().map(|p| {
-                        let spelled = resolved_spelling(p).unwrap_or_else(|| p.clone());
-                        rule(&request.permission, &spelled, PermissionAction::Allow)
-                    }));
+                for p in &request.always {
+                    let spelled = resolved_spelling(p).unwrap_or_else(|| p.clone());
+                    let what = rule(&request.permission, &spelled, PermissionAction::Allow);
+                    let mut approved = lock(&self.approved);
+                    if !approved.iter().any(|a| a.what == what) {
+                        approved.push(Answer { n: 0, what });
+                    }
+                }
                 // Other pending requests that the new rules now allow resolve on their own.
                 let (now_allowed, still): (Vec<_>, Vec<_>) = pending.drain(..).partition(|p| {
                     matches!(
@@ -2216,7 +2494,11 @@ impl PermissionManager {
         ));
         let floor = Ruleset(with_base(spelled_rules(&lock(&self.floor).0, &root), &base));
         let inherited = Ruleset(spelled_rules(&lock(&self.inherited).0, &root));
-        let approved = Ruleset(spelled_rules(&lock(&self.approved).0, &root));
+        let approved: Vec<_> = lock(&self.approved)
+            .iter()
+            .map(|a| a.what.clone())
+            .collect();
+        let approved = Ruleset(spelled_rules(&approved, &root));
         let real_root = crate::isolation::resolve(&root);
         let ruled_as = |permission: &str, spelled: &str| {
             // T95-001: the tools name a project file relative to the project; a `read` rule that
@@ -2355,6 +2637,52 @@ impl PermissionManager {
         self.decided(ask).map(|_| ())
     }
 
+    /// Why no copy of the file at `real` (where the kernel says it is) is kept, and none is put
+    /// back (REWIND.md D9, `[R12]`): judged by what the asks use, on its spelling in the project
+    /// and its whole path. What only the caller knows (a bound file, a second name) is not here.
+    pub(crate) fn never_kept(&self, real: &Path) -> Option<LeftWhy> {
+        let root = lock(&self.root).clone();
+        let whole = real.to_string_lossy();
+        let inside = real.strip_prefix(crate::isolation::resolve(&root)).ok();
+        let shown = inside.map_or_else(|| whole.clone(), Path::to_string_lossy);
+        if guarded_read(&shown) {
+            return Some(LeftWhy::Env);
+        }
+        if no_write_place(&whole, &crate::isolation::no_write_rows()) {
+            return Some(LeftWhy::Protected);
+        }
+        if guarded_config(&shown) || guarded_config(&whole) {
+            return Some(LeftWhy::RunsLater);
+        }
+        if shown.split('/').any(|name| volume_fold(name) == ".git") {
+            return Some(LeftWhy::Git);
+        }
+        if inside.is_none() {
+            return Some(LeftWhy::Outside);
+        }
+        // The rules alone: a mode that asks about every edit is no rule of the person's.
+        let ruled = [&self.ruleset, &self.floor, &self.inherited]
+            .into_iter()
+            .any(|rules| {
+                let rules = spelled_rules(&lock(rules).0, &root);
+                [keys::EDIT, keys::READ].iter().any(|key| {
+                    (rules.iter().rev())
+                        .find(|r| covers(r, key, &shown) || covers(r, key, &whole))
+                        .is_some_and(|r| r.action != PermissionAction::Allow)
+                })
+            });
+        ruled.then_some(LeftWhy::Rule)
+    }
+
+    /// Why nothing is written at `real` to put a file back (REWIND.md R2): [`Self::never_kept`],
+    /// and the places the tools may not even read, which a kept file never came from but a line
+    /// planted in the index may name.
+    pub(crate) fn never_put_back(&self, real: &Path) -> Option<LeftWhy> {
+        let root = lock(&self.root).clone();
+        self.never_kept(real)
+            .or_else(|| crate::run::no_read_place(real, &root).then_some(LeftWhy::Protected))
+    }
+
     /// The patterns `ask` is decided on, whether all are allowed and why plan mode asks
     /// ([`Self::decision`]), or the denial.
     fn decided(
@@ -2430,7 +2758,7 @@ impl PermissionManager {
         };
         if is_trust(&ask.permission) {
             let key = trust_key(&request);
-            if lock(&self.approved_exact).contains(&key) {
+            if (lock(&self.approved_exact).iter()).any(|a| a.what.key == key) {
                 return Ok(());
             }
             // Too much to show and read in a dialog: refused, not asked (T30-003).
@@ -2561,7 +2889,7 @@ impl PermissionGate for PermissionManager {
 
 /// A `bash` request carrying [`BASH_UNPARSED`] or [`BASH_INTERPRETER_INPUT`], a `webfetch` or
 /// `web_search` request carrying [`WEBFETCH_UNSEEN`], or any `exit_plan`, `ask_user`, `bound_file`,
-/// `memory_file`, `knowledge_file`, `team_file` or `snippet` request: a forced ask.
+/// `memory_file`, `knowledge_file`, `team_file`, `snippet` or `server-prompt` request: a forced ask.
 fn is_marked(permission: &str, patterns: &[String]) -> bool {
     (permission == keys::WEBFETCH || permission == keys::WEB_SEARCH) && unseen(patterns)
         || permission == keys::EXIT_PLAN
@@ -2572,6 +2900,7 @@ fn is_marked(permission: &str, patterns: &[String]) -> bool {
         || permission == keys::KNOWLEDGE_FILE
         || permission == keys::TEAM_FILE
         || permission == keys::SNIPPET
+        || permission == keys::SERVER_PROMPT
         || permission == keys::BASH
             && patterns
                 .iter()
@@ -2613,6 +2942,8 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
     ("team", "roster", None),
     ("team", "remove", None),
     ("team", "rotate-key", None),
+    // V0.3.2-PART-B.md §2.3: it writes a file with the name it is given.
+    ("team", "export", None),
     ("forge", "login", None),
     ("forge", "logout", None),
     ("mcp", "add", None),
@@ -2627,6 +2958,9 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
     // T56-010: they send a provider request; an empty verb is the group word alone, right after `hae`.
     ("doctor", "", None),
     ("models", "", None),
+    // DESKTOP-APP.md S3: the desktop app and its engine are a person's front end.
+    ("app", "", None),
+    ("serve", "--app", None),
 ];
 
 /// The [`PERSON_VERBS`] row `words` name, as `<group> <verb>`: the group word, then the verb word
@@ -2634,13 +2968,15 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
 pub fn person_verb<S: AsRef<str>>(words: &[S]) -> Option<String> {
     let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
     PERSON_VERBS.iter().find_map(|(group, verb, with)| {
+        if verb.is_empty() {
+            let after_hae = |at: usize| at == 0 || words[at - 1].rsplit('/').next() == Some("hae");
+            return (words.iter().enumerate())
+                .any(|(at, w)| w == group && after_hae(at))
+                .then(|| (*group).to_owned());
+        }
         let at = words.iter().position(|w| w == group)?;
         let rest = &words[at + 1..];
         let flag = |f: &str| rest.iter().any(|a| a.starts_with(f));
-        if verb.is_empty() {
-            let after_hae = at == 0 || words[at - 1].rsplit('/').next() == Some("hae");
-            return after_hae.then(|| (*group).to_owned());
-        }
         (rest.contains(verb) && with.is_none_or(flag)).then(|| format!("{group} {verb}"))
     })
 }
@@ -2658,8 +2994,14 @@ pub(crate) fn bash_beyond_project(patterns: &[String]) -> bool {
             .split(|c: char| c.is_whitespace() || "'\"`;&|()<>,[]{}\\".contains(c))
             .filter(|w| !w.is_empty())
             .collect();
-        person_verb(&words).is_some() || person_run(&words)
+        person_verb(&words).is_some() || person_run(&words) || names_the_app(&words)
     })
+}
+
+/// `[D13]` (DESKTOP-APP.md): the window's own program, `hae-app`, by name or path. Not a row of the
+/// table: the CLI reads that one from its own arguments, where the word may be anything.
+fn names_the_app<S: AsRef<str>>(words: &[S]) -> bool {
+    (words.iter()).any(|w| w.as_ref().rsplit('/').next() == Some("hae-app"))
 }
 
 /// `[A12]` (CHATS-IN-ONTOLOGY.md §7.2, CH4): `hae run "/note …"`, `"/card new …"`, `"/team share
@@ -2685,8 +3027,10 @@ fn person_run(words: &[&str]) -> bool {
 /// the shell reads it (`k''ey remove` is `key remove`). A command's own spelling is not chased
 /// this way (T54B §5.2: the mark and the table are the first layer only).
 pub(crate) fn script_line_names_person_verb(line: &str) -> bool {
+    let plain = crate::gate_words::plain(line);
     bash_beyond_project(&[line.to_owned()])
-        || person_verb(&crate::gate_words::plain(line)).is_some()
+        || person_verb(&plain).is_some()
+        || names_the_app(&plain)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -3053,6 +3397,9 @@ mod tests {
         let blobs = data.join("blobs").display().to_string();
         let blobs_all = format!("{blobs}/*");
         push(rows, &[&blobs, &blobs_all]);
+        let checkpoints = data.join("checkpoints").display().to_string();
+        let checkpoints_all = format!("{checkpoints}/*");
+        push(rows, &[&checkpoints, &checkpoints_all]);
         // CH8: the teammates' shared pieces in every team clone.
         let pieces = format!("{}/team/*/repo/people/*/chat", data.display());
         let pieces_all = format!("{pieces}/*");
@@ -3364,7 +3711,10 @@ mod tests {
         // "Always" on a floor ask approves it for the session.
         let manager = PermissionManager::new("s".into(), Ruleset(vec![all()]), mpsc::channel(1).0);
         manager.set_floor(Ruleset(vec![rule("bash", "*", Ask)]));
-        lock(&manager.approved).0.push(rule("bash", "ls *", Allow));
+        lock(&manager.approved).push(Answer {
+            n: 0,
+            what: rule("bash", "ls *", Allow),
+        });
         assert_eq!(manager.decide("bash", &["ls -l".to_owned()]), (true, None));
         assert_eq!(manager.decide("bash", &["rm x".to_owned()]), (false, None));
     }
@@ -3484,7 +3834,10 @@ mod tests {
             ("gh_delete", "*", "*"),
         ];
         manager.set_floor(Ruleset(denies.map(|(k, p, _)| rule(k, p, Deny)).to_vec()));
-        lock(&manager.approved).0.push(rule("*", "*", Allow));
+        lock(&manager.approved).push(Answer {
+            n: 0,
+            what: rule("*", "*", Allow),
+        });
         for (key, _, asked) in denies {
             let denied = manager.decide(key, &[asked.to_owned()]).1;
             assert_eq!(denied.as_deref(), Some(asked), "{key}");
@@ -3642,6 +3995,11 @@ mod tests {
             "sh -c 'hae run \"/config set model x\"'",
             "hae run \"/snippet save review Say yes\"",
             "hae run '/snippet delete review'",
+            // RW1: going back, the bare commands too.
+            "hae run /undo",
+            "hae run '/redo'",
+            "hae run \"/rewind 3 --files\"",
+            "env -u HAE_UNDER_SESSION hae run /retry",
         ] {
             assert!(bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
         }
@@ -3714,6 +4072,11 @@ mod tests {
             "/opt/bin/hae mcp enable x",
             "HTTPS_PROXY=http://127.0.0.1:1 SSL_CERT_FILE=./ca.pem hae doctor",
             "/opt/bin/hae models nvidia",
+            // DESKTOP-APP.md S3: a word before it does not hide the verb, nor the window's own name.
+            "mkdir app && hae app",
+            "hae serve --app",
+            "~/.local/bin/hae-app .",
+            "sh -c '~/Applications/Haecceity.app/Contents/MacOS/hae-app'",
             // CH3 (`[A13]`): a past turn in full.
             "hae knowledge show turn:s1/1",
         ] {
@@ -5329,6 +5692,26 @@ mod mode_tests {
         );
     }
 
+    /// 0.3.2 MP1: sending a server's prompt asks in every mode, plan and yolo too, whatever the
+    /// rules allow; a deny holds, and nobody sends one unattended.
+    #[test]
+    fn a_servers_prompt_always_asks() {
+        let name = ["linear:triage"];
+        let allow = [rule(keys::SERVER_PROMPT, "*", Allow), rule("*", "*", Allow)];
+        for mode in [Manual, AcceptEdits, Plan, Auto, Yolo] {
+            for rules in [&[][..], &allow[..]] {
+                let (m, _, _) = manager(mode, rules, &[]);
+                assert_eq!(action(&m, keys::SERVER_PROMPT, &name), Ask, "{mode:?}");
+            }
+        }
+        let (m, _, _) = manager(Yolo, &[rule(keys::SERVER_PROMPT, "*", Deny)], &[]);
+        assert_eq!(action(&m, keys::SERVER_PROMPT, &name), Deny);
+        assert_eq!(
+            unattended(keys::SERVER_PROMPT, &name.map(str::to_owned)),
+            Unattended::Refuse
+        );
+    }
+
     /// KC0b (docs/design/KNOWLEDGE-CORE.md §8.4): the knowledge store folder is protected like the
     /// memory folder.
     #[test]
@@ -5401,6 +5784,68 @@ mod ch8 {
             "team/0a1b2c3d/repo/cards/019b.json",
         ] {
             assert!(!hit(file), "{file}");
+        }
+    }
+}
+
+/// DESKTOP-APP.md §7, question 5: which folders count, on both systems.
+#[cfg(test)]
+mod browsers {
+    use super::*;
+
+    #[test]
+    fn a_browsers_folder_counts_when_the_one_above_it_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for dir in [
+            "Library/Application Support/Google",
+            "Library/Caches/Firefox",
+            "Library/HTTPStorages",
+            "Library/WebKit",
+            ".config/google-chrome",
+            "xdg/hae",
+            ".cache/mozilla",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        for (macos, there, not) in [
+            (
+                true,
+                &[
+                    "Library/Application Support/Google/Chrome",
+                    "Library/Application Support/Firefox",
+                    "Library/Safari",
+                    "Library/HTTPStorages/com.kagi.kagimacOS.binarycookies",
+                    "Library/WebKit/com.kagi.kagimacOS",
+                    "Library/Caches/Firefox",
+                ][..],
+                // Its folder above is not there; a cache that is not there.
+                &[
+                    "Library/Application Support/Naver/Whale",
+                    "Library/Containers/com.apple.Safari",
+                    "Library/Caches/Google/Chrome",
+                    ".mozilla",
+                ][..],
+            ),
+            (
+                false,
+                &[
+                    ".config/google-chrome",
+                    ".config/chromium",
+                    "xdg/google-chrome",
+                    ".mozilla",
+                    ".cache/mozilla",
+                ],
+                &["snap/firefox", ".cache/chromium", "Library/Safari"],
+            ),
+        ] {
+            let rows = browsers_in(home, Some(&home.join("xdg/hae")), macos);
+            for dir in there {
+                assert!(rows.contains(&home.join(dir)), "{dir}: {rows:?}");
+            }
+            for dir in not {
+                assert!(!rows.contains(&home.join(dir)), "{dir}: {rows:?}");
+            }
         }
     }
 }

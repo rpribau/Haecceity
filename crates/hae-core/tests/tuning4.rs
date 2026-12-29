@@ -108,6 +108,22 @@ async fn failed_command_reminder_fires_once_per_turn_even_after_another_kind() {
     assert_eq!(h.provider.requests().len(), 4);
 }
 
+/// T119-007: a search that found nothing is no failed command.
+#[tokio::test]
+async fn a_search_that_found_nothing_gets_no_reminder() {
+    let script = vec![
+        calls(&[(
+            "c1",
+            "bash",
+            r#"{"command":"grep nothing README.md","exit":1}"#,
+        )]),
+        text("It is not there."),
+    ];
+    let (events, h) = run(script).await;
+    assert_eq!(reminder_kinds(&events), vec![]);
+    assert_eq!(h.provider.requests().len(), 2);
+}
+
 #[tokio::test]
 async fn final_answer_after_a_passing_command_gets_no_reminder() {
     let script = vec![

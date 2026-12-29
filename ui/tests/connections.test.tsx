@@ -4,10 +4,10 @@
 // server writes once, after its confirm; a server's sheet draws the host's rows (its program as a fact, the tools it
 // offers, required, the waits), Remove for the person's own server only, and changes nothing of a project's.
 import { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { settingsOptions } from "../e2e/settings-fixtures";
-import { settingsData } from "../src/pages/settings/data";
+import { loadSettings, settingsData } from "../src/pages/settings/data";
 import { askAgain, change, changeSecret, confirmPending, notes, pending } from "../src/pages/settings/save";
 import { Settings } from "../src/pages/settings/Settings";
 import { wordsFor } from "../src/pages/settings/Row";
@@ -17,13 +17,20 @@ import { start, controller } from "../src/start";
 import { openPage, pages } from "../src/state/dialogs";
 import { emptySlot } from "../src/state/slot";
 import { connection, slot, useStore } from "../src/state/store";
-import { mockFactory } from "./fake-socket";
+import { type FakeSocket, mockFactory } from "./fake-socket";
+import { ErrorCode } from "../src/wire/client";
 import { mount } from "./render-helpers";
+
+// A script's click counts as the person's where a test says so (T135-002).
+const hand = vi.hoisted(() => ({ real: false }));
+vi.mock("../src/dialogs/gesture", async (load) => ({ ...(await load<typeof import("../src/dialogs/gesture")>()), trustedOk: (e: { isTrusted: boolean }) => hand.real || e.isTrusted }));
 
 const frame = () => new Promise((r) => setTimeout(r, 30)); // a store tells its listeners at most once a frame
 async function settle(n = 8) {
   for (let i = 0; i < n; i++) await act(async () => void (await frame()));
 }
+
+const sockets: FakeSocket[] = [];
 
 async function connect(options: MockWireOptions) {
   const mock = createMockWire(options);
@@ -40,7 +47,7 @@ async function connect(options: MockWireOptions) {
         const { status, body } = mock.pair(String(init.body));
         return new Response(body, { status });
       }) as unknown as typeof fetch,
-      socket: mockFactory(mock),
+      socket: mockFactory(mock, sockets),
     });
     for (let i = 0; i < 50 && connection.getState().status !== "ready"; i++) await frame();
     await frame();
@@ -73,6 +80,7 @@ const bodyText = (root: Element) => root.querySelector(".sbody")!.textContent ??
 
 describe("Connections (ST6m)", () => {
   afterEach(() => {
+    hand.real = false;
     controller?.stop();
     act(() => openPage(null));
     document.body.innerHTML = "";
@@ -255,5 +263,47 @@ describe("Connections (ST6m)", () => {
     await settle(2);
     expect(mock.settingsHost!.writes.at(-1)).toEqual({ key: "mcp.github", value: undefined, confirmed: false });
     expect(pending.getState().current).toBeNull();
+  });
+
+  it("Remove, refused: the note that adding the server left does not close the sheet, and the refusal is said (T135-002)", async () => {
+    const { root } = await open();
+    act(() => notes.setState({ "mcp.github": { kind: "saved", text: "Saved. New chats use it." } }));
+    act(() => openServers("server", "github"));
+    await settle(2);
+    const socket = sockets.at(-1)!;
+    const deliver = socket.deliver.bind(socket);
+    const sent = () => socket.sent.map((f) => JSON.parse(f) as { id: unknown; method?: string }).find((f) => f.method === "settings/set");
+    socket.deliver = (text) => ((JSON.parse(text) as { id?: unknown }).id === sent()?.id && sent() ? undefined : deliver(text));
+    hand.real = true;
+    act(() => button(root, "Remove github")!.click());
+    await settle(3);
+    expect(serverView.getState().name).toBe("github"); // no answer yet
+    deliver(JSON.stringify({ jsonrpc: "2.0", id: sent()!.id, error: { code: ErrorCode.SettingsRefused, message: "settings: stale", data: { reason: "stale" } } }));
+    await settle(3);
+    expect(serverView.getState().name).toBe("github");
+    expect(root.querySelector(".page-error")?.textContent).toContain("changed outside this page");
+  });
+
+  it("a change right after another is sent once the page has read what the first one saved (T135-002)", async () => {
+    await connect(settingsOptions);
+    await act(async () => void (await loadSettings(controller!)));
+    const socket = sockets.at(-1)!;
+    const deliver = socket.deliver.bind(socket);
+    const reads = () => socket.sent.filter((f) => f.includes('"settings/get"')).map((f) => (JSON.parse(f) as { id: unknown }).id);
+    const writes = () => socket.sent.filter((f) => f.includes('"settings/set"')).length;
+    const before = reads().length;
+    let held: string | null = null;
+    socket.deliver = (text) => (reads().slice(before).includes((JSON.parse(text) as { id?: unknown }).id) ? void (held = text) : deliver(text));
+    const row = (key: string) => settingsData.getState().host!.rows.find((r) => r.key === key)!;
+
+    const first = change([{ row: row("mcp.github.required"), value: true }], trusted, ctx());
+    const second = change([{ row: entryRow(settingsData.getState(), "github") }], trusted, ctx());
+    expect(await first).toBe("saved");
+    await settle(3);
+    expect(held).not.toBeNull();
+    expect(writes()).toBe(1);
+    deliver(held!);
+    expect(await second).not.toBe("refused");
+    expect(writes()).toBe(2);
   });
 });

@@ -59,6 +59,11 @@ static THEME: LazyLock<Theme> = LazyLock::new(|| {
     }
 });
 
+/// How Haecceity reads an answer.
+pub(crate) const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_TABLES);
+
 /// Render (possibly still streaming) markdown. An unterminated code fence runs to the end of
 /// the text (CommonMark), so a fence being streamed shows as code, not prose. While
 /// `streaming`, a table still arriving at the end is held back as one `⋯ table` line, so the
@@ -90,8 +95,7 @@ pub(crate) fn render(text: &str, width: usize, streaming: bool) -> Vec<Line<'sta
         links: Vec::new(),
         table: None,
     };
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
-    for event in Parser::new_ext(text, opts) {
+    for event in Parser::new_ext(text, OPTIONS) {
         r.event(event);
     }
     if let Some((lang, body)) = r.code.take() {

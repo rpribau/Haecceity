@@ -2046,6 +2046,12 @@ async fn the_team_place_answers_while_a_turn_runs() {
         error && text.contains("when the agent has finished"),
         "{text}"
     );
+    // T133-004: nor with a view's hash.
+    let (text, error, _) = run(&mut web, "team", "publish --yes 000000000000").await;
+    assert!(
+        error && text.contains("when the agent has finished"),
+        "{text}"
+    );
 
     ok(&mut web, "team", &format!("withdraw {packet}")).await;
     ok(&mut web, "team", "distrust acct:github.com/mallory").await;
@@ -2718,6 +2724,10 @@ async fn a_record_is_the_sessions_work() {
     assert!(!error, "{view}");
     let record: Value = serde_json::from_str(&view).unwrap_or_else(|e| panic!("{e}: {view}"));
     assert!(view.lines().count() > 20, "{view}");
+    // T133-004: the data is the record and the hash that `--yes` sends back.
+    let mut data = data;
+    let hash = data.as_object_mut().and_then(|d| d.remove("hash"));
+    assert_eq!(hash.and_then(|h| h.as_str().map(str::len)), Some(12));
     assert_eq!(record, data);
     assert_eq!(record["commits"], json!([head]), "{view}");
     assert_eq!(record["repository"]["head"], head, "{view}");
@@ -2917,6 +2927,97 @@ async fn what_one_process_saved_outlives_the_others() {
     web.child.kill().await.unwrap();
 }
 
+/// T134-008 (test-RT134, fix-T133's T133-004): two spellings the running turn's refusal does not
+/// read. (a) `/team publish ses:<this chat>` (the map's and `/knowledge chats`' name for a chat, which
+/// `named_to_publish` takes) is not "this chat" to `answer_beside`, so the unfinished record of the
+/// chat whose agent is working leaves. (b) `/team publish --yes <hash>` with another chat waiting
+/// publishes that other chat's record by the T102-003 rule, and the hash, which names the record the
+/// person saw, is dropped: a record nobody was shown leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn t134_008_a_running_chat_or_an_unseen_record_is_not_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/backoff.rs", "pub fn delay() {}\n"),
+        answer("One."),
+        write_call(&bob.p, "src/jitter.rs", "pub fn jitter() {}\n"),
+        answer("Two."),
+        Reply::Stall(vec![text("working on it")]),
+    ])
+    .await;
+    let cfg = bob.config(
+        &url,
+        config(
+            &server,
+            json!({"provider": {"stream_idle_timeout_ms": 300_000}}),
+        ),
+    );
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("write the backoff").await;
+    web.op(json!({"type": "new_session"})).await;
+    let mut waits = Vec::new();
+    for _ in 0..40 {
+        let (_, _, data) = web.command("team", "").await;
+        waits = data["pending_publish"].as_array().unwrap().clone();
+        if !waits.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(waits.len(), 1, "the ended chat waits");
+    let first = waits[0]["session"].as_str().unwrap().to_owned();
+    web.turn("write the jitter").await;
+    let (_, _, chats) = web.command("knowledge", "chats --json").await;
+    let this = (chats["chats"].as_array().unwrap().iter())
+        .filter_map(|c| c["session"]["key"].as_str()?.strip_prefix("ses:"))
+        .find(|id| *id != first)
+        .unwrap_or_else(|| panic!("{chats}"))
+        .to_owned();
+    web.op(json!({"type": "user_input", "text": "work for a long time"}))
+        .await;
+    web.until("text_delta", |v| event_type(v) == "text_delta")
+        .await;
+
+    // The refusal is there for this chat as it is named elsewhere.
+    let (refused, error, _) = web.command("team", &format!("publish {this}")).await;
+    assert!(
+        error && refused.contains("when the agent has finished"),
+        "{refused}"
+    );
+    let mut open = Vec::new();
+    // (b) A hash that names no record shown: the waiting chat's record goes.
+    let (said, error, _) = web.command("team", "publish --yes 000000000000").await;
+    println!("T134-008 --yes with a chat waiting: {error} {said}");
+    if !error {
+        open.push(format!("--yes <hash>: {said}"));
+    }
+    // (a) This chat, as `ses:<id>`.
+    let (said, error, _) = web.command("team", &format!("publish ses:{this}")).await;
+    println!("T134-008 ses:<this chat> while it runs: {error} {said}");
+    if !error {
+        open.push(format!("ses:{this}: {said}"));
+    }
+    web.child.kill().await.unwrap();
+    assert!(open.is_empty(), "published: {open:?}");
+}
+
 /// `/team publish` right after `turn_finished`: under load the engine may still be leaving the turn.
 async fn publish_after_turn(web: &mut Served) -> (String, bool, Value) {
     for _ in 0..50 {
@@ -3073,4 +3174,120 @@ async fn t109_002_a_record_names_the_branch_the_work_ended_on() {
     let shell = json_of(&run);
     assert_eq!(shell["repository"], work, "{run:?}");
     web.child.kill().await.unwrap();
+}
+
+/// T119-008: after a headless chat, `hae run "/team publish --view"` names the command that
+/// publishes it.
+#[tokio::test]
+async fn t119_008_nothing_to_publish_names_the_earlier_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let args = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let file = bob.p.path("src/backoff.rs").display().to_string();
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "w1",
+            "write",
+            json!({"filePath": file, "content": "pub fn delay() {}\n"}),
+        )]),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let run = bob
+        .cli(&forge, &cfg, &["run", "--auto", "add a delay"])
+        .await;
+    assert!(run.success, "{run:?}");
+    let run = bob
+        .cli(&forge, &cfg, &["run", "/team publish --view"])
+        .await;
+    let said = format!("{}{}", run.stdout, run.stderr);
+    assert!(said.contains("/team publish ses_"), "{run:?}");
+}
+
+/// T132-002: git slower than the identity's deadline is said as that, not as "outside the team's
+/// scope"; a git slower than the old 2 s is waited for, and the chat gets its repository then.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn t132_002_a_slow_git_is_said_and_waited_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+
+    // A stand-in `git`: in the project's folder it takes `slow` seconds first.
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let slow = tmp.path().join("slow");
+    let stand_in = tmp.path().join("bin/git");
+    std::fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$(pwd -P)\" = \"{dir}\" ]; then\n  s=$(cat \"{slow}\")\n  \
+         [ \"$s\" = hang ] && exec sleep 30\n  sleep \"$s\"\nfi\nexec \"{real}\" \"$@\"\n",
+        dir = std::fs::canonicalize(&bob.p.dir).unwrap().display(),
+        slow = slow.display(),
+        real = real.display(),
+    );
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&slow, "hang").unwrap();
+
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/order.rs", "pub fn order() {}\n"),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let path = format!("{}:{path}", stand_in.parent().unwrap().display());
+    let env: [(&str, &str); 3] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+        ("PATH", &path),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("write the order").await;
+    let (said, error, _) = web.command("team", "publish --view").await;
+    assert!(
+        error && said.contains("git did not answer in time"),
+        "{said}"
+    );
+    assert!(!said.contains("scope"), "{said}");
+    // T134-009: the other reader of the repository says the same.
+    let (said, error, _) = web.command("team", "people --forge").await;
+    assert!(
+        error && said.contains("git did not answer in time"),
+        "{said}"
+    );
+
+    // Seven commands at 0.6 s: past the old 2 s, within the deadline.
+    std::fs::write(&slow, "0.6").unwrap();
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    assert_eq!(record["repository"]["key"], BILLING, "{view}");
 }

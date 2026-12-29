@@ -4,27 +4,32 @@
 // view, the sheets with the engine's refusals word for word, hostile text drawn as text, and a script's click doing
 // nothing (the trusted-gesture rule). Playwright (e2e/knowledge.spec.ts, real-knowledge.spec.ts) clicks for real.
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CHAT_HOSTILE, CREDENTIAL, EXCERPTS_OFF, OPEN_REFUSED, SHARING_OFF } from "../e2e/chats-fixtures";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CHAT_HOSTILE, CREDENTIAL, EXCERPTS_OFF, ISSUE_REFUSED, ISSUE_SIGN_IN, ISSUE_UNSURE, OPEN_REFUSED, SHARING_OFF } from "../e2e/chats-fixtures";
 import { K } from "../e2e/knowledge-fixtures";
+import type { ChatsOptions } from "../e2e/chats-fixtures";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { ChatSheetHost, chatSheet, openSheet } from "../src/dialogs/ChatSheets";
 import {
   dayText,
   hunkText,
+  issueUrl,
   parseCameFrom,
   parseFileView,
   parseForgetAsk,
   parseKeep,
   parseMade,
   parseNotes,
+  parseRecord,
   parseSharing,
   parseShownTurn,
   shareArgs,
   startsTurn,
   turnNumbers,
   turnText,
+  W,
 } from "../src/pages/knowledge/chats";
+import { parseAnswer } from "../src/pages/knowledge/data";
 import { Explorer } from "../src/pages/knowledge/Explorer";
 import { knowledgeUpdates } from "../src/state/app";
 import { openNode, openPage, pages } from "../src/state/dialogs";
@@ -34,6 +39,10 @@ import { controller, start } from "../src/start";
 import { Transcript } from "../src/views/Transcript";
 import { mockFactory } from "./fake-socket";
 import { mount } from "./render-helpers";
+
+// jsdom's events are never trusted: a test of what a person's click does turns this on for itself.
+const hand = vi.hoisted(() => ({ real: false }));
+vi.mock("../src/dialogs/gesture", async (load) => ({ ...(await load<typeof import("../src/dialogs/gesture")>()), trustedOk: (e: { isTrusted: boolean }) => hand.real || e.isTrusted }));
 
 const R = (key: string, kind: string, label: string) => ({ id: 1, key, kind, label, display: null, origin: "det", evidence: { path: null, start: null, end: null, session: null, turn: null, message: null, commit: null }, score: 0 });
 
@@ -151,18 +160,20 @@ const sheet = () => document.querySelector<HTMLElement>(".ch-dlg");
 const noMarkup = (root: Element) => expect(root.querySelectorAll("script, img, iframe, a[href^=javascript]")).toHaveLength(0);
 
 describe("chats in the explorer, against the mock wire", () => {
-  beforeEach(() => {
+  const fresh = () => {
     localStorage.clear();
     slot.setState(emptySlot);
     knowledgeUpdates.setState({ last: null });
     chatSheet.setState({ sheet: null });
-  });
-  afterEach(() => {
+  };
+  const leave = () => {
     controller?.stop();
     act(() => openPage(null));
     chatSheet.setState({ sheet: null });
     document.body.innerHTML = "";
-  });
+  };
+  beforeEach(fresh);
+  afterEach(leave);
 
   it("a chat's place: what came out of it, its commit with its word, its note, its turns, Forget", async () => {
     await connect({ knowledge: true, chats: {} });
@@ -178,6 +189,61 @@ describe("chats in the explorer, against the mock wire", () => {
     expect(ins.textContent).toContain("Keep the ask in all modes");
     expect([...ins.querySelectorAll(".ch-turn-t")].map((t) => t.textContent)).toEqual(["Why does plan mode ask for knowledge files?", "Commit it."]);
     expect(button(ins, "Forget this chat…")).toBeDefined();
+  });
+
+  const place = async (chats: ChatsOptions, node: string = K.ses) => {
+    await connect({ knowledge: true, chats });
+    act(() => openNode(node));
+    const root = await mount(<Page />);
+    await settle(12);
+    return inspector(root);
+  };
+
+  it("six ranges then a count", async () => {
+    expect(W.ranges([[7, 7]])).toBe("line 7");
+    expect(W.ranges([[40, 61], [80, 80]])).toBe("lines 40-61, 80");
+    const six: [number, number][] = [[1, 2], [4, 4], [6, 9], [12, 13], [20, 28], [30, 30]];
+    expect(W.ranges(six)).toBe("lines 1-2, 4, 6-9, 12-13, 20-28, 30");
+    const ins = await place({ ranges: [...six, [40, 41], [50, 50], [60, 61]] });
+    expect(ins.querySelector(".ch-row-t.mono")!.textContent).toBe("crates/hae-core/src/permission.rs · lines 1-2, 4, 6-9, 12-13, 20-28, 30 and 3 more");
+  });
+
+  it("a file changed by paths only has no lines; a malformed range is dropped", () => {
+    const o = parseAnswer({ kind: "opened", node: { ...R("ses:s1", "session", "x"), level: 1 }, changed: [{ path: "a.rs" }, { path: "b.rs", ranges: [[1, 2], [3], ["4", 5], null] }, { ranges: [[1, 2]] }, 7] });
+    expect(o).toMatchObject({ changed: [{ path: "a.rs", ranges: [] }, { path: "b.rs", ranges: [[1, 2]] }] });
+  });
+
+  it("the published line is the engine's state", async () => {
+    expect(parseRecord({ state: "sent" })).toBeNull();
+    expect(parseRecord({ state: "published", day: "<b>" })).toEqual({ state: "published", day: null, publish: false });
+    for (const [record, said, publish] of [
+      [{ state: "published", day: "2026-12-27", publish: false }, "Published to the team on 2026-12-27", false],
+      [{ state: "waiting", publish: true }, "Waiting to be sent to the team", true],
+      [{ state: "waiting", publish: false }, "Waiting to be sent to the team", false],
+      [{ state: "none", publish: true }, "Not published", true],
+    ] as const) {
+      const ins = await place({ record });
+      expect(ins.querySelector(".ch-record p")!.textContent).toBe(said);
+      expect(button(ins, "Publish") !== undefined).toBe(publish);
+      leave();
+      fresh();
+    }
+    // Without a team the engine says nothing, and neither does the page.
+    expect((await place({})).querySelector(".ch-record")).toBeNull();
+  });
+
+  it("a commit that holds a part of the chat says partly with its counts, whatever how says, and is not drawn as a guess", async () => {
+    const partly = { runs: 3, of: 5, lines: 41 };
+    const said = "partly from this chat: 3 of 5 runs of its lines (41 lines) are in this commit";
+    const ins = await place({ partly });
+    expect(ins.textContent).toContain(said);
+    expect(ins.querySelector(".ch-probable")).toBeNull();
+    leave();
+    fresh();
+    const commit = await place({ partly }, "commit:683a275b415be37e12c5636fed3d44e938671ac4");
+    expect(commit.querySelector(".ch-made .pv-head")!.textContent).toBe("Partly from partly");
+    expect(commit.querySelector(".ch-in-l")!.textContent).toBe(said);
+    expect(commit.querySelector(".ch-probably, .ch-probable")).toBeNull();
   });
 
   it("a turn read in full: the said-text line, the prompt, the calls by name and path, the answer; no output", async () => {
@@ -404,6 +470,90 @@ describe("the sheets, with the engine's words", () => {
     expect(s.textContent).toContain("From turn 2 of this chat. The selection is in the box");
     expect(s.querySelector('[role="alert"]')!.textContent).toBe("Too long: 601 of 600 characters. Cut it down.");
     expect(button(s, "Save the note")!.disabled).toBe(true);
+  });
+});
+
+describe("a note as an issue on the forge (FI2)", () => {
+  const note = "019b3c41-0000-7000-8000-00000000n001";
+  const open = async (chats: ChatsOptions) => {
+    const mock = await connect({ knowledge: true, chats });
+    await mount(<ChatSheetHost />);
+    act(() => openSheet({ kind: "issue", note }));
+    await settle(12);
+    return mock;
+  };
+  const alert = () => sheet()!.querySelector('[role="alert"]')?.textContent;
+  beforeEach(() => {
+    localStorage.clear();
+    slot.setState(emptySlot);
+    chatSheet.setState({ sheet: null });
+  });
+  afterEach(() => {
+    hand.real = false;
+    controller?.stop();
+    chatSheet.setState({ sheet: null });
+    document.body.innerHTML = "";
+  });
+
+  it("the_issue_sheet_draws_the_engines_view_and_confirms_its_hash", async () => {
+    const mock = await open({});
+    const text = sheet()!.querySelector(".ch-json")!.textContent!;
+    expect(text).toMatch(/^This issue would be opened in acme\/tamarind on git\.example\.com, as you \(alice\):\n\n {2}title {2}Keep the ask in all modes\n {2}body {3}Keep the ask in all modes: the folder holds what the person said\.\n/);
+    expect(text).toContain("will notify: @bob");
+    expect(text).toMatch(/An issue cannot be taken back from here: close it on the forge\.$/);
+    act(() => button(sheet()!, "Open the issue")!.click()); // a script's click
+    await settle();
+    expect(mock.chats.writes).toEqual([]);
+    hand.real = true;
+    act(() => button(sheet()!, "Open the issue")!.click());
+    // Off while it waits: the same confirm sent twice opens two issues.
+    expect(button(sheet()!, "Opening…")!.disabled).toBe(true);
+    act(() => button(sheet()!, "Opening…")!.click());
+    await settle();
+    expect(mock.chats.writes).toEqual([expect.stringMatching(/^issue [0-9a-f]{12}$/)]);
+    expect(sheet()!.querySelector('[role="status"]')!.textContent).toBe(`opened acme/tamarind#57: https://git.example.com/acme/tamarind/issues/57 · from note ${note}`);
+    expect(sheet()!.querySelector("a")!.getAttribute("href")).toBe("https://git.example.com/acme/tamarind/issues/57");
+    expect(button(sheet()!, "Open the issue")).toBeUndefined();
+  });
+
+  it("a_refusal_is_drawn_as_the_engine_said_it", async () => {
+    await open({ issue: { post: ISSUE_REFUSED } });
+    hand.real = true;
+    act(() => button(sheet()!, "Open the issue")!.click());
+    await settle();
+    expect(alert()).toBe(ISSUE_REFUSED);
+    expect(button(sheet()!, "Open the issue")!.disabled).toBe(false);
+  });
+
+  it("a view the engine refuses: its sentence, and nothing to open", async () => {
+    await open({ issue: { view: "this project has no forge repository (git remote)" } });
+    expect(alert()).toBe("this project has no forge repository (git remote)");
+    expect(button(sheet()!, "Open the issue")!.disabled).toBe(true);
+  });
+
+  it("not signed in: the engine's sentence, and the way to Settings", async () => {
+    await open({ issue: { view: ISSUE_SIGN_IN } });
+    expect(alert()).toBe(ISSUE_SIGN_IN);
+    act(() => button(sheet()!, "Sign in…")!.click());
+    await settle();
+    expect(sheet()).toBeNull();
+    expect(pages.getState()).toMatchObject({ page: "settings", tab: "team" });
+    act(() => openPage(null));
+  });
+
+  it("no answer in time comes back to a sheet that was closed: it may have been opened", async () => {
+    const mock = await open({ issue: { post: ISSUE_UNSURE } });
+    hand.real = true;
+    act(() => button(sheet()!, "Open the issue")!.click());
+    act(() => chatSheet.setState({ sheet: null }));
+    await settle(12);
+    expect(alert()).toBe(ISSUE_UNSURE);
+    expect(mock.chats.writes).toHaveLength(1);
+  });
+
+  it("only an https address becomes a link", () => {
+    expect(issueUrl({ url: "https://git.example.com/a/b/issues/1" })?.host).toBe("git.example.com");
+    for (const url of ["", "javascript:alert(1)", "http://git.example.com/a", 7]) expect(issueUrl({ url })).toBeNull();
   });
 });
 

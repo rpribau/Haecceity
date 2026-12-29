@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    attached https://e\u{202e}vil.test/x\u{1b}[2J</file>    read when you send
+▌ Ask · / commands · @ files or subagents · ? keys
+  manual · sonnet-5.6 · high                                               hae

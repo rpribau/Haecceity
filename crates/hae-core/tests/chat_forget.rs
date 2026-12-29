@@ -347,6 +347,78 @@ async fn forget_leaves_no_byte_of_a_picture_anywhere() {
     assert!(!files(&dir).contains(&blob) && !dir.join("blobs").join(&id).exists());
 }
 
+/// RW1 (REWIND.md §1.17, R6): what a chat's folder of copies holds goes with the chat: a file's
+/// earlier content, its hash, and a going-back's record, which has the text of turns that left.
+#[tokio::test]
+async fn forget_leaves_no_byte_of_a_checkpoint_anywhere() {
+    use hae_core::checkpoints::{Checkpoints, Redo, RedoState};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("home");
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    std::fs::write(dir.join("project/a.txt"), "Qzwearlierword\n").unwrap();
+    let store: Arc<dyn Store> = Arc::new(
+        SqliteStore::open(&dir.join("knowledge/project"), &dir.join("project"), 1).unwrap(),
+    );
+    let write = r#"{"filePath": "a.txt", "content": "later\n"}"#;
+    let script = vec![calls(&[("w", "write", write)]), text("done"), text("ok")];
+    let (mut h, _unused) = start(&dir, store.clone(), script, true).await;
+    let id = h.session_id.clone();
+    h.turn("change it").await;
+    settle().await;
+    let checkpoints = Checkpoints::beside(&SessionStore {
+        dir: dir.join("sessions"),
+    });
+    let line = checkpoints.lines(&id).unwrap().remove(0);
+    let hash = line.before.clone().unwrap();
+    let redo = Redo {
+        state: RedoState::Done,
+        what: hae_protocol::RewindWhat::All,
+        turn: 2,
+        turns: 1,
+        cut: 4,
+        last: None,
+        messages: vec![hae_protocol::Message::user("Qzwtakenword")],
+        summaries: Vec::new(),
+        summary_index: None,
+        todos: Vec::new(),
+        journal: Vec::new(),
+        lines: vec![line],
+        notes: Vec::new(),
+        files: Vec::new(),
+        again: false,
+        told: Default::default(),
+    };
+    checkpoints.set_redo(&id, 1, &redo).unwrap();
+    let planted = ["Qzwtakenword", hash.as_str()];
+    let before = holding(&dir, &planted);
+    assert!(
+        before.iter().any(|f| f.contains("/redo/1.json")) && before.len() > 1,
+        "{before:#?}"
+    );
+    let _ = switched(&mut h).await;
+    h.turn("another").await;
+    settle().await;
+    let (asked, _, _) = command(&mut h, "knowledge", &format!("forget {id}")).await;
+    assert!(
+        asked.contains("the copies of files kept for going back"),
+        "{asked}"
+    );
+    let (done, error, data) = command(&mut h, "knowledge", &format!("forget {id} --yes")).await;
+    assert!(!error, "{done}");
+    assert_eq!(data["forgot"]["errors"], json!([]), "{data}");
+    let gone = data["forgot"]["files"].as_array().unwrap();
+    assert!(
+        gone.contains(&json!(format!("checkpoints/{id}/"))),
+        "{data}"
+    );
+    h.send(Op::Shutdown).await;
+    h.handle.task.await.unwrap();
+    drop(store);
+    let after = holding(&dir, &["Qzwtakenword", "Qzwearlierword", hash.as_str()]);
+    assert!(after.is_empty(), "left behind: {after:#?}");
+    assert!(!dir.join("checkpoints").join(&id).exists());
+}
+
 /// `[A12]`: an engine no person drives (`hae run`, `--auto`, an auto slot) forgets nothing; the
 /// reading verbs still answer.
 #[tokio::test]

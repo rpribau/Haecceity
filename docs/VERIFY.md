@@ -5,7 +5,7 @@ ended. It reads this from its own record of the turn, never from the model's pro
 trace**; the one-line label is the **verdict**. Both are on by default, need no configuration, stay on your machine
 and change nothing the model sees.
 
-The design is `design/V0.2-ROADMAP.md` §B; what was measured is in
+What was measured is in
 [`eval/verdict-replay.md`](eval/verdict-replay.md) (offline, M1) and [`eval/verdict.md`](eval/verdict.md) (live
 runs, M2). Config keys are also listed in [ARCHITECTURE.md §6](ARCHITECTURE.md#6-configuration).
 

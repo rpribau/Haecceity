@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+  Go back to before one of your messages                          1 of 5 turns
+
+▌ 4  Read that limit from tamarind.toml too, and write…   15 min ago   3 files
+
+  2 turns leave this chat, and 4 files are put back.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  find: "tama"
+  enter shows what will change · esc clears what you typed
+  manual · sonnet-5.6 · high                                               hae

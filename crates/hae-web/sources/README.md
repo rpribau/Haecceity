@@ -1,6 +1,6 @@
 # Source registry data
 
-Compiled into `hae-web` with `include_str!` (docs/design/WEB-ENGINE.md §3.7). WE5 adds the files:
+Compiled into `hae-web` with `include_str!` (the web engine design, §3.7). WE5 adds the files:
 
 - `sources.toml`: the registry sources of §3.7.2, in the format of §3.7.1.
 - `feeds.toml`: the curated feeds of §3.7.3.

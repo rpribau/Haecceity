@@ -10,6 +10,7 @@ pub mod attach;
 #[path = "attach/folder.rs"]
 pub mod attach_folder;
 pub mod blobs;
+pub mod checkpoints;
 mod command;
 pub mod commands;
 mod compaction;
@@ -29,13 +30,16 @@ pub mod knowledge_model;
 mod learn;
 mod ledger;
 mod lsp;
+mod mcp_prompt;
 mod memory;
 pub mod notes;
 mod permission;
 mod prompt;
+mod queue;
 pub mod responder;
 pub mod retrieve;
 mod retry;
+pub mod rewind;
 mod run;
 mod session;
 mod session_search;
@@ -93,7 +97,9 @@ pub use prompt::{EnvInfo, MAX_STEPS_PROMPT, build_system_prompt, load_instructio
 pub use responder::Responder;
 pub use retry::backoff_delay;
 pub use run::install_door;
-pub use session::{SESSION_FORMAT_VERSION, Session, SessionStore, SessionSummary};
+pub use session::{
+    SESSION_FORMAT_VERSION, SESSION_FORMAT_WENT_BACK, Session, SessionStore, SessionSummary,
+};
 pub use session_search::{
     Found, Hit, MAX_SESSIONS, hide_credentials as hide_session_credentials,
     search as search_sessions,
@@ -101,7 +107,7 @@ pub use session_search::{
 pub use task::{EXPLORE_BUDGET, EXPLORE_BUDGET_WITH_MAP, TASK_BUDGET, person_subagents};
 pub use trace::{
     CallClass, ExitStatus, LOOK_ONLY, MAX_TRACE_BYTES, TRACE_FORMAT_VERSION, Trace, TraceHeader,
-    TraceRecord, TreeDelta, redact_command, scan_tree,
+    TraceRecord, TreeDelta, left, redact_command, scan_tree, standing,
 };
 pub use trust_store::{
     ApprovalFields, StoredApproval, TRUST_STORE_VERSION, TrustContext, TrustStore, WrittenForm,

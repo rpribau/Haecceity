@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use hae_config::opened::fd_path;
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open, openat};
-use nix::sys::stat::{Mode, mkdirat};
+use nix::sys::stat::{Mode, fstatat, mkdirat};
+use nix::unistd::{UnlinkatFlags, unlinkat};
 
 /// What a path names, held open.
 pub(super) struct Opened {
@@ -81,11 +82,10 @@ impl Opened {
             let is_dir = match entry.file_type() {
                 Some(kind) => kind == Type::Directory,
                 None => {
-                    nix::sys::stat::fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
-                        .is_ok_and(|s| {
-                            use nix::sys::stat::SFlag;
-                            SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
-                        })
+                    fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).is_ok_and(|s| {
+                        use nix::sys::stat::SFlag;
+                        SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
+                    })
                 }
             };
             out.push((name.to_owned(), is_dir));
@@ -229,6 +229,11 @@ impl Opened {
     /// the missing folders and the file made below the folder that was judged. A name that appears
     /// there meanwhile as a link is not followed, and a file that appears is not overwritten.
     pub(super) fn write(self, bytes: &[u8]) -> io::Result<()> {
+        self.put(bytes, None).map(drop)
+    }
+
+    /// [`Opened::write`]; `mode` is given to a file that is made, before it holds anything.
+    fn put(self, bytes: &[u8], mode: Option<u32>) -> io::Result<File> {
         let file = match self.file {
             Some(file) => {
                 // T89-006: a file renamed over this one while the ask was open (a "safe save")
@@ -243,9 +248,92 @@ impl Opened {
                 file.set_len(0)?;
                 file
             }
-            None => create(self.dir, &self.missing)?,
+            None => {
+                let file = create(self.dir, &self.missing)?;
+                if let Some(mode) = mode {
+                    use std::os::unix::fs::PermissionsExt;
+                    // Never set-user-id or its like: the number comes from a record.
+                    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+                }
+                file
+            }
         };
-        file.write_all_at(bytes, 0)
+        file.write_all_at(bytes, 0)?;
+        Ok(file)
+    }
+}
+
+/// `path` opened once as `write` opens it, for the engine to put a file back (REWIND.md R2).
+pub fn restore_opened(path: &Path) -> io::Result<Restorer> {
+    Opened::for_write(path).map(Restorer)
+}
+
+/// A file to be put back, or the place of one that is not there. A link in the path was followed:
+/// the caller judges [`Restorer::real`] before anything is written.
+pub struct Restorer(Opened);
+
+impl Restorer {
+    /// Where the kernel says the opened file is.
+    pub fn real(&self) -> &Path {
+        &self.0.real
+    }
+
+    pub fn exists(&self) -> bool {
+        self.0.exists()
+    }
+
+    fn metadata(&self) -> Option<std::fs::Metadata> {
+        self.0.handle()?.metadata().ok()
+    }
+
+    /// Its permission bits.
+    pub fn mode(&self) -> Option<u32> {
+        use std::os::unix::fs::MetadataExt;
+        self.metadata().map(|m| m.mode() & 0o7777)
+    }
+
+    /// The opened file has another name too, so writing it would write that one.
+    pub fn linked(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.exists() && self.metadata().is_none_or(|m| m.nlink() > 1)
+    }
+
+    /// Up to `cap` bytes from its start; none of a file that is not there.
+    pub fn read(&self, cap: u64) -> io::Result<Vec<u8>> {
+        self.0.read(cap)
+    }
+
+    /// Replaces the content through what was opened, synced; `mode` only when the file is made.
+    pub fn write(self, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+        self.0.put(bytes, mode)?.sync_all()
+    }
+
+    /// Removes the name while it still is the file that was opened, in the folder the kernel said
+    /// it is in. Between the comparison and the removal another program could swap the name: no
+    /// system call removes a file by its descriptor.
+    pub fn remove(self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let changed = || io::Error::other("the file was moved or replaced; nothing was removed");
+        let (Some(opened), Some(parent), Some(name)) = (
+            self.metadata(),
+            self.0.real.parent(),
+            self.0.real.file_name(),
+        ) else {
+            return Err(Errno::ENOENT.into());
+        };
+        let flags = FLAGS | OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW;
+        let dir = open(parent, flags, Mode::empty())?;
+        // A folder above it that became a link leads the name elsewhere.
+        if fd_path(&dir).as_deref() != Some(parent) {
+            return Err(changed());
+        }
+        let found = fstatat(&dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        // The two numbers have other types on macOS and on Linux.
+        #[allow(clippy::unnecessary_cast)]
+        if (found.st_dev as u64, found.st_ino as u64) != (opened.dev(), opened.ino()) {
+            return Err(changed());
+        }
+        Ok(unlinkat(&dir, name, UnlinkatFlags::NoRemoveDir)?)
     }
 }
 
@@ -266,12 +354,7 @@ fn create(dir: Option<OwnedFd>, missing: &[OsString]) -> io::Result<File> {
             Err(e) => match nix::fcntl::readlinkat(&dir, folder.as_os_str()) {
                 // T90-009: the link leads to a folder that exists: it was put there meanwhile.
                 Ok(_)
-                    if nix::sys::stat::fstatat(
-                        &dir,
-                        folder.as_os_str(),
-                        nix::fcntl::AtFlags::empty(),
-                    )
-                    .is_ok() =>
+                    if fstatat(&dir, folder.as_os_str(), nix::fcntl::AtFlags::empty()).is_ok() =>
                 {
                     return Err(io::Error::other(format!(
                         "`{}` became a link while the ask was open; nothing was written",

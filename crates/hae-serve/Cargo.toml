@@ -31,6 +31,8 @@ base64 = "0.22"
 [target.'cfg(unix)'.dependencies]
 # DA1: the desktop app's channel is taken off the input and output
 nix = { version = "0.31", features = ["fs"] }
+# T124-004: the terminal's reader asks whether there is something to read
+filedescriptor.workspace = true
 
 [dev-dependencies]
 hae-provider.workspace = true

@@ -1,7 +1,8 @@
 === default: hae run go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan
@@ -11,7 +12,8 @@ donedone
 === auto: hae run --auto go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan
@@ -21,7 +23,8 @@ donedone
 === manual: hae run --permission-mode manual go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan
@@ -31,7 +34,8 @@ donedone
 === manual_auto: hae run --permission-mode manual --auto go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan
@@ -41,7 +45,8 @@ donedone
 === accept_edits: hae run --permission-mode accept-edits go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan
@@ -69,7 +74,8 @@ exit: Some(0)
 === questions: hae run --questions go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan
@@ -79,7 +85,8 @@ donedone
 === questions_auto: hae run --questions --auto go
 exit: Some(0)
 --- stdout
-donedone
+done
+done
 
 --- stderr
 [tool] exit_plan

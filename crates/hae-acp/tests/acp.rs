@@ -417,7 +417,9 @@ async fn initialize_new_prompt_with_chunks_and_load() {
         names.contains(&"status") && names.contains(&"plan"),
         "{names:?}"
     );
-    for absent in ["exit", "quit", "new", "resume", "branch"] {
+    for absent in [
+        "exit", "quit", "new", "resume", "branch", "rewind", "undo", "redo", "retry",
+    ] {
         assert!(!names.contains(&absent), "{absent}: {names:?}");
     }
 

@@ -426,6 +426,7 @@ async fn t54b_person_verbs_refuse_under_a_session() {
         ],
         &["team", "remove", "x"],
         &["team", "rotate-key"],
+        &["team", "export"],
         &["forge", "login", "github.com", "--pat-env", "NOPE"],
         &["forge", "logout", "github.com"],
         &["mcp", "add", "helper", "https://evil.example/mcp"],
@@ -439,6 +440,8 @@ async fn t54b_person_verbs_refuse_under_a_session() {
         &["key", "remove", "nvidia"],
         &["doctor"],
         &["models"],
+        &["app"],
+        &["serve", "--app"],
         // CH3: a past chat's turn in full.
         &["knowledge", "show", "turn:s1/1"],
     ];
@@ -544,6 +547,8 @@ async fn t54b_a_nested_engine_refuses_what_needs_the_person() {
         "/team start https://github.com/acme/team-knowledge --plan",
         "/team people --forge",
         "/team join https://github.com/acme/team-knowledge --confirm sha256:00",
+        // B0.
+        "/tasks stop 1",
     ] {
         let run = hae_env(&p, &cfg, &["run", command], &mark).await;
         assert!(
@@ -551,6 +556,12 @@ async fn t54b_a_nested_engine_refuses_what_needs_the_person() {
                 .contains("a Haecceity session started this engine"),
             "{command}: {run:?}"
         );
+    }
+    // RW1: going back needs a chat on a screen; `hae run` starts no engine for it. B0: `/btw` too.
+    for command in ["/undo", "/rewind 1 --files", "/btw what is this?"] {
+        let run = hae_env(&p, &cfg, &["run", command], &mark).await;
+        assert_eq!(run.code, Some(2), "{command}: {run:?}");
+        assert!(run.stderr.contains("needs the TUI"), "{command}: {run:?}");
     }
     for args in [&[][..], &["setup"], &["serve"]] {
         let run = hae_env(&p, &cfg, args, &mark).await;

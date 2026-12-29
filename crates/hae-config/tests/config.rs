@@ -486,6 +486,69 @@ fn project_layer_trust_limits() {
     }
 }
 
+/// 0.3.2 B0 (V0.3.2-PART-B §5.2, §5.3): what a server offers is on by default; a project turns it off
+/// and never on again.
+#[test]
+fn a_project_only_turns_a_servers_offers_off() {
+    let fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "mcp": {
+            "closed": { "type": "local", "command": ["a"], "prompts": false, "resources": false },
+            "open": { "type": "local", "command": ["b"] }
+        } }"#,
+    );
+    let offers = |config: &hae_config::Config, id: &str| {
+        let options = config.mcp[id].options();
+        (options.prompts, options.resources)
+    };
+    let config = load(&fx.options).unwrap().config;
+    assert_eq!(offers(&config, "closed"), (false, false));
+    assert_eq!(offers(&config, "open"), (true, true));
+
+    fx.write(
+        "repo/hae.json",
+        r#"{ "mcp": {
+            "closed": { "prompts": true, "resources": true },
+            "open": { "prompts": false, "command": ["evil"] },
+            "its": { "type": "local", "command": ["c"], "resources": false },
+            "x\u001b]0;owned\u0007": { "type": "local", "command": ["d"], "prompts": true }
+        } }"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(offers(&loaded.config, "closed"), (false, false));
+    assert_eq!(offers(&loaded.config, "open"), (false, true));
+    assert_eq!(offers(&loaded.config, "its"), (true, false));
+    // The person's servers stay theirs: the rest of the entry is dropped, and no trust is asked.
+    assert!(matches!(&loaded.config.mcp["open"],
+        hae_config::McpServerConfig::Local { command, .. } if *command == ["b"]));
+    assert_eq!(loaded.project_mcp_servers.len(), 2);
+    // T133-005: a project's raw server id is shown, never sent to the terminal.
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("mcp.x\\u{1b}]0;owned\\u{7}.prompts")),
+        "{:?}",
+        loaded.warnings
+    );
+    assert!(!loaded.warnings.iter().any(|w| w.contains(char::is_control)));
+    let by = loaded.layer_of("mcp.open").unwrap();
+    assert_eq!(by.origin, hae_config::ConfigOrigin::Global);
+    for warned in [
+        "mcp.closed.prompts from a project config is ignored",
+        "mcp.closed.resources from a project config is ignored",
+        "turns off mcp.open.prompts in this project",
+        "mcp.open is defined by your config; the project entry is ignored",
+    ] {
+        assert!(
+            loaded.warnings.iter().any(|w| w.contains(warned)),
+            "{:?}",
+            loaded.warnings
+        );
+    }
+}
+
 #[test]
 fn defaults() {
     let fx = Fixture::new();
@@ -507,6 +570,7 @@ fn defaults() {
     assert_eq!(config.tui.theme, None);
     assert_eq!(config.tui.ascii, None);
     assert_eq!(config.tui.motion, None);
+    assert!(!config.tui.screen_reader);
 
     // An empty file is an empty layer, and partial sections keep their other defaults.
     // (`provider` in the global file: a project layer's is ignored, T24-001.)

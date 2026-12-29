@@ -11,32 +11,35 @@ use futures::future::{BoxFuture, join_all};
 use hae_config::{Config, DEFAULT_MODEL, HookConfig, HookEvent, McpServerConfig, SkillInfo};
 use hae_mcp::McpManager;
 use hae_protocol::{
-    AgentEvent, AttachRef, Attached, ChildRef, ChildStart, Evidence, FinishReason, Gap, McpStatus,
-    Message, Op, PermissionAction, PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo,
-    ToolCall, TurnEnd, Usage, Verdict, keys,
+    AgentEvent, AttachRef, Attached, ChildRef, ChildStart, Evidence, FinishReason, Gap, LeftWhy,
+    McpStatus, Message, Op, PermissionAction, PermissionMode, PermissionRule, ReminderKind,
+    Ruleset, Todo, ToolCall, TurnEnd, Usage, Verdict, keys,
 };
 use hae_provider::{
     ChatRequest, ModelProfile, Provider, ProviderError, ReasoningRequest, ToolChoice,
 };
 use hae_tools::{
-    OutputLimits, PermissionAsk, PermissionGate, ToolContext, ToolError, ToolOutput, ToolRegistry,
-    TruncateDirection, truncate_output,
+    OutputLimits, PermissionAsk, PermissionGate, Replaced, ToolContext, ToolError, ToolOutput,
+    ToolRegistry, TruncateDirection, truncate_output,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{PLAN_AGENT, builtin_rules, is_primary};
+use crate::checkpoints::Checkpoints;
 use crate::command::outside_refs;
 use crate::commands::{CommandCtx, Live};
 use crate::compaction::{
-    COMPACTION_PROMPT, CONTINUE_PROMPT, SUMMARY_PROMPT, trace_digest, transcript,
+    COMPACTION_PROMPT, CONTINUE_PROMPT, QUOTED_RULE, SUMMARY_PROMPT, trace_digest, transcript,
 };
 use crate::gate::ChildGate;
 use crate::hooks::{HookOutcome, HookRun, Hooks};
 use crate::learn::learn_prompt;
 use crate::ledger::LEDGER_VERSION;
 use crate::lsp::Lsp;
+use crate::mcp_prompt::Outcome;
 use crate::permission::{ModeCell, denied_at_star, denied_everywhere, rule, wildcard_match};
+use crate::queue::Queue;
 use crate::retry::random_u64;
 use crate::skill::SkillTool;
 use crate::steer::{Steer, Steers};
@@ -56,6 +59,8 @@ use crate::{
 };
 use hae_config::{CommandConfig, InstalledSkill};
 use hae_protocol::{TrustDecision, TrustKind};
+
+mod going_back;
 
 /// Window assumed for ids missing from `KNOWN_MODELS` without an override (providers.md §4.5).
 const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
@@ -161,6 +166,14 @@ pub(crate) async fn run(
         engine.error(format!("config: {note}")).await;
     }
     engine.move_pictures().await;
+    engine.opened_after_going_back().await;
+    // The copies of chats that are gone or were left for 30 days (REWIND.md §5.3). A subagent's
+    // engine has no start.
+    let (checkpoints, store) = (engine.checkpoints.clone(), engine.store.clone());
+    let open = engine.session.id.clone();
+    tokio::task::spawn_blocking(move || {
+        checkpoints.sweep(&store, &open, std::time::SystemTime::now());
+    });
     engine.save().await;
     engine.forward_mcp_status();
     engine.register_plugins();
@@ -172,9 +185,11 @@ pub(crate) async fn run(
     // Token of the op being run: `Interrupt` cancels this one, not the ops queued behind it.
     let running = Arc::new(Mutex::new(CancellationToken::new()));
     let (work_tx, mut work) = mpsc::unbounded_channel();
+    let queue = engine.queue.clone();
     tokio::spawn(route(
         ops,
         work_tx,
+        queue.clone(),
         Arc::downgrade(&engine.turn),
         engine.modes(),
         closing.clone(),
@@ -186,11 +201,17 @@ pub(crate) async fn run(
     let startup = closing.child_token();
     *lock(&running) = startup.clone();
     engine.session_start(&startup).await;
-    'ops: while let Some(mut op) = work.recv().await {
+    'ops: while let Some((nth, mut op)) = work.recv().await {
+        // §4.1: a prompt the person withdrew never starts; an edited one has its new text.
+        if !queue.begin(nth, &mut op) {
+            continue;
+        }
         loop {
             let cancel = closing.child_token();
             *lock(&running) = cancel.clone();
-            if !engine.handle(op, &cancel).await {
+            let go_on = engine.handle(op, &cancel).await;
+            engine.turn_over();
+            if !go_on {
                 break 'ops;
             }
             // A steer the turn did not take is the next turn, before what is queued (`[A11]`).
@@ -200,6 +221,11 @@ pub(crate) async fn run(
             op = Op::UserInput { text, attachments };
         }
     }
+    // T130-001: `hae run` waits 5 s for this end and then drops the runtime; no forge call of a
+    // sync may still be waiting on a timer then, however long the rest of the end takes.
+    if let Some(team) = &engine.team {
+        team.stop_syncs();
+    }
     engine.save().await;
     engine.provider.chat_ended(&engine.session.id);
     // CH2 (CHATS-IN-ONTOLOGY.md §10.4): a backfill still reading stops at its next chat.
@@ -208,7 +234,9 @@ pub(crate) async fn run(
     }
     // The session ends with the engine (quit, the chat closed; audit F6), once the knowledge
     // core has stored its last turn.
-    if let Some(team) = &engine.team {
+    if let Some(team) = &engine.team
+        && !engine.taken_back_elsewhere()
+    {
         if let Some(kc) = &engine.kc {
             kc.settled().await;
         }
@@ -278,7 +306,9 @@ impl Modes {
 #[allow(clippy::too_many_arguments)]
 async fn route(
     mut ops: mpsc::Receiver<Op>,
-    work: mpsc::UnboundedSender<Op>,
+    // An `Op::UserInput` a front end sent comes with its number in `queue`; nothing else has one.
+    work: mpsc::UnboundedSender<(Option<u64>, Op)>,
+    queue: Arc<Queue>,
     turn: Weak<()>,
     modes: Modes,
     closing: CancellationToken,
@@ -287,9 +317,41 @@ async fn route(
     trust: TrustRoute,
     steers: Arc<Steers>,
 ) {
+    // A person drives this engine, and no Haecceity session started it.
+    let person = |commands: &Option<Arc<Mutex<CommandCtx>>>| {
+        commands.as_ref().is_some_and(|c| lock(c).config_write)
+            && std::env::var_os(hae_protocol::UNDER_SESSION).is_none()
+    };
+    // What starts a turn is counted until the loop takes it: nobody goes back meanwhile.
+    let (sent, numbered) = (queue.clone(), work.clone());
+    let send = move |op: Op| {
+        sent.sent(&op);
+        work.send((None, op))
+    };
     while let Some(op) = ops.recv().await {
         match op {
             Op::Interrupt => lock(&running).cancel(),
+            // docs/design/REWIND.md §5.5: going back is refused, never queued.
+            Op::Command { name, args }
+                if commands.is_some() && crate::commands::rewind::goes_back(&name).is_some() =>
+            {
+                let person = commands.as_ref().is_some_and(|c| lock(c).config_write);
+                // A steer the turn did not take is the next turn, though this one is over.
+                let busy = (turn.strong_count() > 1 || steers.pending())
+                    .then_some(crate::commands::rewind::TURN_RUNS)
+                    .or_else(|| queue.busy());
+                let refused = crate::commands::refused(&name, &args, person).or_else(|| {
+                    let name = crate::commands::rewind::goes_back(&name)?;
+                    Some(going_back::refusal(name, busy?.to_owned()))
+                });
+                match refused {
+                    Some((reply, _)) => {
+                        let _ = modes.events.send(reply).await;
+                    }
+                    None if send(Op::Command { name, args }).is_err() => return,
+                    None => {}
+                }
+            }
             // Refused, or a withdrawal applied at once; an approval waits for the turn's end.
             Op::TrustDecide {
                 kind,
@@ -312,7 +374,7 @@ async fn route(
                     continue;
                 };
                 let running = turn.strong_count() > 1;
-                let (events, work) = (modes.events.clone(), work.clone());
+                let (events, send) = (modes.events.clone(), send.clone());
                 tokio::task::spawn_blocking(move || {
                     let (reply, then) = crate::commands::answer_beside(&ctx, &name, &args, running);
                     for op in then {
@@ -320,11 +382,28 @@ async fn route(
                             // The engine takes no op until the turn ends.
                             (Op::TeamSync {}, Some(team)) if running => team.sync_asked(),
                             (op, _) => {
-                                let _ = work.send(op);
+                                let _ = send(op);
                             }
                         }
                     }
                     let _ = events.blocking_send(reply);
+                });
+            }
+            // V0.3.2-PART-B.md §3.4: a side question awaits the provider beside the turn.
+            Op::Command { name, args }
+                if commands.is_some() && crate::commands::btw::COMMAND.def.answers_to(&name) =>
+            {
+                let Some(ctx) = commands.as_ref().map(|c| lock(c).clone()) else {
+                    continue;
+                };
+                let (events, closing) = (modes.events.clone(), closing.clone());
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = closing.cancelled() => {}
+                        reply = crate::commands::btw::ask(ctx, args) => {
+                            let _ = events.send(reply).await;
+                        }
+                    }
                 });
             }
             Op::Command { name, args }
@@ -348,7 +427,7 @@ async fn route(
                             Op::Interrupt => lock(&running).cancel(),
                             Op::SetMode { mode, approve } => modes.set(mode, approve).await,
                             op => {
-                                let _ = work.send(op);
+                                let _ = send(op);
                             }
                         }
                     }
@@ -363,24 +442,45 @@ async fn route(
             // Steer (ATTACH-STEER-IMAGES.md §9.2, §9.6): a person's act, taken here on arrival. It
             // cuts the running step of a turn; with no turn running it is a message.
             Op::Steer { text, attachments } => {
-                let person = commands.as_ref().is_some_and(|c| lock(c).config_write)
-                    && std::env::var_os(hae_protocol::UNDER_SESSION).is_none();
-                if !person {
+                if !person(&commands) {
                     let message = crate::steer::REFUSED.to_owned();
                     let _ = modes.events.send(AgentEvent::Error { message }).await;
                 } else if let Err(Steer { text, attachments }) =
                     steers.put(Steer { text, attachments })
                 {
-                    let _ = work.send(Op::UserInput { text, attachments });
+                    let _ = send(Op::UserInput { text, attachments });
+                }
+            }
+            // Changing a waiting prompt (V0.3.2-PART-B.md §4.1): a person's act, taken on arrival.
+            Op::ChangeQueued { nth, text } => {
+                let refused = if !person(&commands) {
+                    Some(crate::queue::REFUSED)
+                } else if text.as_ref().is_some_and(|t| t.trim().is_empty()) {
+                    Some(crate::queue::EMPTY)
+                } else {
+                    None
+                };
+                if let Some(message) = refused {
+                    let message = message.to_owned();
+                    let _ = modes.events.send(AgentEvent::Error { message }).await;
+                } else if let Ok(place) = modes.events.reserve().await {
+                    queue.change(nth, text, |answer| {
+                        place.send(answer);
+                    });
+                }
+            }
+            op @ Op::UserInput { .. } => {
+                if numbered.send((Some(queue.add()), op)).is_err() {
+                    return;
                 }
             }
             Op::Shutdown => {
                 closing.cancel();
-                let _ = work.send(Op::Shutdown);
+                let _ = send(Op::Shutdown);
                 return;
             }
             op => {
-                if work.send(op).is_err() {
+                if send(op).is_err() {
                     return;
                 }
             }
@@ -489,6 +589,19 @@ struct CallGate {
     team: Option<(PathBuf, PathBuf)>,
     /// The call's model reads images (T76-001).
     images: bool,
+    kept: Kept,
+}
+
+/// What one call's gate does for going back (REWIND.md D6).
+#[derive(Default)]
+struct Kept {
+    checkpoints: Option<Arc<Checkpoints>>,
+    /// The subagent whose call it is.
+    child: Option<String>,
+    /// The bound files whose approval this call's ask dropped: no longer bound when written.
+    bound: Mutex<Vec<String>>,
+    /// The record of the write under way.
+    line: Mutex<Option<crate::checkpoints::Line>>,
 }
 
 impl CallGate {
@@ -631,6 +744,11 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         && hae_config::data_dir().as_deref() != Some(data)
     {
         places.extend(crate::permission::credentials_in(data));
+    }
+    // A browser's folder is closed to a command by the kernel alone: `rg` over `~/.config` goes on
+    // without it, and `HAE_ISOLATION=off` is the person's way to a command that needs it.
+    if request.permission == keys::BASH {
+        places.retain(|place| place.label != crate::permission::BROWSER);
     }
     let lower = |s: &str| s.to_ascii_lowercase();
     // Every spelling of each pattern: as written and with its existing prefix resolved.
@@ -781,7 +899,7 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
 
 /// T90-006: the credential place one of whose files is the file `dev`/`ino`. The places that hold
 /// keys and tokens are walked (a few files each); the sessions, chats and knowledge folders and the
-/// team clones are not (thousands of files, chat text rather than keys). shortcut: a walk per ask
+/// team clones are not (thousands of files, chat text rather than keys), nor the browsers' folders. shortcut: a walk per ask
 /// of a file with several names (rare outside a pnpm store); cache by folder mtime if that shows.
 fn linked_credential(
     places: &[crate::permission::Credential],
@@ -818,6 +936,7 @@ fn linked_credential(
     let hit = |m: &std::fs::Metadata| m.dev() == dev && m.ino() == ino;
     places.iter().find(|place| {
         if place.name == crate::permission::PIECES
+            || place.label == crate::permission::BROWSER
             || big.iter().any(|b| place.name.ends_with(&format!("/{b}")))
         {
             return false;
@@ -1490,7 +1609,7 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
 /// What the person's or the repository's git config sets `key` to; `None` when it is not set.
 pub(crate) fn git_setting(dir: &Path, key: &str) -> Option<String> {
     use hae_config::child::Class;
-    let out = hae_config::child::std_command_as("git", Class::EngineGit)
+    let out = hae_config::child::std_command_as("git", Class::TeamGit)
         .args(["config", "--get", key])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
@@ -1752,6 +1871,55 @@ impl PermissionGate for CallGate {
         self.ask(read)
     }
 
+    fn before_write<'a>(&'a self, file: Replaced<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(checkpoints) = self.kept.checkpoints.clone() else {
+                return;
+            };
+            let real = file.real.to_string_lossy().into_owned();
+            let bound =
+                lock(&self.kept.bound).contains(&real) || !self.trust.bound_items(&real).is_empty();
+            let refused = (self.manager.never_kept(file.real))
+                .or(bound.then_some(LeftWhy::Bound))
+                .or(file.linked.then_some(LeftWhy::Linked));
+            let content = match (refused, file.existed, file.bytes) {
+                (Some(why), ..) => Err(why),
+                (None, false, _) => Ok(None),
+                (None, true, None) => Err(LeftWhy::Error),
+                (None, true, Some(b)) if b.len() > crate::checkpoints::MAX_FILE => {
+                    Err(LeftWhy::Large)
+                }
+                (None, true, Some(b)) => Ok(Some(b.to_vec())),
+            };
+            let found = crate::checkpoints::Found {
+                path: match trace::relative(file.real, &self.root) {
+                    path if path == trace::OUTSIDE => real,
+                    path => path,
+                },
+                mode: file.mode,
+                content,
+                child: self.kept.child.clone(),
+            };
+            let kept = tokio::task::spawn_blocking(move || checkpoints.keep(found)).await;
+            let (line, said) = kept.unwrap_or_default();
+            *lock(&self.kept.line) = line;
+            if let Some(message) = said {
+                let _ = self.events.send(AgentEvent::Error { message }).await;
+            }
+        })
+    }
+
+    fn after_write<'a>(&'a self, _real: &'a Path, bytes: &'a [u8]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let line = lock(&self.kept.line).take();
+            if let (Some(checkpoints), Some(line)) = (self.kept.checkpoints.clone(), line) {
+                let bytes = bytes.to_vec();
+                let wrote = move || checkpoints.wrote(line, &bytes);
+                let _ = tokio::task::spawn_blocking(wrote).await;
+            }
+        })
+    }
+
     fn ask(&self, mut request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
             if request.permission == keys::BASH {
@@ -1832,6 +2000,7 @@ impl PermissionGate for CallGate {
                             .ask_for(Some(self.call_id.clone()), ask)
                             .await?;
                     }
+                    lock(&self.kept.bound).push(path.clone());
                     dropped.extend(items.into_iter().map(|item| (item, path.clone())));
                 }
             }
@@ -1881,6 +2050,13 @@ struct Display {
     metadata: serde_json::Value,
     /// What a steer did to the call.
     cut: Cut,
+}
+
+/// The message a turn starts with.
+enum First {
+    Text(String),
+    /// Out of the history, where it goes back as it is (`/retry`).
+    Stored(Message),
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -1971,6 +2147,10 @@ struct Watch {
 struct Engine {
     /// T74-001: cloned while a turn runs, so the op router can tell (its `Weak` counts).
     turn: Arc<()>,
+    /// The clone of `turn` the running op holds, and the router's queue: both are let go by
+    /// [`Engine::turn_over`], before a front end hears that the turn ended (T135-001).
+    held: Mutex<Option<Arc<()>>>,
+    queue: Arc<Queue>,
     /// 0.3.2 Steer; a subagent has its caller's.
     steers: Arc<Steers>,
     config: Config,
@@ -1996,6 +2176,8 @@ struct Engine {
     tools: ToolRegistry,
     start_mcp: bool,
     store: SessionStore,
+    /// REWIND.md D6; a subagent has its caller's.
+    checkpoints: Arc<Checkpoints>,
     cwd: PathBuf,
     spill_dir: PathBuf,
     agents: BTreeMap<String, AgentProfile>,
@@ -2008,6 +2190,9 @@ struct Engine {
     turn_model: Option<String>,
     /// The command whose `model` is `turn_model` (SUBAGENTS `[B3]`).
     turn_command: Option<String>,
+    /// The place of the message of the turn that starts, for its trace record.
+    turn_message: Option<u32>,
+    going: going_back::Going,
     /// SUBAGENTS SA6 (§8.1): `(agent, brief)` of a `/task` or `@agent` turn about to start; its
     /// first step is the harness's `task` call, and every request of the turn has thinking off.
     person_task: Option<(String, String)>,
@@ -2107,8 +2292,9 @@ struct Engine {
     secrets: Vec<String>,
     /// KC4: the knowledge core (`None` when off or the store did not open); a subagent shares it.
     kc: Option<Arc<crate::knowledge::KnowledgeCore>>,
-    /// The raw text of the next turn's prompt (`Op::UserInput` before `@file` expansion, F12).
-    kc_prompt: Option<String>,
+    /// The raw text of the next turn's prompt (`Op::UserInput` before `@file` expansion, F12): what
+    /// the person typed, a command's line too.
+    typed: Option<String>,
     /// RETR A: the next turn starts from a person's message (`Op::UserInput`), so the map is
     /// consulted for it.
     retrieve_next: bool,
@@ -2139,6 +2325,7 @@ pub(crate) struct ChildContext {
     knowledge: Arc<Knowledge>,
     tools: ToolRegistry,
     store: SessionStore,
+    checkpoints: Arc<Checkpoints>,
     cwd: PathBuf,
     spill_dir: PathBuf,
     agents: BTreeMap<String, AgentProfile>,
@@ -2304,6 +2491,7 @@ impl ChildContext {
             tools: self.tools.clone(),
             start_mcp: false,
             store: self.store.clone(),
+            checkpoints: self.checkpoints.clone(),
             cwd: self.cwd.clone(),
             spill_dir: self.spill_dir.clone(),
             agents,
@@ -2321,6 +2509,8 @@ impl ChildContext {
             team_turn: None,
             turn_model: None,
             turn_command: None,
+            turn_message: None,
+            going: Default::default(),
             person_task: None,
             tier_told: Arc::default(),
             saved_messages: 0,
@@ -2336,6 +2526,8 @@ impl ChildContext {
             mcp_status: self.mcp_status.clone(),
             mcp_status_rx: Mutex::new(None),
             turn: Arc::default(),
+            held: Mutex::default(),
+            queue: Arc::default(),
             steers: self.steers.clone(),
             check_refused: AtomicBool::new(false),
             hooks: self.hooks.clone(),
@@ -2376,7 +2568,7 @@ impl ChildContext {
             memory: String::new(),
             secrets: Vec::new(),
             kc: self.kc.clone(),
-            kc_prompt: None,
+            typed: None,
             retrieve_next: false,
             attached: Vec::new(),
             turn_attach: Default::default(),
@@ -2661,7 +2853,8 @@ impl Engine {
                 .with_state(deps.trust_state_dir.clone()),
         );
         let told_plan = Arc::new(AtomicBool::new(told_plan(&session)));
-        let trace = session_trace(&config, &deps.store, &session);
+        let checkpoints = Arc::new(Checkpoints::beside(&deps.store));
+        let trace = session_trace(&config, &deps.store, &session, &checkpoints);
         let mcp: Arc<Mutex<Vec<McpManager>>> = Arc::default();
         let data_dir = deps.store.dir.parent().map(Path::to_path_buf);
         // TK4: the team (`EngineDeps.team`, else the configured and joined one).
@@ -2733,6 +2926,7 @@ impl Engine {
                 events.clone(),
             )
         });
+        let managers = Arc::new(Mutex::new(vec![permissions.clone(), trust.clone()]));
         let commands = Arc::new(Mutex::new(CommandCtx {
             builtins,
             loaded: command_config,
@@ -2748,6 +2942,8 @@ impl Engine {
             snippet_ask: deps.snippet_ask,
             reload: deps.config_reload.clone(),
             web: deps.web.clone(),
+            permissions: managers.clone(),
+            provider: Some(deps.provider.clone()),
             forget: crate::chat_forget::Places {
                 spill_root: deps.spill_dir.clone(),
                 state_dir: deps.trust_state_dir.clone(),
@@ -2758,7 +2954,7 @@ impl Engine {
         let (memory, warnings) = crate::memory::snapshot(memory_dir.as_deref(), &secrets);
         startup_warnings.extend(warnings);
         let engine = Self {
-            managers: Arc::new(Mutex::new(vec![permissions.clone(), trust.clone()])),
+            managers,
             trust,
             permissions,
             todos: Arc::new(Mutex::new(session.todos.clone())),
@@ -2776,6 +2972,7 @@ impl Engine {
             provider: deps.provider,
             tools: deps.tools,
             start_mcp: deps.start_mcp,
+            checkpoints,
             store: deps.store,
             cwd: deps.cwd,
             // One directory per session: the allow rule for it covers no other session's output
@@ -2788,6 +2985,8 @@ impl Engine {
             team_turn: None,
             turn_model: None,
             turn_command: None,
+            turn_message: None,
+            going: Default::default(),
             person_task: None,
             tier_told: Arc::default(),
             unavailable: HashSet::new(),
@@ -2800,6 +2999,8 @@ impl Engine {
             mcp_status,
             mcp_status_rx: Mutex::new(Some(mcp_status_rx)),
             turn: Arc::default(),
+            held: Mutex::default(),
+            queue: Arc::default(),
             steers: Arc::default(),
             check_refused: AtomicBool::new(false),
             hooks: Arc::new(hooks),
@@ -2834,7 +3035,7 @@ impl Engine {
             memory,
             secrets,
             kc,
-            kc_prompt: None,
+            typed: None,
             retrieve_next: false,
             attached: Vec::new(),
             turn_attach: Default::default(),
@@ -2908,7 +3109,7 @@ impl Engine {
         self.planning.turn_started();
         *lock(&self.turn_record) = Default::default();
         self.finished_turns.clear();
-        self.trace = session_trace(&self.config, &self.store, &self.session);
+        self.trace = session_trace(&self.config, &self.store, &self.session, &self.checkpoints);
         self.tier_told = Arc::default();
         self.apply_ruleset();
         // A new snapshot per session: what `/memory approve` saved shows from here on.
@@ -2922,9 +3123,11 @@ impl Engine {
             session_id: id,
             title: self.session.title.clone(),
             messages: self.session.messages.clone(),
+            went_back: None,
         })
         .await;
         self.announce().await;
+        self.opened_after_going_back().await;
         self.save().await;
         self.session_start(cancel).await;
     }
@@ -2968,7 +3171,16 @@ impl Engine {
         }
     }
 
+    /// No turn runs from here on, as far as the op router can tell.
+    fn turn_over(&self) {
+        lock(&self.held).take();
+        self.queue.done();
+    }
+
     async fn emit(&self, mut event: AgentEvent) {
+        if self.parent_call.is_none() && matches!(event, AgentEvent::TurnFinished { .. }) {
+            self.turn_over();
+        }
         // T92-009: an error's words may quote a request (a provider's, a server's).
         if let AgentEvent::Error { message } | AgentEvent::Retrying { message, .. } = &mut event {
             *message = crate::permission::hide_held(message, &self.secrets);
@@ -3004,6 +3216,7 @@ impl Engine {
                     Some(_) => trace.turn(),
                 },
                 ts: now_secs(),
+                message: self.turn_message,
                 child,
             },
             AgentEvent::HookFinished {
@@ -3087,7 +3300,7 @@ impl Engine {
     /// blob. Inline as it came for a subagent, whose session is never saved (`[A20]`), and when
     /// the blob cannot be written.
     async fn keep_picture(&self, image: serde_json::Value) -> serde_json::Value {
-        if self.parent_call.is_some() {
+        if self.parent_call.is_some() || self.taken_back_elsewhere() {
             return image;
         }
         let Ok(picture) = serde_json::from_value::<hae_protocol::Picture>(image.clone()) else {
@@ -3109,7 +3322,8 @@ impl Engine {
 
     /// Writes the session once it has a prompt, so a start that never gets one leaves no file.
     async fn save(&mut self) {
-        if self.parent_call.is_some() || self.session.messages.is_empty() {
+        let empty = self.session.messages.is_empty() && self.session.went_back == 0;
+        if self.parent_call.is_some() || empty || self.not_ours().await {
             return;
         }
         if self.session.messages.len() != self.saved_messages {
@@ -3162,6 +3376,11 @@ impl Engine {
             team: (self.store.dir.parent())
                 .map(|data| (hae_team::team_root(data), self.cwd.clone())),
             images: self.profile(&self.effective_model()).images,
+            kept: Kept {
+                checkpoints: Some(self.checkpoints.clone()),
+                child: (self.parent_call.as_ref()).map(|_| self.session.agent.clone()),
+                ..Kept::default()
+            },
         })
     }
 
@@ -3197,6 +3416,7 @@ impl Engine {
             blobs: crate::blobs::Blobs::beside(&self.store),
             web: self.web.as_ref(),
             knowledge: self.kc.as_ref(),
+            mcp: &self.mcp,
         }
     }
 
@@ -3629,14 +3849,20 @@ impl Engine {
         let events = self.events.clone();
         // `/status`, `/tools` and `/doctor` read the statuses from `Live`, which only `emit` fed.
         let commands = self.commands.clone();
+        let mcp = self.mcp.clone();
         tokio::spawn(async move {
             while let Some((server, status)) = status_rx.recv().await {
+                // 0.3.2 (V0.3.2-PART-B.md §5.2): the server's prompts and resources, after its status.
+                let offers = crate::mcp_prompt::offers(&mcp, commands.as_ref(), &server);
                 let event = AgentEvent::McpStatusChanged { server, status };
                 if let Some(commands) = &commands {
                     lock(commands).live.observe(&event);
                 }
                 if events.send(event).await.is_err() {
                     break;
+                }
+                if let Some(offers) = offers {
+                    let _ = events.send(offers).await;
                 }
             }
         });
@@ -4065,14 +4291,30 @@ impl Engine {
             op => op,
         };
         // Held until this op returns. A turn also fixes the approvals `/skills` shows while it runs.
-        let _turn = if matches!(op, Op::UserInput { .. } | Op::RunCommand { .. }) {
+        let retry = |op: &Op| {
+            matches!(op, Op::Command { name, .. }
+                if crate::commands::rewind::goes_back(name) == Some("retry"))
+        };
+        if matches!(op, Op::UserInput { .. } | Op::RunCommand { .. }) || retry(&op) {
             self.steers.begin(cancel);
             self.refresh_installed_approved().await;
-            Some(self.turn.clone())
-        } else {
-            None
-        };
+            *lock(&self.held) = Some(self.turn.clone());
+        }
         match op {
+            Op::Command { name, args }
+                if self.commands.is_some()
+                    && crate::commands::rewind::goes_back(&name).is_some() =>
+            {
+                if let Some(name) = crate::commands::rewind::goes_back(&name) {
+                    let (reply, _) = self.going_back(name, &args, cancel).await;
+                    // A `/retry` that only asks runs no turn: its answer is the end.
+                    if !self.going.asks_again() {
+                        self.turn_over();
+                    }
+                    self.emit(reply).await;
+                    self.ask_again(cancel).await;
+                }
+            }
             Op::Command { name, args } => {
                 // `/skills` reports each installed skill's approval as the next step would see it.
                 if crate::commands::skills::COMMAND.def.answers_to(&name) {
@@ -4150,6 +4392,9 @@ impl Engine {
                 arguments,
                 attachments,
             } => {
+                if self.message_refused().await {
+                    return true;
+                }
                 // Until the turn loop, a steer cuts the reading of what the message names.
                 let step = self.steers.step(cancel);
                 // 0.3.2 (ATTACH-STEER-IMAGES.md §8.1): a snippet, as its file is now, is a message
@@ -4159,8 +4404,8 @@ impl Engine {
                 self.attach(snippet.as_deref(), &attachments, &step).await;
                 if let Some(kc) = &self.kc {
                     kc.user_input();
-                    self.kc_prompt = Some(format!("/{name} {arguments}").trim_end().to_owned());
                 }
+                self.typed = Some(format!("/{name} {arguments}").trim_end().to_owned());
                 if let Some(web) = &self.web {
                     web.web.note_typed(&self.session.id, &arguments);
                 }
@@ -4209,6 +4454,25 @@ impl Engine {
                                 self.refuse_command(message.clone(), TurnEnd::Failed { message })
                                     .await;
                             }
+                        }
+                    } else if let Some(outcome) = crate::mcp_prompt::resolve(
+                        crate::mcp_prompt::Chat {
+                            mcp: &self.mcp,
+                            commands: self.commands.as_ref(),
+                            gate: self.call_gate(String::new()),
+                            cancel: &step,
+                        },
+                        &name,
+                        &arguments,
+                    )
+                    .await
+                    {
+                        match outcome {
+                            Outcome::Send(text) => self.turn(text, None, None, cancel).await,
+                            Outcome::Refused(message, end) => {
+                                self.refuse_command(message, end).await;
+                            }
+                            Outcome::Cancelled => self.turn_attach = Default::default(),
                         }
                     } else {
                         let message = match &self.commands {
@@ -4284,6 +4548,10 @@ impl Engine {
                     Err(e) => self.error(format!("/{name}: {e}")).await,
                 }
             }
+            Op::Compact | Op::CompactFocus { .. } if self.takes_no_message().is_some() => {
+                let why = self.takes_no_message().unwrap_or_default();
+                self.error(why).await;
+            }
             Op::Compact => {
                 if self.history().is_empty() {
                     self.error("nothing to compact").await;
@@ -4340,7 +4608,9 @@ impl Engine {
                 decision,
             } => self.trust_decide(kind, &id, &hash, decision).await,
             Op::NewSession => {
-                if let Some(team) = &self.team {
+                if let Some(team) = &self.team
+                    && !self.taken_back_elsewhere()
+                {
                     team.session_ended_after(&self.session.id, self.kc.clone());
                 }
                 let session = self.fresh_session();
@@ -4349,6 +4619,7 @@ impl Engine {
             Op::LoadSession { id } => match self.store.load(&id) {
                 Ok(session) => {
                     if let Some(team) = self.team.as_ref().filter(|_| session.id != self.session.id)
+                        && !self.taken_back_elsewhere()
                     {
                         team.session_ended_after(&self.session.id, self.kc.clone());
                     }
@@ -4359,7 +4630,9 @@ impl Engine {
             Op::SetTitle { title } => {
                 let title = title.trim();
                 self.session.title = (!title.is_empty()).then(|| title.to_owned());
-                if let (Some(kc), Some(title)) = (&self.kc, &self.session.title) {
+                if let (Some(kc), Some(title)) = (&self.kc, &self.session.title)
+                    && !self.taken_back_elsewhere()
+                {
                     kc.title_changed(&self.session.id, title);
                 }
                 self.save().await;
@@ -4381,7 +4654,9 @@ impl Engine {
             // Rewritten to `/skills reload` above.
             Op::ReloadSkills {} => {}
             Op::SessionLeft {} => {
-                if let Some(team) = &self.team {
+                if let Some(team) = &self.team
+                    && !self.taken_back_elsewhere()
+                {
                     team.session_ended_after(&self.session.id, self.kc.clone());
                 }
                 self.provider.chat_ended(&self.session.id);
@@ -4406,7 +4681,11 @@ impl Engine {
             },
             Op::Shutdown => return false,
             // Handled by `route` as they arrive.
-            Op::Interrupt | Op::PermissionReply { .. } | Op::SetMode { .. } | Op::Steer { .. } => {}
+            Op::Interrupt
+            | Op::PermissionReply { .. }
+            | Op::SetMode { .. }
+            | Op::Steer { .. }
+            | Op::ChangeQueued { .. } => {}
         }
         true
     }
@@ -4420,10 +4699,13 @@ impl Engine {
         typed: bool,
         cancel: &CancellationToken,
     ) {
+        if self.message_refused().await {
+            return;
+        }
         if let Some(kc) = &self.kc {
             kc.user_input();
-            self.kc_prompt = Some(text.clone());
         }
+        self.typed = Some(text.clone());
         // S13 (T45-026): a host the person typed in their own message may receive a query.
         if let Some(web) = &self.web {
             web.web.note_typed(&self.session.id, &text);
@@ -4458,9 +4740,7 @@ impl Engine {
             Pick::Default(brief) => (crate::agent::EXPLORE_AGENT.to_owned(), brief),
             Pick::List => (String::new(), String::new()),
         };
-        let refusal = if named.is_empty() {
-            Some(person::NONE_DEFINED.to_owned())
-        } else if brief.trim().is_empty() {
+        let refusal = if !named.is_empty() && brief.trim().is_empty() {
             // A turn's frame around the reply, as a refusal has: `hae run "/task"` waits for one.
             let (text, data) = person::listing(&self.agents, &named);
             self.emit(AgentEvent::TurnStarted).await;
@@ -4477,19 +4757,8 @@ impl Engine {
             })
             .await;
             return;
-        } else if !named.iter().any(|(n, _)| *n == name) {
-            Some(person::not_listed(&name, &named))
         } else {
-            let floor = self.floor(&caller.name);
-            let denied = |rules: &[&Ruleset]| {
-                crate::evaluate(keys::TASK, &name, rules) == PermissionAction::Deny
-            };
-            (denied(&[&caller.permission, &self.restrictions]) || denied(&[&floor])).then(|| {
-                format!(
-                    "/task: your rules deny task {}",
-                    hae_protocol::visible(&name)
-                )
-            })
+            self.task_refused(&name, &named)
         };
         if let Some(message) = refusal {
             self.refuse_command(message.clone(), TurnEnd::Failed { message })
@@ -4502,6 +4771,27 @@ impl Engine {
         self.person_task = None;
     }
 
+    /// Why the person's task cannot go to the subagent `name`; `named` are those they may name.
+    fn task_refused(&self, name: &str, named: &[(String, String)]) -> Option<String> {
+        use crate::commands::task as person;
+        if named.is_empty() {
+            return Some(person::NONE_DEFINED.to_owned());
+        }
+        if !named.iter().any(|(n, _)| n == name) {
+            return Some(person::not_listed(name, named));
+        }
+        let caller = self.agent();
+        let floor = self.floor(&caller.name);
+        let denied =
+            |rules: &[&Ruleset]| crate::evaluate(keys::TASK, name, rules) == PermissionAction::Deny;
+        (denied(&[&caller.permission, &self.restrictions]) || denied(&[&floor])).then(|| {
+            format!(
+                "/task: your rules deny task {}",
+                hae_protocol::visible(name)
+            )
+        })
+    }
+
     fn history(&self) -> &[Message] {
         &self.session.messages[self.session.summary_index.unwrap_or(0)..]
     }
@@ -4509,6 +4799,17 @@ impl Engine {
     async fn turn(
         &mut self,
         text: String,
+        agent: Option<String>,
+        model: Option<String>,
+        cancel: &CancellationToken,
+    ) {
+        self.turn_from(First::Text(text), agent, model, cancel)
+            .await;
+    }
+
+    async fn turn_from(
+        &mut self,
+        first: First,
         agent: Option<String>,
         model: Option<String>,
         cancel: &CancellationToken,
@@ -4539,38 +4840,88 @@ impl Engine {
         if let Some(trace) = &self.trace {
             trace.set_model(&self.effective_model());
         }
+        let top = self.parent_call.is_none();
+        self.turn_message = top.then_some(self.session.messages.len() as u32);
         self.emit(AgentEvent::TurnStarted).await;
+        self.turn_message = None;
         let attach = std::mem::take(&mut self.turn_attach);
+        if top {
+            let carried = match &first {
+                First::Stored(Message::User { attachments, .. }) => attachments,
+                _ => &attach.attachments,
+            };
+            self.settle_going_back(carried).await;
+        }
         self.count_pages(attach.pages);
         self.tell_attached(attach.notes, &attach.attachments).await;
         // A `/task` turn is named by what the person typed, not by the engine's sentence (SA7a W13).
-        let named = hae_protocol::text::person_task(&text).map_or(text.as_str(), |(_, b)| b);
+        let text = match &first {
+            First::Text(text) | First::Stored(Message::User { content: text, .. }) => text.as_str(),
+            First::Stored(_) => "",
+        };
+        // T134-001: a command's turn is named by its line, never by what its `@path` put in.
+        let line = match &first {
+            First::Stored(Message::User { typed, .. }) => typed.as_deref(),
+            _ => self.typed.as_deref().filter(|l| !text.starts_with(l)),
+        }
+        .map(str::to_owned);
+        let named = hae_protocol::text::person_task(text)
+            .map_or_else(|| line.as_deref().unwrap_or(text), |(_, b)| b);
         if self.session.title.is_none() {
             let first = named.lines().map(str::trim).find(|l| !l.is_empty());
             self.session.title = first.map(|l| l.chars().take(50).collect());
         }
-        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none()) {
+        let typed = self.typed.take();
+        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none())
+            && !self.taken_back_elsewhere()
+        {
             // A turn not typed by the user (`/learn`, a skill) is named by its first line.
-            let prompt = (self.kc_prompt.take())
-                .unwrap_or_else(|| named.lines().next().unwrap_or("").to_owned());
+            let prompt =
+                (typed.clone()).unwrap_or_else(|| named.lines().next().unwrap_or("").to_owned());
             kc.turn_started(
                 &self.session,
                 self.trace.as_ref().map(|t| t.turn()),
                 &prompt,
             );
         }
-        let text = text + &attach.section;
-        let text = if std::mem::take(&mut self.retrieve_next) {
-            self.with_knowledge(text).await
-        } else {
-            self.attached.clear();
-            text
+        let stored = match first {
+            // As it was read then: nothing is attached or looked up again.
+            First::Stored(message) => {
+                self.attached.clear();
+                message
+            }
+            First::Text(text) => {
+                let typed = typed.filter(|typed| !text.starts_with(typed.as_str()));
+                let text = text + &attach.section;
+                let text = if std::mem::take(&mut self.retrieve_next) {
+                    self.with_knowledge(text).await
+                } else {
+                    self.attached.clear();
+                    text
+                };
+                Message::User {
+                    content: text,
+                    attachments: attach.attachments,
+                    steer: false,
+                    typed,
+                }
+            }
         };
-        self.session.messages.push(Message::User {
-            content: text,
-            attachments: attach.attachments,
-            steer: false,
-        });
+        let message = self.session.messages.len() as u32;
+        self.session.messages.push(stored);
+        // Without a trace a turn is numbered by its place.
+        let number = self.trace.as_ref().map_or_else(
+            || crate::knowledge::turn_starts(&self.session).len() as u32,
+            |t| t.turn(),
+        );
+        self.checkpoints.begin(&self.session.id, number, message);
+        // What the person went back over since the last message (REWIND.md D15).
+        if top
+            && !self.taken_back_elsewhere()
+            && let Some(note) = self.checkpoints.take_note(&self.session.id)
+        {
+            self.session.messages.push(Message::user(note));
+        }
         self.save().await;
         let reason = self.turn_loop(cancel).await;
         let (model, agent) = (self.effective_model(), self.agent().name.clone());
@@ -4588,6 +4939,8 @@ impl Engine {
         self.apply_ruleset();
         tracing::info!(reason = ?reason, "turn finished");
         let kc_end = (end_tag(&reason), matches!(reason, TurnEnd::Completed));
+        // D22: nothing of a turn of a chat taken back elsewhere goes to the store or the team.
+        let stale = self.taken_back_elsewhere();
         self.emit(AgentEvent::TurnFinished { reason }).await;
         if let Some(kc) = &self.kc {
             let answer = match self.history().last() {
@@ -4599,7 +4952,9 @@ impl Engine {
             if tier && self.parent_call.is_none() {
                 self.retier(kc, &model);
             }
-            kc.turn_finished(&kc_end.0, &answer, tier);
+            if !stale {
+                kc.turn_finished(&kc_end.0, &answer, tier);
+            }
             kc.turn_ended();
         }
         if let Some(team) = &self.team {
@@ -4607,11 +4962,14 @@ impl Engine {
             // The proposer after the turn's observations are stored; its question goes through
             // the outbox, so it never lands inside the next turn's events (§6.3).
             let (team, kc, session) = (team.clone(), self.kc.clone(), self.session.id.clone());
+            let checkpoints = self.checkpoints.clone();
             self.team_turn = Some(tokio::spawn(async move {
                 if let Some(kc) = kc {
                     kc.settled().await;
                 }
-                team.turn_finished(&session).await;
+                if !checkpoints.stale(&session) {
+                    team.turn_finished(&session).await;
+                }
             }));
         }
         let total = self.session.total_usage;
@@ -4664,7 +5022,9 @@ impl Engine {
             child,
         });
         let evidence = verdict.evidence;
-        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none()) {
+        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none())
+            && !self.taken_back_elsewhere()
+        {
             kc.verdict(&verdict);
         }
         self.emit(AgentEvent::TurnVerdict { verdict }).await;
@@ -4958,6 +5318,7 @@ impl Engine {
             content: format!("{}\n\n{text}{}", crate::steer::REMINDER, attach.section),
             attachments: attach.attachments,
             steer: true,
+            typed: None,
         });
         self.save().await;
     }
@@ -5482,6 +5843,8 @@ impl Engine {
             web: has(&tools, keys::WEB_SEARCH) && has(&tools, keys::WEBFETCH),
             team: self.team.is_some() && has(&tools, crate::knowledge::NAME),
             snippet: has(&tools, keys::SNIPPET),
+            server_prompts: self.commands.is_some()
+                && lock(&self.mcp).iter().any(|m| m.offers_prompts()),
         });
         if map.is_some() {
             for tool in &mut tools {
@@ -5594,6 +5957,19 @@ impl Engine {
         // Fields this model is known to reject are never sent (§2.3).
         for field in &profile.rejects {
             request.without_param(field);
+        }
+        // V0.3.2-PART-B.md §3.1: `/context` says where this request's window goes.
+        if let Some(commands) = &self.commands {
+            crate::commands::context::parts(
+                commands,
+                &crate::commands::context::Built {
+                    request: &request,
+                    mcp_tools: &mcp_names,
+                    memory: &self.memory,
+                    map: kc.map_or("", |kc| kc.map()),
+                    images: profile.images,
+                },
+            );
         }
         (request, registry, mcp_names)
     }
@@ -6409,11 +6785,14 @@ impl Engine {
                     args: &args,
                     server,
                 };
-                kc.call_with(&record, session, facts);
+                if !self.checkpoints.stale(session) {
+                    kc.call_with(&record, session, facts);
+                }
             }
         }
-        let failed =
-            (is_error && !declined) || metadata["exit"].as_i64().is_some_and(|code| code != 0);
+        let exit = metadata["exit"].as_i64();
+        let failed = (is_error && !declined)
+            || (exit.is_some_and(|code| code != 0) && !(exit == Some(1) && found_nothing(&args)));
         lock(&self.turn_record).tool(
             &call.name,
             registry.get(&call.name).is_some(),
@@ -6542,6 +6921,7 @@ impl Engine {
             provider: self.provider.clone(),
             tools: self.tools.clone(),
             store: self.store.clone(),
+            checkpoints: self.checkpoints.clone(),
             cwd: self.cwd.clone(),
             spill_dir: self.spill_dir.clone(),
             agents: self.agents.clone(),
@@ -6640,7 +7020,7 @@ impl Engine {
             model,
             messages: vec![
                 Message::System {
-                    content: COMPACTION_PROMPT.to_owned(),
+                    content: format!("{COMPACTION_PROMPT} {QUOTED_RULE}"),
                 },
                 Message::user(match focus {
                     Some(focus) => format!(
@@ -6687,6 +7067,13 @@ impl Engine {
             reasoning: None,
             tool_calls: Vec::new(),
         });
+        // Going back past this summary uses the one before it. A chat compacted before 0.3.2 has
+        // only its last.
+        let session = &mut self.session;
+        if session.summaries.is_empty() {
+            session.summaries.extend(session.summary_index);
+        }
+        session.summaries.push(session.messages.len() - 1);
         self.session.summary_index = Some(self.session.messages.len() - 1);
         // The summary may drop the reminder: tell the model again if plan mode is on.
         self.told_plan.store(false, Ordering::SeqCst);
@@ -7090,7 +7477,7 @@ fn end_message(error: StepError) -> String {
 
 /// Remove `<tool_call>…</tool_call>` blocks, and a cut-off call (`<tool_call>` then `<function=`)
 /// through the end of the text. Any other `<tool_call>` is prose and stays, with the text after it.
-fn strip_tool_markup(text: &str) -> String {
+pub(crate) fn strip_tool_markup(text: &str) -> String {
     const OPEN: &str = "<tool_call>";
     const CLOSE: &str = "</tool_call>";
     let mut kept = String::new();
@@ -7283,15 +7670,24 @@ fn provider_tier(
     crate::knowledge_model::ProviderTier::new(provider, model).with_route(route, Vec::new())
 }
 
-fn session_trace(config: &Config, store: &SessionStore, session: &Session) -> Option<Arc<Trace>> {
-    let header = TraceHeader {
+fn trace_header(config: &Config, session: &Session) -> TraceHeader {
+    TraceHeader {
         v: TRACE_FORMAT_VERSION,
         session: session.id.clone(),
         model: config.model_ref(&session.provider, &session.model),
         agent: session.agent.clone(),
         protocol_version: hae_protocol::PROTOCOL_VERSION,
         started_at: now_secs(),
-    };
+    }
+}
+
+fn session_trace(
+    config: &Config,
+    store: &SessionStore,
+    session: &Session,
+    checkpoints: &Arc<Checkpoints>,
+) -> Option<Arc<Trace>> {
+    let header = trace_header(config, session);
     match store.dir.parent() {
         Some(data) if config.verify.trace => Some(Trace::new(
             data.join("traces").join(format!("{}.jsonl", session.id)),
@@ -7300,7 +7696,10 @@ fn session_trace(config: &Config, store: &SessionStore, session: &Session) -> Op
         _ if config.verify.report => Some(Trace::in_memory(header)),
         _ => None,
     }
-    .map(Arc::new)
+    .map(|trace| {
+        trace.guard(checkpoints.clone());
+        Arc::new(trace)
+    })
 }
 
 /// `ses_<time><random>`, the id of a new session.
@@ -7383,7 +7782,11 @@ pub(crate) fn record_child(record: &TraceRecord) -> Option<&str> {
         | TraceRecord::Reminder { child, .. }
         | TraceRecord::Compaction { child, .. }
         | TraceRecord::Verdict { child, .. } => child.as_deref(),
-        TraceRecord::Subagent { .. } | TraceRecord::Check { .. } | TraceRecord::Note { .. } => None,
+        TraceRecord::Subagent { .. }
+        | TraceRecord::Check { .. }
+        | TraceRecord::Note { .. }
+        | TraceRecord::Rewind { .. }
+        | TraceRecord::Redo { .. } => None,
     }
 }
 
@@ -7927,6 +8330,7 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            kept: Default::default(),
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -7983,6 +8387,7 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            kept: Default::default(),
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -8071,6 +8476,7 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            kept: Default::default(),
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -8196,6 +8602,13 @@ mod mode_tests {
 /// loader knows (`{env:}`, `{file:}`), long and short values, whole strings and parts of strings,
 /// over every kind of item a config defines (MCP local and remote, hook, LSP server, check,
 /// command, and a plugin of them): no value read reaches an event or the store.
+/// T119-007: a lone `grep` or `rg`, whose exit 1 says it found nothing and is no failure.
+fn found_nothing(args: &serde_json::Value) -> bool {
+    let command = args["command"].as_str().unwrap_or("").trim();
+    (command.starts_with("grep ") || command.starts_with("rg "))
+        && !command.contains(['|', '&', ';', '<', '>', '`', '$', '(', '\n'])
+}
+
 #[cfg(test)]
 mod written_tests {
     use std::collections::BTreeMap;

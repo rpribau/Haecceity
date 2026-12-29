@@ -40,5 +40,5 @@ expression: "frame(&mut s, w, h, false)"
   … docs     what the docs promise about retries                                    read-only · 7s
              step 3 · search "Retry-After" in docs · on glm-5.3-flash                  2.2k tokens
 
-▌ enter queues a message                                                           esc stops all 3
+▌ enter queues · ctrl+s steers · esc stops all 3
   manual · 3 subagents 12s · nemotron-3-ultra · high                                                               hae

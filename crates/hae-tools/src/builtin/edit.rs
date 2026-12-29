@@ -207,9 +207,7 @@ impl Tool for EditTool {
             )
             .await?;
 
-            opened
-                .write_async(&path, file.encode(&new_text).into_bytes())
-                .await?;
+            super::write::replace(&ctx, opened, &path, file.encode(&new_text).into_bytes()).await?;
 
             let (additions, deletions) = super::changed_lines(&file.text, &new_text);
             let mut output = if batch {

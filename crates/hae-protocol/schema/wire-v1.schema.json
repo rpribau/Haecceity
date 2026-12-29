@@ -180,6 +180,18 @@
     "terminal/close": {
       "params": "#/$defs/TerminalIdParams",
       "result": "#/$defs/Empty"
+    },
+    "session/rename": {
+      "params": "#/$defs/SessionRenameParams",
+      "result": "#/$defs/Empty"
+    },
+    "session/queue_edit": {
+      "params": "#/$defs/SessionQueueEditParams",
+      "result": "#/$defs/Empty"
+    },
+    "team/export": {
+      "params": "#/$defs/TeamExportParams",
+      "result": "#/$defs/TeamExportResult"
     }
   },
   "x-notifications": {
@@ -197,6 +209,9 @@
     },
     "session/prompt": {
       "params": "#/$defs/SessionPromptParams"
+    },
+    "session/queue_changed": {
+      "params": "#/$defs/SessionQueueChangedParams"
     },
     "settings/changed": {
       "params": "#/$defs/SettingsChangedParams"
@@ -889,6 +904,17 @@
                 "$ref": "#/$defs/Message"
               },
               "default": []
+            },
+            "went_back": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WentBack"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The same chat after the person went back, or brought turns back (0.3.2). A front end\nreplaces the transcript as for any `SessionLoaded` and says what happened."
             }
           },
           "required": [
@@ -1036,6 +1062,65 @@
             "cancelled"
           ],
           "description": "The person redirected the running turn; `cancelled` calls were cut (0.3.2, additive under\nprotocol 5). The turn goes on."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "queue_changed"
+            },
+            "nth": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "change": {
+              "$ref": "#/$defs/QueueChange"
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "nth",
+            "change"
+          ],
+          "description": "The answer to one `Op::ChangeQueued` (0.3.2, additive under protocol 5): what became of the\nwaiting prompt `nth`. `text` is the new text of an edited one. Sent before the prompt's own\n`TurnStarted`. Not part of a turn."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "mcp_offers"
+            },
+            "server": {
+              "type": "string"
+            },
+            "prompts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/McpPrompt"
+              },
+              "default": []
+            },
+            "resources": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "type",
+            "server"
+          ],
+          "description": "What a connected MCP server offers a person besides its tools (0.3.2, additive under protocol\n5): its prompts, each run as `/server:prompt`, and how many resources it lists. It replaces\nwhat the server offered before. The server's text, escaped and cut by the engine; shown as\ntext."
         },
         {
           "type": "object",
@@ -1443,6 +1528,15 @@
         "name"
       ],
       "description": "One attachment of a person's message, as the engine resolved it (0.3.2)."
+    },
+    "BackHow": {
+      "type": "string",
+      "enum": [
+        "restore",
+        "remove",
+        "create"
+      ],
+      "description": "What putting a file back does."
     },
     "BlobGetParams": {
       "type": "object",
@@ -2210,6 +2304,25 @@
         "commands"
       ]
     },
+    "Draft": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attached"
+          }
+        }
+      },
+      "required": [
+        "text",
+        "attachments"
+      ],
+      "description": "A message back in the editor."
+    },
     "Empty": {
       "type": "object",
       "description": "`{}`: the params of the list methods, the result of detach and close."
@@ -2297,6 +2410,43 @@
         }
       ],
       "description": "How a tool call ended."
+    },
+    "FileBack": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "how": {
+          "$ref": "#/$defs/BackHow"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "how",
+        "bytes"
+      ]
+    },
+    "FileLeft": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "why": {
+          "$ref": "#/$defs/LeftWhy"
+        }
+      },
+      "required": [
+        "path",
+        "why"
+      ],
+      "description": "A file that was not put back."
     },
     "FinishReason": {
       "oneOf": [
@@ -2569,6 +2719,86 @@
       ],
       "description": "A knowledge node as `KnowledgeUpdated.added` names it: its key (what `/knowledge open` takes),\nkind, label (project or model text: shown as text), origin (`det`, `model`, `user`) and the\nsession that added it."
     },
+    "LeftWhy": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "env",
+          "description": "A `.env` file."
+        },
+        {
+          "type": "string",
+          "const": "protected",
+          "description": "In a place commands may not write: Haecceity's own folders, its program, the launch agents."
+        },
+        {
+          "type": "string",
+          "const": "runs_later",
+          "description": "It shapes what runs later (a config, a git hook)."
+        },
+        {
+          "type": "string",
+          "const": "bound",
+          "description": "An approved hook or server runs it."
+        },
+        {
+          "type": "string",
+          "const": "outside",
+          "description": "Outside the project."
+        },
+        {
+          "type": "string",
+          "const": "rule",
+          "description": "The person's rules deny or ask about its `edit` or its `read`."
+        },
+        {
+          "type": "string",
+          "const": "git",
+          "description": "In a `.git` folder."
+        },
+        {
+          "type": "string",
+          "const": "linked",
+          "description": "It has another name, or is no ordinary file."
+        },
+        {
+          "type": "string",
+          "const": "large",
+          "description": "Larger than 4 MiB."
+        },
+        {
+          "type": "string",
+          "const": "full",
+          "description": "The chat's checkpoints were full."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "The copy could not be kept."
+        },
+        {
+          "type": "string",
+          "const": "aged",
+          "description": "The copy was too old."
+        },
+        {
+          "type": "string",
+          "const": "gone",
+          "description": "The copy is missing or damaged."
+        },
+        {
+          "type": "string",
+          "const": "before",
+          "description": "Changed before copies were kept."
+        },
+        {
+          "type": "string",
+          "const": "changed",
+          "description": "Changed since, by the person or a command."
+        }
+      ],
+      "description": "Why no copy of a file was kept, or why it is not put back (§9.3)."
+    },
     "Limits": {
       "type": "object",
       "properties": {
@@ -2732,6 +2962,62 @@
         }
       },
       "description": "The hashed `mcp.<name>.oauth` settings (all four: TR3 decision 16)."
+    },
+    "McpOffer": {
+      "type": "object",
+      "properties": {
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpPrompt"
+          },
+          "default": []
+        },
+        "resources": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "description": "What one MCP server offers a person besides its tools (`AgentEvent::McpOffers`)."
+    },
+    "McpPrompt": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpPromptArg"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "One prompt of an MCP server (`AgentEvent::McpOffers`)."
+    },
+    "McpPromptArg": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "One declared argument of an [`McpPrompt`]."
     },
     "McpStatus": {
       "oneOf": [
@@ -3029,6 +3315,13 @@
             "steer": {
               "type": "boolean",
               "description": "The person redirected a running turn with this message (0.3.2): not a turn start."
+            },
+            "typed": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "What the person typed when it is not the start of `content` (0.3.2): a command line\n(`/review src/`) or `@agent …`. Absent for a typed message."
             }
           },
           "required": [
@@ -3303,6 +3596,32 @@
             "text"
           ],
           "description": "Redirect the running turn (0.3.2, additive under protocol 5): cut the running step, then\ncontinue the same turn with this message. With no turn running: a `UserInput`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "change_queued"
+            },
+            "nth": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "nth"
+          ],
+          "description": "Change or withdraw a prompt that waits for the running turn (0.3.2, additive under protocol\n5). `nth` counts the `UserInput`s sent to this engine, from 1; `text: None` withdraws. A\nperson's act, answered by `QueueChanged`; refused with an `Error` elsewhere, and for a text\nwith nothing in it."
         },
         {
           "type": "object",
@@ -3660,6 +3979,30 @@
       ],
       "description": "Commands from a front end to the engine."
     },
+    "OutsideCalls": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "calls": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tool",
+        "calls"
+      ],
+      "description": "Calls that reached outside and are not undone."
+    },
     "PeerInfo": {
       "type": "object",
       "properties": {
@@ -3951,6 +4294,26 @@
       ],
       "description": "A prompt a slot accepted (UI3): the user's own text, drawn by every client as text."
     },
+    "QueueChange": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "edited",
+          "description": "It keeps its place and its attachments and starts with the new text."
+        },
+        {
+          "type": "string",
+          "const": "withdrawn",
+          "description": "It never starts."
+        },
+        {
+          "type": "string",
+          "const": "started",
+          "description": "It had already started: nothing changed."
+        }
+      ],
+      "description": "What became of a waiting prompt a person changed (`AgentEvent::QueueChanged`)."
+    },
     "Reading": {
       "type": "object",
       "properties": {
@@ -3986,6 +4349,40 @@
         "sessions",
         "done"
       ]
+    },
+    "RecordState": {
+      "type": "string",
+      "enum": [
+        "waiting",
+        "published"
+      ],
+      "description": "The team's record of the chat."
+    },
+    "RedoInfo": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "turn",
+        "turns",
+        "files"
+      ],
+      "description": "What `/redo` would bring back."
     },
     "ReminderKind": {
       "oneOf": [
@@ -4144,6 +4541,256 @@
         "slow_client"
       ]
     },
+    "RewindList": {
+      "type": "object",
+      "properties": {
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RewindTurn"
+          },
+          "description": "Newest first, at most 200."
+        },
+        "redo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedoInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interrupted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedoInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A going-back that stopped half-way."
+        },
+        "first": {
+          "type": "boolean",
+          "description": "The next going-back makes this chat unreadable by 0.3.1."
+        },
+        "store_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The bytes of this chat's checkpoint objects."
+        }
+      },
+      "required": [
+        "turns",
+        "store_bytes"
+      ],
+      "description": "`/rewind --json`."
+    },
+    "RewindPlan": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/RewindTurn"
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "back": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileBack"
+          }
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileBack"
+          }
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileLeft"
+          }
+        },
+        "more": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "How many of `back`, `changed` and `left` were cut at 200."
+        },
+        "by_commands": {
+          "$ref": "#/$defs/SeenChanged"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Redacted, each cut at 80 characters, at most 8; `commands_count` is all of them."
+        },
+        "commands_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Short ids."
+        },
+        "outside": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutsideCalls"
+          }
+        },
+        "children": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "`task` calls whose children were not read-only."
+        },
+        "running": {
+          "type": "boolean",
+          "description": "A command of these turns may still be running."
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lost_attachments": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Attachments of the turn's message that cannot be attached again."
+        },
+        "force": {
+          "type": "string",
+          "description": "64 hex, what `--force` takes; empty when `changed` is empty."
+        }
+      },
+      "required": [
+        "turn",
+        "turns",
+        "back",
+        "changed",
+        "left",
+        "more",
+        "by_commands",
+        "commands",
+        "commands_count",
+        "commits",
+        "outside",
+        "children",
+        "running",
+        "lost_attachments",
+        "force"
+      ],
+      "description": "`/rewind <n> --json`: what going back to before the turn would do."
+    },
+    "RewindTurn": {
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "message": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The index in the session's messages of the turn's first message: what a front end matches\nits own row by, never a count."
+        },
+        "is": {
+          "type": "string",
+          "description": "8 lowercase hex: what `--is` takes."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Part of `prompt` was hidden: a front end does not compare the line."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The first line of what the person typed, at most 120 characters."
+        },
+        "at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Unix seconds."
+        },
+        "edits": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "commands": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "outside": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kept": {
+          "type": "boolean",
+          "description": "Every file its edits changed has a copy."
+        }
+      },
+      "required": [
+        "n",
+        "message",
+        "is",
+        "prompt",
+        "edits",
+        "commands",
+        "outside",
+        "kept"
+      ],
+      "description": "One turn of the list."
+    },
+    "RewindWhat": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "chat",
+            "files"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "all",
+          "description": "The chat and the files."
+        }
+      ],
+      "description": "What a going-back covers."
+    },
     "RpcError": {
       "type": "object",
       "properties": {
@@ -4262,6 +4909,37 @@
       "required": [
         "saved"
       ]
+    },
+    "SeenChanged": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cut": {
+          "type": "boolean",
+          "description": "The list was cut."
+        },
+        "watched": {
+          "type": "boolean",
+          "description": "The trace recorded the commands of every one of these turns."
+        }
+      },
+      "required": [
+        "paths",
+        "count",
+        "cut",
+        "watched"
+      ],
+      "description": "Files seen to change while commands ran: never all of them (§5.6)."
     },
     "SeqEvent": {
       "type": "object",
@@ -4467,6 +5145,85 @@
         "text"
       ],
       "description": "`session/prompt`: a prompt a slot accepted from one of its clients, numbered in the slot's\n`seq` like its events, so every subscriber sees what started a turn (UI3)."
+    },
+    "SessionQueueChangedParams": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "This notice's number in the slot's `seq`, like an event's."
+        },
+        "prompt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The `seq` of the prompt it is about."
+        },
+        "change": {
+          "$ref": "#/$defs/QueueChange"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The new text of an edited prompt."
+        }
+      },
+      "required": [
+        "slot",
+        "seq",
+        "prompt",
+        "change"
+      ],
+      "description": "`session/queue_changed`: a waiting prompt of the slot was changed, to every subscriber. The\npage changes the row on this notice, never before."
+    },
+    "SessionQueueEditParams": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The prompt's own `seq` (`SessionPromptParams.seq`, `PromptEcho.seq`)."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: withdraw it."
+        }
+      },
+      "required": [
+        "slot",
+        "seq"
+      ],
+      "description": "`session/queue_edit`: a person changes the text of a prompt that waits, or withdraws it."
+    },
+    "SessionRenameParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "`session/rename`: the title of any chat of this project, open or not; an empty one clears it."
     },
     "SessionSummary": {
       "type": "object",
@@ -6297,6 +7054,13 @@
             "$ref": "#/$defs/PromptEcho"
           },
           "description": "Prompts accepted since the last idle point, by `seq`: the running turn's, then the queued\n(UI3). Fold them with `turn` in `seq` order."
+        },
+        "offers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/McpOffer"
+          },
+          "description": "0.3.2: the last `McpOffers` of each server that offers something, by its name."
         }
       },
       "required": [
@@ -6355,6 +7119,35 @@
         "name"
       ],
       "description": "A subagent the person can start with `/task @name` or `@name` (SA7c, the `@` list)."
+    },
+    "TeamExportParams": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One repository's cards only."
+        }
+      },
+      "description": "`team/export`: the team's board as one page that loads nothing. The host writes no file."
+    },
+    "TeamExportResult": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The file name the browser offers."
+        },
+        "html": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "html"
+      ]
     },
     "TerminalAckParams": {
       "type": "object",
@@ -7784,6 +8577,74 @@
         "summary"
       ],
       "description": "What the harness can say about a turn from what it saw, never from what the model said."
+    },
+    "WentBack": {
+      "type": "object",
+      "properties": {
+        "redone": {
+          "type": "boolean",
+          "description": "`/redo`: the fields say what came back."
+        },
+        "turn": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The chat now ends before this turn (a redo: this turn is the first that came back)."
+        },
+        "what": {
+          "$ref": "#/$defs/RewindWhat"
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "back": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Files written or removed."
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileLeft"
+          },
+          "description": "At most 200; `more` counts the rest."
+        },
+        "more": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "redo": {
+          "type": "boolean",
+          "description": "`/redo` would bring something back."
+        },
+        "editor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Draft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first turn's message for the editor: `/rewind` and `/undo` in their chat forms."
+        },
+        "again": {
+          "type": "boolean",
+          "description": "`/retry`: the turn starts again now."
+        }
+      },
+      "required": [
+        "turn",
+        "what",
+        "turns",
+        "back",
+        "redo"
+      ],
+      "description": "The person went back in this chat, or brought turns back."
     }
   }
 }

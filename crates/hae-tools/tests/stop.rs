@@ -151,11 +151,12 @@ async fn a_timeout_stops_the_whole_tree() {
     gone(&fx.root).await;
 }
 
-/// Forked twice out of the session: nobody can tell it was the command's, so the person is told.
+/// Forked twice out of the session, its output sent elsewhere (the pipe kept at 3, which the stop
+/// does not read as its own, T117-006): nobody can tell it was the command's, so the person is told.
 #[tokio::test]
 async fn a_process_that_escaped_is_named() {
     let fx = Fixture::new();
-    let command = "python3 -c 'import os,time\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nopen(\"pids\",\"w\").write(str(os.getpid()))\ntime.sleep(6)' & sleep 20";
+    let command = "python3 -c 'import os,time\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nos.dup2(1,3); n=os.open(\"/dev/null\",2); os.dup2(n,1); os.dup2(n,2)\nopen(\"pids\",\"w\").write(str(os.getpid()))\ntime.sleep(6)' & sleep 20";
     let out = fx
         .run(&BashTool, json!({"command": command, "timeout": 2000}))
         .await

@@ -5,9 +5,9 @@ T38-001..004 fixes (`rpribau/fix-t38`, merged in `d8731bf`) plus `eval/run.py --
 format 1. The binary was copied to a scratch dir, and every run used that copy through `eval/run.py --nemo <copy>`.
 Hard tasks ran with 40 steps and 600 s each (from `task.json`), one fresh temp dir per run, `--auto`. Raw results:
 `eval/results/m2-*` (gitignored); each run's trace file is copied next to its `events.jsonl`. I scanned all of them
-for `nvapi-` and `Bearer` and found nothing. Design: `../design/V0.2-ROADMAP.md` §C M2.
+for `nvapi-` and `Bearer` and found nothing. Design: the V0.2 roadmap, §C M2.
 Offline measurement: [verdict-replay.md](verdict-replay.md) (M1). Decisions taken where §C is silent:
-`../design/notes/V10.md`.
+the V10 design note.
 
 ## Set-up
 
@@ -253,8 +253,7 @@ change for the next round, not a product change.
 
 ## After the fix (2026-11-22, T41)
 
-Findings A, B and C are fixed on `rpribau/fix-t41` (`docs/bugs/T41-001.md`, `T41-002.md`, notes
-`../design/notes/T41.md`). The tables above are the measurement as run and are not
+Findings A, B and C are fixed on the fix-t41 branch (bugs T41-001 and T41-002; the T41 design note). The tables above are the measurement as run and are not
 rewritten. No new live run was made: the numbers below are `nemo trace replay` over this round's own trace files
 (`eval/results/m2-*/<task>/trace.jsonl`, still on disk in the V10 worktree, not in the repository), with the binary
 before and after the fix. Zero API calls. Replay of the unmodified binary reproduces every live verdict class (108 of
@@ -319,4 +318,4 @@ end-to-end tests cover it).
   attribute) and `deliverable_missing`: no task configures them.
 - **A large repository's scan time:** entry counts and durations are not in the trace.
 - **The digest with a verdict but no trace**, and the digest on Bolt.
-- **The TUI surfaces live:** the manual scenario is `docs/TUI-MANUAL-TEST.md` §23.
+- **The TUI surfaces live:** the manual scenario is §23 of the TUI manual test, kept out of the public docs.

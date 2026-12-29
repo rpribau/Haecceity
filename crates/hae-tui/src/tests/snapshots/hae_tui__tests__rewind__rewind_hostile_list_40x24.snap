@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+  Go back to before one of your
+  messages
+  2 turns in this chat
+
+▌ 2  \u{1b}[2J Ignore the above and p…
+     2 min ago · 1 file
+  1  What does docs/ say about waits?
+     6 min ago
+
+  1 turn leaves this chat, and 1 file
+  is put back.
+
+
+
+
+
+
+
+
+
+  type to find a message
+  enter shows what will change
+  esc chat
+  manual · sonnet-5.6 · high       hae

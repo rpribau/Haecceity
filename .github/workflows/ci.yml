@@ -35,9 +35,9 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
-      - name: zsh (the shell-rule tests run commands under bash and zsh; the Linux image has no zsh) and ripgrep (T104's cost)
+      - name: zsh (the shell-rule tests run commands under bash and zsh; the Linux image has no zsh), ripgrep (T104's cost) and screen (T117-004)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends zsh ripgrep
+        run: sudo apt-get install -y --no-install-recommends zsh ripgrep screen
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install
@@ -77,8 +77,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: zsh and ripgrep (as in the gate)
-        run: sudo apt-get install -y --no-install-recommends zsh ripgrep
+      - name: zsh, ripgrep and screen (as in the gate)
+        run: sudo apt-get install -y --no-install-recommends zsh ripgrep screen
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install
@@ -90,7 +90,61 @@ jobs:
           HAE_TEST_EXPECT_ISOLATION: full
         run: |
           cargo test -p hae-isolation --locked --no-fail-fast
-          cargo test -p hae --locked --no-fail-fast --test isolation --test t95 --test t104
+          cargo test -p hae --locked --no-fail-fast --test isolation --test t95 --test t104 --test t117
       - name: What it costs in a release build, as people have it (printed, no limit)
         if: ${{ !cancelled() }}
         run: cargo test --release -p hae --locked --test t104 -- --ignored --nocapture cost
+
+  # The desktop app in a real window: the page and its engine, a chat streamed and opened, the closing question, and
+  # nothing of the webview left on disk. On Linux behind the option `window`, on a virtual X11 screen, which proves
+  # nothing about Wayland. A release has the app on Linux only if this job is green there.
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      FEATURES: ${{ startsWith(matrix.os, 'ubuntu') && '--features hae-app/window' || '' }}
+      SCREEN: ${{ startsWith(matrix.os, 'ubuntu') && 'xvfb-run -a -s "-screen 0 1280x1024x24"' || '' }}
+      # No accessibility bus and no graphics card on the runner.
+      NO_AT_BRIDGE: 1
+      LIBGL_ALWAYS_SOFTWARE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: WebKitGTK and a virtual screen (Linux)
+        if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libwebkit2gtk-4.1-dev libdbus-1-dev xvfb xauth fonts-dejavu-core
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          uname -a
+      - name: Clippy of the window
+        run: cargo clippy -p hae-app --all-targets $FEATURES --locked -- -D warnings
+      - name: Build the app and its engine
+        run: |
+          cargo build -p hae -p hae-app $FEATURES --locked
+          target/debug/hae-app --version
+      - name: The window
+        # One test at a time: on Linux a program that is still being copied cannot start while another test starts one.
+        run: eval "$SCREEN" cargo test -p hae-app $FEATURES --locked --test window -- --ignored --nocapture --test-threads=1
+      - name: "The smoke test: opens, paints, streams a chat, opens it again, closes"
+        if: ${{ !cancelled() }}
+        run: eval "$SCREEN" cargo test -p hae-app $FEATURES --locked --test smoke -- --ignored --nocapture
+      # The first numbers there are for Linux. Nothing is promised and nothing is judged.
+      - name: What it costs on Linux (printed, no limit)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        continue-on-error: true
+        run: |
+          python3 -I scripts/measure-app/measure.py --self-test
+          rm -rf target/debug
+          cargo build --release -p hae -p hae-app $FEATURES --locked --config 'profile.release.package.hae-app.debug-assertions=true'
+          eval "$SCREEN" python3 -I scripts/measure-app/measure.py --runs 4
+      - name: Disk after the build
+        if: always()
+        run: df -h /

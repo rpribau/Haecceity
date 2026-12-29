@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+  Go back to before turn 3: "Never wait longer than 60
+  seconds."
+
+  3 turns leave this chat.
+
+    put back crates/tamarind-http/src/upload/retry.rs
+             crates/tamarind-core/src/config.rs
+             docs/upload.md
+             tamarind.toml
+             crates/tamarind-cli/src/upload.rs
+             crates/tamarind-http/tests/ceiling.rs
+               deleted: the agent made it
+
+  Going back changes this chat and the files the agent
+  edited. It does not undo a command, a commit, or
+  lines 1-15 of 20 - pgdn
+> go back: the chat and the files
+  enter goes back - left/right chat only, files only
+  esc the list
+  manual - sonnet-5.6 - high                           hae

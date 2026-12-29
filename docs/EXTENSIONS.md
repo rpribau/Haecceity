@@ -1,6 +1,6 @@
 # Extensions
 
-How to extend `hae` 0.1: agents and commands in markdown files, skills, subagents, hooks, plugins, the failure
+How to extend `hae`: agents and commands in markdown files, prompt snippets, skills, subagents, hooks, plugins, the failure
 ledger with `hae learn` and `/learn`, LSP diagnostics, and the trust rules for files a project supplies.
 
 Every extension is off until you add a file or a config key. With none configured, the request `hae` sends to the
@@ -38,6 +38,7 @@ Contents:
 | `AGENTS.md` / `instructions` | Facts every task in the project needs (build and test commands, layout). | Always, full text: keep it short. |
 | Skill | A procedure only some tasks need; the model decides when. | ~25–85 tokens per skill until loaded. |
 | Command | A prompt the **user** triggers by name (`/review`). | None until used. |
+| Prompt snippet | A prompt **you** send often, kept from the page or a chat; text only, yours only. | None until used. |
 | Agent (primary) | A persona with its own prompt, permissions or model that the user switches to (Tab). | Replaces the base prompt. |
 | Subagent | Work done in a fresh context when the result is much smaller than the work (searching, reviewing); the model delegates it, or you do with `/task`. A read-only `explore` is built in. | ~220 tokens for the `task` tool with one agent, when the model is offered it, plus the child's whole run in requests. |
 | Hook | Something that must happen every time, independent of the model (format, lint, block a command, check before finishing). | None, unless it reports. |
@@ -233,6 +234,31 @@ A command of yours named `compact`, `thinking`, `exit`, `quit`, `model`, `models
 built-in of the same name (warning at load); `hae run "/name"` still runs it. A command of yours named `learn`
 replaces the built-in `/learn`. A project command with any of these names is ignored: `<file>: command <name> is built
 in; the project command is ignored` (T30-007).
+
+`copy` is a built-in of the terminal and the page since 0.3.2 (it copies the last answer): a command file of that name no longer runs
+there. Rename it.
+
+### Prompt snippets
+
+A snippet is a prompt you send often, sent with `/<name>`. It is a file of yours, `~/.config/hae/snippets/<name>.md`:
+
+```markdown
+---
+description: Review a branch for error handling
+---
+Review the branch $ARGUMENTS. List every error path that loses its cause, with file:line.
+```
+
+- **Make one** in the page (**+** › **New snippet…**, or **Save as snippet** beside a message you sent), or with `/snippet save <name> <text>`;
+  `/snippet save <name>` keeps your last message. `/snippet` lists them, with `show`, `delete` and, in the terminal, `edit`. A name is small letters,
+  digits and `-`, up to 32; a text is at most 8 KB; 200 snippets are read.
+- **`$ARGUMENTS`** (and `$1` to `$9`) take what you type after the name. An `@path` in the text attaches that file. Nothing else is
+  done with it: a shell command written in a snippet is never run.
+- **A command wins**: a built-in, or a command of the same name, hides the snippet, and a warning says so.
+- **The agent can propose one.** You see the whole text, and the old one when it replaces it, and save it or not; there is no
+  "always", in any mode. Nothing is offered in plan mode, to a subagent, or where nobody is there to answer.
+- A text that holds something shaped like a key is refused, by its shape only. A project cannot bring snippets: it shares prompts
+  as commands.
 
 ### Precedence and warnings
 
@@ -1170,7 +1196,7 @@ counted (`␠×4000`).
 ### Every other ask: one key
 
 The trust screen is only for trust items. Bash, edit, write, `external_directory`, doom-loop and the other asks keep the
-single-key ask (TD3: a form at the live end, `docs/design/notes/TD3.md`). The approve keys are `o` and `1` (once),
+single-key ask (a form at the live end). The approve keys are `o` and `1` (once),
 `a` and `2` (always, when offered) and Enter on the selected choice (which starts on "don't", so Enter alone refuses),
 pressed with no modifier: Ctrl+O, Ctrl+A, Shift+Enter, Alt+Enter and every other modified variant never approve (with
 a dialog open they do nothing). An approve key acts only while the last frame shows the dialog to its end: scrolling
@@ -1676,4 +1702,4 @@ the research), this is the measured-nowhere-yet example:
 }
 ```
 
-Both are untested on any model until the knowledge-first check has run (`docs/design/notes/SOUL.md`).
+Both are untested on any model.

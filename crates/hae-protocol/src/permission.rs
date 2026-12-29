@@ -72,6 +72,11 @@ pub mod keys {
     /// docs/design/ATTACH-STEER-IMAGES.md §8.3); pattern is the snippet's name, metadata the
     /// whole text. Always asks (yolo too), never offers "always".
     pub const SNIPPET: &str = "snippet";
+    /// Sending an MCP server's prompt as the person's message (0.3.2, docs/design/V0.3.2-PART-B.md
+    /// §5.2); pattern `<server>:<prompt>`, metadata `{server, prompt, typed, text}`, `text` whole as
+    /// it is sent. Always asks (yolo too), never offers "always". No `_` in it, so no tool of a
+    /// server (`<server>_<tool>`) can have its name.
+    pub const SERVER_PROMPT: &str = "server-prompt";
 }
 
 /// The URL provenance guard's ask marker (WEB-ENGINE.md S13): added to the patterns of a `webfetch`

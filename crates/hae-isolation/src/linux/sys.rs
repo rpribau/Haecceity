@@ -221,11 +221,14 @@ pub fn fork() -> Res<Option<pid_t>> {
     check(unsafe { libc::fork() }).map(|pid| (pid != 0).then_some(pid))
 }
 
-pub fn exec(argv: &[CString]) -> Errno {
-    let mut pointers: Vec<_> = argv.iter().map(|a| a.as_ptr()).collect();
-    pointers.push(std::ptr::null());
-    // SAFETY: a NULL-terminated list of strings that live through the call.
-    unsafe { libc::execvp(pointers[0], pointers.as_ptr()) };
+pub fn exec(argv: &[CString], env: &[CString]) -> Errno {
+    let list = |strings: &[CString]| -> Vec<_> {
+        let pointers = strings.iter().map(|s| s.as_ptr());
+        pointers.chain([std::ptr::null()]).collect()
+    };
+    let (argv, env) = (list(argv), list(env));
+    // SAFETY: two NULL-terminated lists of strings that live through the call.
+    unsafe { libc::execvpe(argv[0], argv.as_ptr(), env.as_ptr()) };
     errno()
 }
 
@@ -404,6 +407,34 @@ pub fn connect(socket: RawFd, address: &[u8]) -> Res<c_int> {
     let len = address.len() as libc::socklen_t;
     // SAFETY: the kernel reads `len` bytes, which live through the call, at any alignment.
     check(unsafe { libc::connect(socket, address.as_ptr().cast(), len) })
+}
+
+/// `bind`, with the bytes of a `sockaddr`.
+pub fn bind(socket: RawFd, address: &[u8]) -> Res<c_int> {
+    let len = address.len() as libc::socklen_t;
+    // SAFETY: as [`connect`].
+    check(unsafe { libc::bind(socket, address.as_ptr().cast(), len) })
+}
+
+pub fn listen(socket: RawFd, backlog: c_int) -> Res<c_int> {
+    // SAFETY: numbers only.
+    check(unsafe { libc::listen(socket, backlog) })
+}
+
+/// Ends what `socket` does, listening included.
+pub fn shutdown(socket: RawFd) {
+    // SAFETY: numbers only.
+    unsafe { libc::shutdown(socket, libc::SHUT_RDWR) };
+}
+
+/// The address `socket` has, as the bytes of a `sockaddr`.
+pub fn address_of(socket: RawFd) -> Res<Vec<u8>> {
+    let mut room = vec![0u8; size_of::<libc::sockaddr_storage>()];
+    let mut len = room.len() as libc::socklen_t;
+    // SAFETY: the kernel writes at most `len` bytes, at any alignment.
+    check(unsafe { libc::getsockname(socket, room.as_mut_ptr().cast(), &raw mut len) })?;
+    room.truncate(len as usize);
+    Ok(room)
 }
 
 // ---- a socket pair that carries the listener ----

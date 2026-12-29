@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+
+
+
+
+    1   Where does the upload client decide to wait…  no change
+    2   Respect Retry-After, and make the number of…  no change
+    3   Never wait longer than 60 seconds.            no change
+
+  Read that limit from tamarind.toml too, and write a test for it.           4
+
+  Answer 4.
+
+  Show the wait in the command line.                                         5
+
+  Answer 5.
+
+  ? back     did not finish
+             Haecceity stopped in the middle of going back to before turn 3. 2
+             of 6 files were put back; the chat still has every turn.
+             A new message would throw away the only copy of what those files
+             held, so this chat takes none until you choose.
+
+▌ /rewind 3 finishes it · /redo undoes it
+  manual · sonnet-5.6 · high                                     1 waits   hae

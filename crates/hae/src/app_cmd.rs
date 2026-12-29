@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 /// How long the start is watched: a window that cannot open (a missing library) ends at once.
 const WATCH: Duration = Duration::from_millis(500);
 
-pub fn run(folder: &Path) -> ExitCode {
+pub fn run(folder: &Path, mode: Option<&str>) -> ExitCode {
     // Only beside the real file of the running `hae`: never `PATH`, a setting or a variable.
     let program = std::env::current_exe()
         .and_then(std::fs::canonicalize)
@@ -16,18 +16,25 @@ pub fn run(folder: &Path) -> ExitCode {
     let program = match program {
         Ok(program) if program.is_file() => program,
         _ => {
-            eprintln!(
-                "hae: the desktop app is not installed beside `hae`: run the install line again, \
+            // Linux: until a release has the window ([D8]; the comment in release.yml says when).
+            let why = if cfg!(target_os = "linux") {
+                "The desktop app is not on Linux yet: use `hae serve --open`"
+            } else {
+                "the desktop app is not installed beside `hae`: run the install line again, \
                  or use `hae serve --open`"
-            );
+            };
+            eprintln!("hae: {why}");
             return ExitCode::FAILURE;
         }
     };
     // Not through the launcher: it is the person's front end, as this command is, and it needs the
     // whole environment (a provider's key may be there) for the engine it starts.
     let mut command = Command::new(program);
+    command.arg(folder);
+    if let Some(mode) = mode {
+        command.args(["--permission-mode", mode]);
+    }
     command
-        .arg(folder)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

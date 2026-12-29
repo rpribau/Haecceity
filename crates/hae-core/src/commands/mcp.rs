@@ -21,13 +21,14 @@ pub(crate) const COMMAND: Builtin = Builtin {
         name: "mcp",
         summary: "list MCP servers; reconnect, enable, disable or sign in to one",
         group: Group::Extensions,
-        args: "[reconnect|enable|disable|login <server>]",
+        args: "[reconnect|enable|disable|login <server> | resources <server> [filter]]",
         ..CommandDef::DEFAULT
     },
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /mcp [reconnect|enable|disable|login <server>]";
+const USAGE: &str =
+    "usage: /mcp [reconnect|enable|disable|login <server> | resources <server> [filter]]";
 
 /// `(server, enabled)` of an action in `args`: `None` for the listing.
 fn parse(args: &str) -> Result<Option<(&str, Option<bool>)>, String> {
@@ -50,6 +51,12 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     if let ["login", server] = args.split_whitespace().collect::<Vec<_>>().as_slice() {
         return login(ctx, server);
     }
+    let args = args.trim();
+    if let Some(rest) = args.strip_prefix("resources ") {
+        let rest = rest.trim();
+        let (server, filter) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        return resources(ctx, server, filter.trim());
+    }
     let Some((server, enabled)) = parse(args)? else {
         return Ok(list(ctx));
     };
@@ -71,6 +78,56 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
         server: server.to_owned(),
         enabled,
     }))
+}
+
+/// `/mcp resources <server> [filter]` (MP2): what the `@server:` list shows, from the last list the
+/// server gave. The data is a [`hae_mcp::resources::Found`] and the server's name.
+fn resources(ctx: &CommandCtx, server: &str, filter: &str) -> Result<Reply, String> {
+    use hae_mcp::resources::{Found, State};
+    let shown = visible(server);
+    if !ctx.loaded.config.mcp.contains_key(server) {
+        return Err(format!("no MCP server {shown}"));
+    }
+    let managers = crate::run::lock(&ctx.mcp);
+    let Some(manager) = managers.iter().find(|m| m.has(server)) else {
+        return Err(not_started(ctx, server));
+    };
+    if !matches!(
+        manager.statuses().get(server),
+        Some(McpStatus::Connected { .. })
+    ) {
+        return Err(format!("{shown}: not connected"));
+    }
+    let found = (manager.resources(server)).map_or(
+        Found {
+            state: State::Ready,
+            total: 0,
+            matches: 0,
+            resources: Vec::new(),
+        },
+        |r| r.look(filter),
+    );
+    let mut lines: Vec<String> = (found.resources.iter())
+        .map(|r| format!("{}  {}", r.name, r.uri))
+        .collect();
+    if found.matches > lines.len() {
+        lines.push(format!(
+            "The first {} of {}. Type part of the name to find the rest",
+            lines.len(),
+            found.matches
+        ));
+    }
+    if lines.is_empty() {
+        lines.push(match found.state {
+            State::Loading => format!("Asking the server {shown} for its resources…"),
+            State::Failed => format!("The server {shown} did not give its list of resources"),
+            State::Ready if found.total == 0 => format!("The server {shown} has no resources"),
+            State::Ready => format!("The server {shown} has none by that name"),
+        });
+    }
+    let mut data = serde_json::json!(found);
+    data["server"] = server.into();
+    Ok(Reply::plain(lines.join("\n")).with_data(data))
 }
 
 /// `/mcp login <server>` (MC6): the Authenticate action. Only a server this engine runs (a
@@ -111,9 +168,20 @@ pub(crate) fn not_started(ctx: &CommandCtx, server: &str) -> String {
 fn list(ctx: &CommandCtx) -> Reply {
     let mut statuses = BTreeMap::new();
     let mut tools: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut offered = BTreeMap::new();
+    let mut given = BTreeMap::new();
     for manager in crate::run::lock(&ctx.mcp).iter() {
         for (name, status) in manager.statuses() {
             tools.insert(name.clone(), manager.tool_names(&name));
+            offered.insert(
+                name.clone(),
+                crate::mcp_prompt::offered(ctx, manager, &name),
+            );
+            let resources = (
+                manager.resource_count(&name),
+                manager.own_resource_tools(&name),
+            );
+            given.insert(name.clone(), resources);
             statuses.insert(name, status);
         }
     }
@@ -152,6 +220,27 @@ fn list(ctx: &CommandCtx) -> Reply {
         let names = tools.get(name).cloned().unwrap_or_default();
         if !names.is_empty() {
             lines.push(format!("  tools: {}", names.join(", ")));
+        }
+        // 0.3.2 MP1: its prompts, and why one is not among them.
+        let (prompts, left_out) = offered.remove(name).unwrap_or_default();
+        let prompts: Vec<String> = (prompts.iter())
+            .map(|p| format!("/{name}:{}", p.name))
+            .collect();
+        if !prompts.is_empty() {
+            lines.push(format!("  prompts: {}", prompts.join(", ")));
+        }
+        for (what, why) in &left_out {
+            lines.push(format!("  not offered: {what} ({why})"));
+        }
+        // MP2: what `@server:` lists, and the tools of its own that stay (`[B20]`).
+        let (resources, own) = given.remove(name).unwrap_or_default();
+        if resources > 0 {
+            lines.push(format!("  resources: {resources}"));
+        }
+        for tool in own {
+            lines.push(format!(
+                "  not offered: {tool} (the server has a tool of its own by that name)"
+            ));
         }
         let stderr = match status {
             Some(McpStatus::Failed { stderr, .. }) => stderr.clone(),

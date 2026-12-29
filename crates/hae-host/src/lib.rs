@@ -585,7 +585,8 @@ impl Host {
 }
 
 /// The model picker's rows: the measured profiles (the Nemotron table first), as the engine sees
-/// them without `models.<id>`; then configured `models` keys that look like chat models.
+/// them without `models.<id>`, but for its `images`; then configured `models` keys that look
+/// like chat models.
 pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
     use hae_provider::profile::{builtin_ids, resolve};
     let nvidia = hae_config::DEFAULT_PROVIDER;
@@ -607,7 +608,13 @@ pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
     let mut models: Vec<_> = builtin_ids()
         .into_iter()
         .map(|id| {
-            let profile = resolve(nvidia, id, None, None);
+            let mut profile = resolve(nvidia, id, None, None);
+            // What the front ends warn by is what the engine will do.
+            let ov = (config.models.iter())
+                .find(|(key, _)| config.parse_model_ref(key) == (nvidia.to_owned(), id.to_owned()));
+            if let Some(images) = ov.and_then(|(_, ov)| ov.images) {
+                profile.images = images;
+            }
             let note = profile.note.clone();
             choice(id, nvidia, profile, note)
         })
@@ -875,6 +882,33 @@ mod tests {
             .unwrap();
         assert_eq!(custom.provider, "openrouter");
         assert_eq!(custom.context_window, 1000);
+    }
+
+    /// AT9: the chip's warning and **Change model** read this field.
+    #[test]
+    fn a_row_says_whether_its_model_sees_pictures() {
+        let mut config = hae_config::Config::default();
+        let ultra = "nvidia/nemotron-3-ultra-550b-a55b";
+        let vl = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+        let images = |config: &hae_config::Config, id: &str| {
+            let rows = model_choices(config);
+            rows.iter().find(|m| m.id == id).unwrap().images
+        };
+        assert_eq!(images(&config, ultra), Some(false));
+        assert_eq!(images(&config, vl), Some(true));
+        for (key, says) in [
+            (ultra, true),
+            (vl, false),
+            ("nvidia/z-ai/glm-5.3-flash", false),
+            ("ollama/qwen3-vl:8b", true),
+        ] {
+            let ov = serde_json::from_value(serde_json::json!({ "images": says })).unwrap();
+            config.models.insert(key.into(), ov);
+        }
+        assert_eq!(images(&config, ultra), Some(true));
+        assert_eq!(images(&config, vl), Some(false));
+        assert_eq!(images(&config, "z-ai/glm-5.3-flash"), Some(false));
+        assert_eq!(images(&config, "ollama/qwen3-vl:8b"), Some(true));
     }
 
     #[test]

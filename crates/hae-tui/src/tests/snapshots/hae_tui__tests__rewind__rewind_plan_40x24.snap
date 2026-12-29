@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+  Go back to before turn 3: "Never
+  wait longer than 60 seconds."
+
+  3 turns leave this chat.
+
+    put back
+      crates/tamarind-http/src/upload/
+      retry.rs
+      crates/tamarind-core/src/
+      config.rs
+      docs/upload.md
+      tamarind.toml
+      crates/tamarind-cli/src/
+      upload.rs
+      crates/tamarind-http/tests/
+      ceiling.rs
+        deleted: the agent made it
+
+  lines 1-18 of 26 · pgdn
+▌ go back: the chat and the files
+  enter goes back
+  ←→ chat only, files only
+  esc the list
+  manual · sonnet-5.6 · high       hae

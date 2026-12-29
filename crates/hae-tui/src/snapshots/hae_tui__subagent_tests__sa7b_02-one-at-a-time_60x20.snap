@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
   … explore  tests that cover the upload retry   read-only
              waits its turn
 
-▌ enter queues a message                   esc stops all 3
+▌ enter queues · ctrl+s steers · esc stops all 3
   manual · 1 of 3 subagents 12s · nemotron-3-ultra     hae

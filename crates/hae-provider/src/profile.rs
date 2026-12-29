@@ -55,7 +55,8 @@ pub struct ModelProfile {
     /// `explore` is not offered to this model while `subagents.explore` is `"auto"`; `None`
     /// (unknown) offers it.
     pub delegates: Option<bool>,
-    /// Images in tool results reach the model (T76-001); set by [`resolve`] alone.
+    /// The model reads pictures, a person's and a tool result's (T76-001, AT9); set by
+    /// [`resolve`] alone: `models.<key>.images`, else the snapshot, else the provider.
     pub images: bool,
     pub note: Option<String>,
     /// The sources merged into this profile, lowest first (`models.dev`, `measured`,
@@ -298,6 +299,7 @@ struct Row {
     output: Option<u32>,
     tool_call: Option<bool>,
     reasoning: Option<bool>,
+    images: Option<bool>,
 }
 
 type Snapshot = HashMap<String, HashMap<String, Row>>;
@@ -351,11 +353,15 @@ fn claude_subscription(model: &str) -> ModelProfile {
     }
 }
 
+fn row(provider: &str, model: &str) -> Option<&'static Row> {
+    snapshot_data().get(provider)?.get(model)
+}
+
 /// The models.dev snapshot's row as a profile. A reasoning model gets the kind its provider's
 /// API uses (`openai` effort, `openrouter` reasoning object, `anthropic` thinking); on `nvidia`
 /// none, since no portable switch was proven there (§2.3, §4.6).
 pub fn snapshot(provider: &str, model: &str) -> Option<ModelProfile> {
-    let row = snapshot_data().get(provider)?.get(model)?;
+    let row = row(provider, model)?;
     let kind = match provider {
         "openai" => Some(ReasoningKind::Effort),
         "openrouter" => Some(ReasoningKind::OpenRouter),
@@ -416,9 +422,10 @@ pub fn resolve(
     .into_iter()
     .flatten()
     .fold(ModelProfile::default(), ModelProfile::under);
-    // Claude on the Messages API. Chat-completions tool messages carry text only, and a custom
-    // `anthropic`-dialect server is not known to take images.
-    profile.images = provider == "anthropic" || provider == hae_config::CLAUDE_SUBSCRIPTION;
+    // Unknown is false, but for Claude: a server that takes no picture refuses the whole request.
+    profile.images = (user.and_then(|u| u.images))
+        .or_else(|| row(provider, model)?.images)
+        .unwrap_or(provider == "anthropic" || provider == hae_config::CLAUDE_SUBSCRIPTION);
     profile
 }
 
@@ -536,6 +543,45 @@ mod tests {
             ..ModelProfile::default()
         };
         assert_eq!(capped.max_tokens(128_000), 4_096);
+    }
+
+    /// AT9: the snapshot says which model reads pictures; nothing known is no, but for Claude.
+    #[test]
+    fn which_models_read_pictures() {
+        for (provider, model, want) in [
+            ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b", true),
+            ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", false),
+            ("openai", "gpt-4o", true),
+            ("anthropic", "claude-opus-5-6", true),
+            ("anthropic", "claude-not-listed", true),
+            ("claude-subscription", "claude-sonnet-5-6[1m]", true),
+            ("openrouter", "some/unknown", false),
+            ("ollama", "qwen3-vl:8b", false),
+            // The same id somewhere else is another server.
+            ("my-server", "gpt-4o", false),
+        ] {
+            let images = resolve(provider, model, None, None).images;
+            assert_eq!(images, want, "{provider}/{model}");
+        }
+    }
+
+    #[test]
+    fn the_override_wins() {
+        for (provider, model) in [
+            ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+            ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+            ("ollama", "qwen3-vl:8b"),
+            ("anthropic", "claude-opus-5-6"),
+        ] {
+            for images in [true, false] {
+                let user = ModelOverride {
+                    images: Some(images),
+                    ..ModelOverride::default()
+                };
+                let p = resolve(provider, model, None, Some(&user));
+                assert_eq!(p.images, images, "{provider}/{model}");
+            }
+        }
     }
 
     #[test]

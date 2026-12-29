@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+
+  ? snippet  waits for you
+    name     ┃ /check-widths
+    does     ┃ Screenshots at 320, 768 and 1280, compared
+    text     ┃ 1. Look at it again.
+             ┃ 2. Look at it again.
+             ┃ 3. Look at it again.
+             ┃ 4. Look at it again.
+             ┃ 5. Look at it again.
+             ┃ 6. Look at it again.
+             ┃ 7. Look at it again.
+             ┃ 8. Look at it again.
+             ┃ 9. Look at it again.
+             ┃ 10. Look at it again.
+             ┃ 11. Look at it again.
+             ┃ 12. Look at it again.
+             lines 1-12 of 40 · pgdn scrolls; saving waits for the last line
+             The agent wrote this. When you send it with /check-widths, the
+             agent follows it as if you had typed it.
+
+  n don't save                                                   tab to answer
+
+▌ Ask · / commands · @ files or subagents · ? keys
+  manual · sonnet-5.6 · high                                     1 waits   hae

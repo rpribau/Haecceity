@@ -18,6 +18,9 @@ pub enum CoreError {
     },
     #[error("session {0} not found")]
     SessionNotFound(String),
+    /// Its file changed each time it was read ([`crate::SessionStore::retitle`]).
+    #[error("the chat is being written by another program: rename it there")]
+    SessionBusy,
     /// The file was written by a newer `hae`; it is refused rather than half-read.
     #[error(
         "{path}: session format version {found} is newer than this hae reads ({known}); \

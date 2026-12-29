@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 /// CH4 `[A12]`: the writing commands of chats, one line each.
-const WRITING: [&str; 10] = [
+const WRITING: [&str; 12] = [
     "/note keep this",
     "/note keep decision:x 0123456789ab",
     "/note drop 019b0000-0000",
@@ -28,6 +28,9 @@ const WRITING: [&str; 10] = [
     "/team start https://github.com/acme/team-knowledge --plan",
     "/team people --forge",
     "/team join https://github.com/acme/team-knowledge --confirm sha256:00",
+    // B0: a side question and a stopped command.
+    "/btw what is this?",
+    "/tasks stop 1",
 ];
 
 /// `hae acp` in `project` with `config`.
@@ -199,6 +202,23 @@ async fn hae_acp_chats_with_an_editor_over_stdio() {
         assert!(
             refused.to_string().contains("only from a paired browser"),
             "{line}: {refused}"
+        );
+    }
+    // RW1: going back is a person's too, and the editor would still show the turns that left.
+    for line in ["/undo", "/redo", "/retry", "/rewind", "/rewind 1 --files"] {
+        editor
+            .call(
+                "session/prompt",
+                json!({"sessionId": session, "prompt": [{"type": "text", "text": line}]}),
+            )
+            .await;
+        let said = format!("{} is not available here", line.split(' ').next().unwrap());
+        assert!(
+            editor
+                .received
+                .iter()
+                .any(|l| l.to_string().contains(&said)),
+            "{line}"
         );
     }
     assert!(!p.home.path().join("data/hae/chats/notes").exists());

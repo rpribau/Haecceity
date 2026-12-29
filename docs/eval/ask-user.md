@@ -2,10 +2,10 @@
 
 **Date:** 2026-11-22. **Harness:** `nemo` built once (`nice -n 10 cargo build --release -p nemo -j 4`) from `e535bfc`
 (A1–A3 and P1–P4 merged). **Script:** `eval/ask_user_check.py`, specification
-`../design/V0.2.1-ASK-USER.md` §7. Raw streams:
+the V0.2.1 ask-user design, §7. Raw streams:
 `eval/results/ask_user/20261122-010938/` (with `results.json` and each C run's `check.txt`) and
 `eval/results/ask_user/baseline/` (gitignored). I scanned them for `nvapi-` and `Bearer` and found nothing. Short
-table: `../research/nemotron.md` §11. Plan mode was measured separately:
+table: the Nemotron research note, §11. Plan mode was measured separately:
 [plan-mode.md](plan-mode.md).
 
 ## Set-up

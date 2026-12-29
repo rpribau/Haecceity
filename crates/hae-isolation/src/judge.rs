@@ -71,8 +71,9 @@ impl Judge {
         !self.0.brokers.iter().any(|row| under(path, row))
     }
 
-    /// Rule N (T67-002): whether `port` may be connected to, on any host.
-    pub fn connect_port(&self, port: u16) -> bool {
+    /// Rule N (T67-002): whether `port` may be connected to, on any host, and
+    /// listened on.
+    pub fn port_open(&self, port: u16) -> bool {
         !SERVE_PORTS.contains(&port)
     }
 
@@ -307,7 +308,7 @@ mod tests {
         assert!(!j.remove(p("/home"), Kind::Folder) && !j.create(p("/home")));
         assert!(j.remove(p("/home/x"), Kind::Folder));
         assert!(!j.connect(p("/tmp/tmux-1/default")) && j.connect(p("/run/x")));
-        assert!(SERVE_PORTS.len() == 16 && SERVE_PORTS.into_iter().all(|n| !j.connect_port(n)));
-        assert!(j.connect_port(SERVE_PORTS.start() - 1) && j.connect_port(SERVE_PORTS.end() + 1));
+        assert!(SERVE_PORTS.len() == 16 && SERVE_PORTS.into_iter().all(|n| !j.port_open(n)));
+        assert!(j.port_open(SERVE_PORTS.start() - 1) && j.port_open(SERVE_PORTS.end() + 1));
     }
 }

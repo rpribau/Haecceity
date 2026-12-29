@@ -76,6 +76,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the chats folder's provenance file (the engine's own, a credential row)",
     ),
     (
+        "crates/hae-core/src/checkpoints.rs",
+        4,
+        "the checkpoints folder (REWIND.md R5; the engine's own, a credential row, which the door refuses to every reader): one read by a name the engine wrote, no link followed, a regular file, a copy checked against its hash; its bytes go back into the file they came from and to nobody else; and one append to its index (each `OpenOptions` counts, and `OpenOptionsExt`)",
+    ),
+    (
         "crates/hae-core/src/commands/config.rs",
         1,
         "the sign-in records read to mask their values (never sent)",
@@ -137,8 +142,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/hae-core/src/session.rs",
-        3,
-        "the sessions folder (the engine's own, a credential row)",
+        7,
+        "the sessions folder (the engine's own, a credential row); one of them opens a file or folder only to sync it (REWIND.md §5.5), nothing is read; three are the one read of `retitle` (PG2: a person's new title for a closed chat; no link followed, a regular file, the id and the project checked), whose text goes back into the same file and to nobody else (`OpenOptions` counts twice, with its `OpenOptionsExt`)",
     ),
     (
         "crates/hae-core/src/staging.rs",
@@ -310,6 +315,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "`hae mcp import <file>`: the person's path",
     ),
     (
+        "crates/hae/src/team_cmd.rs",
+        2,
+        "no read: `hae team export` writes the board where the person says, a new file, through no link (`OpenOptions` counts twice, with its `OpenOptionsExt`)",
+    ),
+    (
         "crates/hae/src/web_cmd.rs",
         3,
         "`hae web`: the person's registry file and its write",
@@ -317,8 +327,13 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     // hae-isolation
     (
         "crates/hae-isolation/src/linux/walk.rs",
+        3,
+        "the kernel's `status` and `stat` of a program under the policy (Linux: its umask, its parent), in the supervisor, never sent; and `/proc/<pid>/fdinfo/<n>` (T124-005, `holds_master`): the `tty-index` of a pseudo-terminal master, parsed to a number and compared; the path is built from the kernel's pid and descriptor numbers (never a name a command gives), and nothing of the text is kept, sent, logged or shown",
+    ),
+    (
+        "crates/hae-isolation/src/linux/sessions.rs",
         2,
-        "the kernel's `status` and `stat` of a program under the policy (Linux: its umask, its parent), in the supervisor, never sent",
+        "the kernel's `/proc/<pid>/comm` and `/proc/<pid>/net/unix` (Linux, T117-004: which program is a multiplexer, and the name of each socket it holds), in the supervisor: compared to refuse a call, never sent",
     ),
 ];
 
@@ -421,7 +436,8 @@ fn the_attachment_code_touches_no_file() {
     sources(&src, &mut files);
     files.retain(|f| {
         let rel = f.strip_prefix(&src).unwrap().to_string_lossy();
-        rel.starts_with("attach")
+        // REWIND.md R2: `hae_tools`' writer alone puts a file back.
+        rel.starts_with("attach") || rel.starts_with("rewind/")
     });
     assert!(!files.is_empty(), "hae-core has no attach*.rs");
     for file in files {

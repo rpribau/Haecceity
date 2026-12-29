@@ -969,7 +969,12 @@ async fn commands_and_prompt() {
     h.collect(&mut |_| vec![]).await;
     h.turn("look at @f.txt").await;
     let requests = h.provider.requests();
-    assert_eq!(requests[0].messages[1], user("Say hello to bob there"));
+    // RW5: the command's line is kept beside the expanded text, for `/retry` and Edit.
+    let mut greeted = user("Say hello to bob there");
+    if let Message::User { typed, .. } = &mut greeted {
+        *typed = Some("/greet bob".into());
+    }
+    assert_eq!(requests[0].messages[1], greeted);
     assert!(
         matches!(&requests[1].messages[3], Message::User { content, .. }
         if content.starts_with("look at @f.txt") && content.contains("FILE BODY"))

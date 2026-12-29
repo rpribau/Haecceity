@@ -214,8 +214,18 @@ pub fn commands(core: &[CommandInfo], catalog: &[CommandInfo]) -> Vec<CommandInf
 }
 
 /// Session switches the editor does itself (its new thread and history): the engine would change
-/// the session under the editor's session id.
-pub const EDITOR_OWNS: [&str; 3] = ["new", "resume", "branch"];
+/// the session under the editor's session id. Going back too (REWIND.md R1): the editor would
+/// still show the turns that left.
+pub const EDITOR_OWNS: [&str; 7] = ["new", "resume", "branch", "rewind", "undo", "redo", "retry"];
+
+/// What the editor says for one of [`EDITOR_OWNS`].
+pub fn editor_owns(name: &str) -> String {
+    let instead = match name {
+        "new" | "resume" | "branch" => "start, load and branch sessions in the editor",
+        _ => "go back in the terminal or on the paired web page",
+    };
+    format!("/{name} is not available here: {instead}.\n")
+}
 
 pub fn available_commands(commands: &[CommandInfo]) -> Vec<acp::AvailableCommand> {
     commands

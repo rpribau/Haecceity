@@ -2444,15 +2444,22 @@ dependencies = [
 name = "hae-app"
 version = "0.3.2-dev"
 dependencies = [
+ "getrandom 0.3.4",
+ "gtk",
  "hae-config",
  "hae-protocol",
  "muda",
+ "nix 0.31.3",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "pollster",
  "rfd",
  "serde_json",
  "tao",
  "tempfile",
  "url",
+ "webkit2gtk",
  "wry",
 ]
 
@@ -2591,9 +2598,11 @@ dependencies = [
  "hae-fixture-forge",
  "hae-fixture-web",
  "hae-forge",
+ "hae-knowledge",
  "hae-net",
  "hae-protocol",
  "hae-provider",
+ "hae-team",
  "hae-tools",
  "hae-web",
  "reqwest",
@@ -2832,6 +2841,7 @@ version = "0.3.2-dev"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "filedescriptor",
  "futures",
  "getrandom 0.3.4",
  "hae-config",
@@ -2932,6 +2942,7 @@ dependencies = [
 name = "hae-tui"
 version = "0.3.2-dev"
 dependencies = [
+ "base64 0.22.1",
  "crossterm",
  "futures",
  "hae-config",

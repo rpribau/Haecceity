@@ -6,22 +6,32 @@
 // may leave: the engine refuses, and its refusal is shown as it said it.
 import "../pages/chats.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { refusalText } from "../state/dialogs";
+import { openPage, refusalText } from "../state/dialogs";
 import { createStore, useStore } from "../state/store";
 import { toast, type CommandReplyEvent } from "../state/app";
 import { visible, visibleLines } from "../text/visible";
-import { CARD_TITLE_MAX, chatCommand, NOTE_MAX, parseFileView, parseForgetAsk, parseKeep, shareArgs, W, type FileView, type ForgetAsk, type KeepView } from "../pages/knowledge/chats";
+import { ClosedError } from "../wire/client";
+import { CARD_TITLE_MAX, chatCommand, issueUrl, NOTE_MAX, parseFileView, parseForgetAsk, parseIssue, parseKeep, shareArgs, W, type FileView, type ForgetAsk, type IssueView, type KeepView } from "../pages/knowledge/chats";
 import { SnippetList, SnippetSheet } from "../views/Snippets";
 import { trustedOk } from "./gesture";
+import { AgainSheet, RewindListSheet, RewindSheet } from "./RewindSheet";
+import type { RewindPlan, RewindTurn } from "../gen";
 
 export type Sheet =
   | { kind: "note"; turn: number; chat?: string; prefill: string; done?: () => void }
   | { kind: "keep"; key: string; done?: () => void }
   | { kind: "card"; note: string | null; done?: () => void }
+  // FI2: a note as an issue on the forge; `end`: what the engine said of the one attempt.
+  | { kind: "issue"; note: string; done?: () => void; end?: { said: string; failed?: boolean; url?: URL | null } }
   | { kind: "share"; what: { note: string } | { turn: number }; prefill?: string }
   // AT7w: the person's prompt snippets, and one of them (`name`) or a new one.
   | { kind: "snippets" }
   | { kind: "snippet"; name?: string; text?: string; list?: boolean }
+  // RW6: what going back will change (`list`: chosen from the list; `edit`: from Edit, whose Send it is, when there is
+  // something to send), the list of messages, and Try again's question.
+  | { kind: "rewind"; plan: RewindPlan; first: boolean; list?: boolean; edit?: { send?: (seen: { plan: RewindPlan; force: boolean }) => Promise<void> } }
+  | { kind: "rewind-list"; turns: RewindTurn[]; first: boolean }
+  | { kind: "again"; plan: RewindPlan; first: boolean }
   | { kind: "forget"; session: string; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
 
 export const chatSheet = createStore<{ sheet: Sheet | null }>({ sheet: null });
@@ -40,15 +50,19 @@ export function ChatSheetHost() {
       {sheet?.kind === "note" && <NoteSheet s={sheet} />}
       {sheet?.kind === "keep" && <KeepSheet s={sheet} />}
       {sheet?.kind === "card" && <CardSheet s={sheet} />}
+      {sheet?.kind === "issue" && <IssueSheet s={sheet} />}
       {sheet?.kind === "share" && <ShareSheet s={sheet} />}
       {sheet?.kind === "snippets" && <SnippetList />}
       {sheet?.kind === "snippet" && <SnippetSheet s={sheet} />}
+      {sheet?.kind === "rewind" && <RewindSheet key={sheet.plan.turn.is} s={sheet} />}
+      {sheet?.kind === "rewind-list" && <RewindListSheet s={sheet} />}
+      {sheet?.kind === "again" && <AgainSheet s={sheet} />}
       {sheet?.kind === "forget" && <ForgetSheet s={sheet} />}
     </>
   );
 }
 
-export function Frame({ title, danger, children, actions }: { title: ReactNode; danger?: boolean; children: ReactNode; actions: ReactNode }) {
+export function Frame({ title, danger, className, children, actions }: { title: ReactNode; danger?: boolean; className?: string; children: ReactNode; actions: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = panel.current;
@@ -56,7 +70,7 @@ export function Frame({ title, danger, children, actions }: { title: ReactNode; 
   }, []);
   return (
     <div className="ch-sheet" onMouseDown={(e) => e.target === e.currentTarget && closeSheet()} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), closeSheet())}>
-      <div ref={panel} className={`ch-dlg${danger ? " ch-dlg-danger" : ""}`} role="dialog" aria-modal="true" aria-labelledby="ch-dlg-h">
+      <div ref={panel} className={`ch-dlg${danger ? " ch-dlg-danger" : ""}${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-labelledby="ch-dlg-h">
         <h2 id="ch-dlg-h" className="ch-dlg-h" tabIndex={-1}>
           {title}
         </h2>
@@ -278,6 +292,84 @@ function CardSheet({ s }: { s: Extract<Sheet, { kind: "card" }> }) {
       )}
       {stale && view && <p className="fine">{W.stale}</p>}
       <p className="fine">Everyone who can read the team repository will read it; a withdrawn card stays in that repository's history.</p>
+    </Frame>
+  );
+}
+
+/** Open an issue (V0.3.2-PART-B.md §1.2): `/card new --forge --from <note>`, the engine's view drawn whole, one confirm
+ * with its hash. The same confirm sent twice opens two issues: the button is off while it waits, and the answer comes
+ * back to a sheet that was closed meanwhile, because it may say that the issue is there. */
+function IssueSheet({ s }: { s: Extract<Sheet, { kind: "issue" }> }) {
+  const [view, setView] = useState<IssueView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const opened = !!s.end && !s.end.failed;
+  const args = `new --forge --from ${s.note}`;
+  useEffect(() => {
+    if (opened) return;
+    chatCommand("card", args).then(
+      (r) => (parseIssue(r.text, r.data) ? setView(parseIssue(r.text, r.data)) : setError(r.text)),
+      (x) => setError(refusalText(x)),
+    );
+  }, [args]); // eslint-disable-line react-hooks/exhaustive-deps
+  const end = (end: NonNullable<typeof s.end>) => {
+    setBusy(false);
+    const now = chatSheet.getState().sheet;
+    if (!now || now.kind === "issue") openSheet({ ...s, end });
+    else toast(end.said, end.failed ? "error" : "info");
+  };
+  const ok = (e: Event) => {
+    if (!trustedOk(e) || !view || busy) return;
+    setBusy(true);
+    chatCommand("card", `${args} --yes ${view.hash}`).then(
+      (r) => (end({ said: r.text, url: issueUrl(r.data) }), s.done?.()),
+      (x) => end({ said: x instanceof ClosedError ? W.issueLost : refusalText(x), failed: true }),
+    );
+  };
+  if (s.end && opened)
+    return (
+      <Frame key="opened" title={W.issueTitle} actions={<Cancel label={W.close} />}>
+        <p role="status">{visible(s.end.said)}</p>
+        {s.end.url && (
+          <p>
+            <a href={s.end.url.href} target="_blank" rel="noopener noreferrer">
+              {visible(W.issueOn(s.end.url.host))}
+            </a>
+          </p>
+        )}
+      </Frame>
+    );
+  const refused = busy ? null : (s.end?.said ?? error);
+  return (
+    <Frame
+      title={W.issueTitle}
+      actions={
+        <>
+          <Cancel label={view || !error ? W.cancel : W.close} />
+          <span className="grow" />
+          {!view && error?.includes("needs sign-in") ? (
+            <button type="button" className="btn btn-primary" onClick={() => (closeSheet(), openPage("settings", "team"))}>
+              {W.signIn}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={!view || busy} aria-busy={busy} onClick={(e) => ok(e.nativeEvent)}>
+              {busy ? W.issueGoing : W.issueGo}
+            </button>
+          )}
+        </>
+      }
+    >
+      {view && (
+        <pre className="ch-json" aria-label={W.issueText} tabIndex={0}>
+          {visibleLines(view.text)}
+        </pre>
+      )}
+      {!view && !error && (
+        <p className="fine" role="status">
+          {W.issueReading}
+        </p>
+      )}
+      <Refusal text={refused} />
     </Frame>
   );
 }

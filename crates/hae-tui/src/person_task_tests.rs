@@ -59,6 +59,7 @@ fn frame(s: &mut AppState, w: u16, h: u16) -> String {
         depth: Depth::None,
         ascii: false,
         motion: Motion::Full,
+        reader: false,
     };
     theme::with_look(look, || {
         for e in &mut s.entries {

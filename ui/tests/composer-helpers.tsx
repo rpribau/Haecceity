@@ -65,6 +65,8 @@ export async function openPage(options: MockWireOptions = {}) {
     chips: () => [...box.querySelectorAll(".att-chip")].map((c) => c.querySelector(".att-open")!.textContent),
     notes: () => [...box.querySelectorAll(".att-note")].map((n) => n.textContent!.trim()),
     acts: () => [...box.querySelectorAll(".composer-row > .send, .composer-row > .att-do")].map((b) => b.getAttribute("aria-label") ?? b.textContent!.split(" ")[0]),
+    /** Everything the page asked the host, in order. */
+    asked: () => sockets.flatMap((s) => s.sent).map((t) => JSON.parse(t) as { method: string; params: Record<string, unknown> }),
     ops: () =>
       sockets
         .flatMap((s) => s.sent)

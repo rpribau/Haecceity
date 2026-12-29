@@ -20,18 +20,23 @@ import type {
   SessionOpenParams,
   SessionOpenResult,
   SessionPromptParams,
+  SessionQueueChangedParams,
   SessionSummary,
   SettingsChangedParams,
   AgentsListResult,
   SubagentInfo,
 } from "../gen";
 import { allowedWhileBusy, classify, withPageCommands, type Action } from "../commands";
-import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, RpcError, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
+import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, queueEdit, RpcError, sessionRename, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
+import { inApp, sayRunning, startEngine, type End } from "../wire/app";
 import { clearToken } from "../wire/pair";
-import { slotOpened } from "./attach";
+import * as terminals from "../terminal/state";
+import { carryDraft, slotOpened, type Compose } from "./attach";
 import { openPage, pages } from "./dialogs";
-import { fromSnapshot, ONE_AT_A_TIME, prompt, reduce, startupLine, userInput } from "./slot";
+import { changing, queueLost, queueTold } from "./queue";
+import { askedAside, engineEnded, fromSnapshot, ONE_AT_A_TIME, prompt, queueChanged, reduce, startupLine, unaskedAside, userInput, type SlotState } from "./slot";
 import { connection, createStore, slot } from "./store";
+import { GOES_BACK, saidOf } from "./rewind";
 
 export type Panel = null | "sessions" | "help" | "model" | "agent" | "mode";
 
@@ -62,6 +67,8 @@ export interface AppState {
   attach: AttachLimits | null;
   /** The `rev` of the last `settings/changed` (another window wrote): an open Settings reads again. */
   settingsRev: string | null;
+  /** How often the page connected: the host lets a connection write only what it read on that connection. */
+  connects: number;
   toasts: Toast[];
   panel: Panel;
 }
@@ -79,6 +86,7 @@ export const app = createStore<AppState>({
   hostSettings: false,
   attach: null,
   settingsRev: null,
+  connects: 0,
   toasts: [],
   panel: null,
 });
@@ -130,7 +138,8 @@ export function levels(model: ModelChoice): Level[] {
 
 export interface ControllerDeps {
   url: string;
-  token: string;
+  /** The app has none. */
+  token?: string;
   socket?: SocketFactory;
   /** `?session=` of the address, and a way to update it. */
   search: string;
@@ -144,12 +153,18 @@ let setupShown = false;
 
 /** The live connection; reconnects by itself. */
 const LATE_MS = 10_000;
-const LATE = "hae serve has not answered for 10 seconds. Look at the terminal where it runs.";
+const LATE = inApp
+  ? "The engine has not answered for 10 seconds. Wait a little longer, or quit Haecceity and open it again."
+  : "hae serve has not answered for 10 seconds. Look at the terminal where it runs.";
+
+/** A turn runs, or is about to, or the chat is being compacted outside of one. */
+const works = (s: SlotState): boolean => s.busy || !!s.starting || s.compacting;
 
 export class Controller {
   client: WireClient | null = null;
   private attempt = 0;
   private stopped = false;
+  private renewing = false;
   private timer: unknown = null;
 
   constructor(private readonly deps: ControllerDeps) {}
@@ -170,6 +185,7 @@ export class Controller {
     } catch (error) {
       if (error instanceof RpcError && error.code === ErrorCode.Unauthorized) {
         clearToken();
+        terminals.serverStopped();
         this.stopped = true;
         connection.setState({
           status: "unpaired",
@@ -179,24 +195,27 @@ export class Controller {
         return false;
       }
       clearTimeout(late);
-      this.scheduleReconnect();
+      // The window has checked the versions already: an engine that refuses us is another version all the same.
+      if (inApp) this.ended((error as ClosedError).end ?? { end: "version", engine: null, app: "" });
+      else this.scheduleReconnect();
       return false;
     }
     const { client, info } = opened;
     this.client = client;
     this.attempt = 0;
-    app.setState({ yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true, attach: info.attach ?? null });
+    app.setState({ connects: app.getState().connects + 1, yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true, attach: info.attach ?? null });
     client.onNotification((n) => this.notified(n.method, n.params));
     client.onClose((e) => this.closed(e));
     try {
       await this.resume(client);
       clearTimeout(late);
-      connection.setState({ status: "ready", project: info.project, server: info.server, message: undefined, retry: undefined });
+      connection.setState({ status: "ready", project: info.project, server: info.server, message: undefined, retry: undefined, end: undefined });
       // 0.3.1 FR4: no usable model yet, so the page opens on the set-up (once per page load; a reconnect never moves it)
       if (info.setup_needed && !setupShown) {
         setupShown = true;
         if (pages.getState().page === "chat") openPage("setup");
       }
+      void terminals.connected(info.terminal ?? null, client);
       await this.loadCatalogs(client);
     } catch (error) {
       clearTimeout(late);
@@ -214,20 +233,44 @@ export class Controller {
     if (current.slot) {
       try {
         const result = await client.request<AttachResult>("session/attach", { slot: current.slot, after_seq: current.seq });
-        if (result.mode === "snapshot") slot.setState(fromSnapshot(result.snapshot));
+        if (result.mode === "snapshot") {
+          dropWaiters(); // their replies are not in a snapshot
+          slot.setState(fromSnapshot(result.snapshot));
+        }
         return;
       } catch (error) {
         if (!(error instanceof RpcError && error.code === -32004)) throw error;
         // the slot is gone (idle close, server restart): reopen its session
-        return this.open(client, { resume: current.sessionId });
+        return this.reopen(client, current.sessionId);
       }
     }
     const resume = new URLSearchParams(this.deps.search).get("session");
-    return this.open(client, resume ? { resume } : {});
+    return resume ? this.reopen(client, resume) : this.open(client, {});
+  }
+
+  /** Opens a chat again. The app's engine is a new one after each reload and each end: a chat nothing was said in has
+   * no file, so a new one takes its place, with what waits in the editor. */
+  private async reopen(client: WireClient, id: string): Promise<void> {
+    try {
+      await this.open(client, { resume: id });
+    } catch (error) {
+      if (!(inApp && error instanceof RpcError && error.code === -32004)) throw error;
+      const said = slot.getState().blocks.findLast((b) => b.kind === "user");
+      await this.open(client, {});
+      carryDraft(id, slot.getState().sessionId, said?.kind === "user" ? said.text : "");
+    }
+  }
+
+  /** Read the chat again from the host: what is on screen is not what the engine has. */
+  async reread(): Promise<void> {
+    const s = slot.getState();
+    const result = await this.request<AttachResult>("session/attach", { slot: s.slot });
+    if (result.mode !== "snapshot" || slot.getState().slot !== s.slot) return;
+    slot.setState((now) => ({ ...fromSnapshot(result.snapshot), hold: now.hold }));
   }
 
   /** Notifications that arrive before `session/open` answers (WIRE §2 "Order"), folded after its snapshot. */
-  private early: { method: string; params: SessionEventParams | SessionPromptParams }[] | null = null;
+  private early: { method: string; params: SessionEventParams | SessionPromptParams | SessionQueueChangedParams }[] | null = null;
 
   private async open(client: WireClient, params: SessionOpenParams): Promise<void> {
     this.early = [];
@@ -236,12 +279,14 @@ export class Controller {
       let state = fromSnapshot(opened.snapshot);
       for (const { method, params: p } of this.early) {
         if (p.slot !== state.slot) continue;
-        state = method === "session/prompt" ? prompt(state, p as SessionPromptParams) : reduce(state, p as SessionEventParams);
+        state =
+          method === "session/prompt" ? prompt(state, p as SessionPromptParams) : method === "session/queue_changed" ? queueChanged(state, p as SessionQueueChangedParams) : reduce(state, p as SessionEventParams);
       }
-      forgetWaiters("attach");
-      forgetWaiters("snippet");
+      dropWaiters(); // before the slot changes: what is pending was asked of the old one
       slotOpened(state.sessionId, state.slot, opened.attached);
+      if (!opened.attached) queueLost(state.slot);
       slot.setState(state);
+      this.others.delete(state.slot);
       this.deps.setSession?.(state.sessionId);
     } finally {
       this.early = null;
@@ -260,7 +305,7 @@ export class Controller {
   }
 
   private setCommands(list: CommandInfo[]): void {
-    app.setState({ commands: app.getState().attach ? withPageCommands(list) : list });
+    app.setState({ commands: withPageCommands(list, { attach: !!app.getState().attach, terminal: !!terminals.terminals.getState().info }) });
   }
 
   /** A chooser opened: a provider's live list can arrive after the connection (T93-001). */
@@ -277,15 +322,75 @@ export class Controller {
     if (!this.client) return;
     app.setState({ query });
     const result = await this.client.request<SessionListResult>("session/list", query ? { query } : {});
-    if (app.getState().query === query) app.setState({ sessions: result.sessions });
+    if (app.getState().query !== query) return;
+    // No event carries a new title: another window's rename of the open chat is read off the list.
+    const title = (list: SessionSummary[]) => list.find((s) => s.id === slot.getState().sessionId)?.title;
+    const [was, now] = [title(app.getState().sessions), title(result.sessions)];
+    app.setState({ sessions: result.sessions });
+    if (was !== undefined && now && now !== was) slot.setState((s) => ({ ...s, title: now }));
+  }
+
+  /** Give any chat of the project a title, open or not; throws `RpcError`. */
+  async renameChat(id: string, title: string): Promise<void> {
+    if (!this.client) throw new ClosedError();
+    await sessionRename(this.client, { id, title });
+    app.setState((s) => ({ ...s, sessions: s.sessions.map((c) => (c.id === id ? { ...c, title } : c)) }));
+    if (slot.getState().sessionId === id) slot.setState((s) => ({ ...s, title }));
+  }
+
+  /** The app's chats that work on while another one is on screen: this page stays with them until they are done, so that
+   * the window knows what it would stop. */
+  private readonly others = new Map<string, SlotState>();
+
+  private other(method: string, params: unknown): void {
+    const id = (params as { slot?: string } | undefined)?.slot ?? "";
+    const s = this.others.get(id);
+    if (!s) return;
+    if (method === "session/closed") return void this.others.delete(id);
+    if (method === "session/resync") {
+      this.request<AttachResult>("session/attach", { slot: id }).then(
+        (r) => r.mode === "snapshot" && this.others.has(id) && this.keep(fromSnapshot(r.snapshot)),
+        () => this.others.delete(id),
+      );
+    } else if (method === "session/prompt") this.keep(prompt(s, params as SessionPromptParams));
+    else if (method === "session/queue_changed") this.keep(queueChanged(s, params as SessionQueueChangedParams));
+    else if (method === "session/event") this.keep(reduce(s, params as SessionEventParams));
+  }
+
+  private keep(s: SlotState): void {
+    if (works(s) || s.pending.length || s.waiting.length || s.steering.length) return void this.others.set(s.slot, s);
+    this.others.delete(s.slot);
+    // Not while a chat opens: it may be this one.
+    void this.settled().then(() => slot.getState().slot !== s.slot && this.request("session/detach", { slot: s.slot }).catch(() => {}));
+  }
+
+  /** Tells the window what runs. Called where the wire's lines are handled, never from a store's listener: those wait
+   * for a frame, and a hidden window draws none (DA7). */
+  sayRunning(): void {
+    const chats = [slot.getState(), ...this.others.values()];
+    sayRunning({
+      turns: chats.filter(works).length,
+      terminals: terminals.terminals.getState().tabs.filter((t) => t.id && !t.end).length,
+      waiting: chats.some((s) => s.pending.length > 0),
+    });
   }
 
   private notified(method: string, params: unknown): void {
+    if (method.startsWith("terminal/")) return terminals.notified(method, params);
+    this.other(method, params);
     switch (method) {
       case "session/prompt": {
         const p = params as SessionPromptParams;
         if (this.early) return void this.early.push({ method, params: p });
         if (p.slot === slot.getState().slot) slot.setState((s) => prompt(s, p));
+        return;
+      }
+      case "session/queue_changed": {
+        const p = params as SessionQueueChangedParams;
+        if (this.early) return void this.early.push({ method, params: p });
+        if (p.slot !== slot.getState().slot) return;
+        slot.setState((s) => queueChanged(s, p));
+        queueTold(p);
         return;
       }
       case "session/event": {
@@ -294,13 +399,14 @@ export class Controller {
         if (p.slot !== slot.getState().slot) return;
         const before = slot.getState();
         const e = p.event;
-        const waiter = e.type === "command_reply" ? takeWaiter(e.name) : undefined;
+        const waiter = e.type === "command_reply" ? takeWaiter(e) : undefined;
         slot.setState((s) => {
           const next = reduce(s, { seq: p.seq, event: e });
           // A reply a page asked for goes to the page, not the transcript (UI7d); its seq still counts.
-          return waiter ? { ...next, blocks: s.blocks } : next;
+          // One that goes back draws no reply, and may mark a row.
+          return waiter && !(e.type === "command_reply" && GOES_BACK.includes(e.name)) ? { ...next, blocks: s.blocks } : next;
         });
-        if (waiter && e.type === "command_reply") waiter(e);
+        if (waiter && e.type === "command_reply") waiter.resolve(e);
         // A prompt snippet was saved or deleted: the `/` list has it, or has it no more.
         if (snippetsChanged(e)) void this.client?.request<{ commands: CommandInfo[] }>("commands/list", {}).then((r) => this.setCommands(r.commands), () => {});
         if (e.type === "knowledge_updated") {
@@ -337,6 +443,7 @@ export class Controller {
         // Details only (Q7), so the toast does not list the keys.
         const p = params as SettingsChangedParams;
         app.setState({ settingsRev: p.rev });
+        if (p.keys.includes("terminal.enabled")) this.renew();
         toast(p.keys.length === 1 ? "A setting was changed in another window." : "Settings were changed in another window.");
         return;
       }
@@ -347,7 +454,7 @@ export class Controller {
   private afterEvent(p: SessionEventParams, sessionBefore: string): void {
     const e = p.event;
     // A startup line is drawn once in the transcript, not toasted as an error.
-    if (e.type === "error" && !startupLine(e.message) && e.message !== ONE_AT_A_TIME) toast(e.message, "error");
+    if (e.type === "error" && !startupLine(e.message) && e.message !== ONE_AT_A_TIME && !saidOf(e.message)) toast(e.message, "error");
     else if (e.type === "session_loaded" && e.session_id !== sessionBefore) this.deps.setSession?.(e.session_id);
     // A session's file is written by its first turn and its time changes with each one; the host announces only
     // opens and switches (UI11 found a new chat missing from the list until the next switch).
@@ -356,12 +463,49 @@ export class Controller {
 
   private closed(error: ClosedError): void {
     this.client = null;
+    terminals.disconnected();
     if (this.stopped) return;
+    if (inApp) return this.ended(error.end ?? { end: "stopped", detail: "" });
+    if (this.renewing) {
+      // Nothing was lost, so nothing is said.
+      this.renewing = false;
+      return void this.connect();
+    }
     if (error.code === 1008) {
       connection.setState({ status: "unpaired", retry: undefined, message: "hae serve refused this browser. Open a new link." });
       return;
     }
     this.scheduleReconnect();
+  }
+
+  /** The app's engine is gone. It is started again by the person only (DESKTOP-APP.md §3.1). */
+  private ended(end: End): void {
+    const s = slot.getState();
+    const drawn = s.starting ? s.blocks.filter((b) => b.kind === "user").slice(-1) : [];
+    // A waiting message being changed comes back by its own way (`views/Queue.tsx`), as it was typed.
+    const changed = changing.getState().list.filter((c) => c.slot === s.slot && c.text !== c.was);
+    const waiting = s.waiting.filter((p) => !changed.some((c) => c.seq === p.seq));
+    const unsent = [...drawn, ...s.steering, ...waiting].map((p) => p.text).join("\n\n");
+    // The next engine counts its chats from the start: what was open in another one must not meet a new chat.
+    changing.setState(({ list }) => ({ list: list.filter((c) => c.slot === s.slot) }));
+    queueLost(s.slot);
+    this.others.clear();
+    dropWaiters();
+    terminals.serverStopped();
+    slot.setState(engineEnded);
+    connection.setState({ status: end.end === "version" ? "outdated" : "stopped", end, message: undefined, retry: undefined });
+    if (end.end === "version") openPage(null);
+    // What was queued never went: back to the editor, unless something else is there.
+    if (unsent) window.dispatchEvent(new CustomEvent<Compose>("hae:compose", { detail: { text: unsent, ifEmpty: true } }));
+  }
+
+  /** "Start again" under "The engine stopped". */
+  async startAgain(): Promise<void> {
+    if (this.client || connection.getState().status !== "stopped") return;
+    connection.setState({ status: "connecting", message: undefined });
+    if (await startEngine()) return void (await this.connect());
+    connection.setState({ status: "stopped" });
+    toast("The engine did not start. Quit Haecceity and open it again.", "error");
   }
 
   private scheduleReconnect(): void {
@@ -377,6 +521,14 @@ export class Controller {
     if (this.client || this.stopped) return;
     if (this.timer) clearTimeout(this.timer as ReturnType<typeof setTimeout>);
     void this.connect();
+  }
+
+  /** Connect again at once: what `initialize` offers changed (`terminal.enabled` applies now). */
+  renew(): void {
+    // The app's engine takes one page once, and a page loaded again stops what runs: the person does it, and is asked.
+    if (inApp) return toast("Terminals in the page change when you choose View › Reload.");
+    this.renewing = !!this.client;
+    this.client?.close();
   }
 
   stop(): void {
@@ -396,6 +548,14 @@ export class Controller {
     const s = slot.getState();
     if (!this.client || !s.slot) throw new ClosedError();
     await this.client.request("session/op", { slot: s.slot, op });
+  }
+
+  /** A new text for a waiting prompt, or null to withdraw it; throws `RpcError`. The answer says only that it was asked:
+   * the row changes on `session/queue_changed`. */
+  async changeQueued(seq: number, text: string | null): Promise<void> {
+    const s = slot.getState();
+    if (!this.client || !s.slot) throw new ClosedError();
+    await queueEdit(this.client, { slot: s.slot, seq, ...(text !== null && { text }) });
   }
 
   /** Send `op` to this tab's slot; a refusal becomes a toast. */
@@ -458,7 +618,8 @@ export class Controller {
         const client = this.client;
         if (!client) return;
         const s = slot.getState();
-        if (s.slot) await client.request("session/detach", { slot: s.slot }).catch(() => {});
+        if (s.slot && inApp && (works(s) || s.pending.length)) this.others.set(s.slot, s);
+        else if (s.slot) await client.request("session/detach", { slot: s.slot }).catch(() => {});
         await this.open(client, params);
       })
       .finally(() => {
@@ -480,7 +641,7 @@ export class Controller {
       return false;
     }
     // UI.md §11 row 57: over the host's limit (1 KiB kept for the envelope) the draft stays and the page says why.
-    if (line.length > (MAX_MESSAGE_BYTES - 1024) / 6 && new TextEncoder().encode(JSON.stringify(line)).length > MAX_MESSAGE_BYTES - 1024) {
+    if (tooBig(line)) {
       toast(TOO_BIG, "error");
       return false;
     }
@@ -502,7 +663,16 @@ export class Controller {
           void this.newChat();
           return true;
         }
-        if (action.echo && !busy) slot.setState((s) => userInput(s, line.trim()));
+        if (action.op.type === "command" && action.op.name === "btw" && action.op.args.trim()) {
+          const question = action.op.args.trim();
+          slot.setState((s) => askedAside(s, question));
+          void this.op(action.op).then((ok) => ok || slot.setState((s) => unaskedAside(s, question)));
+          return true;
+        }
+        if (action.echo && !busy) {
+          const starts = action.op.type !== "command";
+          slot.setState((s) => userInput(s, line.trim(), !starts));
+        }
         if (action.op.type === "run_command" && attachments.length) void this.op({ ...action.op, ...carried }).then((ok) => ok || refused?.());
         else void this.op(action.op);
         return true;
@@ -511,6 +681,10 @@ export class Controller {
     }
   }
 }
+
+/** Over the host's limit for one message. */
+export const tooBig = (line: string): boolean =>
+  line.length > (MAX_MESSAGE_BYTES - 1024) / 6 && new TextEncoder().encode(JSON.stringify(line)).length > MAX_MESSAGE_BYTES - 1024;
 
 /** What goes with a sent line besides its text. */
 export interface Sending {
@@ -554,28 +728,33 @@ const snippetsChanged = (e: AgentEvent): boolean => {
   return !!(e.type === "tool_call_finished" ? said?.snippet && said.saved : said?.saved || said?.deleted);
 };
 
-type Waiter = ((e: CommandReplyEvent) => void) & { gone?: () => void };
+/** Whether a reply can be the answer to what was asked; without it any reply of the name is. */
+export type Mine = (e: CommandReplyEvent) => boolean;
+type Waiter = { resolve: (e: CommandReplyEvent) => void; reject: (error: unknown) => void; mine?: Mine };
 const waiters = new Map<string, Waiter[]>();
 
-function takeWaiter(name: string): ((e: CommandReplyEvent) => void) | undefined {
-  const list = waiters.get(name);
-  const first = list?.shift();
-  if (list && !list.length) waiters.delete(name);
+/** The slot is replaced: a reply asked of the old one never comes, and its waiter would take the next one of its name
+ * (T115-005: Settings stayed on "Reading the settings…"). */
+function dropWaiters(): void {
+  const pending = [...waiters.values()].flat();
+  waiters.clear();
+  for (const w of pending) w.reject(new ClosedError());
+}
+
+function takeWaiter(e: CommandReplyEvent): Waiter | undefined {
+  const list = waiters.get(e.name);
+  const at = list?.findIndex((w) => !w.mine || w.mine(e)) ?? -1;
+  if (!list || at < 0) return undefined;
+  const [first] = list.splice(at, 1);
+  if (!list.length) waiters.delete(e.name);
   return first;
 }
 
-/** Another slot is on screen: a reply of the one before never comes, and must not hold up the finder's next question. */
-function forgetWaiters(name: string): void {
-  const list = waiters.get(name) ?? [];
-  waiters.delete(name);
-  for (const w of list) w.gone?.();
-}
-
 /** Run the engine command `/name args` for a page: its reply comes back here and stays out of the transcript. */
-export async function commandFor(controller: Controller, name: string, args = ""): Promise<CommandReplyEvent> {
+export async function commandFor(controller: Controller, name: string, args = "", mine?: Mine): Promise<CommandReplyEvent> {
   return new Promise((resolve, reject) => {
+    const waiter: Waiter = { resolve, reject, mine };
     const list = waiters.get(name) ?? [];
-    const waiter: Waiter = Object.assign((e: CommandReplyEvent) => resolve(e), { gone: () => reject(new ClosedError()) });
     list.push(waiter);
     waiters.set(name, list);
     controller.send({ type: "command", name, args }).catch((error) => {
@@ -590,8 +769,8 @@ const lines = new Map<string, Promise<unknown>>();
 
 /** [`commandFor`], one at a time per command name: a reply is matched by its name and the engine may answer beside
  *  a turn in any order, while a slow `/team` must hold no `/card` (T93-003). The pages share these lines. */
-export function commandInTurn(controller: Controller, name: string, args = ""): Promise<CommandReplyEvent> {
-  const next = (lines.get(name) ?? Promise.resolve()).then(() => commandFor(controller, name, args));
+export function commandInTurn(controller: Controller, name: string, args = "", mine?: Mine): Promise<CommandReplyEvent> {
+  const next = (lines.get(name) ?? Promise.resolve()).then(() => commandFor(controller, name, args, mine));
   lines.set(name, next.catch(() => {}));
   return next;
 }
@@ -603,7 +782,7 @@ export interface WebActions {
 
 export function errorText(error: unknown): string {
   if (error instanceof RpcError) return error.message;
-  if (error instanceof ClosedError) return "The connection to hae serve closed.";
+  if (error instanceof ClosedError) return inApp ? "The engine stopped." : "The connection to hae serve closed.";
   return error instanceof Error ? error.message : String(error);
 }
 

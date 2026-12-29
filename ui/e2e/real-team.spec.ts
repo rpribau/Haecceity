@@ -5,10 +5,12 @@
 // record is published from the Team place; the board mirrors the forge (card #4 in Review: PR #5 resolves it); the
 // lead sees the record; PR #5 merges on the fake forge and **Sync now** moves #4 to Done. No real host or model.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { AxeBuilder } from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { answer, calls } from "./mock-provider";
 import { backToChat, BIN, expect, pair, runBinary, send, Serve, setMode, test, transcript } from "./real-harness";
@@ -116,7 +118,9 @@ test("a team for real: the lead's directive in the next request, a record publis
     expect(system).toContain("Retries use the shared backoff helper");
     expect(system).not.toContain("never sleep in a loop");
 
-    // ---- a new chat ends the session; the Team place offers its record
+    // ---- a new chat ends the session; the Team place offers its record. The answer shows before the turn ends, and a
+    // command typed meanwhile is refused ("A command waits until the turn ends"): wait for the end (T132-001)
+    await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
     await send(page, "/new");
     await send(page, "/team");
     await expect(page.getByRole("main", { name: "Team" })).toBeVisible();
@@ -162,6 +166,27 @@ test("a team for real: the lead's directive in the next request, a record publis
     await forge.say("merge 5");
     await page.getByRole("button", { name: "Sync now" }).click();
     await expect(lane(page, "Done").locator(`.tcard[data-key="${CARD4}"]`)).toBeVisible({ timeout: 30_000 });
+
+    // ---- TX1: the board as a file, saved by the browser, opened from disk
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export the board…" }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toMatch(/^hae-board-team-\d{4}-\d\d-\d\d\.html$/);
+    await expect(page.locator(".board-saved")).toContainText(`wrote ${file.suggestedFilename()} (`);
+    const saved = join(root, file.suggestedFilename());
+    await file.saveAs(saved);
+    const html = readFileSync(saved, "utf8");
+    for (const t of [ALICE_TOKEN, BOB_TOKEN, "Retries now use the backoff helper", "make the webhook retries"]) expect(html).not.toContain(t);
+    const copy = await page.context().newPage();
+    const asked: string[] = [];
+    copy.on("request", (r) => asked.push(r.url()));
+    await copy.goto(pathToFileURL(saved).href);
+    await expect(copy.getByRole("region", { name: /^Done/ })).toContainText("#4");
+    await expect(copy.getByRole("region")).toHaveCount(5);
+    expect(asked).toEqual([pathToFileURL(saved).href]);
+    expect((await new AxeBuilder({ page: copy }).analyze()).violations).toEqual([]);
+    await copy.close();
+
     // no token ever reached the page
     for (const t of [ALICE_TOKEN, BOB_TOKEN]) expect(await page.content()).not.toContain(t);
   } finally {
@@ -229,6 +254,32 @@ test("a team on a Gitea: the Team head and the board mirror the fake Gitea", asy
     await forge.say("merge 5");
     await page.getByRole("button", { name: "Sync now" }).click();
     await expect(lane(page, "Done").locator(`.tcard[data-key="${GITEA_CARD4}"]`)).toBeVisible({ timeout: 30_000 });
+
+    // FI2: a note of bob's as an issue of acme/billing: the text shown whole, one click, then a card on the board.
+    await backToChat(page);
+    provider.push(answer("Retry three times before failing the export."));
+    await send(page, "how should the export retry");
+    await expect(transcript(page)).toContainText("before failing the export");
+    await transcript(page).locator("article.turn[data-turn='1'] .msg-assistant p").first().selectText();
+    await page.getByRole("toolbar", { name: "The selection" }).getByRole("button", { name: "Save a note from turn 1" }).click();
+    const sheet = page.locator(".ch-dlg");
+    await sheet.getByRole("button", { name: "Save the note" }).click();
+    await expect(sheet).toHaveCount(0);
+    await send(page, "/knowledge");
+    await page.getByRole("combobox", { name: "Find in the map" }).fill("failing the export");
+    await page.getByRole("listbox", { name: "Results" }).getByRole("option").filter({ hasText: "Retry three times" }).first().click();
+    const inspector = page.getByRole("complementary", { name: "Selected" });
+    await inspector.getByRole("button", { name: "Open an issue…" }).click();
+    await expect(sheet.locator(".ch-json")).toContainText("This issue would be opened in acme/billing on localhost, as you (bob):");
+    await expect(sheet.locator(".ch-json")).toContainText("Retry three times before failing the export.");
+    await sheet.getByRole("button", { name: "Open the issue" }).click();
+    await expect(sheet.getByRole("status")).toContainText("opened acme/billing#7", { timeout: 30_000 });
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await expect(inspector.getByRole("button", { name: "Open an issue…" })).toHaveCount(0);
+    await send(page, "/team");
+    await tab(page, "Board").click();
+    await page.getByRole("button", { name: "Sync now" }).click();
+    await expect(page.locator('.tcard[data-key="card:localhost/acme/billing#7"]')).toBeVisible({ timeout: 30_000 });
     for (const t of [GITEA_ALICE_TOKEN, GITEA_BOB_TOKEN]) expect(await page.content()).not.toContain(t);
   } finally {
     await bob.stop();

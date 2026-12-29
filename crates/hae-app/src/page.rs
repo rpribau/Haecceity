@@ -1,7 +1,7 @@
 //! The page at `hae://app/`: its files, its headers, its address and what it may say to the window
 //! (S4 to S6).
 
-use hae_protocol::page::{HEADERS, policy};
+use hae_protocol::page::{FRAME_OPTIONS, FRAME_POLICY, HEADERS, policy};
 use serde_json::Value;
 
 use crate::settings::Theme;
@@ -12,8 +12,21 @@ mod web {
 
 pub const SCHEME: &str = "hae";
 pub const ADDRESS: &str = "hae://app/";
+/// On the answers of `/rx`, with the value `unread`: the login shell was asked for its environment and
+/// did not say (DA2b).
+pub const SHELL: &str = "x-hae-shell";
 /// The licences page, which opens in a small window of its own.
 pub const LICENSES: &str = "hae://app/licenses.txt";
+
+/// The document of a terminal, the one thing the page frames (TERMINAL-PANE.md D10).
+const FRAME: &str = "/terminal-frame";
+
+/// Where the webview may go: the page, and the terminal's document in its frame. `wry` does not say
+/// which frame goes there; its own policy lets only the page frame it, and it cannot speak to the
+/// window ([`is_page`]).
+pub fn may_open(address: &str) -> bool {
+    is_page(address) || address == "hae://app/terminal-frame"
+}
 
 /// Whether `address` is the page itself, the one place the window may be: `hae://app/` with any
 /// query or fragment.
@@ -27,6 +40,7 @@ pub fn is_page(address: &str) -> bool {
 pub fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
     let name = match path {
         "/" => "index.html",
+        FRAME => "terminal.html",
         "/licenses.txt" => "THIRD-PARTY-NOTICES.txt",
         _ => path
             .strip_prefix('/')
@@ -36,10 +50,19 @@ pub fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
     Some((kind, bytes))
 }
 
-/// The security headers of every answer, the same as `hae serve`'s but for the WebSocket.
-pub fn headers() -> impl Iterator<Item = (&'static str, String)> {
-    let rest = HEADERS.map(|(name, value)| (name, value.to_owned()));
-    std::iter::once(("content-security-policy", policy(None))).chain(rest)
+/// The security headers of the answer for `path`, the same as `hae serve`'s but for the WebSocket.
+pub fn headers(path: &str) -> impl Iterator<Item = (&'static str, String)> {
+    let framed = path == FRAME;
+    let rest = HEADERS.map(|(name, value)| match name {
+        "x-frame-options" if framed => (name, FRAME_OPTIONS.to_owned()),
+        _ => (name, value.to_owned()),
+    });
+    let policy = if framed {
+        FRAME_POLICY.to_owned()
+    } else {
+        policy(None)
+    };
+    std::iter::once(("content-security-policy", policy)).chain(rest)
 }
 
 /// What runs in the engine, as the page last said it `[D19]`.

@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
   o allow once   a always   r don't allow
   f don't, say why                           tab to answer
 
-▌ enter queues a message                   esc stops all 2
+▌ enter queues · ctrl+s steers · esc stops all 2
   manual · 1 of 2 subagents 12s              2 waits   hae

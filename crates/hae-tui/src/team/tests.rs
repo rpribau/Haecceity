@@ -319,6 +319,7 @@ fn replies_open_places() {
         session_id: "s2".into(),
         title: None,
         messages: Vec::new(),
+        went_back: None,
     });
     assert!(s.team_place.is_none());
     s.apply(&reply("kanban", board_data(), false));

@@ -1,0 +1,20 @@
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":2,"event":{"type":"mcp_offers","server":"linear","prompts":[{"name":"triage","summary":"Triage an issue","args":[{"name":"issue","required":true},{"name":"team","required":false}]}],"resources":12}}}
+{"jsonrpc":"2.0","id":2,"method":"session/op","params":{"slot":"s1","op":{"type":"user_input","text":"run the parser tests"}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":3,"text":"run the parser tests"}}
+{"jsonrpc":"2.0","id":2,"result":{"accepted":true}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"turn_started"}}}
+{"jsonrpc":"2.0","id":3,"method":"session/op","params":{"slot":"s1","op":{"type":"user_input","text":"then the lexer"}}}
+{"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":5,"text":"then the lexer","queued":true}}
+{"jsonrpc":"2.0","id":3,"result":{"accepted":true}}
+{"jsonrpc":"2.0","id":4,"method":"session/queue_edit","params":{"slot":"s1","seq":5,"text":"then the lexer, with its tests"}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"session/queue_changed","params":{"slot":"s1","seq":6,"prompt":5,"change":"edited","text":"then the lexer, with its tests"}}
+{"jsonrpc":"2.0","id":5,"method":"session/queue_edit","params":{"slot":"s1","seq":5}}
+{"jsonrpc":"2.0","id":5,"result":{}}
+{"jsonrpc":"2.0","method":"session/queue_changed","params":{"slot":"s1","seq":7,"prompt":5,"change":"withdrawn"}}
+{"jsonrpc":"2.0","id":6,"method":"session/attach","params":{"slot":"s1"}}
+{"jsonrpc":"2.0","id":6,"result":{"mode":"snapshot","snapshot":{"seq":7,"slot":"s1","session_id":"ses_019b1c2d","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-super","thinking":true,"reasoning_budget":null},"mode":"manual","busy":true,"auto":false,"history":[],"turn":[{"seq":4,"event":{"type":"turn_started"}}],"pending":[],"trust":[],"mcp":{"linear":{"type":"connected","tool_count":4}},"todos":[],"prompts":[{"seq":3,"text":"run the parser tests"}],"offers":{"linear":{"prompts":[{"name":"triage","summary":"Triage an issue","args":[{"name":"issue","required":true},{"name":"team","required":false}]}],"resources":12}}}}}
+{"jsonrpc":"2.0","id":7,"method":"session/rename","params":{"id":"ses_019b0000","title":"The billing timeout"}}
+{"jsonrpc":"2.0","id":7,"result":{}}
+{"jsonrpc":"2.0","id":8,"method":"team/export","params":{"repository":"github.com/acme/billing"}}
+{"jsonrpc":"2.0","id":8,"result":{"name":"board-2026-12-29.html","html":"<!doctype html>"}}

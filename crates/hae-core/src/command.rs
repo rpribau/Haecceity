@@ -120,15 +120,21 @@ async fn run_shell(command: &str, dir: &Path) -> Result<String, CoreError> {
         path: dir.to_path_buf(),
         source,
     };
-    let child = wrap.spawn().map_err(io)?;
+    let mut child = wrap.spawn().map_err(io)?;
     // T114: a cancelled expansion takes what it started with it.
     #[cfg(unix)]
     let mut running = hae_config::tree::Running::new(child.id());
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        running.output(child.stdout().as_ref().map(AsFd::as_fd));
+        running.output(child.stderr().as_ref().map(AsFd::as_fd));
+    }
     let output = Box::into_pin(child.wait_with_output()).await.map_err(io)?;
     // It ended by itself: what it left is left, as before, and ends with `hae`.
     #[cfg(unix)]
     if let Some(left) = running.ended() {
-        hae_config::tree::keep(left);
+        hae_config::tree::keep(left, None);
     }
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim_end()

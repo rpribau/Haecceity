@@ -276,6 +276,7 @@ async fn row_static_files_only_index_and_assets() {
     );
     for path in [
         "/index.html",
+        "/terminal.html",
         "/BUILD.json",
         "/THIRD-PARTY.json",
         "/THIRD-PARTY-NOTICES.txt",
@@ -347,7 +348,7 @@ async fn row_headers_on_every_response() {
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
          font-src 'self'; connect-src 'self' ws://127.0.0.1:{}; base-uri 'none'; form-action 'none'; \
-         frame-ancestors 'none'; require-trusted-types-for 'script'",
+         frame-ancestors 'none'; require-trusted-types-for 'script'; frame-src 'self'",
         s.port
     );
     let replies = [
@@ -373,6 +374,75 @@ async fn row_headers_on_every_response() {
         assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
         assert!(r.header("set-cookie").is_none());
     }
+}
+
+/// TERMINAL-PANE.md §12.2, R4: one response of the server lets itself be framed, by this origin.
+#[tokio::test]
+async fn the_frame_has_its_own_policy_and_every_other_response_keeps_deny() {
+    let s = start().await;
+    let frame = s
+        .get("/terminal-frame", "Sec-Fetch-Site: same-origin\r\n")
+        .await;
+    assert_eq!(frame.status, 200);
+    assert_eq!(
+        frame.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(frame.header("cache-control"), Some("no-cache"));
+    assert_eq!(
+        frame.header("content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; \
+             frame-ancestors 'self'; require-trusted-types-for 'script'"
+        )
+    );
+    assert_eq!(frame.header("x-frame-options"), Some("SAMEORIGIN"));
+    // the rest is what every response has
+    let page = s.get("/", "").await;
+    for name in &HEADERS[2..] {
+        assert!(frame.header(name).is_some(), "{name}");
+        assert_eq!(frame.header(name), page.header(name), "{name}");
+    }
+    let refused = |head: &str| format!("GET /terminal-frame HTTP/1.1\r\n{head}\r\n");
+    let others = [
+        page,
+        s.get("/licenses.txt", "").await,
+        s.get("/missing", "").await,
+        s.get("/terminal-frame/", "").await,
+        s.get("/terminal.html", "").await,
+        s.pair("wrong").await,
+        // refusals at the frame's own path
+        s.send(&refused("Host: evil.example\r\nConnection: close\r\n"))
+            .await,
+        s.get("/terminal-frame", "Origin: http://evil.example\r\n")
+            .await,
+        s.get("/terminal-frame", "Sec-Fetch-Site: cross-site\r\n")
+            .await,
+        s.send(&format!(
+            "POST /terminal-frame HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            s.host()
+        ))
+        .await,
+    ];
+    for (i, r) in others.iter().enumerate() {
+        assert!(i < 2 || r.status >= 400, "{i}: {}", r.status);
+        assert_eq!(r.header("x-frame-options"), Some("DENY"), "{i}");
+        let csp = r.header("content-security-policy").unwrap();
+        assert!(csp.contains("frame-ancestors 'none'"), "{i}: {csp}");
+        assert!(!csp.contains("unsafe-inline"), "{i}: {csp}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_may_frame_only_itself() {
+    let s = start().await;
+    let page = s.get("/", "").await;
+    let csp = page.header("content-security-policy").unwrap();
+    let framed: Vec<&str> = (csp.split(';').map(str::trim))
+        .filter(|d| d.starts_with("frame-src") || d.starts_with("child-src"))
+        .collect();
+    assert_eq!(framed, ["frame-src 'self'"], "{csp}");
 }
 
 #[tokio::test]

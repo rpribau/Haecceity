@@ -64,6 +64,8 @@ test("the open chat's row says it is running while its turn runs, and nothing on
   await send(page, "and again");
   await expect(row).toContainText("running");
   await expect(row.locator(".state-dot.state-running")).toHaveAttribute("title", "running");
+  // The row says "running" before the model request arrives: a release then ends nothing (T115-003).
+  await provider.requested(2);
   provider.release();
   await expect(row).not.toContainText("running");
 });

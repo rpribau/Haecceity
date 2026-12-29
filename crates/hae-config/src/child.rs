@@ -86,7 +86,8 @@ pub enum EnvReads {
 
 /// Rule N (T67-002): the ports `hae serve` takes, which no child under a policy may connect to, on
 /// any host, whichever `hae` started it: the token of a paired page is in a file of the browser's,
-/// and with it a program is the page. IANA has assigned none of them (list of 2026-12-28), and they
+/// and with it a program is the page. Nor listen on: the browser would take what answers there for
+/// the page. IANA has assigned none of them (list of 2026-12-28), and they
 /// are below the ports a system gives out by itself. The same for every policy, so no field of it.
 pub const SERVE_PORTS: std::ops::RangeInclusive<u16> = 29760..=29775;
 
@@ -111,6 +112,16 @@ pub struct Policy {
     pub anchors: Vec<PathBuf>,
 }
 
+/// The programs that keep a terminal session and take commands for it over a socket or (`screen`) a
+/// named pipe: whoever writes there types into the person's windows, outside every policy, and it
+/// may be anywhere (`SCREENDIR`, `tmux -S`, `dtach -c`). T117-004: no child reaches one that runs
+/// outside its own isolation, whenever it was started: the profile in `crates/hae/src/launch.rs`
+/// (macOS), `crates/hae-isolation/src/linux/sessions.rs` (Linux). T134-004: a name is only the short
+/// way. Both also know one of any name by what it holds: the other end of a terminal.
+pub const MULTIPLEXERS: [&str; 7] = [
+    "screen", "SCREEN", "tmux", "tmate", "zellij", "dtach", "abduco",
+];
+
 /// Which policy a child runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -121,6 +132,10 @@ pub enum Class {
     /// The team clone's git and its askpass: `Model` with the forge sign-in folder readable and
     /// writable and each team's clone folder writable.
     EngineGit,
+    /// T134-005: git on the team clone where no sign-in is used (everything local, and an ssh
+    /// remote, whose `ssh` reads the person's `~/.ssh/config`): `EngineGit` with the sign-in folder
+    /// closed.
+    TeamGit,
     /// No policy: the browser openers, and what the person named to run outside.
     Outside,
 }
@@ -210,8 +225,19 @@ struct Decided {
     mode: Mode,
     model: String,
     engine_git: String,
-    /// The two policies as decided, when on: [`set_secret_files`] adds rows to them later.
-    policies: Option<(Policy, Policy)>,
+    team_git: String,
+    /// The policies as decided, when on: [`set_secret_files`] adds rows to them later.
+    policies: Option<[Policy; 3]>,
+}
+
+/// [`Class::TeamGit`]'s policy: the one folder `engine_git` may write besides the clones, the
+/// sign-in, is neither read nor written.
+pub fn without_sign_in(mut engine_git: Policy) -> Policy {
+    let folder = |place: &Place| matches!(place, Place::Folder(_));
+    let (sign_in, clones) = engine_git.writable.into_iter().partition(folder);
+    engine_git.writable = clones;
+    engine_git.no_read.extend::<Vec<Place>>(sign_in);
+    engine_git
 }
 
 /// T90-003: config files that hold a secret, a `no_read` row of every later child of both
@@ -305,24 +331,28 @@ static ISOLATION: OnceLock<Decided> = OnceLock::new();
 /// policies of this process. A policy that cannot be written as the launcher's argument (a
 /// folder name that is not UTF-8) makes the mode `Off(ProbeFailed)`. Later calls change nothing.
 pub fn set_isolation(mode: Mode, model: Policy, engine_git: Policy) {
+    let team_git = without_sign_in(engine_git.clone());
     let decided = match mode {
         Mode::Off(_) => Decided {
             mode,
             model: OFF.into(),
             engine_git: OFF.into(),
+            team_git: OFF.into(),
             policies: None,
         },
-        on => match (encode(&model), encode(&engine_git)) {
-            (Some(model_arg), Some(git_arg)) => Decided {
+        on => match (encode(&model), encode(&engine_git), encode(&team_git)) {
+            (Some(model_arg), Some(git_arg), Some(team_arg)) => Decided {
                 mode: on,
                 model: model_arg,
                 engine_git: git_arg,
-                policies: Some((model, engine_git)),
+                team_git: team_arg,
+                policies: Some([model, engine_git, team_git]),
             },
             _ => Decided {
                 mode: Mode::Off(Reason::ProbeFailed("a folder name is not UTF-8".into())),
                 model: OFF.into(),
                 engine_git: OFF.into(),
+                team_git: OFF.into(),
                 policies: None,
             },
         },
@@ -365,6 +395,7 @@ fn iso_arg(class: Class, reads: &EnvReads) -> Option<String> {
     let value = match class {
         Class::Model => &decided.model,
         Class::EngineGit => &decided.engine_git,
+        Class::TeamGit => &decided.team_git,
         Class::Outside => OFF,
     };
     // T90-003: a policy with rows (not the empty one of `ProcessOnly`) also hides the config
@@ -380,10 +411,11 @@ fn iso_arg(class: Class, reads: &EnvReads) -> Option<String> {
         _ => (Vec::new(), false),
     };
     let as_built = secret.is_empty() && env.is_empty() && !all;
-    if let (Some((model, git)), false) = (&decided.policies, as_built) {
+    if let (Some([model, git, team]), false) = (&decided.policies, as_built) {
         let policy = match class {
             Class::Model => Some(model),
             Class::EngineGit => Some(git),
+            Class::TeamGit => Some(team),
             Class::Outside => None,
         };
         if let Some(policy) = policy.filter(|p| !p.no_read.is_empty()) {
@@ -437,8 +469,8 @@ fn launched(
 }
 
 /// T91-001: [`outside_program`] for a listed server's program: `git` starts inside too, since it
-/// runs what the project's settings and hooks name (a listed hook's `git` runs outside with those
-/// switched off instead, `hae_core::isolation::outside_git`).
+/// runs what the project's settings and hooks name (a listed hook that names `git` starts inside
+/// as well, `hae_core::isolation`).
 pub fn outside_server(program: &OsStr) -> Result<PathBuf, String> {
     if Path::new(program).file_name().is_some_and(|n| n == "git") {
         return Err(
@@ -836,7 +868,7 @@ pub fn git_attributes(reads: &EnvReads) -> Option<PathBuf> {
 /// ours would hide.
 fn persons_attributes() -> String {
     let none = EnvReads::Allowed(Vec::new());
-    let set = std_command_in("git".as_ref(), None, Class::EngineGit, &none)
+    let set = std_command_in("git".as_ref(), None, Class::TeamGit, &none)
         .args(["config", "--type=path", "--get", "core.attributesFile"])
         // No repository: its own setting is not the person's.
         .env("GIT_DIR", "/nonexistent")

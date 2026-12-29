@@ -228,7 +228,8 @@ export function knowledgeStore() {
       groups: groups.map((g) => ({ ...g, nodes: g.nodes.slice(0, 8) })),
       evidence: x.evidence.path ? [x.evidence] : [],
       notes,
-      commits: x.key === "ses:ses_1" && live(commits[1]!) ? [{ commit: refOf(byKey.get(commits[1]!)!), how: "made" }] : x.key === "ses:ses_2" && live(commits[2]!) ? [{ commit: refOf(byKey.get(commits[2]!)!), how: "probable" }] : [],
+      commits: x.key === "ses:ses_1" && live(commits[1]!) ? [{ commit: refOf(byKey.get(commits[1]!)!), how: "made", partly: null }] : x.key === "ses:ses_2" && live(commits[2]!) ? [{ commit: refOf(byKey.get(commits[2]!)!), how: "probable", partly: null }] : [],
+      changed: [],
     };
   }
 

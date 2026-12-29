@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hae_config::child::{Mode, SERVE_PORTS};
-use hae_host::{Slots, gate};
+use hae_host::{Host, Slots, gate};
 use hae_protocol::visible;
 use hae_protocol::wire::{
     Empty, RequestId, RpcError, TerminalAckParams, TerminalAttachParams, TerminalAttachResult,
@@ -83,13 +83,18 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// From an environment, `hidden` being the names no child of `hae` gets.
+    /// For `host`'s project, from an environment. The key names its config reads are hidden from
+    /// here on, before any engine starts (T124-002); [`Settings::env`] takes out the rest.
     pub fn new(
-        folder: PathBuf,
+        host: &Host,
         env: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-        hidden: &[String],
     ) -> Self {
-        let env = env::terminal_env(env, hidden);
+        let loaded = host.loaded();
+        hae_tools::hide_from_children(
+            (loaded.key_names.iter().cloned()).chain(loaded.config.provider_key_names()),
+        );
+        let folder = host.project_root().to_path_buf();
+        let env = env::terminal_env(env, &hae_tools::hidden_from_children());
         let var = |name: &str| env.get(std::ffi::OsStr::new(name));
         Self {
             folder,
@@ -98,6 +103,15 @@ impl Settings {
             shell: env::login_shell(var("SHELL").map(|s| s.as_os_str()), &env::listed_shells()),
             env,
         }
+    }
+
+    /// The environment of a terminal that starts now: an engine started since the server did
+    /// may have hidden more names.
+    fn env(&self) -> Env {
+        let hidden = hae_tools::hidden_from_children();
+        let mut env = self.env.clone();
+        env.retain(|name, _| !hidden.iter().any(|h| name.to_str() == Some(h)));
+        env
     }
 }
 
@@ -458,7 +472,7 @@ impl Terminals {
                 if !names.is_empty() {
                     let mut ask = refused(
                         TerminalRefusal::AskFolder,
-                        "the project's git settings start a program",
+                        "the project's git settings or hooks start a program",
                     );
                     ask.data = Some(json!({"reason": TerminalRefusal::AskFolder, "names": names}));
                     return Err(ask);
@@ -482,7 +496,7 @@ impl Terminals {
         let shell = self.settings.shell.as_deref();
         let started = shell
             .ok_or(pty::NO_SHELL)
-            .and_then(|shell| pty::start(shell, folder, &self.settings.env, size));
+            .and_then(|shell| pty::start(shell, folder, &self.settings.env(), size));
         let mut all = lock(&self.all);
         all.starting -= 1;
         let (pty, from_pty) = started.map_err(|why| refused(TerminalRefusal::NotStarted, why))?;
@@ -529,7 +543,7 @@ impl Terminals {
     }
 }
 
-/// The git settings of the project that would start a program at the person's prompt (`[T5]`).
+/// The git settings and hooks of the project that would start a program at the person's prompt (`[T5]`).
 fn git_programs(folder: &Path) -> Vec<String> {
     let names = hae_knowledge::safe_git::programs_named(folder);
     // A repository names its own drivers and filters: hostile text, for a page.

@@ -1,7 +1,8 @@
 //! Git commits (§3.1, F13, F14) and the repository identity (KNOWLEDGE-CORE-2.md §4.2, TK1):
 //! read-only commands only, built by [`crate::safe_git`] (T49-001: no system or global config,
 //! a cleared environment, every fixed-name program key overridden, refused when the repository's
-//! config names a program), a 2 s deadline and a 4 MiB stdout cap. `git` absent, a non-zero exit (128: not a repository), a
+//! config names a program), a 2 s deadline (10 s for the identity, T132-002)
+//! and a 4 MiB stdout cap. `git` absent, a non-zero exit (128: not a repository), a
 //! timeout or unreadable output → nothing, no error. The author is kept only as 8 hex digits of
 //! its SHA-256 (no names stored). No node holds an absolute path: a `Repository`'s `extra` holds
 //! the normalised remote only, and a local remote or none is a hash (`repo:local/<16 hex>`).
@@ -17,6 +18,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(2);
+/// For all of the identity's commands together. Longer than [`DEADLINE`]: a busy machine must not read as "no
+/// repository" (T132-002). Still a bound: a git that hangs is killed.
+const IDENTITY_DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const STDOUT_CAP: u64 = 4 * 1024 * 1024;
 /// How long a git's output may stay open after it has exited (T88-001).
 const OUTPUT_DRAIN: Duration = Duration::from_secs(10);
@@ -29,7 +33,7 @@ pub(crate) fn commits(cfg: &ExtractConfig, walked: &HashSet<&str>, batch: &mut B
         return;
     };
     let commits = parse(&out);
-    let repo = identity_with("git", &cfg.root, DEADLINE);
+    let repo = identity_with("git", &cfg.root, IDENTITY_DEADLINE);
     if let Some(id) = &repo {
         let newest = commits.iter().map(|c| c.time).max().unwrap_or(0);
         let mut ids = identity_batch(id, None, newest);
@@ -56,6 +60,15 @@ pub(crate) fn commits(cfg: &ExtractConfig, walked: &HashSet<&str>, batch: &mut B
             ..Evidence::default()
         };
         let author = format!("{:x}", Sha256::digest(c.author.as_bytes()));
+        let mut extra = serde_json::json!({ "author": &author[..8] });
+        // T133-003: a file the walk skips (hidden, ignored, deleted) gets no `touches` edge, and
+        // `team.redact` must still see its path.
+        let other: Vec<&String> = (c.files.iter())
+            .filter(|p| !walked.contains(p.as_str()))
+            .collect();
+        if !other.is_empty() {
+            extra[crate::OTHER_FILES_KEY] = serde_json::json!(other);
+        }
         batch.nodes.push(det_node(
             &key,
             NodeKind::Commit,
@@ -64,7 +77,7 @@ pub(crate) fn commits(cfg: &ExtractConfig, walked: &HashSet<&str>, batch: &mut B
             "git",
             evidence.clone(),
             c.time,
-            serde_json::json!({ "author": &author[..8] }),
+            extra,
         ));
         batch.edges.push(det_edge(
             super::HISTORY,
@@ -135,9 +148,18 @@ impl Identity {
 }
 
 /// The project's [`Identity`], `None` outside a git repository (or `git` absent, or past the
-/// deadline). At most seven commands, one 2 s deadline for all of them.
+/// deadline). At most seven commands, one 10 s deadline for all of them.
 pub fn identity(root: &Path) -> Option<Identity> {
-    identity_with("git", root, DEADLINE)
+    identity_with("git", root, IDENTITY_DEADLINE)
+}
+
+/// git did not answer within the identity's deadline: nothing is known, not even "no repository".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slow;
+
+/// [`identity`], telling a slow git from a folder that is no repository.
+pub fn identity_or_slow(root: &Path) -> Result<Option<Identity>, Slow> {
+    read_identity("git", root, IDENTITY_DEADLINE)
 }
 
 /// The folder of the repository `root` is a linked worktree of (`<folder>/.git/worktrees/<name>`,
@@ -151,6 +173,10 @@ fn main_folder(root: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> Option<Identity> {
+    read_identity(program, root, deadline).ok().flatten()
+}
+
+fn read_identity(program: &str, root: &Path, deadline: Duration) -> Result<Option<Identity>, Slow> {
     let start = Instant::now();
     // Set once a command runs past the deadline. A remote lookup cut short must not fall through
     // to another remote: that would name a different repository, so the identity is nothing.
@@ -167,7 +193,7 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]);
     let head = git(&["rev-parse", "-q", "--verify", "HEAD"]);
     if branch.is_none() && head.is_none() {
-        return None;
+        return if expired.get() { Err(Slow) } else { Ok(None) };
     }
     // `origin`, else the first remote that normalises; a name like an option is never passed.
     let remote = git(&["remote", "get-url", "origin"])
@@ -208,11 +234,11 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
     let default_branch = git(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"])
         .map(|b| b.strip_prefix("origin/").unwrap_or(&b).to_owned());
     if expired.get() {
-        return None;
+        return Err(Slow);
     }
     // After the check: a slow reflog costs the base, not the identity.
     let base = (branch.as_deref()).and_then(|b| base_of(b, default_branch.as_deref(), git));
-    Some(Identity {
+    Ok(Some(Identity {
         repository,
         label: cap(&label, 100),
         remote,
@@ -220,7 +246,7 @@ pub(crate) fn identity_with(program: &str, root: &Path, deadline: Duration) -> O
         head,
         default_branch,
         base,
-    })
+    }))
 }
 
 /// T106-003: the branch `branch` was made from, as this clone's reflog says (`git switch -c`,
@@ -979,6 +1005,11 @@ mod tests {
         let start = Instant::now();
         let fake = fake.to_str().unwrap();
         assert!(identity_with(fake, tmp.path(), Duration::from_millis(300)).is_none());
+        // T132-002: said as slow, not as "no repository".
+        assert_eq!(
+            read_identity(fake, tmp.path(), Duration::from_millis(300)),
+            Err(Slow)
+        );
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "{:?}",
@@ -1020,7 +1051,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let fake = tmp.path().join("git");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 30 &\necho done\n").unwrap();
+        // The helper lives for 30 s, so it must hold no pipe but its own: macOS has no atomic
+        // `pipe2`, so a pipe another test opens at that moment reaches this script open, and that
+        // test's read would then wait out `OUTPUT_DRAIN` (seen in `identity_reads_what_git_says`).
+        let script = "#!/bin/bash\nfor f in /dev/fd/*; do n=${f##*/}; \
+                      [ \"$n\" -gt 2 ] && [ \"$n\" -lt 200 ] && eval \"exec $n>&-\"; done\n\
+                      sleep 30 &\necho done\n";
+        std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = Instant::now();
         let got = output(

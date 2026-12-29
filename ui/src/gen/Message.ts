@@ -18,7 +18,12 @@ attachments?: Array<Attached>,
 /**
  * The person redirected a running turn with this message (0.3.2): not a turn start.
  */
-steer?: boolean, } | { "role": "assistant", 
+steer?: boolean, 
+/**
+ * What the person typed when it is not the start of `content` (0.3.2): a command line
+ * (`/review src/`) or `@agent …`. Absent for a typed message.
+ */
+typed?: string | null, } | { "role": "assistant", 
 /**
  * Visible answer text; `None` when the model only called tools.
  */

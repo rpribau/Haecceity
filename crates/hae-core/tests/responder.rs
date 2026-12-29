@@ -134,6 +134,16 @@ fn table() -> Vec<Row> {
             ask(keys::MEMORY_FILE, &["/data/memory/MEMORY.md"], json!({})),
             Feedback(MEMORY_FEEDBACK),
         ),
+        // T119-010: a command that reads there is told so, not that the folder is written otherwise.
+        never(
+            "memory_file_by_command",
+            ask(
+                keys::MEMORY_FILE,
+                &["/data"],
+                json!({"command": "cat /data/model-x/keys.json"}),
+            ),
+            Feedback("refused: the command names the memory folder"),
+        ),
         // KC0b: the knowledge store folder, like the memory folder; `--auto` never approves it.
         never(
             "knowledge_file",

@@ -16,6 +16,7 @@ import type { KnowledgeRef } from "../../gen";
 import { visible } from "../../text/visible";
 import { count, kindName, parseAnswer, parseMap, parseShow, provOf, relWords, type MapData, type Prov, type Ref, type Shown } from "./data";
 import { applyMe, parseMe, withMe } from "./me";
+import { parseRecord } from "./chats";
 import { Inspector } from "./Inspector";
 import { layout, MAXK, moreKey } from "./layout";
 import { Outline } from "./Outline";
@@ -200,6 +201,7 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
         const n = t.applyOpened(a, via, rest);
         const shared = (reply.data as { shared?: unknown } | null)?.shared;
         n.shared = Array.isArray(shared) ? shared.filter((s): s is string => typeof s === "string") : undefined;
+        n.record = parseRecord((reply.data as { record?: unknown } | null)?.record);
       }
       else if (t?.get(key)) t.get(key)!.loaded = true; // nothing more to ask for
       return a;

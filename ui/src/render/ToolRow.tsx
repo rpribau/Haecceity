@@ -6,6 +6,7 @@ import type { PermissionRequest } from "../gen";
 import { NOT_RUN, type ToolBlock } from "../state/slot";
 import { Icon } from "../icons/Icon";
 import { visible } from "../text/visible";
+import { PutButton } from "./Code";
 import { mapKeyOf } from "../pages/knowledge/links";
 import { Diff, diffCounts } from "./Diff";
 import { Lines } from "./Lines";
@@ -54,6 +55,19 @@ function facts(block: ToolBlock): string | null {
   return null;
 }
 
+/** The command of a `bash` call that ran to its end. Null for any other: one that was refused, denied or cut is never
+ * handed to the person for one Enter (TERMINAL-PANE.md §7.2). Only a command that ran has an exit code. */
+function ranCommand(block: ToolBlock): string | null {
+  const meta = block.metadata as { exit?: unknown } | null | undefined;
+  if (block.name !== "bash" || refused(block) || typeof meta?.exit !== "number") return null;
+  try {
+    const { command } = JSON.parse(block.args) as { command?: unknown };
+    return typeof command === "string" ? command : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `PNG`, from `image/png`. */
 const kindWord = (mediaType: string) => visible(mediaType.replace(/^image\//, "").toUpperCase());
 
@@ -72,6 +86,7 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
   const cut = cutWords(block, child);
   const picture = pictureOf(block);
   const kept = savedSnippet(block);
+  const command = ranCommand(block);
   const { word, named } = verb(block);
   const diff = diffOf(block);
   const counts = diff ? diffCounts(diff) : null;
@@ -124,6 +139,7 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
             <Lines text={block.output} className={block.isError ? "plain tool-output tool-error-output" : "plain tool-output"} />
           )}
           {block.output === undefined && !diff && <p className="quiet">no output yet</p>}
+          {command !== null && <PutButton command={command} row={title} />}
         </div>
         )}
       </details>

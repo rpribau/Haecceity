@@ -1,9 +1,9 @@
 // The controller against the mock host: catalogs, prompts and the queue, commands, reconnect with replay, resync,
 // a ring too short for replay, a refused token, a session live in another slot.
 import { beforeEach, describe, expect, it } from "vitest";
-import { createMockWire, MOCK_DEFAULTS, MOCK_MODELS, type MockWireOptions } from "../e2e/mock-wire";
+import { command, createMockWire, MOCK_DEFAULTS, MOCK_MODELS, type MockWireOptions } from "../e2e/mock-wire";
 import type { ModelChoice } from "../src/gen";
-import { app, Controller, groupSessions, levels, levelWord, modeCycle, type WebActions } from "../src/state/app";
+import { app, commandFor, Controller, groupSessions, levels, levelWord, modeCycle, type WebActions } from "../src/state/app";
 import { emptySlot, ONE_AT_A_TIME } from "../src/state/slot";
 import { connection, slot } from "../src/state/store";
 import { saveToken } from "../src/wire/pair";
@@ -111,6 +111,14 @@ describe("controller", () => {
     expect(connection.getState().status).toBe("ready");
   });
 
+  it("a side question has its row at once, busy or not, and never a request of the chat", async () => {
+    const { c } = await connected({ replies: { "btw why?": { text: "because", data: { question: "why?" } } }, commands: [command("btw", "aside", "engine", { takes_args: true, busy: "now" })] });
+    expect(c.submit("/btw  why? ", none)).toBe(true);
+    expect(slot.getState().blocks).toMatchObject([{ kind: "command", name: "btw", text: "", data: { question: "why?" } }]);
+    await until(() => slot.getState().blocks.some((b) => b.kind === "command" && b.text === "because"));
+    expect(slot.getState().blocks).toHaveLength(1);
+  });
+
   it("sends commands as the engine expects, and keeps one that must wait", async () => {
     const { c } = await connected({ pace: 50 });
     expect(c.submit("/status", none)).toBe(true);
@@ -139,6 +147,28 @@ describe("controller", () => {
     expect(slot.getState().slot).not.toBe(before);
     expect(sent.filter((f) => f.method === "session/detach")).toHaveLength(2);
     expect(c.switching).toBe(false);
+  });
+
+  it("a reply lost with the chat that was left does not take the next chat's (T115-005)", async () => {
+    const { c, sockets } = await connected();
+    // The old chat's reply never reaches the tab.
+    const socket = sockets[0]!;
+    const deliver = socket.onmessage!.bind(socket);
+    let swallowed = false;
+    socket.onmessage = (m) => {
+      if (!swallowed && String(m.data).includes('"command_reply"')) swallowed = true;
+      else deliver(m);
+    };
+    const lost = commandFor(c, "knowledge").then(
+      () => "answered",
+      () => "dropped",
+    );
+    await until(() => swallowed);
+    await c.newChat();
+    let answered = false;
+    void commandFor(c, "knowledge").then(() => (answered = true));
+    await until(() => answered);
+    expect(await lost).toBe("dropped");
   });
 
   it("reconnects after a drop and replays what it missed, once", async () => {

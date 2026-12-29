@@ -48,7 +48,7 @@ async function stream(text: string, step: number, each: (soFar: string, box: HTM
   const box = document.createElement("div");
   const root = createRoot(box);
   for (let end = step; end < text.length + step; end += step) {
-    await act(async () => root.render(<Markdown text={text.slice(0, end)} />));
+    await act(async () => root.render(<Markdown text={text.slice(0, end)} streaming />));
     each(text.slice(0, end), box);
   }
   await act(async () => root.unmount());
@@ -57,19 +57,31 @@ async function stream(text: string, step: number, each: (soFar: string, box: HTM
 /** The page of the whole text drawn at once, by a component that has read nothing before. */
 async function drawn(text: string): Promise<string> {
   let html = "";
-  await stream(text, text.length, (_, box) => (html = [...box.childNodes].map((n) => new XMLSerializer().serializeToString(n)).join("")));
+  await stream(text, text.length, (_, box) => (html = page(box)));
   return html;
+}
+
+const page = (box: HTMLElement) => [...box.childNodes].map((n) => new XMLSerializer().serializeToString(n)).join("");
+
+/** One component on fake time: `draw` gives it text as the page does. */
+function onFakeTime() {
+  vi.useFakeTimers();
+  const box = document.createElement("div");
+  const root = createRoot(box);
+  const draw = (text: string, streaming = true) => act(async () => root.render(<Markdown text={text} streaming={streaming} />));
+  return { box, draw, pass: (ms: number) => act(async () => vi.advanceTimersByTime(ms)), end: () => act(async () => root.unmount()) };
 }
 
 afterEach(() => {
   calls.code.length = 0;
+  vi.useRealTimers();
 });
 
 describe("a streamed answer", () => {
   it.each(Object.entries(texts))("the_cut_drawing_equals_the_whole_drawing: %s", async (_, text) => {
     const seen: [string, string][] = [];
     await stream(text, 1, (soFar, box) =>
-      seen.push([soFar, [...box.childNodes].map((n) => new XMLSerializer().serializeToString(n)).join("")]),
+      seen.push([soFar, page(box)]),
     );
     expect(seen).toHaveLength(text.length);
     for (const [soFar, html] of seen) expect(html, JSON.stringify(soFar)).toBe(await drawn(soFar));
@@ -95,6 +107,66 @@ describe("a streamed answer", () => {
     whole("another");
     expect(calls.built).toBe(1);
     expect(calls.code.length).toBeGreaterThan(20);
+  });
+
+  const code = "```rust\n" + "let a = 1;\n".repeat(300);
+  it.each([
+    ["a code block", code],
+    ["a list", "- one `x`\n  - two\n".repeat(150)],
+    ["a text with a footnote", "One[^1].\n\n[^1]: note\n\n" + "More *text*.\n\n".repeat(200)],
+  ])("a_long_open_block_is_read_at_most_every_100_ms: %s", async (_, long) => {
+    const { box, draw, pass, end } = onFakeTime();
+    await draw(long);
+    const first = page(box);
+    calls.code.length = 0;
+    let text = long;
+    for (let i = 0; i < 60; i++) {
+      await pass(16);
+      await draw((text += "word "));
+    }
+    // 960 ms: never more than ten reads, and the text did not wait for the end.
+    expect(calls.code.length).toBeGreaterThanOrEqual(8);
+    expect(calls.code.length).toBeLessThanOrEqual(10);
+    expect(page(box)).not.toBe(first);
+    // No more text comes: what was held back is drawn without it.
+    await pass(100);
+    vi.useRealTimers();
+    expect(page(box)).toBe(await drawn(text));
+    await end();
+  });
+
+  it("a_short_open_block_is_read_at_every_piece", async () => {
+    const { draw, end } = onFakeTime();
+    await draw(code + "```\n\n");
+    await draw(code + "```\n\nand");
+    // The long block is closed: from its next read on, the text after it does not wait.
+    vi.advanceTimersByTime(100);
+    await draw(code + "```\n\nand t");
+    calls.code.length = 0;
+    for (const more of ["th", "the", "then"]) await draw(code + "```\n\nand " + more);
+    expect(calls.code).toHaveLength(3);
+    await end();
+  });
+
+  it("the_end_of_the_turn_draws_it_whole_once", async () => {
+    const { box, draw, pass, end } = onFakeTime();
+    const text = "FIRST\n\n" + code;
+    await draw(text);
+    const kept = [...box.querySelectorAll(".markdown > *")];
+    await draw(text + "last();");
+    expect(box.textContent).not.toContain("last();");
+    calls.code.length = 0;
+    // At once, with no timer and no frame: a hidden window has none.
+    await draw(text + "last();", false);
+    expect(box.textContent).toContain("last();");
+    await pass(1000);
+    expect(calls.code).toHaveLength(1);
+    expect(calls.code[0]).toContain("FIRST");
+    // The page keeps its nodes: a selection stays.
+    expect(kept.map((node) => box.contains(node))).toEqual([true, true]);
+    vi.useRealTimers();
+    expect(page(box)).toBe(await drawn(text + "last();"));
+    await end();
   });
 
   it("reads another text from its start", () => {

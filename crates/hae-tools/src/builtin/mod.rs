@@ -23,15 +23,16 @@ use std::sync::{Arc, Mutex};
 use hae_protocol::{ToolDefinition, keys};
 
 pub use bash::{
-    BashArgs, BashTool, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT, UNPARSED as BASH_UNPARSED,
-    command_patterns as bash_command_patterns, shell_words, stop_background_jobs, without_messages,
-    without_text,
+    BackgroundJob, BashArgs, BashTool, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT,
+    UNPARSED as BASH_UNPARSED, adopt_background_jobs, background_jobs,
+    command_patterns as bash_command_patterns, shell_words, stop_background_job,
+    stop_background_jobs, without_messages, without_text,
 };
 pub use edit::{EditArgs, EditTool};
 pub use glob::{GlobArgs, GlobTool};
 pub use grep::{GrepArgs, GrepTool};
 pub use list::{ListArgs, ListTool};
-pub use opened::read_opened;
+pub use opened::{Restorer, read_opened, restore_opened};
 pub use read::{
     ForPerson, NotRead, PersonFile, ReadArgs, ReadTool, is_picture, open_for_person, read_judged,
     sniff_image,

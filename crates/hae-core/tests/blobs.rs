@@ -48,6 +48,7 @@ fn user(pictures: &[Picture]) -> Message {
         content: format!("look\n{}\nend", lines.join("\n")),
         attachments,
         steer: false,
+        typed: None,
     }
 }
 
@@ -203,6 +204,16 @@ fn a_model_that_reads_no_pictures_is_told_so() {
     blobs.fill("ses_1", &mut copy, false);
     assert_eq!(data(&copy[0]), [None]);
     assert_eq!(data(&copy[1]), [None]);
+    match &copy[1] {
+        Message::Tool {
+            content, metadata, ..
+        } => {
+            let said = "a picture\n(not sent: this model does not read pictures)";
+            assert_eq!(content, said);
+            assert_eq!(metadata, &json!({"title": "a.png"}));
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(
         content(&copy[0]),
         "look\n[picture 1: \"a.png\", 2x1, not sent: this model does not read pictures]\nend"

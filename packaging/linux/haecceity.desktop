@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Haecceity
+Comment=Work on a project with Haecceity
+Exec=@EXEC@
+Icon=haecceity
+Terminal=false
+StartupWMClass=haecceity
+Categories=Development;

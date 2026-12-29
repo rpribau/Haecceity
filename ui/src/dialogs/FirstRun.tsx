@@ -10,7 +10,9 @@ import { openPage } from "../state/dialogs";
 import type { Block } from "../state/slot";
 import { connection, slot, useStore } from "../state/store";
 import { controller } from "../start";
+import { CopyButton } from "../render/Code";
 import { visible } from "../text/visible";
+import { installLine, type End } from "../wire/app";
 import { webActions } from "../views/webActions";
 
 /** True for the provider's missing-key error (`hae_provider::ProviderError::MissingApiKey`). */
@@ -121,6 +123,22 @@ export function TurnError({ message }: { message: string }) {
 
 /** The 0.2 name, kept so a renderer that still calls it shows the new block. */
 export const NoKeyCard = TurnError;
+
+/** In the place of the chat: the app's window and its engine are not of one version. */
+export function Updated({ end }: { end: Extract<End, { end: "version" }> }) {
+  const line = installLine(end.app, end.engine);
+  return (
+    <section className="pairing" role="alert" aria-labelledby="updated-title">
+      <h2 id="updated-title">Haecceity was updated in part.</h2>
+      <p>Run the install line again.</p>
+      <pre className="pair-term install-line">
+        <span>{line}</span>
+        <CopyButton text={line} label="Copy the install line" />
+      </pre>
+      <p>If Haecceity was open while it was updated, quit it and open it again.</p>
+    </section>
+  );
+}
 
 /** The unpaired page (Design §6.8): the terminal lines with the link highlighted, the two facts that matter; a used
  * link says how to get a new one and what to do if it was not them. */

@@ -659,3 +659,38 @@ async fn t42_read_only_hint_does_not_pass_plan_mode() {
         "{run:?}"
     );
 }
+
+/// CB2 (docs/design/V0.3.2-PART-B.md §3.3): the one OSC 52 the terminal gets is the one the person
+/// asked for with `/copy`: the answer's source, without what the model hid in it. The pty is no
+/// Terminal.app, so `pbcopy` is not started and this machine's clipboard is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_a_person_copies_reaches_the_terminal_and_nothing_hidden_in_it() {
+    let p = Project::new();
+    let hidden = "**done**\u{1b}]52;c;ZXZpbA==\u{7}\u{202e}";
+    let server = MockNvidia::start(vec![answer(hidden)]).await;
+    let cfg = config(&server, json!({}));
+    let raw = tokio::task::block_in_place(|| {
+        let mut tui = Tui::start(&p, &cfg, &[], (40, 120));
+        tui.type_slow("go\r", GAP);
+        assert!(
+            tui.wait_for("done", Duration::from_secs(30)),
+            "{}",
+            tui.screen()
+        );
+        tui.type_slow("/copy\r", GAP);
+        assert!(
+            tui.wait_for("3 control characters removed", Duration::from_secs(30)),
+            "{}",
+            tui.screen()
+        );
+        let raw = tui.raw();
+        tui.close();
+        raw
+    });
+    let raw = String::from_utf8_lossy(&raw);
+    let sent: Vec<&str> = raw.split("\x1b]52;c;").skip(1).collect();
+    assert_eq!(sent.len(), 1, "one OSC 52");
+    // `**done**]52;c;ZXZpbA==`
+    let data = sent[0].split('\x07').next();
+    assert_eq!(data, Some("Kipkb25lKipdNTI7YztaWFpwYkE9PQ=="));
+}

@@ -241,6 +241,10 @@ export function parseKnowledge(reply: CommandReplyEvent): KnowledgeData {
 /** Load everything Settings shows. One command at a time: replies are matched by command name, and `/memory` is
  * asked twice. A failed command leaves its section's error; the others still load. */
 let loads = 0; // only the latest load writes: one started on a chat that was left must not land over the new chat's
+// `settings/get` reads and what a write put on the page, numbered in the order asked: an answer older than what is
+// shown is never stored over it (T128-001).
+let asked = 0;
+let shown = 0;
 
 export async function loadSettings(c: Controller): Promise<void> {
   const load = ++loads;
@@ -255,8 +259,10 @@ export async function loadSettings(c: Controller): Promise<void> {
       errors[section] = refusalText(e);
     }
   };
+  let at = 0;
   if (app.getState().hostSettings) {
     try {
+      at = ++asked;
       next.host = await getHost(c);
     } catch (e) {
       errors.settings = refusalText(e);
@@ -270,7 +276,19 @@ export async function loadSettings(c: Controller): Promise<void> {
   await ask("memory", "memory", "", (r) => (next.memoryFiles = r.text));
   await ask("memory", "memory", "pending", (r) => (next.memoryPending = arr(obj(r.data).pending).length));
   await ask("knowledge", "knowledge", "status", (r) => (next.knowledge = parseKnowledge(r)));
-  if (load === loads) settingsData.setState((s) => ({ ...s, ...next, errors, loaded: true }));
+  // A save while the commands above ran: the rows read before them are older than what it put on the page.
+  try {
+    while (next.host && at < shown && load === loads) {
+      at = ++asked;
+      next.host = withChat(await getHost(c), next.config ?? null);
+    }
+  } catch (e) {
+    errors.settings = refusalText(e);
+    delete next.host;
+  }
+  if (load !== loads) return;
+  if (next.host) shown = at;
+  settingsData.setState((s) => ({ ...s, ...next, errors, loaded: true }));
 }
 
 /** What the open chat started with, per row (§10.1 "This chat still uses …"). A host that does not fill `this_chat`
@@ -292,11 +310,22 @@ function withChat(host: SettingsGetResult, config: ConfigData | null): SettingsG
 
 const getHost = (c: Controller) => settingsGet(c.client!, slot.getState().slot ? { slot: slot.getState().slot } : {});
 
+// The latest `reloadHost`: a write waits for it (T135-002).
+let reading: Promise<void> = Promise.resolve();
+export const readAgain = (): Promise<void> => reading;
+
 /** Read `settings/get` again (after a write, a refusal, focus, another window's change); the rest stays. */
-export async function reloadHost(c: Controller): Promise<void> {
+export function reloadHost(c: Controller): Promise<void> {
+  return (reading = read(c));
+}
+
+async function read(c: Controller): Promise<void> {
   if (!app.getState().hostSettings || !c.client) return;
+  const at = ++asked;
   try {
     const host = await getHost(c);
+    if (at < shown) return;
+    shown = at;
     settingsData.setState((s) => ({ ...s, host: withChat(host, s.config), errors: { ...s.errors, settings: undefined } }));
   } catch (e) {
     settingsData.setState((s) => ({ ...s, errors: { ...s.errors, settings: refusalText(e) } }));
@@ -305,6 +334,7 @@ export async function reloadHost(c: Controller): Promise<void> {
 
 /** Put the rows a write answered in place of the served ones (same path), so the controls show them at once. */
 export function mergeRows(rows: SettingRow[], rev: string): void {
+  shown = ++asked; // also with no rows yet: a load under way must read again
   settingsData.setState((s) => {
     if (!s.host) return s;
     const byKey = new Map(rows.map((r) => [r.path.join("\u0000"), r]));
@@ -317,6 +347,12 @@ export function mergeRows(rows: SettingRow[], rev: string): void {
     };
     return { ...s, host: { ...s.host, file: { ...s.host.file, rev }, rows: s.host.rows.map(merged) } };
   });
+}
+
+/** The person kept these weakenings (`settings/seen`): a load under way must not bring them back. */
+export function dropSince(entries: number[]): void {
+  shown = ++asked;
+  settingsData.setState((s) => (s.host ? { ...s, host: { ...s.host, since: s.host.since.filter((e) => !entries.includes(e.id)) } } : s));
 }
 
 const samePath = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);

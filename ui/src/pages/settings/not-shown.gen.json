@@ -9,6 +9,7 @@
   "tui.keybinds",
   "tui.motion",
   "tui.mouse",
+  "tui.screen_reader",
   "tui.show_thinking",
   "tui.theme",
   "version",

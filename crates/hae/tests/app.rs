@@ -351,7 +351,12 @@ async fn hae_app_opens_this_folder_and_gives_the_prompt_back() {
 
     let (code, said) = app().await;
     assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("is not installed"), "{said}");
+    let why = if cfg!(target_os = "linux") {
+        "The desktop app is not on Linux yet: use `hae serve --open`"
+    } else {
+        "is not installed"
+    };
+    assert!(said.contains(why), "{said}");
 
     window("exit 3");
     // A busy machine may start the script later than `hae app` watches: tried again then.

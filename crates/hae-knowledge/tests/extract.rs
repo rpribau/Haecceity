@@ -674,7 +674,12 @@ fn git_commits_touch_files() {
         .collect();
     let mut touches = touches;
     touches.sort();
-    // `gone.rs` no longer exists: no edge to it.
+    // `gone.rs` no longer exists: no edge to it, and the commit says its path (T133-003).
+    let added = commits.iter().find(|c| c.label == "change a, add gone");
+    assert_eq!(
+        added.unwrap().extra[hae_knowledge::OTHER_FILES_KEY],
+        serde_json::json!(["gone.rs"])
+    );
     assert_eq!(
         touches,
         [

@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Submit,
+    Steer,
     Newline,
     Interrupt,
     AgentCycle,
@@ -23,8 +24,13 @@ pub(crate) enum Action {
     Exit,
 }
 
+/// Two Escs this close open the list of `/rewind` (REWIND.md §11.5).
+pub(crate) const ESC_PAIR: std::time::Duration = std::time::Duration::from_millis(500);
+
 const DEFAULTS: &[(&str, Action, &str)] = &[
     ("input_submit", Action::Submit, "enter"),
+    // Ctrl+S everywhere; Ctrl+Enter only where the terminal reports it
+    ("input_steer", Action::Steer, "ctrl+s,ctrl+enter"),
     (
         "input_newline",
         Action::Newline,

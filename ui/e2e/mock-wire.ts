@@ -30,9 +30,11 @@ import { serverRows } from "./settings-fixtures";
 import { createSettingsHost, type SettingsHostFixture } from "./settings-host";
 import { knowledgeStore } from "./knowledge-fixtures";
 import { chatsStore, type ChatsOptions } from "./chats-fixtures";
+import { REWIND_COMMANDS, rewindHost, type RewindFixture } from "./rewind-fixtures";
 import { setupHost, type SetupFixture } from "./setup-fixtures";
 import { TEAM_COMMANDS, teamStore, type TeamFixture } from "./team-fixtures";
 import { startStore, type StartFixture } from "./team-start-fixtures";
+import { createTerminalHost, INFO as TERMINAL_INFO, type TerminalFixture } from "./terminal-fixtures";
 
 export interface MockSession {
   id: string;
@@ -57,10 +59,18 @@ export interface AttachFixture {
   put?: (name: string, bytes: Buffer | Uint8Array) => { error: [number, string] } | { refused: string } | null;
   /** AT7w: the person's snippets; `/snippet` answers from them and changes them (this wire's own copy). */
   snippets?: MockSnippet[];
+  /** MP2: what `/mcp resources <server>` lists, by the server; `failed` and `loading` are said as they are. */
+  resources?: Record<string, { state?: "loading" | "failed"; resources?: { uri: string; name: string; bytes?: number; kind: "text" | "image" | "other" }[] }>;
   /** The `steer` op is refused with these words. */
   refuseSteer?: string;
   /** A turn runs until it is stopped, steered or `emit` ends it. */
   hold?: boolean;
+  /** PG1: `session/queue_edit` is taken and answered only by `tellQueue`. */
+  holdQueue?: boolean;
+  /** PG1: the engine had started the prompt that `session/queue_edit` names. */
+  lateQueue?: boolean;
+  /** PG1: `session/queue_edit` is refused. */
+  refuseQueue?: boolean;
 }
 
 export const MOCK_LIMITS: AttachLimits = {
@@ -72,6 +82,10 @@ export const MOCK_LIMITS: AttachLimits = {
 };
 
 export interface MockWireOptions {
+  /** PG2: `session/rename` is refused: a code and the words. */
+  refuseRename?: [number, string];
+  /** TX1: what `team/export` answers; an array is a refusal: a code and the words. */
+  boardExport?: { name: string; html: string } | [number, string];
   /** The pairing secret the mock accepts once. */
   secret?: string;
   /** The token `/pair` returns and `initialize` requires. */
@@ -81,6 +95,8 @@ export interface MockWireOptions {
   snapshot?: Partial<Snapshot>;
   /** Events sent after the first `session/open`, one every `pace` ms. */
   script?: AgentEvent[];
+  /** 0.3.2 MP1: the ask a run of this server's prompt opens; its turn starts with Send. */
+  serverPrompt?: PermissionRequest;
   /** Delay between scripted events and between the steps of an echoed turn (ms). */
   pace?: number;
   sessions?: MockSession[];
@@ -88,6 +104,11 @@ export interface MockWireOptions {
   blobs?: Record<string, { media_type: string; data: string }>;
   /** AT5b: the host takes attachments and steers (`attach/*`, `/attach`, the `steer` op); without it, a 0.3.1 host. */
   attach?: AttachFixture;
+  /** TM4: this connection may open terminals (`terminal/*`, `initialize.terminal`); without it none is offered. */
+  terminal?: TerminalFixture;
+  /** RW6: the host can go back in a chat (`/rewind`, `/undo`, `/redo`, `/retry`, `/branch --at`); without it, an older
+   * one. The fixture may be changed while the page is open. */
+  rewind?: RewindFixture;
   commands?: CommandInfo[];
   models?: ModelChoice[];
   /** Starred model ids when there is no settings fixture (UIB1). */
@@ -100,6 +121,8 @@ export interface MockWireOptions {
   yoloAllowed?: boolean;
   /** Ring size in events (older ones need a snapshot to attach). */
   ring?: number;
+  /** The reply of an engine command, by its line without the slash (`permissions revoke 1`). */
+  replies?: Record<string, { text: string; data?: unknown }>;
   /** `/mcp`'s reply data (UI7d). */
   mcpServers?: { server: string; type: string; project: boolean; status: unknown; tools: string[]; origin?: string; path?: string | null; auth?: string; catalog?: { name: string; version: string } | null }[];
   /** `/config` and `/permissions` reply data (S1's contract: e2e/settings-fixtures.ts). */
@@ -169,7 +192,7 @@ export const MOCK_DEFAULTS = {
   project: { root: "/work/my-project", name: "my-project" },
 };
 
-const command = (
+export const command = (
   name: string,
   summary: string,
   run: CommandInfo["run"],
@@ -239,7 +262,7 @@ interface Slot {
   busy: boolean;
   history: Message[];
   /** Prompts the fake engine has not started yet. */
-  queue: string[];
+  queue: { text: string; seq?: number }[];
   /** Prompts echoed since the last idle point (`Snapshot.prompts`). */
   prompts: PromptEcho[];
   timers: ReturnType<typeof setTimeout>[];
@@ -268,6 +291,8 @@ export function createMockWire(options: MockWireOptions = {}) {
   const shost = o.setup ? setupHost(o.setup) : null;
   /** Every frame the mock sent to a page, in order (a test greps them for a planted key). */
   const sent: string[] = [];
+  /** TX1: what each `team/export` asked for. */
+  const boardExports: unknown[] = [];
   // A save changes this wire's own copy of the settings, never the shared fixture.
   if (o.settings) o.settings = structuredClone(o.settings);
   // MC4: the catalog adds to and removes from this wire's own copy of the `/mcp` rows.
@@ -275,6 +300,7 @@ export function createMockWire(options: MockWireOptions = {}) {
   const settingsHost = o.settingsHost
     ? createSettingsHost(o.settingsHost, (except, rev, entry, keys) => notify([...live].filter((c) => c.id !== except), "settings/changed", { rev, entry, keys }))
     : null;
+  const goBack = o.rewind && rewindHost(o.rewind);
   const pace = o.pace ?? 30;
   let secretUsed = false;
   let connections = 0;
@@ -315,9 +341,32 @@ export function createMockWire(options: MockWireOptions = {}) {
     notify(live, "host/sessions_changed", {});
   }
 
+  const queueTold: (() => void)[] = [];
+  function queueChanged(slot: Slot, prompt: number, change: "edited" | "withdrawn" | "started", text?: string) {
+    slot.seq += 1;
+    notify([...live].filter((c) => c.slots.has(slot.id)), "session/queue_changed", { slot: slot.id, seq: slot.seq, prompt, change, ...(text !== undefined && { text }) });
+  }
+  /** PG1: as `Slots::queue_edit` and the engine's `QueueChanged`. */
+  function queueEdit(slot: Slot, seq: number, text?: string): { error?: [number, string, unknown?] } {
+    if (text !== undefined && !text.trim()) return { error: [-32602, "an empty text is refused: remove it instead", { field: "text" }] };
+    if (o.attach?.refuseQueue) return { error: [-32009, "not taken here"] };
+    if (!slot.queue.some((q) => q.seq === seq)) return { error: [-32014, "it had already started: Stop ends it", { reason: "started" }] };
+    const answer = () => {
+      const at = slot.queue.findIndex((q) => q.seq === seq);
+      const change = o.attach?.lateQueue || at < 0 ? "started" : text === undefined ? "withdrawn" : "edited";
+      if (change === "withdrawn") slot.queue.splice(at, 1);
+      if (change === "edited") slot.queue[at] = { seq, text: text! };
+      slot.prompts = slot.prompts.flatMap((p) => (p.seq !== seq ? [p] : change === "withdrawn" ? [] : [{ seq, text: change === "edited" ? text! : p.text }]));
+      queueChanged(slot, seq, change, change === "edited" ? text : undefined);
+    };
+    if (o.attach?.holdQueue) queueTold.push(answer);
+    else answer();
+    return {};
+  }
+
   /** The fake engine: a prompt becomes a turn that echoes it. */
   function startTurn(slot: Slot) {
-    const text = slot.queue.shift();
+    const text = slot.queue.shift()?.text;
     if (text === undefined) return;
     slot.busy = true;
     slot.history = slot.history.concat({ role: "user", content: text });
@@ -342,7 +391,7 @@ export function createMockWire(options: MockWireOptions = {}) {
     slot.busy = false;
     emit(slot, { type: "turn_finished", reason });
     slot.idleSeq = slot.seq;
-    slot.prompts = slot.prompts.filter((p) => slot.queue.includes(p.text));
+    slot.prompts = slot.prompts.filter((p) => slot.queue.some((q) => q.seq === p.seq));
     if (!slot.title) slot.title = slot.history.find((m) => m.role === "user")?.content.slice(0, 40) ?? null;
     save(slot);
     if (slot.queue.length) startTurn(slot);
@@ -398,6 +447,12 @@ export function createMockWire(options: MockWireOptions = {}) {
     return slot;
   }
 
+  const terminals = o.terminal && createTerminalHost(o.terminal);
+  /** Whether `terminal.enabled` is on (a settings fixture may switch it). */
+  const offered = () => {
+    const got = settingsHost?.handle("settings/get", {}, "mock") as { result?: { rows: { key: string; value: unknown }[] } } | undefined;
+    return got?.result?.rows.find((r) => r.key === "terminal.enabled")?.value !== false;
+  };
   /** AT5b: what `attach/put` took, by id; `drops` the ids the page let go of. */
   const uploads = new Map<string, Attached>();
   const drops: string[] = [];
@@ -405,6 +460,11 @@ export function createMockWire(options: MockWireOptions = {}) {
     refs.length
       ? {
           attachments: refs.map((r): Attached => {
+            const resource = r.from === "url" && /^mcp:([^:]+):(.*)$/.exec(r.url);
+            if (resource) {
+              const given = o.attach?.resources?.[resource[1]!]?.resources?.find((x) => x.uri === resource[2]);
+              return { kind: "file", name: given?.name ?? resource[2]!, url: resource[0], ...(given?.bytes ? { bytes: given.bytes } : {}) };
+            }
             if (r.from === "url") return { kind: "url", name: new URL(r.url).hostname, url: r.url };
             if (r.from === "upload") return uploads.get(r.id) ?? { kind: "file", name: "upload", refused: "it is not here any more" };
             const e = o.attach?.entries?.find((x) => x.path === r.path);
@@ -459,6 +519,9 @@ export function createMockWire(options: MockWireOptions = {}) {
           const { name, description, text, old_text } = ask.metadata as { name: string; description: string; text: string; old_text?: string };
           if (saved) keep({ name, description, text, made_by: "model" });
           emit(slot, { type: "tool_call_finished", call_id: ask.tool_call_id!, title: `/${name}`, output: saved ? `Saved as /${name}.` : "The person did not save it.", is_error: false, metadata: { snippet: name, saved, replaced: saved && old_text !== undefined } });
+        } else if (ask.permission === "server-prompt" && op.reply.type !== "reject") {
+          slot.queue.push({ text: (ask.metadata as { typed: string }).typed });
+          startTurn(slot);
         } else if (ask.tool_call_id) {
           const allowed = op.reply.type !== "reject";
           const output = allowed ? "ran" : `rejected${op.reply.type === "reject" && op.reply.feedback ? `: ${op.reply.feedback}` : ""}`;
@@ -503,14 +566,40 @@ export function createMockWire(options: MockWireOptions = {}) {
           { slot: slot.id, seq: slot.seq, text: op.text, ...sentWith(op.attachments), ...(slot.busy ? { queued: true } : {}) },
         );
         slot.prompts.push({ seq: slot.seq, text: op.text });
-        slot.queue.push(op.text);
+        slot.queue.push({ text: op.text, seq: slot.seq });
         if (!slot.busy) startTurn(slot);
         return {};
       case "run_command":
-        slot.queue.push(`/${op.name}${op.arguments ? ` ${op.arguments}` : ""}`);
+        if (o.serverPrompt?.patterns[0] === op.name) {
+          emit(slot, { type: "permission_requested", request: { ...o.serverPrompt, id: `${o.serverPrompt.id}-${slot.resolved.size}` } });
+          return {};
+        }
+        slot.queue.push({ text: `/${op.name}${op.arguments ? ` ${op.arguments}` : ""}` });
         if (!slot.busy) startTurn(slot);
         return {};
-      case "command":
+      case "command": {
+        const went = goBack?.(slot, op.name, op.args);
+        if (went) {
+          if (went.load) {
+            slot.history = went.load.messages;
+            emit(slot, { type: "session_loaded", session_id: slot.sessionId, title: slot.title, messages: slot.history, went_back: went.load.went_back });
+          }
+          const data = went.refused === undefined ? went.data : { refused: went.refused };
+          emit(slot, { type: "command_reply", name: op.name, format: "plain", text: went.refused ?? went.text ?? "", is_error: went.refused !== undefined, data: data as never });
+          if (went.open) {
+            slot.sessionId = went.open.id;
+            slot.title = went.open.title;
+            slot.history = went.open.history;
+            save(slot);
+            emit(slot, { type: "session_loaded", session_id: slot.sessionId, title: slot.title, messages: slot.history });
+          }
+          if (went.start !== undefined) {
+            slot.history = slot.history.slice(0, -1); // the turn writes it again
+            slot.queue.push({ text: went.start });
+            startTurn(slot);
+          }
+          return {};
+        }
         if (op.name === "attach" && o.attach) {
           emit(slot, { type: "command_reply", name: "attach", format: "plain", text: "", is_error: false, data: attachReply(op.args) as never });
           return {};
@@ -518,6 +607,13 @@ export function createMockWire(options: MockWireOptions = {}) {
         if (op.name === "snippet" && o.attach) {
           const { data, error } = snippetReply(op.args);
           emit(slot, { type: "command_reply", name: "snippet", format: "plain", text: error ?? "", is_error: !!error, data: data as never });
+          return {};
+        }
+        if (op.name === "mcp" && op.args.startsWith("resources ") && o.attach) {
+          const [, server, filter] = /^resources (\S+)\s*(.*)$/.exec(op.args)!;
+          const { state = "ready", resources = [] } = o.attach.resources?.[server!] ?? {};
+          const hits = resources.filter((r) => `${r.name}\n${r.uri}`.toLowerCase().includes(filter!.toLowerCase()));
+          emit(slot, { type: "command_reply", name: "mcp", format: "plain", text: "", is_error: false, data: { server, state, total: resources.length, matches: hits.length, resources: hits.slice(0, 200) } as never });
           return {};
         }
         if (op.name === "mcp" && !op.args) {
@@ -560,6 +656,11 @@ export function createMockWire(options: MockWireOptions = {}) {
             is_error: false,
             data: { key, old, new: value, path: "~/.config/hae/hae.jsonc", applies: "new_chats" } as never,
           });
+          return {};
+        }
+        const canned = o.replies?.[`${op.name} ${op.args}`.trim()];
+        if (canned) {
+          emit(slot, { type: "command_reply", name: op.name, format: "plain", text: canned.text, is_error: false, data: canned.data as never });
           return {};
         }
         if ((op.name === "config" || op.name === "permissions") && !op.args && o.settings) {
@@ -647,6 +748,7 @@ export function createMockWire(options: MockWireOptions = {}) {
           is_error: false,
         });
         return {};
+      }
       case "interrupt":
         if (slot.busy) {
           slot.queue = [];
@@ -748,8 +850,8 @@ export function createMockWire(options: MockWireOptions = {}) {
       case "status":
         return reply("knowledge status", kstore.knowledgeStatus());
       case "open":
-        // CH6: a chat's `open` names its pieces shared with the team.
-        return reply(`open ${rest}`, { answer: kstore.openAnswer(rest), ...(rest === "ses:ses_1" && o.chats?.share && o.chats.share !== "off" ? { shared: ["019b4f1e"] } : {}) });
+        // CH6: a chat's `open` names its pieces shared with the team (PG3: and its work record).
+        return reply(`open ${rest}`, rest === "ses:ses_1" ? cstore.opened(kstore.openAnswer(rest)) : { answer: cstore.openedNote(rest, kstore.openAnswer(rest)) });
       case "more": {
         // `<name> <relation> [--in] [--kind k] [--offset n] [--limit n]`, as commands/knowledge.rs parses it.
         const words: string[] = [];
@@ -870,9 +972,14 @@ export function createMockWire(options: MockWireOptions = {}) {
           ...(shost ? { setup_needed: shost.needed() } : {}),
           ...(settingsHost ? { settings: true } : {}),
           ...(o.attach ? { attach: MOCK_LIMITS } : {}),
+          ...(terminals && offered() ? { terminal: TERMINAL_INFO } : {}),
         });
       }
       if (!initialized) return error(m.id, -32001, "not initialized");
+      if (terminals && m.method.startsWith("terminal/")) {
+        const answer = terminals.call(m.method, p, conn.id, (method, params) => notify([conn], method, params));
+        return "result" in answer ? respond(m.id, answer.result) : error(m.id, ...answer.error);
+      }
       switch (m.method) {
         case "session/list": {
           const query = typeof p.query === "string" ? p.query.toLowerCase() : "";
@@ -947,6 +1054,29 @@ export function createMockWire(options: MockWireOptions = {}) {
           if (result.error) return error(m.id, ...result.error);
           return respond(m.id, { accepted: true });
         }
+        case "session/queue_edit": {
+          const slot = slots.get(String(p.slot));
+          if (!slot || !conn.slots.has(slot.id)) return error(m.id, -32004, "unknown slot", { slot: p.slot });
+          const result = queueEdit(slot, Number(p.seq), p.text as string | undefined);
+          return result.error ? error(m.id, ...result.error) : respond(m.id, {});
+        }
+        case "team/export":
+          boardExports.push(p);
+          if (!o.boardExport) return error(m.id, -32603, "the board was not saved: no team yet");
+          return Array.isArray(o.boardExport) ? error(m.id, ...o.boardExport) : respond(m.id, o.boardExport);
+        // PG2, as `Slots::rename`: any chat, open or not; nothing else of it changes.
+        case "session/rename": {
+          const id = String(p.id);
+          const title = String(p.title);
+          if (o.refuseRename) return error(m.id, ...o.refuseRename);
+          const open = [...slots.values()].find((s) => s.sessionId === id);
+          const saved = sessions.get(id);
+          if (!open && !saved) return error(m.id, -32004, "unknown session", { session: id });
+          if (open) open.title = title;
+          if (saved) saved.title = title;
+          respond(m.id, {});
+          return notify(live, "host/sessions_changed", {});
+        }
         case "attach/put": {
           const bytes = Uint8Array.from(atob(String(p.data)), (c) => c.charCodeAt(0));
           const name = String(p.name);
@@ -979,7 +1109,7 @@ export function createMockWire(options: MockWireOptions = {}) {
         }
         case "commands/list":
           return respond(m.id, {
-            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.attach?.snippets ? [command("snippet", "list, show, save or delete your prompt snippets", "engine", { takes_args: true, args: "[show <name> | save <name> <text> | delete <name>]", group: "extensions", busy: "now" }), ...snippets.filter((s) => !s.hidden_by).map((s) => command(s.name, s.description, "turn", { source: "custom", snippet: true, takes_args: /\$(ARGUMENTS|[1-9])/.test(s.text) }))] : []), ...(o.team || o.teamStart ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.chats ? [command("note", "keep an idea or decision of this chat as a note (yours, never in a prompt)", "engine", { takes_args: true, args: "[<text> | turn <n> <text> | keep <key> [<hash>] | drop <id> | show <id>]", group: "context", busy: "now" })] : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
+            commands: [...(o.commands ?? MOCK_COMMANDS), ...(o.rewind ? REWIND_COMMANDS : []), ...(o.attach?.snippets ? [command("snippet", "list, show, save or delete your prompt snippets", "engine", { takes_args: true, args: "[show <name> | save <name> <text> | delete <name>]", group: "extensions", busy: "now" }), ...snippets.filter((s) => !s.hidden_by).map((s) => command(s.name, s.description, "turn", { source: "custom", snippet: true, takes_args: /\$(ARGUMENTS|[1-9])/.test(s.text) }))] : []), ...(o.team || o.teamStart ? TEAM_COMMANDS.map((n) => command(n, `the team's ${n}`, "engine", { takes_args: true, args: "[verb]", group: "session" })) : []), ...(o.chats ? [command("note", "keep an idea or decision of this chat as a note (yours, never in a prompt)", "engine", { takes_args: true, args: "[<text> | turn <n> <text> | keep <key> [<hash>] | drop <id> | show <id>]", group: "context", busy: "now" })] : []), ...(o.web ? [command("web", "the web engine: status, log, sources, on|off, search, fetch, index, crawl", "engine", { takes_args: true, args: "[log [n] | sources | …]", group: "diagnostics" })] : [])],
           });
         case "models/list": {
           // The stars live in the fixture's config file, as `ui.favorite_models` (UIB1).
@@ -1020,6 +1150,7 @@ export function createMockWire(options: MockWireOptions = {}) {
 
   return {
     options: o,
+    boardExports,
     /** The set-up's pretend host (what `setup/key_set` received, the saved providers). */
     setup: shost,
     sent,
@@ -1039,14 +1170,26 @@ export function createMockWire(options: MockWireOptions = {}) {
     /** AT5b: uploads taken, ids dropped. */
     uploads,
     drops,
+    /** PG1: the engine's answers held by `holdQueue`, now. */
+    /** The held turn ends by itself, and the next waiting prompt starts. */
+    endTurn: (slot: string) => finish(slots.get(slot)!, { type: "completed" }),
+    queueChanged: (slot: string, prompt: number, change: "edited" | "withdrawn" | "started", text?: string) => queueChanged(slots.get(slot)!, prompt, change, text),
+    /** PG2: another window changed a chat of the list. */
+    sessionsChanged: () => notify(live, "host/sessions_changed", {}),
+    tellQueue: () => queueTold.splice(0).forEach((answer) => answer()),
+    /** TM4: the pretend terminals, when `terminal` is set. */
+    terminals,
     pair,
     connection,
+    /** The id of the newest connection. */
+    connected: () => `c${connections}`,
     slots,
     sessions,
     /** Every connection closes as a network failure would (1006). */
     drop() {
       for (const c of [...live]) {
         live.delete(c);
+        terminals?.left(c.id);
         c.close(1006);
       }
     },
@@ -1078,8 +1221,7 @@ export function createMockWire(options: MockWireOptions = {}) {
 export type MockWire = ReturnType<typeof createMockWire>;
 
 /** Route `page`'s `/pair` and `/ws` to a fresh mock (one host for every connection of the page). */
-export async function installMockWire(page: Page, options: MockWireOptions = {}) {
-  const mock = createMockWire(options);
+export async function installMockWire(page: Page, options: MockWireOptions = {}, mock = createMockWire(options)) {
   await page.route("**/pair", async (route) => {
     const { status, body } = mock.pair(route.request().postData() ?? "");
     await route.fulfill({ status, body, contentType: "application/json" });
@@ -1089,10 +1231,11 @@ export async function installMockWire(page: Page, options: MockWireOptions = {})
       (text) => ws.send(text),
       (code) => void ws.close({ code }),
     );
+    const mine = mock.connected();
     ws.onMessage((message) => {
       if (typeof message === "string") feed(message);
     });
-    ws.onClose(() => {});
+    ws.onClose(() => mock.terminals?.left(mine));
   });
   return mock;
 }

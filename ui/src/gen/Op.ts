@@ -16,7 +16,7 @@ attachments?: Array<AttachRef>, } | { "type": "command", name: string, args: str
 /**
  * 0.3.2: as `UserInput`'s, for a typed `/name` with attachments.
  */
-attachments?: Array<AttachRef>, } | { "type": "steer", text: string, attachments?: Array<AttachRef>, } | { "type": "interrupt" } | { "type": "permission_reply", request_id: string, reply: PermissionReply, } | { "type": "set_mode", mode: PermissionMode, approve: string | null, } | { "type": "compact" } | { "type": "set_agent", name: string, } | { "type": "set_model", model: string, 
+attachments?: Array<AttachRef>, } | { "type": "steer", text: string, attachments?: Array<AttachRef>, } | { "type": "change_queued", nth: number, text: string | null, } | { "type": "interrupt" } | { "type": "permission_reply", request_id: string, reply: PermissionReply, } | { "type": "set_mode", mode: PermissionMode, approve: string | null, } | { "type": "compact" } | { "type": "set_agent", name: string, } | { "type": "set_model", model: string, 
 /**
  * `Some`: set the thinking switch and `reasoning_budget` as given (`None` budget is
  * `high`, no cap); `None` (`/model <id>`): leave both alone.

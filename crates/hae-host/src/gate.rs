@@ -137,6 +137,24 @@ pub fn attach_put(conn: &ConnectionInfo, slot_auto: bool) -> bool {
     config_write(conn, slot_auto)
 }
 
+/// 0.3.2 B0 (V0.3.2-PART-B.md §4.2), `session/rename`: a title is written in a chat's file. `slot_auto`:
+/// the chat is live in an auto slot.
+pub fn session_rename(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    config_write(conn, slot_auto)
+}
+
+/// 0.3.2 B0 (§4.1), `session/queue_edit`: a waiting prompt is the person's words. The engine asks
+/// again whether a person drives it.
+pub fn queue_edit(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    config_write(conn, slot_auto)
+}
+
+/// 0.3.2 B0 (§2.3), `team/export`: the board leaves as one file, for a page a person drives. It
+/// belongs to no slot.
+pub fn team_export(conn: &ConnectionInfo) -> bool {
+    config_write(conn, false)
+}
+
 /// 0.3.2 R1 (TERMINAL-PANE.md §8.1): every `terminal/*` method is for a page a person drives: where
 /// the config is written, and for no slot, since a terminal belongs to no chat.
 pub fn terminal(conn: &ConnectionInfo) -> Result<(), TerminalRefusal> {
@@ -473,6 +491,29 @@ mod tests {
             ..ConnectionInfo::default()
         };
         assert!(!attach_put(&acp, false), "not a paired page");
+    }
+
+    #[test]
+    fn a_rename_a_changed_prompt_and_an_export_are_a_persons_acts() {
+        let acp = ConnectionInfo {
+            interactive: true,
+            ..ConnectionInfo::default()
+        };
+        let auto = ConnectionInfo {
+            auto_respond: true,
+            ..browser()
+        };
+        for gate in [session_rename, queue_edit, |c: &ConnectionInfo, _| {
+            team_export(c)
+        }] {
+            assert!(gate(&browser(), false));
+            for conn in [&acp, &auto, &ConnectionInfo::default()] {
+                assert!(!gate(conn, false), "{conn:?}");
+            }
+        }
+        for gate in [session_rename, queue_edit] {
+            assert!(!gate(&browser(), true), "an auto slot");
+        }
     }
 
     #[test]

@@ -136,7 +136,7 @@ impl ModelTier for ProviderTier {
 
 /// The failure in our words and the status: never the provider's text, which may name the
 /// account (T75-002).
-fn short_reason(error: &ProviderError) -> String {
+pub(crate) fn short_reason(error: &ProviderError) -> String {
     use ProviderError as E;
     match error {
         E::MissingApiKey { .. } => "no API key".into(),

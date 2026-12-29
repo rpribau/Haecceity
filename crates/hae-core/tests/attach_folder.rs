@@ -513,9 +513,21 @@ fn attach_find_makes_no_store_call() {
 /// Through the engine: `find` from the op router, `folder` beside it.
 #[tokio::test]
 async fn the_command_answers_while_a_turn_runs() {
-    let mut h =
-        common::Harness::start(vec![common::text("ok")], common::fake_tools(), json!({})).await;
-    write(&h.project(), &[("src/alpha.rs", ""), ("src/beta.rs", "")]);
+    let dir = tempfile::tempdir().unwrap();
+    let provider = common::ScriptedProvider::new(vec![common::text("ok")]);
+    let deps = common::deps(
+        dir.path(),
+        provider.clone(),
+        common::fake_tools(),
+        json!({}),
+    );
+    // Before the session: its first walk must not see one file of two, a list that is then
+    // served for 10 s (T115-006).
+    write(
+        &dir.path().join("project"),
+        &[("src/alpha.rs", ""), ("src/beta.rs", "")],
+    );
+    let mut h = common::Harness::from_deps(deps, provider, dir).await;
     let mut data = Value::Null;
     for _ in 0..400 {
         h.send(Op::Command {

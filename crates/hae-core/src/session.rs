@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
 use crate::blobs::Blobs;
+use crate::checkpoints::Checkpoints;
 
 /// Version of the session file format, stored as the top-level `format_version` key. A file
 /// without the key is version 1 (written before the key existed; same shape). Bump this when a
@@ -16,7 +17,12 @@ use crate::blobs::Blobs;
 ///
 /// 2 (PV1): `provider`; `model` is the id on that provider. A file without `provider` (1)
 /// loads as `nvidia`, which is what it ran on.
+///
+/// What `save` writes for a chat nobody went back in.
 pub const SESSION_FORMAT_VERSION: u32 = 2;
+/// 3 (REWIND.md D23): what `save` writes once [`Session::went_back`] is above 0, and the highest
+/// `load` reads. 0.3.1 refuses it, so it never numbers a turn after the ones that left.
+pub const SESSION_FORMAT_WENT_BACK: u32 = 3;
 
 /// A conversation. History excludes the system prompt (rebuilt every step).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -43,6 +49,14 @@ pub struct Session {
     /// Index into `messages` of the latest compaction summary; the model sees only
     /// `messages[summary_index..]`.
     pub summary_index: Option<usize>,
+    /// The index in `messages` of every compaction summary, oldest first (0.3.2); `summary_index`
+    /// is its last entry. Absent in older files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summaries: Vec<usize>,
+    /// How many times the person went back in this chat or brought turns back (0.3.2); it never
+    /// goes down. Above 0 the file is format 3 ([`SESSION_FORMAT_WENT_BACK`]). Absent when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub went_back: u32,
     pub todos: Vec<Todo>,
     /// Usage of the last step (drives overflow detection).
     pub last_usage: Usage,
@@ -77,6 +91,48 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(bytes)?;
     private(path, 0o600);
     Ok(())
+}
+
+/// What tells a saved file from the one it replaced: its size, its time and, on unix, which file it is
+/// (a save puts a new one in its place).
+type Stamp = (u64, Option<std::time::SystemTime>, u64);
+
+fn stamp(meta: &std::fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    let file = 0;
+    (meta.len(), meta.modified().ok(), file)
+}
+
+/// A session file opened without following a link: its [`Stamp`] and its text. What is no regular
+/// file is no session.
+fn read_own(path: &Path) -> std::io::Result<(Stamp, String)> {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK,
+    );
+    let mut file = options.open(path)?;
+    let stamp = stamp(&file.metadata()?);
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok((stamp, text))
+}
+
+/// Waits until the file or folder at `path` is on the disk.
+pub(crate) fn sync_path(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn default_provider() -> String {
@@ -170,6 +226,16 @@ impl SessionStore {
     }
 
     pub fn save(&self, session: &Session) -> Result<(), CoreError> {
+        self.write(session, false)
+    }
+
+    /// [`SessionStore::save`], on the disk when it returns: the point of no return of a
+    /// going-back (REWIND.md §5.5).
+    pub fn save_synced(&self, session: &Session) -> Result<(), CoreError> {
+        self.write(session, true)
+    }
+
+    fn write(&self, session: &Session, sync: bool) -> Result<(), CoreError> {
         let path = self.path(&session.id)?;
         let io = |source| CoreError::Io {
             path: path.clone(),
@@ -178,22 +244,38 @@ impl SessionStore {
         std::fs::create_dir_all(&self.dir).map_err(io)?;
         private(&self.dir, 0o700);
         let mut value = serde_json::to_value(session).map_err(|e| io(e.into()))?;
-        value["format_version"] = SESSION_FORMAT_VERSION.into();
+        value["format_version"] = match session.went_back {
+            0 => SESSION_FORMAT_VERSION,
+            _ => SESSION_FORMAT_WENT_BACK,
+        }
+        .into();
         let json = serde_json::to_vec(&value).map_err(|e| io(e.into()))?;
         let tmp = self.dir.join(format!(".{}.json.tmp", session.id));
         write_private(&tmp, &json).map_err(io)?;
-        std::fs::rename(&tmp, &path).map_err(io)
+        if sync {
+            sync_path(&tmp).map_err(io)?;
+        }
+        std::fs::rename(&tmp, &path).map_err(io)?;
+        if sync {
+            sync_path(&self.dir).map_err(io)?;
+        }
+        Ok(())
     }
 
     /// CH7 (§9.4 step 4): remove `<id>.json`, a temporary file a save left, and first the chat's
-    /// pictures, so a failure leaves a chat that can be deleted again. `Ok(false)` when there was
+    /// pictures and checkpoints, so a failure leaves a chat that can be deleted again. `Ok(false)` when there was
     /// no session file.
     pub fn delete(&self, id: &str) -> Result<bool, CoreError> {
         let path = self.path(id)?;
-        let tmp = self.dir.join(format!(".{id}.json.tmp"));
-        let _ = std::fs::remove_file(&tmp);
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&format!(".{id}.json.")) && name.ends_with(".tmp") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
         Blobs::beside(self)
             .remove_session(id)
+            .and_then(|_| Checkpoints::beside(self).remove_session(id))
             .map_err(|source| CoreError::Io {
                 path: path.clone(),
                 source,
@@ -258,22 +340,27 @@ impl SessionStore {
                 source,
             },
         })?;
+        Self::parse(path, id, &text)
+    }
+
+    /// The session `id` from the `text` of its file at `path`.
+    fn parse(path: PathBuf, id: &str, text: &str) -> Result<Session, CoreError> {
         let parse_error = |path, e: serde_json::Error| CoreError::Io {
             path,
             source: e.into(),
         };
         let value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| parse_error(path.clone(), e))?;
+            serde_json::from_str(text).map_err(|e| parse_error(path.clone(), e))?;
         // Missing means 1; a non-integer is treated as unknown (newer), never guessed at.
         let found = match value.get("format_version") {
             None => 1,
             Some(v) => v.as_u64().unwrap_or(u64::MAX),
         };
-        if found > u64::from(SESSION_FORMAT_VERSION) {
+        if found > u64::from(SESSION_FORMAT_WENT_BACK) {
             return Err(CoreError::SessionFormat {
                 path,
                 found,
-                known: SESSION_FORMAT_VERSION,
+                known: SESSION_FORMAT_WENT_BACK,
             });
         }
         let session: Session = serde_json::from_value(value).map_err(|e| parse_error(path, e))?;
@@ -282,6 +369,64 @@ impl SessionStore {
             return Err(CoreError::SessionNotFound(id.to_owned()));
         }
         Ok(session)
+    }
+
+    /// PG2 (V0.3.2-PART-B.md §4.2, `[B8]`): gives the closed chat `id` of `project` a title (empty: none)
+    /// and changes nothing else in its file, which is opened without following a link. Nobody locks the
+    /// file: it is written only while it is still the one that was read, so a turn another program saved
+    /// meanwhile stays; [`CoreError::SessionBusy`] when it changed three times.
+    pub fn retitle(&self, project: &Path, id: &str, title: &str) -> Result<(), CoreError> {
+        self.retitle_with(project, id, title, || {})
+    }
+
+    /// [`SessionStore::retitle`], with `read` called after each read of the file: for the tests, which
+    /// save the chat there.
+    #[doc(hidden)]
+    pub fn retitle_with(
+        &self,
+        project: &Path,
+        id: &str,
+        title: &str,
+        mut read: impl FnMut(),
+    ) -> Result<(), CoreError> {
+        let path = self.path(id)?;
+        let io = |source: std::io::Error| match source.kind() {
+            std::io::ErrorKind::NotFound => CoreError::SessionNotFound(id.to_owned()),
+            _ => CoreError::Io {
+                path: path.clone(),
+                source,
+            },
+        };
+        // Not the name `write` uses: a program that saves this chat now would write into it.
+        let tmp = (self.dir).join(format!(".{id}.json.{}.tmp", std::process::id()));
+        for _ in 0..3 {
+            let (seen, text) = read_own(&path).map_err(io)?;
+            let session = Self::parse(path.clone(), id, &text)?;
+            if session.project.as_deref() != Some(project) {
+                return Err(CoreError::SessionNotFound(id.to_owned()));
+            }
+            // The value and not the `Session`: what this build does not know stays.
+            let mut value: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| io(e.into()))?;
+            value["title"] = (!title.is_empty()).then_some(title).into();
+            let json = serde_json::to_vec(&value).map_err(|e| io(e.into()))?;
+            read();
+            let _ = std::fs::remove_file(&tmp);
+            let written = crate::blobs::write_new(&tmp, &json).and_then(|()| {
+                let same = stamp(&std::fs::symlink_metadata(&path)?) == seen;
+                if same {
+                    std::fs::rename(&tmp, &path)?;
+                }
+                Ok(same)
+            });
+            if !matches!(written, Ok(true)) {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            if written.map_err(io)? {
+                return Ok(());
+            }
+        }
+        Err(CoreError::SessionBusy)
     }
 
     /// Most recently updated first.

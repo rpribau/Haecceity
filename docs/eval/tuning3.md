@@ -68,7 +68,7 @@ Ultra's extra steps sit in rust-fix (9 → 13, with 4 `todowrite` calls). Lightn
 rust-fix (4,902 vs 9,161), but cpp-fix (5,200 → 2,285) and py-fix (3,443 → 1,905) fell too. With one sample per task,
 that is within noise. Bolt used 10 fewer steps per run. Without doom rejections, it had 16, 23 and 17 real tool failures
 (mean 18.7, against 22.7 in tuning 2). Bolt's reasoning tokens are still near 0, because its thinking arrives as content
-(T11-001 (`docs/bugs/T11-001.md`)).
+(T11-001).
 
 ## Per task
 
@@ -111,7 +111,7 @@ Each cell gives the result and steps for runs 1 / 2 / 3. `r` means the doom stop
 | cpp-fix | P9 / P7 / P14 | P14 / F8 / P8 | 3/3 → 2/3 | run 2: fixed `full()` only, then a thought-text final answer: "The required fix has been applied" |
 | py-feature | P22 / F14r / F25m | F23r / F25m / P22 | 1/3 → 1/3 | `class Square` replaced by `class Rectangle`, then stale-`oldString` loops (unchanged from t2) |
 | py-fix | P16 / P12 / P12 | P10 / P8 / P8 | 3/3 → 3/3 | |
-| rust-feature | F25m / P21 / P24 | P9 / F25m / F24r | 2/3 → 1/3 | run 2: `mean` replaced by `median` with no warning (T11-002 (`docs/bugs/T11-002.md`)). Run 3: warned, stale restore until the doom stop |
+| rust-feature | F25m / P21 / P24 | P9 / F25m / F24r | 2/3 → 1/3 | run 2: `mean` replaced by `median` with no warning (T11-002). Run 3: warned, stale restore until the doom stop |
 | rust-fix | F25m / F25m / F25m | F13 / F8r / P20 | 0/3 → 1/3 | run 1: gave up with a thought-text final answer. Run 2: 7× `glob {}`, doom stop at step 8 |
 
 ## Evidence per change
@@ -130,7 +130,7 @@ Each cell gives the result and steps for runs 1 / 2 / 3. `r` means the doom stop
 **Missed (no warning):** 5 edits. `bool operator==(…) const;` → `Matrix transpose() const;` in `matrix.hpp` (one line,
 all 3 runs), `#ifndef STRUTIL_H` → `size_t count_words(…);` (one line, bolt2 c-feature), and the multi-line
 `pub fn mean` → `pub fn median` (bolt2 rust-feature). The last one counts as a rename because the two signatures are
-0.95 similar. See T11-002 (`docs/bugs/T11-002.md`).
+0.95 similar. See T11-002.
 
 What Bolt did after the 10 real warnings:
 
@@ -202,7 +202,7 @@ exited 3, and no failing run that did not hit the stop exited 3. So the exit cod
 The stops saved 30 steps (6 + 2 + 4 + 17 + 1). The glob stop at step 8 is the only one that might have cost a pass. The
 same task failed in all 3 tuning-2 runs, so this is unlikely.
 
-### 7. Thought blocks (T9-002): the fix covers 1 block in 38 (T11-001 (`docs/bugs/T11-001.md`))
+### 7. Thought blocks (T9-002): the fix covers 1 block in 38 (T11-001)
 
 Only 1 Bolt step (bolt3 py-fix step 5) arrived as `<|channel>thought … <channel|>` and was routed to `reasoning_delta`
 (3,200 chars; that run's 977 reasoning tokens). **37 steps in 15 of 24 runs** streamed their thinking as plain content

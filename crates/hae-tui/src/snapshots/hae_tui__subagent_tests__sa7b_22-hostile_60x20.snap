@@ -20,5 +20,5 @@ expression: "frame(&mut s, w, h, false)"
              12 calls · read 6 files · changed nothing
                                              ctrl+o report
 
-▌ enter queues a message                         esc stops
+▌ enter queues · ctrl+s steers · esc stops
   manual · 1 subagent 12s · nemotron-3-ultra · high    hae

@@ -1,7 +1,8 @@
 //! HTTP (UI.md §3.2-3.3): one guard in front of every route and the fallback checks the peer,
 //! `Host`, the method, `Origin` and `Sec-Fetch-Site`; the security headers go on every response,
 //! refusals included. Routes: `GET /` and `GET /assets/*` (the embedded web app), `GET /licenses.txt`
-//! (the bundle's licence notices, UI.md §8), `POST /pair`,
+//! (the bundle's licence notices, UI.md §8), `GET /terminal-frame` (the terminal emulator's own
+//! document, the only response that lets itself be framed, and by this origin alone), `POST /pair`,
 //! `GET /ws` (the WebSocket upgrade). No CORS header is ever sent.
 
 use std::net::SocketAddr;
@@ -51,6 +52,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/", get(index))
         .route("/assets/{*path}", get(asset))
         .route("/licenses.txt", get(licenses))
+        .route("/terminal-frame", get(terminal_frame))
         .route(
             "/pair",
             post(pair).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
@@ -86,7 +88,7 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
             Err((status, why)) => plain(status, why),
         },
     };
-    secure(response.headers_mut(), port);
+    secure(&mut response, port);
     response
 }
 
@@ -155,8 +157,15 @@ fn check(server: &Server, request: &Request) -> Option<Response> {
     None
 }
 
+/// Marks the response of [`terminal_frame`]. No other handler may: one that serves text a model or
+/// a teammate chose must stay unframeable (TERMINAL-PANE.md R4).
+#[derive(Clone, Copy)]
+struct Frame;
+
 /// The headers of every response (UI.md §3.3).
-fn secure(headers: &mut HeaderMap, port: u16) {
+fn secure(response: &mut Response, port: u16) {
+    let framed = response.extensions().get::<Frame>().is_some();
+    let headers = response.headers_mut();
     let set = |headers: &mut HeaderMap, name: &'static str, value: &str| {
         if let Ok(value) = HeaderValue::from_str(value) {
             headers.insert(name, value);
@@ -169,6 +178,11 @@ fn secure(headers: &mut HeaderMap, port: u16) {
     );
     for (name, value) in hae_protocol::page::HEADERS {
         set(headers, name, value);
+    }
+    if framed {
+        use hae_protocol::page::{FRAME_OPTIONS, FRAME_POLICY};
+        set(headers, "content-security-policy", FRAME_POLICY);
+        set(headers, "x-frame-options", FRAME_OPTIONS);
     }
     // Defence in depth: nothing this server sends grants another origin anything.
     let cors: Vec<_> = (headers.keys())
@@ -207,6 +221,15 @@ async fn asset(Path(path): Path<String>) -> Response {
 /// content-hashed like `assets/*`, so revalidated rather than immutable: a new binary may change it.
 async fn licenses() -> Response {
     file("THIRD-PARTY-NOTICES.txt", "no-cache")
+}
+
+/// The terminal emulator in a document of its own (TERMINAL-PANE.md D10, §12.2).
+async fn terminal_frame() -> Response {
+    let mut response = file("terminal.html", "no-cache");
+    if response.status().is_success() {
+        response.extensions_mut().insert(Frame);
+    }
+    response
 }
 
 async fn not_found() -> Response {

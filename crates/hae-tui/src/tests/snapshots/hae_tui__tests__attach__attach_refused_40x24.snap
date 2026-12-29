@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+  /attach ~/.ssh/id_ed25519
+
+  ✗ attach   not attached
+             ┃ ~/.ssh/id_ed25519
+             Haecceity never sends
+             this file to a model: it
+             is in your SSH keys
+             folder.
+
+▌ Ask · / commands · @ files or subag…
+  manual · sonnet-5.6 · high       hae

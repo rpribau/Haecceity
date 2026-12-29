@@ -218,3 +218,36 @@ async fn bash_runaway_output_is_cut_to_the_tail_and_saved_in_full() {
     let path = out.output[start..].lines().next().unwrap();
     assert_eq!(std::fs::metadata(path).unwrap().len(), 300_000 * 17);
 }
+
+/// CB4: `/tasks` lists what a call left running by its chat; a command that ended leaves nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_background_job_is_listed_with_its_chat_and_first_line() {
+    use hae_tools::builtin::{adopt_background_jobs, background_jobs, stop_background_job};
+    let mut fx = Fixture::new();
+    fx.ctx.session_id = "ses_child".into();
+    fx.run(&BashTool, json!({"command": "echo nothing left"}))
+        .await
+        .unwrap();
+    let command = "\n sleep 300 >/dev/null 2>&1 &\necho second";
+    fx.run(&BashTool, json!({"command": command}))
+        .await
+        .unwrap();
+    assert!(background_jobs("ses_other", &[]).is_empty());
+    assert!(stop_background_job("ses_other", &[], 1).is_none());
+    // A subagent's while it runs, and its chat's once it ended, under one number.
+    let working = background_jobs("ses_chat", &["ses_child".to_owned()]);
+    adopt_background_jobs("ses_child", "ses_chat");
+    let jobs = background_jobs("ses_chat", &[]);
+    assert_eq!(jobs, working);
+    assert!(background_jobs("ses_child", &[]).is_empty());
+    let [job] = &jobs[..] else {
+        panic!("{jobs:?}");
+    };
+    assert_eq!(job.number, 1);
+    assert_eq!(job.command, "sleep 300 >/dev/null 2>&1 &");
+    assert!(job.started.elapsed() < Duration::from_secs(60));
+    let (stopped, left) = stop_background_job("ses_chat", &[], 1).unwrap();
+    assert_eq!((&stopped, &left[..]), (job, &[][..]));
+    assert!(background_jobs("ses_chat", &[]).is_empty());
+}

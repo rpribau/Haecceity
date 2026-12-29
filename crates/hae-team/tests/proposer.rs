@@ -525,6 +525,33 @@ fn a_named_number_and_title_words_count() {
     );
 }
 
+/// T119-005: words of the issue's text are not said to be in its title.
+#[test]
+fn words_of_the_text_are_said_to_be_there() {
+    let team = MemStore::new();
+    let mut b = base(&[(1, "Alpha"), (2, "Scratch issue")]);
+    for n in &mut b.nodes {
+        if n.key == "card:github.com/acme/billing#2" {
+            n.text = "each line of the report".into();
+        }
+    }
+    session(
+        &mut b,
+        &Ses {
+            key: "ses:s:me",
+            title: "each line",
+            branch: None,
+            files: &[],
+            symbols: &[],
+            links: &[],
+        },
+        0,
+    );
+    team.apply(b, AT).unwrap();
+    let p = proposer::propose(&team, None, "ses:s:me").unwrap();
+    assert_eq!(p[0].reasons, ["text matches each, line"], "{p:?}");
+}
+
 #[test]
 fn leave_one_out_accuracy_is_pinned() {
     let team = fixture();

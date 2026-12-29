@@ -13,6 +13,8 @@ import { toolIds } from "../render/turns";
 import { pages } from "../state/dialogs";
 import { emptyChat, type Block } from "../state/slot";
 import { useStore } from "../state/store";
+import { slot } from "../state/store";
+import { HoldCard, WentLine } from "../render/Rewind";
 import { CardQuestion } from "../dialogs/Cards";
 import type { CardProposed, Echo } from "../state/slot";
 import { AskSlot } from "./places";
@@ -57,6 +59,9 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
     return () => document.removeEventListener("selectionchange", on);
   }, [notes]);
   const [shown, setShown] = useState(WINDOW);
+  const went = useStore(slot, (s) => (notes ? s.went : null));
+  const hold = useStore(slot, (s) => (notes ? s.hold : null));
+  const session = useStore(slot, (s) => s.sessionId);
   const mine = useStore(pages, (s) => s.mine);
   // Which ask was about which call: kept after the ask closes, so a call this window answered says "by you".
   const askOf = useRef(new Map<string, string>());
@@ -75,7 +80,7 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
   useLayoutEffect(() => {
     const el = main.current;
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [blocks, steering]);
+  }, [blocks, steering, went, hold]);
 
   // Blocks are drawn at a 48 px placeholder height first (`content-visibility`), so a turn that lands in one frame
   // grows after the layout effect above: keep following while the reader is at the bottom (UI7v found bug 1).
@@ -113,6 +118,8 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
             <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} steering={steering} />
           </TurnNumbers.Provider>
         </AsksContext.Provider>
+        {went && <WentLine key={blocks.at(-1)?.id ?? ""} went={went} session={session} />}
+        {hold && <HoldCard hold={hold} session={session} />}
         {loose.map((r) => (
           <div key={r.id} className="work">
             <AskSlot request={r} index={pending.indexOf(r)} total={pending.length} before="" offline={offline} />

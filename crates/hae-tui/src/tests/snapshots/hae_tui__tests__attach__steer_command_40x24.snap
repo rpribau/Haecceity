@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+  The retry message is cut off at    1
+  phone width. Fix it, and check
+  it with screenshots at 320 px.
+
+  … run
+      npm run shots -- --width 320
+                                   14s
+
+  enter steers: stops what runs and f…
+▌ /steer Look at 390 px as well
+  manual · npm run 14s             hae

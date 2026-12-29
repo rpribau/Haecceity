@@ -1,7 +1,7 @@
 # The web engine
 
-Haecceity has its own web search engine (alpha in 0.3.0). The model gets two tools, `web_search` and `webfetch`; you get
-`/web` in a chat and `hae web` in a terminal. Design: `design/WEB-ENGINE.md`. What the
+Haecceity has its own web search engine (alpha). The model gets two tools, `web_search` and `webfetch`; you get
+`/web` in a chat and `hae web` in a terminal. What the
 crawler's user agent promises to site owners: [`BOT.md`](BOT.md), published at <https://rpribau.github.io/haecceity-bot/> (its three files are in `docs/bot-page/`).
 
 ## What it is
@@ -289,7 +289,7 @@ logged with its key's name). Haecceity does not make these decisions for them. T
 
 ## Quality: expected, not measured
 
-No live run was allowed before 0.3.0; 0.3.1 measures this table. Until then these are expectations.
+This table has not been measured with a real model yet: these are expectations.
 
 | Query type (example) | Expected against Claude Code's search (unmeasured) | Why |
 |---|---|---|

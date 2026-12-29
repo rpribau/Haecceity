@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+  /snippet
+
+  /review-staged   Review the stage…
+  /check-widths    Screenshots at 3…
+  /release-notes   The notes of the…
+  /explain         hidden: /explain…
+
+  /snippet show <name> · save <name>
+  edit <name> · delete <name>
+
+▌ Ask · / commands · @ files or subag…
+  manual · sonnet-5.6 · high       hae

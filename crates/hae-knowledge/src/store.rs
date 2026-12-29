@@ -6,7 +6,10 @@
 use crate::folder::FolderFacts;
 use crate::map::MapFacts;
 use crate::query::{Answer, Overview, Query, Seeds};
-use crate::types::{Applied, Batch, Edge, FileSeen, Forgotten, KnowledgeError, Made, Node, Stats};
+use crate::types::{
+    Applied, Batch, Edge, Evidence, FileSeen, Forgotten, KnowledgeError, Made, Node, Origin,
+    Relation, Stats, Trust,
+};
 use std::path::Path;
 use std::time::Instant;
 
@@ -129,6 +132,15 @@ pub trait Store: Send + Sync {
             "this store cannot drop a chat's rows".into(),
         ))
     }
+    /// REWIND.md §6.4, §11.6 (0.3.2): delete every row of `session` whose evidence names one of
+    /// `turns`, and every `msg:` row or evidence message at or after `from_message`, as
+    /// [`Store::forget_session`] deletes them, with no tombstone: the next turn may take the
+    /// number. What was worked out from the whole chat goes too (its guessed commits, the packages
+    /// it is about, the cards proposed for it): the caller derives the first two again. A
+    /// person's note stays, with its card and its chat, and names no turn. The number of rows deleted.
+    fn drop_turns(&self, _session: &str, _turns: &[u32], _from_message: u32) -> Result<u64> {
+        Ok(0)
+    }
     /// T61-005: rewrite the file and empty its write-ahead log, which still hold the pages that
     /// first wrote text later dropped or aged (`knowledge.chats.enabled: false`, `retain_days`),
     /// as forget does.
@@ -165,6 +177,73 @@ pub trait Store: Send + Sync {
     fn folder_facts(&self, dir: &str, deadline: Instant) -> Result<Option<FolderFacts>> {
         let _ = (dir, deadline);
         Ok(Some(FolderFacts::default()))
+    }
+}
+
+/// The turns [`Store::drop_turns`] deletes, and which rows are theirs: one rule for both stores.
+pub(crate) struct Dropped<'a> {
+    pub session: &'a str,
+    pub turns: std::collections::HashSet<u32>,
+    pub from_message: u32,
+}
+
+impl Dropped<'_> {
+    fn evidence(&self, e: &Evidence) -> bool {
+        e.session.as_deref() == Some(self.session)
+            && (e.turn.is_some_and(|t| self.turns.contains(&t))
+                || e.message.is_some_and(|m| m >= self.from_message))
+    }
+
+    /// The number after `<prefix><session>/` in `key`.
+    fn number(&self, key: &str, prefix: &str) -> Option<u32> {
+        let rest = key.strip_prefix(prefix)?.strip_prefix(self.session)?;
+        rest.strip_prefix('/')?.split('/').next()?.parse().ok()
+    }
+
+    fn of_turn(&self, key: &str) -> bool {
+        ["turn:", "call:", "verdict:"]
+            .iter()
+            .any(|p| (self.number(key, p)).is_some_and(|t| self.turns.contains(&t)))
+    }
+
+    pub fn is_note(n: &Node) -> bool {
+        n.key.starts_with(crate::observe::NOTE_PREFIX)
+    }
+
+    pub fn node(&self, n: &Node) -> bool {
+        !Self::is_note(n)
+            && (self.evidence(&n.evidence)
+                || self.of_turn(&n.key)
+                || (self.number(&n.key, "msg:")).is_some_and(|m| m >= self.from_message)
+                // A subagent's own row, labelled with its task: it goes with the call that ran it.
+                || n.extra["parent_call"].as_str().is_some_and(|k| self.of_turn(k)))
+    }
+
+    pub fn edge(&self, e: &Edge) -> bool {
+        if e.evidence.session.as_deref() != Some(self.session) || Self::keeps(e) {
+            return false;
+        }
+        let of_chat = e.evidence.turn.is_none();
+        self.evidence(&e.evidence)
+            || match e.relation {
+                Relation::Produced => match e.extra["turn"].as_u64() {
+                    Some(t) => u32::try_from(t).is_ok_and(|t| self.turns.contains(&t)),
+                    None => true,
+                },
+                Relation::About => of_chat,
+                Relation::Links => of_chat && e.trust == Trust::Proposed,
+                _ => false,
+            }
+    }
+
+    /// The card of a person's note.
+    fn keeps(e: &Edge) -> bool {
+        e.origin == Origin::User && e.relation == Relation::Links
+    }
+
+    /// A kept card of a note that still names a turn that goes.
+    pub fn unlinks(&self, e: &Edge) -> bool {
+        Self::keeps(e) && self.evidence(&e.evidence)
     }
 }
 

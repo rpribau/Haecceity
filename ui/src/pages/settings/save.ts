@@ -13,7 +13,7 @@ import { createStore } from "../../state/store";
 import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import { ErrorCode, RpcError, secretRemove, secretSet, settingsConfirm, settingsFile, settingsGet, settingsSeen, settingsSet, settingsUndo } from "../../wire/client";
-import { mergeRows, reloadHost, settingsData } from "./data";
+import { dropSince, mergeRows, readAgain, reloadHost, settingsData } from "./data";
 import { USER_CONFIG } from "./sections";
 
 export type Json = JsonValue;
@@ -141,6 +141,15 @@ async function turn(key: string, what: string): Promise<(() => void) | null> {
   return () => (sending.delete(key), done());
 }
 
+// One write at a time, each after the read its predecessor asked for: the host refuses a change to what was saved since
+// the page last read it, also when the page saved it itself (T135-002).
+let writes: Promise<unknown> = Promise.resolve();
+function inOrder<T>(write: () => Promise<T>): Promise<T> {
+  const mine = writes.then(readAgain).then(write);
+  writes = mine.catch(() => {});
+  return mine;
+}
+
 /** One change set: refused with nothing sent unless `gesture` is a person's own pointer or key (P4). A confirmed one
  * opens the sheet and resolves "confirm"; the row's note says the rest. */
 export async function change(changes: Change[], gesture: { isTrusted: boolean }, ctx: { from: SettingsTab; label: Labeller; words: Worder; reset?: boolean }): Promise<"saved" | "confirm" | "refused"> {
@@ -151,13 +160,15 @@ export async function change(changes: Change[], gesture: { isTrusted: boolean },
   if (!c) return refuse("Not saved: this page is not connected to Haecceity.");
   const release = await turn(key, JSON.stringify(changes.map((x) => [x.row.key, x.value])));
   if (!release) return "refused"; // the answer of the write that replaced it says what happened
-  // After a wait: against the rows as they are now, and a sheet for the older choice is closed.
-  const rows = settingsData.getState().host?.rows ?? [];
-  changes = changes.map((x) => ({ ...x, row: rows.find((r) => r.key === x.row.key) ?? x.row }));
-  if (pending.getState().current?.rows.some((r) => r.key === key)) setPending(null);
   try {
-    const res = await settingsSet(c, { changes: changes.map((x) => ({ path: x.row.path, h: x.row.h, ...(x.value === undefined ? {} : { value: x.value }) })) });
-    return settled(res, changes.map((x) => x.row), { ...ctx, changes });
+    return await inOrder(async () => {
+      // After a wait: against the rows as they are now, and a sheet for the older choice is closed.
+      const rows = settingsData.getState().host?.rows ?? [];
+      changes = changes.map((x) => ({ ...x, row: rows.find((r) => r.key === x.row.key) ?? x.row }));
+      if (pending.getState().current?.rows.some((r) => r.key === key)) setPending(null);
+      const res = await settingsSet(c, { changes: changes.map((x) => ({ path: x.row.path, h: x.row.h, ...(x.value === undefined ? {} : { value: x.value }) })) });
+      return settled(res, changes.map((x) => x.row), { ...ctx, changes });
+    });
   } catch (e) {
     const r = refusalOf(e);
     if (r.reason === "stale" || r.reason === "get_required" || r.reason === "changed") void (controller && reloadHost(controller));
@@ -244,10 +255,12 @@ export async function changeSecret(row: SettingRow, name: string, value: string 
   const release = await turn(row.key, JSON.stringify([name, value]));
   if (!release) return;
   try {
-    const at = { path: row.path, name };
-    const res = value === undefined ? await secretRemove(c, at) : await secretSet(c, { ...at, secret: value });
-    if (res.confirm) setPending({ view: res.confirm, rows: [row], changes: [], from, secret: true, at: performance.now() });
-    else secretSaved(row, value === undefined ? `${visible(name)} is removed, with its value. New chats go without it.` : KEPT);
+    await inOrder(async () => {
+      const at = { path: row.path, name };
+      const res = value === undefined ? await secretRemove(c, at) : await secretSet(c, { ...at, secret: value });
+      if (res.confirm) setPending({ view: res.confirm, rows: [row], changes: [], from, secret: true, at: performance.now() });
+      else secretSaved(row, value === undefined ? `${visible(name)} is removed, with its value. New chats go without it.` : KEPT);
+    });
   } catch (e) {
     const r = refusalOf(e);
     if (r.reason === "stale" || r.reason === "changed") void (controller && reloadHost(controller));
@@ -288,7 +301,7 @@ export async function keepIt(entries: number[], gesture: { isTrusted: boolean })
   if (!trustedOk(gesture) || !controller?.client) return null;
   try {
     await settingsSeen(controller.client, { entries });
-    settingsData.setState((s) => (s.host ? { ...s, host: { ...s.host, since: s.host.since.filter((e) => !entries.includes(e.id)) } } : s));
+    dropSince(entries);
     return "Kept. This page will not say it again; the window where Haecceity runs says it once more when it next starts.";
   } catch (e) {
     return refusalWords(refusalOf(e).reason, "This", refusalOf(e));

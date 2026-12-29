@@ -18,6 +18,14 @@ export const ALLOWED: Allowed[] = [
     },
   },
   {
+    why: "DA3 (DA0's approved words): an app started from its icon that could not read the shell's settings has them only when it is started from a shell.",
+    in: { "ui/src/views/Connection.tsx": ["quit Haecceity and run hae app in a terminal."] },
+  },
+  {
+    why: "TX1: the app's window refuses every download, so the board's file has only the command there.",
+    in: { "ui/src/pages/team/Board.tsx": ["Run hae team export in a terminal."] },
+  },
+  {
     why: "W3: the port, the live chats and the log level are fixed when the process starts; folded, for who starts it.",
     in: { "ui/src/pages/settings/Settings.tsx": ["If you start Haecceity from a terminal"] },
   },
@@ -26,7 +34,7 @@ export const ALLOWED: Allowed[] = [
     in: {
       "crates/hae-config/src/settings.rs": ["The isolation can be turned off only in your settings file, by hand.", "Something is started outside the isolation only in your settings file, by hand."],
       "crates/hae-host/src/settings.rs": ["runs outside the isolation, so what it starts is changed in your settings file, by hand."],
-      "crates/hae-core/src/isolation.rs": ["isolation.outside: {kind}:{name} starts inside the isolation", "isolation.outside: hook:{id} runs with PATH=", "isolation.outside: hook:{id} runs git outside the isolation", "isolation.outside: {kind}:{name} runs `{word}` with PATH="],
+      "crates/hae-core/src/isolation.rs": ["isolation.outside: {kind}:{name} starts inside the isolation", "isolation.outside: hook:{id} runs with PATH=","isolation.outside: {kind}:{name} runs `{word}` with PATH="],
       "crates/hae-host/src/doctor.rs": ['remove "isolation": {"children": "off"} from your settings file'],
     },
   },

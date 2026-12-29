@@ -14,5 +14,5 @@ mod truncate;
 
 pub use env::{hidden_from_children, hide_from_children};
 pub use registry::{RegistryError, ToolRegistry};
-pub use tool::{PermissionAsk, PermissionGate, Tool, ToolContext, ToolError, ToolOutput};
+pub use tool::{PermissionAsk, PermissionGate, Replaced, Tool, ToolContext, ToolError, ToolOutput};
 pub use truncate::{Capture, Captured, OutputLimits, TruncateDirection, truncate_output};

@@ -178,6 +178,8 @@ export function serverRows(name: string, value: { type: string; url?: string; co
     f("required", { kind: "bool" }, false),
     f("include", { kind: "list", max: 256, item_max: 256 }, []),
     f("exclude", { kind: "list", max: 256, item_max: 256 }, []),
+    f("prompts", { kind: "bool" }, true),
+    f("resources", { kind: "bool" }, true),
     f("startup_timeout_ms", ms(1000), 15000),
     f("tool_timeout_ms", ms(1000), 120000),
     f("max_output_chars", { kind: "int", min: 1000, max: 10_000_000, unit: "chars" }, null),

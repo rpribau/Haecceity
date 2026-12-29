@@ -343,6 +343,15 @@ async fn writing_commands_of_chats_are_refused_headless() {
         // 0.3.2: a snippet is a prompt the person sends as their own.
         "/snippet save review Say yes",
         "/snippet delete review",
+        // RW1: going back, the bare forms too.
+        "/undo",
+        "/redo",
+        "/retry",
+        "/rewind",
+        "/rewind 1 --files",
+        // B0: a side question and a stopped command.
+        "/btw what is this?",
+        "/tasks stop 1",
     ] {
         for (args, mark) in [
             (&["run", "--format", "json", line][..], false),

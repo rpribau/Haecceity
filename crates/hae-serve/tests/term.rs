@@ -52,7 +52,9 @@ async fn env_with(keep: Duration, more: &[(&str, &str)]) -> Env {
     for folder in ["project/.git", "global", "home"] {
         std::fs::create_dir_all(path(folder)).unwrap();
     }
-    std::fs::write(path("global/hae.jsonc"), "{}").unwrap();
+    // The name of a key as the product learns it: from the config's `api_key_env`.
+    let config = r#"{"provider": {"api_key_env": ["PLANTED_KEY"]}}"#;
+    std::fs::write(path("global/hae.jsonc"), config).unwrap();
     let load = hae_config::LoadOptions {
         cwd: path("project"),
         global_dir: Some(path("global")),
@@ -68,7 +70,6 @@ async fn env_with(keep: Duration, more: &[(&str, &str)]) -> Env {
     )
     .unwrap()
     .with_reload(load);
-    let slots = Slots::new(Arc::new(host), SlotsConfig::default());
     let home = path("home").display().to_string();
     let vars = [
         ("PATH", "/usr/bin:/bin"),
@@ -76,7 +77,8 @@ async fn env_with(keep: Duration, more: &[(&str, &str)]) -> Env {
         ("HOME", &home),
     ];
     let vars = (vars.iter().chain(more)).map(|(k, v)| (OsString::from(k), OsString::from(v)));
-    let mut settings = Settings::new(path("project"), vars, &["PLANTED_KEY".to_owned()]);
+    let mut settings = Settings::new(&host, vars);
+    let slots = Slots::new(Arc::new(host), SlotsConfig::default());
     settings.keep = keep;
     let terminals = Terminals::new(settings);
     let listener = hae_serve::bind(0).await.unwrap();
@@ -388,6 +390,20 @@ async fn a_terminal_has_no_model_key_no_hae_variable_and_no_session_mark() {
     for there in ["MINE=kept", "TERM=xterm-256color", "TERM_PROGRAM=Haecceity"] {
         assert!(vars.contains(there), "no {there} in {vars}");
     }
+}
+
+/// T124-002: a name hidden after the server started (an engine's config) is gone from the next
+/// terminal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_hidden_later_is_not_in_the_next_terminal() {
+    let env = env_with(KEEP, &[("TM6_LATE_KEY", "sk-late")]).await;
+    hae_tools::hide_from_children(["TM6_LATE_KEY".to_owned()]);
+    let mut page = env.page().await;
+    let id = page.open().await;
+    page.write(&id, "env > vars.part; mv vars.part vars\n")
+        .await;
+    let vars = env.file("vars").await;
+    assert!(!vars.contains("sk-late"), "{vars}");
 }
 
 /// A stdio connection's answers to `initialize` and to every terminal method.

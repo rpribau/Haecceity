@@ -1966,6 +1966,23 @@ impl Store for SqliteStore {
         self.forget(session, now, false)
     }
 
+    fn drop_turns(&self, session: &str, turns: &[u32], from_message: u32) -> Result<u64> {
+        let gone = crate::store::Dropped {
+            session,
+            turns: turns.iter().copied().collect(),
+            from_message,
+        };
+        let mut conn = self.lock();
+        self.db((|| {
+            conn.execute_batch("PRAGMA secure_delete = ON")?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let out = forget::drop_turns(&tx, &gone)?;
+            tx.commit()?;
+            conn.execute_batch("PRAGMA secure_delete = OFF")?;
+            Ok(out)
+        })())
+    }
+
     fn chats(&self, limit: u32) -> Result<Vec<crate::query::ChatRow>> {
         self.read(|c| chat::chats(c, limit))
     }

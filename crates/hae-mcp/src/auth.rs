@@ -369,14 +369,25 @@ fn loopback(url: &reqwest::Url) -> bool {
 }
 
 /// Every spelling of this computer: [`loopback`], the unspecified address, an IPv4 address written
-/// as IPv6, `localhost.` and `x.localhost` (T92-003). For what is refused; plain HTTP stays with
+/// as IPv6, `localhost.`, `x.localhost` (T92-003) and the hosts-file names of common Linux
+/// systems (T118-005). For what is refused; plain HTTP stays with
 /// [`loopback`].
 // shortcut: a public name whose record is 127.0.0.1 passes; nothing here resolves names.
 pub fn this_computer(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     let name = host.trim_end_matches('.');
     let v4 = |a: std::net::Ipv4Addr| a.is_loopback() || a.is_unspecified();
-    name == "localhost"
+    const HOSTS_NAMES: &[&str] = &[
+        "localhost",
+        "ip6-localhost",
+        "ip6-loopback",
+        "localhost.localdomain",
+        "localhost4",
+        "localhost4.localdomain4",
+        "localhost6",
+        "localhost6.localdomain6",
+    ];
+    HOSTS_NAMES.contains(&name)
         || name.ends_with(".localhost")
         || match host
             .trim_start_matches('[')
@@ -928,6 +939,17 @@ pub struct Signed {
 
 /// The whole sign-in: discovery, registration, the browser, the code, the token, the file.
 pub async fn login(mut login: Login) -> Result<Signed, AuthError> {
+    // T118-006: every way in (the page, a chat, `hae mcp login`) keeps tokens by the typed
+    // secret's place rule; said before the person signs in.
+    if let Some(dir) = &login.auth.dir {
+        let root = login.auth.owner.strip_prefix("project:").map(Path::new);
+        hae_config::secrets::private_folder(dir, root.as_slice()).map_err(|e| {
+            failed(format!(
+                "the sign-in is not kept in {}: {e}; nothing was saved",
+                dir.display()
+            ))
+        })?;
+    }
     let http = http_client().map_err(AuthError::Failed)?;
     let resource = resource_of(&login.url);
     let found = discover(&http, &resource).await?;
@@ -961,6 +983,9 @@ pub async fn login(mut login: Login) -> Result<Signed, AuthError> {
         "code_challenge_method",
         "state",
         "resource",
+        // T118-004: a request object replaces every parameter above (RFC 9101 §5, RFC 9126).
+        "request",
+        "request_uri",
         if scope.is_empty() { "" } else { "scope" },
     ];
     if url.fragment().is_some() || url.query_pairs().any(|(k, _)| ours.contains(&&*k)) {

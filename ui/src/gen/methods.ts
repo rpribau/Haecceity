@@ -33,6 +33,9 @@ import type { SessionOpParams } from "./SessionOpParams";
 import type { SessionOpenParams } from "./SessionOpenParams";
 import type { SessionOpenResult } from "./SessionOpenResult";
 import type { SessionPromptParams } from "./SessionPromptParams";
+import type { SessionQueueChangedParams } from "./SessionQueueChangedParams";
+import type { SessionQueueEditParams } from "./SessionQueueEditParams";
+import type { SessionRenameParams } from "./SessionRenameParams";
 import type { SettingsChangedParams } from "./SettingsChangedParams";
 import type { SettingsConfirmParams } from "./SettingsConfirmParams";
 import type { SettingsFileParams } from "./SettingsFileParams";
@@ -57,6 +60,8 @@ import type { SignInStatusResult } from "./SignInStatusResult";
 import type { SkillInstallParams } from "./SkillInstallParams";
 import type { SkillInstallResult } from "./SkillInstallResult";
 import type { SlotParams } from "./SlotParams";
+import type { TeamExportParams } from "./TeamExportParams";
+import type { TeamExportResult } from "./TeamExportResult";
 import type { TerminalAckParams } from "./TerminalAckParams";
 import type { TerminalAttachParams } from "./TerminalAttachParams";
 import type { TerminalAttachResult } from "./TerminalAttachResult";
@@ -120,6 +125,9 @@ export type Methods = {
   "terminal/ack": { params: TerminalAckParams; result: Empty };
   "terminal/rename": { params: TerminalRenameParams; result: TerminalResult };
   "terminal/close": { params: TerminalIdParams; result: Empty };
+  "session/rename": { params: SessionRenameParams; result: Empty };
+  "session/queue_edit": { params: SessionQueueEditParams; result: Empty };
+  "team/export": { params: TeamExportParams; result: TeamExportResult };
 };
 
 /** Server notifications: method → params. */
@@ -129,6 +137,7 @@ export type Notifications = {
   "session/closed": ClosedParams;
   "host/sessions_changed": Empty;
   "session/prompt": SessionPromptParams;
+  "session/queue_changed": SessionQueueChangedParams;
   "settings/changed": SettingsChangedParams;
   "terminal/output": TerminalOutputParams;
   "terminal/exit": TerminalExitParams;

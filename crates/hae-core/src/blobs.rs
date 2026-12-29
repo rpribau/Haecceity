@@ -6,7 +6,9 @@
 //! and no child reaches it. It is not read through `hae_config::opened`, whose judge refuses
 //! that row to every reader: what is here the engine judged before it wrote it.
 //!
-//! Nothing sweeps the folder (`[A3]`): a blob goes with its chat ([`Blobs::remove_session`]).
+//! Nothing sweeps the folder (`[A3]`): a blob goes with its chat ([`Blobs::remove_session`]), or
+//! with the last message that named it, once the person went back over that for good
+//! ([`Blobs::remove`], REWIND.md D17).
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -126,11 +128,26 @@ impl Blobs {
         }
     }
 
+    /// Removes the picture `sha256` of `session`, once no message of the chat names it.
+    pub fn remove(&self, session: &str, sha256: &str) -> io::Result<()> {
+        if !is_hash(sha256) {
+            return Err(io::Error::other("not the name of a picture"));
+        }
+        let dir = self.dir(session)?;
+        real_folder(&self.root)?;
+        real_folder(&dir)?;
+        match std::fs::remove_file(dir.join(sha256)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// `messages` is the copy of the history one request gets: the base64 of the newest pictures
     /// is put into it, those of tool results and of the person's messages alike, within
     /// [`MAX_SENT`] and [`MAX_SENT_BASE64`]. The line of a person's picture that is not sent says
     /// so, and that of an MCP tool's (AT8), which then leaves the copy; a `read`'s keeps its
-    /// reference with no `data`, which the dialect says. A pruned picture (`unsent`) leaves the
+    /// reference with no `data`, which the dialect says (for a model that reads none its text says
+    /// it, and the reference goes too). A pruned picture (`unsent`) leaves the
     /// copy as if its result had none.
     pub fn fill(&self, session: &str, messages: &mut [Message], reads_images: bool) {
         let mut left = MAX_SENT;
@@ -198,6 +215,10 @@ impl Blobs {
                         *content = format!("[picture: {}, {why}]{rest}", pixels(&picture));
                         continue;
                     }
+                    if !reads_images {
+                        content.push_str(&format!("\n({NOT_READ})"));
+                        continue;
+                    }
                     fields.insert("image".into(), serde_json::json!(picture));
                 }
                 Message::User {
@@ -239,7 +260,7 @@ impl Blobs {
 }
 
 pub(crate) const NOT_READ: &str = "not sent: this model does not read pictures";
-const IN_THE_WAY: &str = "something that is not a picture's own file is in its place";
+const IN_THE_WAY: &str = "something that is not the chat's own file is in its place";
 
 /// The line of a person's message that stands for its `n`th picture (from 1), as it is stored:
 /// neutral, since the model may change (`[A21]`); [`Blobs::fill`] finds it by these words.
@@ -269,7 +290,7 @@ fn replace_line(text: &str, line: &str, by: &str) -> String {
 }
 
 /// 64 lowercase hex characters.
-fn is_hash(name: &str) -> bool {
+pub(crate) fn is_hash(name: &str) -> bool {
     name.len() == 64
         && name
             .bytes()
@@ -283,7 +304,7 @@ fn too_large() -> io::Error {
 }
 
 /// `path` is a folder itself, not a link to one.
-fn real_folder(path: &Path) -> io::Result<()> {
+pub(crate) fn real_folder(path: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(path)?.is_dir() {
         Ok(())
     } else {
@@ -291,7 +312,7 @@ fn real_folder(path: &Path) -> io::Result<()> {
     }
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

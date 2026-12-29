@@ -67,8 +67,8 @@ SOFTWARE.
 ## models.dev data
 
 `data/models-dev.json` is a trimmed copy of the models.dev model catalogue (https://models.dev/api.json, written by
-`scripts/refresh-models.py`; fields `context`, `output`, `tool_call`, `reasoning`, `temperature` of the `nvidia`,
-`openrouter`, `openai` and `anthropic` providers). models.dev (https://github.com/sst/models.dev) is MIT licensed; the
+`scripts/refresh-models.py`; fields `context`, `output`, `tool_call`, `reasoning`, `temperature`, `images` of the
+`nvidia`, `openrouter`, `openai` and `anthropic` providers). models.dev (https://github.com/sst/models.dev) is MIT licensed; the
 licence travels inside the file as its `license` key and is reproduced here unmodified:
 
 ```text

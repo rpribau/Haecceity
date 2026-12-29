@@ -311,7 +311,9 @@ pub fn apply_items(
             .collect();
         let mut n = node(&card, NodeKind::Card, &title, extra, now);
         // Cut, and said to be, by the adapter.
-        n.text = hae_protocol::visible(&item.body_head);
+        // Each line escaped, the lines kept: `for_human` shows them one by one (T119-002).
+        let lines: Vec<String> = item.body_head.lines().map(hae_protocol::visible).collect();
+        n.text = lines.join("\n");
         b.nodes.push(n);
         b.edges.push(edge(&card, repo, Relation::InRepository, now));
         if item.is_pull {
@@ -413,5 +415,21 @@ mod tests {
         let card = store.node("card:github.com/acme/a#1").unwrap().unwrap();
         assert_eq!(card.text, "the whole text");
         assert_eq!(poll(now + 60), Some(0), "once");
+    }
+
+    /// T119-002: a card keeps the issue's lines; what is hidden in one is still escaped.
+    #[test]
+    fn a_card_keeps_the_issue_lines() {
+        use hae_forge::test_support::{ScriptedForge, issue};
+        let store = hae_knowledge::MemStore::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let repo = "repo:github.com/acme/a";
+        let forge = ScriptedForge::new("github.com", "alice");
+        let mut i = issue(1, "Lines", 1_000);
+        i.body_head = "one\r\n\r\ntwo\u{202e}".into();
+        forge.item(repo, i);
+        mirror(&store, &forge, rt.handle(), "team:x", repo, 2_000);
+        let card = store.node("card:github.com/acme/a#1").unwrap().unwrap();
+        assert_eq!(card.text, "one\n\ntwo\\u{202e}");
     }
 }

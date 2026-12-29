@@ -5,8 +5,8 @@
 5. **Scripts:** `eval/thinking_budget_check.py`, `eval/plan_mode_check.py`, `eval/ask_user_check.py`, `eval/run.py
 --tier all` (the 23-task suite), all unchanged except `run.py` (below). Raw streams: `eval/results/{ev4-*,
 plan_mode/20261208-052414, ask_user/20261208-052736, thinking-budget/20261208-033816.jsonl}` (gitignored). I scanned
-all of them and the logs for `nvapi-` and `Bearer`: nothing. Decisions: `../design/notes/EV-LIVE.md`.
-Design row: `../design/HAE-SCOPE.md` §6.2 EV4.
+all of them and the logs for `nvapi-` and `Bearer`: nothing. Decisions: the EV-LIVE design note.
+Design row: the HAE-SCOPE design, §6.2 EV4.
 
 **Verdict: no, the scope change did not hurt Nemotron.** No task that passed in the v0.2 baseline fails in both of
 its two reruns; plan mode and `ask_user` are as good or better than v0.2; the reasoning cap still holds; the new

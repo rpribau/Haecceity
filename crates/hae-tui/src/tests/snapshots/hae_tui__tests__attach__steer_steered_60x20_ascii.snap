@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+
+
+
+  The retry message is cut off at phone width. Fix it,   1
+  and check it with screenshots at 320 px.
+
+    run      npm run shots -- --width 320
+                                      stopped by you - 16s
+    read     panel/shots/320-before.png
+                                      not run: you steered
+
+    steered  Look at 390 px as well, and leave the buttons
+             alone.
+
+  * run      npm run shots -- --width 320,390           0s
+
+    next     Then update the changelog.             queued
+
+> enter queues - ctrl+s steers - esc stops
+  manual - npm run 0s - sonnet-5.6 - high              hae

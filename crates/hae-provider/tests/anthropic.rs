@@ -504,6 +504,7 @@ async fn a_user_picture_is_an_image_block_after_the_text() {
         content: "look\n\n[picture 1: \"a.png\"]\n\n[picture 2: \"a.png\"]".into(),
         attachments: vec![picture(Some("AAAA")), picture(None)],
         steer: false,
+        typed: None,
     }];
     ok(collect(&provider(&server), request).await);
     let body = &bodies(&server).await[0];
@@ -515,4 +516,22 @@ async fn a_user_picture_is_an_image_block_after_the_text() {
         content[1]["source"],
         json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
     );
+}
+
+/// REWIND.md D15: the API takes no two messages of the person in a row, so what the model is told
+/// after going back is the last block of the person's message (the subscription path sends the same
+/// messages).
+#[tokio::test]
+async fn a_reminder_behind_the_persons_message_joins_it() {
+    let note = "<system-reminder>The person went back.</system-reminder>";
+    let server = server_with("text.sse").await;
+    let mut request = user("");
+    request.messages = vec![Message::user("go on"), Message::user(note)];
+    ok(collect(&provider(&server), request).await);
+    let messages = bodies(&server).await[0]["messages"].clone();
+    assert_eq!(messages.as_array().unwrap().len(), 1, "{messages}");
+    let texts: Vec<&str> = (messages[0]["content"].as_array().unwrap().iter())
+        .map(|block| block["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["go on", note]);
 }

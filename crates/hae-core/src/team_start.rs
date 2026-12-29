@@ -385,10 +385,15 @@ pub fn plan(env: &Env, verb: Verb, remote: &str, lead_keys: &[String]) -> TeamPl
     if found == Found::Empty {
         branch = None;
     }
-    let scope = (verb == Verb::Start)
-        .then(|| hae_knowledge::extract::git::identity(env.project_root))
-        .flatten()
-        .and_then(|i| i.remote.map(|_| i.repository));
+    let scope = match (verb == Verb::Start).then(|| identity_now(env)) {
+        Some(Ok(id)) => id.and_then(|i| i.remote.map(|_| i.repository)),
+        // T134-009: not a plan with no scope, as if the project had no repository.
+        Some(Err(slow)) => {
+            blocked.get_or_insert(slow);
+            None
+        }
+        None => None,
+    };
     let configured = env.config.team.repository.as_deref();
     let same =
         |r: &str| hae_knowledge::normalize_remote(r) == hae_knowledge::normalize_remote(remote);
@@ -624,17 +629,23 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
     }
 }
 
+/// The project's identity; a slow git is said as one (T132-002, T134-009).
+fn identity_now(env: &Env) -> Result<Option<hae_knowledge::extract::git::Identity>, Refused> {
+    hae_knowledge::extract::git::identity_or_slow(env.project_root).map_err(|_| {
+        let why = hae_team::packet::Refusal::GitSlow.to_string();
+        Refused::new(Reason::Offline, why)
+    })
+}
+
 /// `/team people --forge`: the working repository's collaborators, asked on the click only,
 /// as the signed-in account; two pages at most, never kept.
 pub fn collaborators(env: &Env) -> Result<Collaborators, Refused> {
-    let id = hae_knowledge::extract::git::identity(env.project_root)
-        .and_then(|i| i.remote)
-        .ok_or_else(|| {
-            Refused::new(
-                Reason::UnsupportedForge,
-                "This folder's repository has no remote on a forge",
-            )
-        })?;
+    let id = identity_now(env)?.and_then(|i| i.remote).ok_or_else(|| {
+        Refused::new(
+            Reason::UnsupportedForge,
+            "This folder's repository has no remote on a forge",
+        )
+    })?;
     let a = address(env, &format!("https://{id}"))?;
     let host = visible(&a.slug.host);
     if signed_in(env.config, env.data_dir, &a.entry, &a.slug.host).is_none() {

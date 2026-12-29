@@ -9,9 +9,9 @@ runnable tasks. C# and Go stay **SKIPPED**. The raw logs are in
 **What changed since tuning 3** (`9c3ff3d` → `aab70c9`):
 1. The `bash` tool description now covers `git commit -F -` with a quoted heredoc, quoted heredoc delimiters, and
    writing a script to a file instead of piping it into an interpreter. The bash permission check is stricter (T10-001..006).
-2. For Bolt, content before a lone `<channel|>` is held and routed to reasoning (T11-001 (`docs/bugs/T11-001.md`)).
+2. For Bolt, content before a lone `<channel|>` is held and routed to reasoning (T11-001).
 3. The destructive-edit warning now decides by the declared name, so it also fires on one-line declaration swaps
-   and plain renames (T11-002 (`docs/bugs/T11-002.md`)).
+   and plain renames (T11-002).
 
 A model-facing text change caused a large regression once before ([tuning1-ab.md](tuning1-ab.md)), so the question
 here is whether anything regressed.

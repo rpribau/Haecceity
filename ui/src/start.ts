@@ -1,7 +1,8 @@
 // From page load to a connected shell: take a pairing secret from the address, exchange it, then hand the token to
-// the controller (which connects, opens the session and reconnects by itself).
+// the controller (which connects, opens the session and reconnects by itself). In the app there is nothing to pair.
 import { Controller } from "./state/app";
 import { connection } from "./state/store";
+import { appSocket, inApp } from "./wire/app";
 import { socketUrl, type SocketFactory } from "./wire/client";
 import { loadToken, pair, saveToken, takePairSecret } from "./wire/pair";
 
@@ -16,6 +17,10 @@ export interface StartDeps {
 export let controller: Controller | null = null;
 
 export async function start(deps: StartDeps): Promise<Controller | null> {
+  if (inApp) {
+    const socket = deps.socket ?? appSocket({ after: () => controller?.sayRunning(), unread: () => connection.setState({ shellUnread: true }) });
+    return open(deps, undefined, socket);
+  }
   const secret = takePairSecret(deps.location, deps.history);
   if (secret) {
     connection.setState({ status: "pairing", message: undefined });
@@ -31,12 +36,16 @@ export async function start(deps: StartDeps): Promise<Controller | null> {
     connection.setState({ status: "unpaired" });
     return null;
   }
+  return open(deps, token, deps.socket);
+}
+
+async function open(deps: StartDeps, token: string | undefined, socket?: SocketFactory): Promise<Controller | null> {
   connection.setState({ status: "connecting", message: undefined });
   controller?.stop();
   const created = new Controller({
     url: socketUrl(deps.location),
     token,
-    socket: deps.socket,
+    socket,
     search: deps.location.search,
     setSession: (id) => {
       const url = new URL(globalThis.location?.href ?? "http://127.0.0.1/");

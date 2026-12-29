@@ -15,7 +15,7 @@ or a single flip is noise.
 1. The 2 prompt lines of round 1 were removed ([tuning1-ab.md](tuning1-ab.md)).
 2. Lightning has no default `reasoning_budget`.
 3. A reminder is sent on an empty or markup-only tool-less answer, and is emitted as `AgentEvent::Reminder`
-   (T6-001 (`docs/bugs/T6-001.md`)).
+   (T6-001).
 4. In `--auto`, the 5th doom-loop rejection of one call signature ends the turn.
 5. An edit miss returns the closest block of the file, with line numbers.
 6. A warning follows an applied edit that looks like replace-instead-of-insert.
@@ -198,7 +198,7 @@ twice, and Bolt sent the original `#ifndef STRUTIL_H…` both times. 15 edits (1
 line-number prefixes into `oldString`, and all 15 failed. 13 of them followed a `read` and 2 followed a hint. That is not
 new: the A/B logs have 14 in 136 Bolt edits.
 
-### 6. Destructive-edit warning: wrong in both directions (T9-001 (`docs/bugs/T9-001.md`))
+### 6. Destructive-edit warning: wrong in both directions (T9-001)
 
 24 warnings fired: Bolt 21, Lightning 3, Ultra 0.
 
@@ -238,7 +238,7 @@ was `glob {}` again. **The message is understood but does not change the call.**
 Coercion: still nothing to coerce (no string-typed integers or booleans). Read footer: 0 edits used
 `(End of file - total N lines)`. Edit description: anchor-kept inserts appear, alongside the same destructive replaces.
 
-## New finding: Bolt's thought channel leaks into content (T9-002 (`docs/bugs/T9-002.md`))
+## New finding: Bolt's thought channel leaks into content (T9-002)
 
 In 3 of 24 Bolt runs, a step's text was `<|channel>thought\n…<channel|>`, 374-2,591 characters, and the usage reported
 72-1,120 reasoning tokens. No `reasoning_delta` was sent. The API streams Bolt's thinking as `content`. Each of those

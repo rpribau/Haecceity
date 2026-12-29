@@ -402,3 +402,26 @@ async fn the_echo_of_an_upload_has_its_name_and_kind_and_never_its_id() {
     let uploads = env.slots.subscribed(&conn, &slot).unwrap().uploads;
     assert_eq!(uploads.waiting(), 0);
 }
+
+/// 0.3.2 MP2: a server's resource is named by its server in the echo; its address is the server's text.
+#[tokio::test]
+async fn the_echo_of_a_servers_resource_names_the_server_alone() {
+    let (env, conn, slot, _, _rx) = page().await;
+    let tab = connect(&env.slots, browser());
+    let (_, mut rx) = env.slots.attach(&tab.id, &slot, None).unwrap();
+    let url = "mcp:linear:linear://issue/\u{202e}ABC-12".to_owned();
+    let op = Op::UserInput {
+        text: "look".into(),
+        attachments: vec![AttachRef::Url { url }],
+    };
+    env.slots.op(&conn, &slot, op).await.unwrap();
+    let echo = loop {
+        if let n @ Notice::Prompt { .. } = next(&mut rx).await {
+            break n.notification(&slot).params;
+        }
+    };
+    assert_eq!(
+        echo["attachments"],
+        json!([{"kind": "file", "name": "linear"}])
+    );
+}

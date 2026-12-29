@@ -12,7 +12,7 @@ use hae_protocol::catalog::{AgentInfo, CommandInfo};
 use hae_protocol::wire::{
     AgentsListResult, CommandsListResult, Empty, ModelsListResult, Notification, RequestId,
     RpcError, SessionAttachParams, SessionListParams, SessionOpParams, SessionOpenParams,
-    SlotParams, codes,
+    SessionQueueEditParams, SessionRenameParams, SlotParams, TeamExportParams, codes,
 };
 use hae_protocol::{Op, visible};
 use serde::de::DeserializeOwned;
@@ -29,6 +29,9 @@ const METHODS: &[&str] = &[
     "session/detach",
     "session/close",
     "session/op",
+    "session/queue_edit",
+    "session/rename",
+    "team/export",
     "commands/list",
     "models/list",
     "agents/list",
@@ -157,6 +160,34 @@ pub(crate) async fn call(
                 let (slot, op) = op_params(params)?;
                 slots.op(&conn, &slot, op).await?;
                 Ok(json!({ "accepted": true }))
+            }
+            .await
+        }
+        "session/queue_edit" => {
+            async {
+                let p: SessionQueueEditParams = parse(params)?;
+                slot_id(&p.slot)?;
+                slots.queue_edit(&conn, p).await?;
+                to_value(Empty {})
+            }
+            .await
+        }
+        "session/rename" => {
+            async {
+                let p: SessionRenameParams = parse(params)?;
+                session_id(&p.id)?;
+                slots.rename(&conn, p).await?;
+                to_value(Empty {})
+            }
+            .await
+        }
+        "team/export" => {
+            async {
+                let p: TeamExportParams = parse_or_default(params)?;
+                if p.repository.as_deref().is_some_and(|r| r.len() > MAX_QUERY) {
+                    return Err(invalid("repository"));
+                }
+                to_value(slots.team_export(&conn, p).await?)
             }
             .await
         }

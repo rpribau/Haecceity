@@ -356,6 +356,9 @@ pub struct ModelOverride {
     pub reasoning: Option<String>,
     /// The model writes its reasoning inside `<think>…</think>` in the text.
     pub think_tags: Option<bool>,
+    /// 0.3.2: the model reads pictures (`true`: they are sent to it; `false`: it gets their
+    /// names). `None`: what the model data says, and no when it says nothing.
+    pub images: Option<bool>,
 }
 
 /// Where an agent can be selected.
@@ -449,7 +452,7 @@ pub enum McpServerConfig {
 }
 
 /// Keys every MCP server takes (MC1+MC2, RS4 §5.7).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct McpServerOptions {
     /// Connect and first `tools/list`; default 15 s (or `timeout_ms`).
@@ -466,8 +469,28 @@ pub struct McpServerOptions {
     pub include: Vec<String>,
     /// Tools whose name matches one of these globs are hidden (after `include`).
     pub exclude: Vec<String>,
+    /// Offer its prompts as `/server:prompt` (0.3.2); a project layer may only turn it off.
+    pub prompts: bool,
+    /// Offer its resources in the `@` list and to the agent (0.3.2); as `prompts`.
+    pub resources: bool,
     /// OAuth sign-in settings of a remote server (MC6); all optional.
     pub oauth: McpOAuthConfig,
+}
+
+impl Default for McpServerOptions {
+    fn default() -> Self {
+        Self {
+            startup_timeout_ms: None,
+            tool_timeout_ms: None,
+            max_output_chars: None,
+            required: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            prompts: true,
+            resources: true,
+            oauth: McpOAuthConfig::default(),
+        }
+    }
 }
 
 /// `mcp.<name>.oauth` (MC6): how `hae mcp login` registers and what it asks for. Without
@@ -815,6 +838,9 @@ pub struct TuiConfig {
     /// `"reduced"`: the seconds update every 5 s and text arrives a line at a time; `"full"` or
     /// `None` = full (`HAE_REDUCED_MOTION=1` also reduces it). Other values warn (§3.5).
     pub motion: Option<String>,
+    /// For a screen reader (0.3.2): nothing moves by itself, each answer is written once, an ask is
+    /// one line.
+    pub screen_reader: bool,
     /// Show reasoning blocks expanded.
     pub show_thinking: bool,
     /// Action name → comma-separated key alternatives (`"none"` disables), merged over defaults.
@@ -832,6 +858,7 @@ impl Default for TuiConfig {
             theme: None,
             ascii: None,
             motion: None,
+            screen_reader: false,
             show_thinking: true,
             keybinds: BTreeMap::new(),
             mouse: true,
@@ -922,7 +949,8 @@ pub struct KnowledgeConfig {
     /// The longest `knowledge` tool answer, in characters.
     pub tool_max_chars: usize,
     /// Languages whose symbols are extracted (`rust`, `typescript`, `javascript`, `python`, `go`,
-    /// `bash`, `swift`, `c`, `cpp`, `csharp`, `markdown`); other files are `File` nodes only.
+    /// `bash`, `swift`, `c`, `cpp`, `csharp`, `java`, `kotlin`, `ruby`, `php`, `markdown`); other
+    /// files are `File` nodes only.
     pub languages: Vec<String>,
     /// Extra project-relative globs the walk skips.
     pub exclude: Vec<String>,
@@ -960,6 +988,10 @@ impl Default for KnowledgeConfig {
                 "c",
                 "cpp",
                 "csharp",
+                "java",
+                "kotlin",
+                "ruby",
+                "php",
                 "markdown",
             ]
             .map(String::from)

@@ -45,7 +45,7 @@ fn spawn(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().unwrap();
+    let mut child = spawned(|| cmd.spawn()).unwrap();
     let mut out = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -76,10 +76,15 @@ fn open_files(pid: u32, under: &Path) -> Vec<(u32, PathBuf)> {
         return found;
     }
     // macOS: lsof's field output, `f<fd>` then `t<type>` then `n<name>`.
-    let out = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-a", "-p", &pid.to_string(), "-d", "0-255", "-Fftn"])
-        .output()
-        .unwrap();
+    let out = output_of(std::process::Command::new("/usr/sbin/lsof").args([
+        "-a",
+        "-p",
+        &pid.to_string(),
+        "-d",
+        "0-255",
+        "-Fftn",
+    ]))
+    .unwrap();
     let (mut fd, mut reg) = (None, false);
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         match line.split_at(1) {
@@ -224,7 +229,7 @@ impl Acp {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().unwrap();
+        let mut child = spawned(|| cmd.spawn()).unwrap();
         let out = child.stdout.take().unwrap();
         let mut acp = Self {
             child,
@@ -722,7 +727,7 @@ async fn t87_serve_asks_before_a_protected_write() {
         cmd.env(var, p.home.path().join(dir));
     }
     let mut c = Stdio2 {
-        child: cmd.spawn().unwrap(),
+        child: spawned(|| cmd.spawn()).unwrap(),
         lines: None,
     };
     c.lines = Some(BufReader::new(c.child.stdout.take().unwrap()).lines());
