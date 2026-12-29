@@ -43,6 +43,61 @@ test("streamed text grows and ends as markdown", async ({ page }) => {
   expect(await violations(page)).toEqual([]);
 });
 
+// WebKit makes the drawing surface of the last tile anew when the height of what scrolls changes: at every streamed line
+// that was over 100 a second and 500 MB (docs/design/notes/perf-STREAM.md).
+test("what scrolls grows in whole tiles while the page follows an answer, and ends at its text", async ({ page }) => {
+  const script: AgentEvent[] = [
+    { type: "turn_started" },
+    ...Array.from({ length: 150 }, (_, i): AgentEvent => ({ type: "text_delta", text: `Paragraph ${i} of the answer.\n\n` })),
+    { type: "turn_finished", reason: { type: "completed" } },
+  ];
+  await page.addInitScript(() => {
+    const seen: { height: number; off: number; text: number; auto: boolean }[] = [];
+    (window as unknown as { seen: typeof seen }).seen = seen;
+    const look = () => {
+      const open = document.querySelector(".msg-assistant.streaming")?.closest(".block");
+      const main = document.querySelector<HTMLElement>("main.transcript");
+      const column = main?.firstElementChild as HTMLElement | null | undefined;
+      if (open && main && column && column.offsetHeight > main.clientHeight)
+        seen.push({ height: main.scrollHeight, off: column.offsetHeight - main.clientHeight - main.scrollTop, text: column.offsetHeight, auto: getComputedStyle(open).contentVisibility === "auto" });
+      setTimeout(look, 20);
+    };
+    look();
+  });
+  await open(page, { script, pace: 20 });
+  await expect(main(page)).toContainText("Paragraph 149");
+  await expect(main(page).locator(".streaming")).toHaveCount(0);
+  const seen = await page.evaluate(() => (window as unknown as { seen: { height: number; off: number; text: number; auto: boolean }[] }).seen);
+  expect(new Set(seen.map((s) => s.text)).size).toBeGreaterThan(20);
+  expect(seen.filter((s) => s.height % 512)).toEqual([]);
+  expect(seen.filter((s) => Math.abs(s.off) > 1)).toEqual([]);
+  expect(seen.filter((s) => s.auto)).toEqual([]);
+  // The end: nothing empty under the text, and the answer is a block like the others.
+  const rest = () => main(page).evaluate((el) => el.scrollHeight - (el.firstElementChild as HTMLElement).offsetHeight);
+  await expect.poll(rest).toBe(0);
+  await expect(main(page).locator(".block-open")).toHaveCount(0);
+});
+
+test("a reader who leaves the end of a streamed answer stays there, with nothing empty below", async ({ page }) => {
+  const script: AgentEvent[] = [
+    { type: "turn_started" },
+    ...Array.from({ length: 300 }, (_, i): AgentEvent => ({ type: "text_delta", text: `Paragraph ${i} of the answer.\n\n` })),
+  ];
+  await open(page, { script, pace: 20 });
+  await expect(main(page)).toContainText("Paragraph 60");
+  await main(page).hover();
+  await page.mouse.wheel(0, -600);
+  await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible();
+  const at = await main(page).evaluate((el) => el.scrollTop);
+  await expect(main(page)).toContainText("Paragraph 120");
+  expect(await main(page).evaluate((el) => el.scrollTop)).toBe(at);
+  // Below the text stands the button's own line, as before, and nothing else.
+  const below = await main(page).evaluate((el) => [el.scrollHeight - (el.firstElementChild as HTMLElement).offsetHeight, el.querySelector<HTMLElement>(".jump-latest")!.offsetHeight]);
+  expect(below[0]).toBe(below[1]);
+  await page.getByRole("button", { name: "Jump to latest" }).click();
+  await expect.poll(() => main(page).evaluate((el) => (el.firstElementChild as HTMLElement).offsetHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+});
+
 test("the motion stops while the window is hidden and goes on after", async ({ page }) => {
   const script: AgentEvent[] = [{ type: "turn_started" }, { type: "reasoning_delta", text: "check" }];
   await open(page, { script });

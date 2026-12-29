@@ -7,10 +7,10 @@ import "../base.css";
 import "./layout.css";
 import "../render/render.css";
 import "./controls.css";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { app, commandFor, MODE_WORDS, type AppState } from "../state/app";
 import { settingsData } from "../pages/settings/data";
-import { emptyChat, trustWaiting } from "../state/slot";
+import { emptyChat, onlyWords, trustWaiting } from "../state/slot";
 import { connection, slot, useStore, type ConnectionState } from "../state/store";
 import { visible } from "../text/visible";
 import { controller } from "../start";
@@ -38,6 +38,11 @@ import type { Combo } from "../terminal/frame";
 import { viewer } from "../render/Picture";
 import { ViewerHost } from "./Viewer";
 import { inApp } from "../wire/app";
+
+// Drawn again when something of theirs changes, not at every word of an answer.
+const Side = memo(Sidebar);
+const Status = memo(StatusStack);
+const Editor = memo(Composer);
 
 const WAITING: Record<ConnectionState["status"], string> = {
   unpaired: "Not paired.",
@@ -189,6 +194,9 @@ function Place({ page }: { page: Exclude<Page, "chat"> }) {
 export function App() {
   const state = useStore(connection, (s) => s);
   const view = useStore(slot, (s) => s);
+  // The slot for what stands around the transcript: the same object while only words of the answer arrive.
+  const calm = useRef(view);
+  if (!onlyWords(calm.current, view)) calm.current = view;
   const ui = useStore(app, (s: AppState) => s);
   const open = useStore(pages, (s) => s);
   const paletteOpen = useStore(palette, (s) => s.open);
@@ -252,7 +260,7 @@ export function App() {
   return (
     <div className="shell" data-connection={state.status}>
       {ui.panel === "sessions" && <div className="sheet-scrim" aria-hidden="true" onClick={() => app.setState({ panel: null })} />}
-      <Sidebar ready={ready} project={state.project?.name} />
+      <Side ready={ready} project={state.project?.name} />
       <div className="stage" hidden={!chat}>
         <div className="tm-chat" inert={docked && narrow}>
           <Header title={view.title} ready={ready} />
@@ -275,13 +283,13 @@ export function App() {
           )}
           <div className="dock">
             <div className="dock-inner">
-              <StatusStack slot={view} />
+              <Status slot={calm.current} />
               <CardHost pending={view.pending} busy={view.busy} />
               <div className="composer-wrap">
                 {ui.panel === "model" && <ModelPicker models={ui.models} settings={view.settings} />}
                 {ui.panel === "agent" && <AgentPicker agents={ui.agents} current={view.settings?.agent} />}
                 {ui.panel === "mode" && <ModeMenu mode={view.mode} yolo={ui.yoloAllowed} />}
-                <Composer slot={view} ready={ready} />
+                <Editor slot={calm.current} ready={ready} />
               </div>
               <KeyHints busy={view.busy} />
             </div>

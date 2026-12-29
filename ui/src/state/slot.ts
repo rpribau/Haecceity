@@ -868,6 +868,16 @@ function pick(e: { agent: string; model: string; thinking: boolean; reasoning_bu
   return { agent: e.agent, model: e.model, thinking: e.thinking, reasoning_budget: e.reasoning_budget };
 }
 
+/** Whether `b` is `a` with more words of the answer being written, and nothing else. */
+export function onlyWords(a: SlotState, b: SlotState): boolean {
+  const n = b.blocks.length;
+  const [was, is] = [a.blocks[n - 1], b.blocks[n - 1]];
+  if (a.blocks.length !== n || was?.kind !== "assistant" || is?.kind !== "assistant" || !was.streaming || !is.streaming || was.id !== is.id) return false;
+  for (let i = 0; i < n - 1; i++) if (a.blocks[i] !== b.blocks[i]) return false;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof SlotState>;
+  return [...keys].every((k) => k === "seq" || k === "blocks" || a[k] === b[k]);
+}
+
 /** Trust items waiting for the user: pending entries of the last `TrustState`, and those announced since. */
 export function trustWaiting(s: SlotState): number {
   return s.trust.filter((t) => t.status === "pending").length + s.trustPending.length;

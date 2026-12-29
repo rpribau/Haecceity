@@ -81,11 +81,11 @@ latest_version() {
     esac
 }
 
-sha256_of() {
+sha256_of() { # read as input: GNU marks the sum of a file with a backslash in its name
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d ' ' -f 1
+        sha256sum <"$1" | cut -d ' ' -f 1
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | cut -d ' ' -f 1
+        shasum -a 256 <"$1" | cut -d ' ' -f 1
     else
         die "neither sha256sum nor shasum is installed: cannot verify the download, so nothing was installed"
     fi
@@ -228,11 +228,14 @@ refuse_link() {
 ident() { stat -c '%d %i' "$1" 2>/dev/null || stat -f '%d %i' "$1" 2>/dev/null; }
 
 # Sets WORK to a private folder on the disk of the folder $1, since a rename needs one disk: $TMP, in the data folder,
-# else a new `.hae-install` there. `hae` keeps the agent's commands from writing either (crates/hae-core/src/isolation.rs).
+# else `.hae-install` there. `hae` keeps the agent's commands from writing either (crates/hae-core/src/isolation.rs).
 stage() {
+    unstage # of a file that failed
     WORK=$TMP
     disk=$(ident "$1/.") && ours=$(ident "$TMP/.") || return 1
-    [ "${disk%% *}" != "${ours%% *}" ] || return 0
+    [ "${disk%% *}" = "${ours%% *}" ] || beside "$1"
+}
+beside() {
     WORK="$1/.hae-install"
     rm -rf "$WORK" && mkdir -m 700 "$WORK" || return 1
     STAGE=$WORK
@@ -242,26 +245,50 @@ unstage() {
     STAGE=""
 }
 
-# Renames $1, from the private folder, to $2: a link there is replaced, not followed. Then what is at $2 must be the
-# file just made and no other, or this fails.
-move() {
+changing() {
+    say "another program is changing $1 while it is installed. Stop it (a command an agent left running?) and try again"
+}
+
+# Renames $1 to $2: a link there is replaced, not followed. Then what is at $2 must be the file just made and no other,
+# or this fails with 2. The caller holds $1 open (9<"$1"): Linux gives the number of a removed file to the next one made,
+# so without that a link put there after the rename can have the same number.
+renamed() {
     made=$(ident "$1") || return 1
     # GNU, then BSD, then a system with neither option.
     mv -fT "$1" "$2" 2>/dev/null || mv -fh "$1" "$2" 2>/dev/null ||
         { [ ! -L "$2" ] && [ ! -d "$2" ] && mv -f "$1" "$2"; } || return 1
-    [ "$(ident "$2")" = "$made" ] || {
-        [ ! -L "$2" ] || rm -f "$2"
-        say "another program is changing $2 while it is installed. Stop it (a command an agent left running?) and try again"
-        return 1
-    }
+    if [ -L "$2" ]; then
+        rm -f "$2"
+        return 2
+    fi
+    [ "$(ident "$2")" = "$made" ] || return 2
 }
 
-# Copies $1 to $2 with mode $3. A link or a folder at $2 is refused.
+# The same, and says so when another program is at $2.
+move() {
+    moved=0
+    renamed "$1" "$2" 9<"$1" || moved=$?
+    [ "$moved" != 2 ] || changing "$2"
+    return "$moved"
+}
+
+# Copies $1, a file in $TMP, to $2 with mode $3. A link or a folder at $2 is refused.
 place() {
     [ ! -L "$2" ] && [ ! -d "$2" ] && stage "${2%/*}" || return 1
-    cp "$1" "$WORK/new" && chmod "$3" "$WORK/new" || return 1
-    [ "$3" != 755 ] || starts "$WORK/new" "$2"
-    move "$WORK/new" "$2" || return 1
+    cp "$1" "$TMP/new" && chmod "$3" "$TMP/new" || return 1
+    [ "$3" != 755 ] || starts "$TMP/new" "$2"
+    # Two mounts of one disk (a bind mount) have one disk number, and `mv` copies between them: another file, so not
+    # accepted. Then, too, the file is made beside its place.
+    if [ -n "$STAGE" ] || ! renamed "$TMP/new" "$2" 9<"$TMP/new"; then
+        [ -n "$STAGE" ] || beside "${2%/*}" || return 1
+        cp "$1" "$WORK/new" && chmod "$3" "$WORK/new" && move "$WORK/new" "$2" || return 1
+        # A job of an older `hae` may write in that folder: the bytes must be those of the private copy.
+        [ "$(sha256_of "$2")" = "$(sha256_of "$1")" ] || {
+            rm -f "$2"
+            changing "$2"
+            return 1
+        }
+    fi
     unstage
 }
 

@@ -4,6 +4,7 @@
 .shell {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr); /* `auto` would measure the whole chat at every streamed word */
   height: 100vh;
   height: 100dvh;
   background: var(--paper);
@@ -403,6 +404,15 @@
   scrollbar-gutter: stable both-edges;
   font-size: var(--t-body);
   line-height: var(--lh-body);
+}
+
+/* While it follows a streamed answer, what scrolls grows in steps (`Transcript.tsx`, `STEP`) */
+.transcript-steps {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  visibility: hidden;
 }
 
 .column {

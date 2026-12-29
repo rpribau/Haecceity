@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, SeqEvent, SessionPromptParams, Snapshot } from "../src/gen";
-import { emptySlot, fromHistory, fromSnapshot, prompt, reduce, type Block, type SlotState, type ToolBlock } from "../src/state/slot";
+import { emptySlot, fromHistory, fromSnapshot, onlyWords, prompt, reduce, type Block, type SlotState, type ToolBlock } from "../src/state/slot";
 import { asking, childAsk, history, LABEL, record } from "../e2e/subagent-fixtures";
 
 const WIRE = join(process.cwd(), "../crates/hae-protocol/tests/wire");
@@ -246,5 +246,27 @@ describe("reduce", () => {
     ]);
     expect(summary(b.blocks)).toEqual(["tool write done: a.rs", "tool bash error: {}"]);
     expect((b.blocks[0] as { metadata?: { diff?: string } }).metadata?.diff).toBe("+x\n");
+  });
+});
+
+/** What stands around the transcript (sidebar, editor) is not drawn again while this holds (perf-STREAM). */
+describe("only_words_of_the_answer_arrived", () => {
+  const on = (s: SlotState, event: AgentEvent) => reduce(s, { seq: s.seq + 1, event });
+  const writing = on(on({ ...emptySlot, seq: 1 }, { type: "turn_started" }), { type: "text_delta", text: "a" });
+
+  it("more text of the open answer", () => {
+    expect(onlyWords(writing, on(writing, { type: "text_delta", text: "b" }))).toBe(true);
+    expect(onlyWords(writing, writing)).toBe(true);
+  });
+
+  it("nothing else", () => {
+    const others: AgentEvent[] = [
+      { type: "mode_changed", mode: "plan" },
+      { type: "turn_finished", reason: { type: "completed" } },
+      { type: "tool_call_started", call: { id: "c1", name: "read", arguments: "{}" } },
+    ];
+    for (const event of others) expect(onlyWords(writing, on(writing, event)), event.type).toBe(false);
+    expect(onlyWords({ ...emptySlot, seq: 1 }, writing)).toBe(false);
+    expect(onlyWords(writing, { ...writing, pending: [childAsk] })).toBe(false);
   });
 });

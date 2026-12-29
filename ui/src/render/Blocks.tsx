@@ -1,7 +1,7 @@
 // The transcript's turns (UI-DESIGN-2 §6.2): the request as the heading, the work log behind a hairline, prose at full
 // measure, the outcome at the end. Each block is memoised on its identity (only what changed re-renders while
 // streaming). The ask sits at its waiting work line (`AskSlot`, W3 fills it).
-import { createContext, memo, useContext, useMemo, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Todo } from "../gen";
 import { app } from "../state/app";
 import type { Block, Echo, ToolBlock } from "../state/slot";
@@ -232,6 +232,20 @@ interface Back {
   cut?: boolean;
 }
 
+/** The place of one item. What the model writes now is `block-open` (render.css), and for a moment after: the turn's end
+ * reads the answer whole, and laying it out anew in the same frame would make that one long. */
+function Place({ item, children }: { item: Item; children: ReactNode }) {
+  const open = (item.kind === "prose" || item.kind === "thinking") && item.block.streaming;
+  const [held, setHeld] = useState(open);
+  useEffect(() => {
+    if (open) return setHeld(true);
+    const later = setTimeout(() => setHeld(false), 500);
+    return () => clearTimeout(later);
+  }, [open]);
+  const steer = item.kind === "block" && item.block.kind === "steer";
+  return <div className={steer ? "block att-steer" : open || held ? "block block-open" : "block"}>{children}</div>;
+}
+
 /** One turn: consecutive work items share one hairline (`.work`); everything else stands at full measure. */
 function TurnView({ turn, steps, steering = [], back = false, foot, last = false, leaving, cut }: { turn: Turn; steps?: Todo[]; steering?: Echo[] } & Back) {
   const out: ReactNode[] = [];
@@ -242,9 +256,9 @@ function TurnView({ turn, steps, steering = [], back = false, foot, last = false
   };
   for (const item of turn.items) {
     const node = (
-      <div key={item.key} className={item.kind === "block" && item.block.kind === "steer" ? "block att-steer" : "block"}>
+      <Place key={item.key} item={item}>
         <ItemView item={item} turn={turn} />
-      </div>
+      </Place>
     );
     if (isWork(item)) work.push(node);
     else {

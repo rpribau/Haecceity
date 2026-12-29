@@ -53,11 +53,11 @@ export function Sidebar({ ready, project }: { ready: boolean; project?: string }
   useEffect(() => {
     if (ready && hasTeamCommand) void refreshTeam();
   }, [ready, hasTeamCommand, teamChanged]);
-  const view = useStore(slotStore, (s) => s);
   const place = useStore(pages, (s) => s.page);
-  const review = trustWaiting(view);
-  const current = view.sessionId;
-  const state = chatState(view);
+  const review = useStore(slotStore, trustWaiting);
+  const current = useStore(slotStore, (s) => s.sessionId);
+  const title = useStore(slotStore, (s) => s.title);
+  const state = useStore(slotStore, chatState);
   const go = (to: () => void) => () => {
     closeSheet();
     to();
@@ -141,7 +141,7 @@ export function Sidebar({ ready, project }: { ready: boolean; project?: string }
                   <ChatRow
                     key={s.id}
                     // The open chat's title is the slot's: a rename shows at once, before the list is read again.
-                    chat={mine && view.title ? { ...s, title: view.title } : s}
+                    chat={mine && title ? { ...s, title } : s}
                     state={mine ? state : null}
                     here={mine && place === "chat"}
                     // Offered where the host takes a person's writes (`attach` in `initialize` has the same gate).

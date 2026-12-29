@@ -20,6 +20,10 @@ import type { CardProposed, Echo } from "../state/slot";
 import { AskSlot } from "./places";
 
 export const WINDOW = 200;
+/** WebKit draws what scrolls in tiles 512 px high and cuts the last one to the height of the content: text that grows by a
+ * line needs new surfaces at every line, over 100 a second and hundreds of MB. So while the page follows a streamed
+ * answer that height goes up in whole tiles, and the page stays at the end of the text, above what is empty. */
+const STEP = 512;
 
 export interface TranscriptProps {
   blocks: Block[];
@@ -76,11 +80,26 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
   const atBottom = useRef(true);
   const [away, setAway] = useState(false);
   const start = Math.max(0, blocks.length - shown);
+  const last = blocks.at(-1);
+  const writing = useRef(false);
+  writing.current = last?.kind === "assistant" && last.streaming;
 
-  useLayoutEffect(() => {
+  const steps = useRef(0);
+  const spacer = useRef<HTMLDivElement>(null);
+  const follow = () => {
     const el = main.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [blocks, steering, went, hold]);
+    const column = el?.firstElementChild as HTMLElement | null | undefined;
+    if (!el || !column) return;
+    const height = column.offsetHeight;
+    const next = writing.current && atBottom.current && height > el.clientHeight ? Math.ceil(height / STEP) * STEP : 0;
+    if (next !== steps.current) {
+      steps.current = next;
+      // Its own height, not a variable on the transcript: every element of the chat would take that one again.
+      spacer.current!.style.height = `${next}px`;
+    }
+    if (atBottom.current) el.scrollTop = next ? height - el.clientHeight : el.scrollHeight;
+  };
+  useLayoutEffect(follow, [blocks, steering, went, hold]);
 
   // Blocks are drawn at a 48 px placeholder height first (`content-visibility`), so a turn that lands in one frame
   // grows after the layout effect above: keep following while the reader is at the bottom (UI7v found bug 1).
@@ -89,7 +108,7 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
     const column = el?.firstElementChild;
     if (!el || !column || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (atBottom.current) el.scrollTop = el.scrollHeight;
+      follow();
     });
     observer.observe(column);
     return () => observer.disconnect();
@@ -98,8 +117,10 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
   const onScroll = () => {
     const el = main.current;
     if (!el) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    const end = steps.current ? (el.firstElementChild as HTMLElement).offsetHeight : el.scrollHeight;
+    atBottom.current = end - el.scrollTop - el.clientHeight < 40;
     setAway(!atBottom.current);
+    if (steps.current) follow(); // not into what is empty; and it goes when the reader leaves the end
   };
 
   return (
@@ -138,6 +159,7 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
           </div>
         )}
       </div>
+      <div className="transcript-steps" ref={spacer} aria-hidden="true" />
       {away && (
         <button
           type="button"

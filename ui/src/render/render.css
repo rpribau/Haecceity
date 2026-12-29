@@ -9,6 +9,13 @@
   overflow-clip-margin: 260px;
 }
 
+/* What is being written is on the screen, so there is nothing to skip; and `auto` gives it a drawing layer as tall as
+   itself, which WebKit makes anew at every line (docs/design/notes/perf-STREAM.md). */
+.block-open {
+  display: flow-root;
+  content-visibility: visible;
+}
+
 .plain {
   margin: 0;
   white-space: pre-wrap;

@@ -7,6 +7,8 @@
 # first start after an install, timed. Every run has a HOME of its own in the temp directory, so nothing reaches the
 # real ~/Applications. On macOS the app's program is a real one (cc) and codesign is the system's; elsewhere both are
 # stand-ins. Run from anywhere: sh scripts/test-install.sh
+# GNU=1 on macOS: the script meets a `stat` and a `mv` that take GNU's options and refuse BSD's, as on Linux. They show
+# which arm of the script runs, not what Linux's own tools and file systems do: only a run on Linux shows that.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,9 +17,13 @@ SH=${SH:-sh} # the shell that runs install.sh: SH=dash sh scripts/test-install.s
 W=$(mktemp -d "${TMPDIR:-/tmp}/hae-install-test.XXXXXX")
 PID=""
 WATCH=""
+DISK=""
 cleanup() {
     [ -z "$WATCH" ] || kill "$WATCH" 2>/dev/null || true
     [ -z "$PID" ] || kill "$PID" 2>/dev/null || true
+    if [ -n "$DISK" ]; then
+        if [ -n "$MAC" ]; then hdiutil detach -quiet -force "$DISK" || true; else rm -rf "$DISK"; fi
+    fi
     rm -rf "$W"
 }
 trap cleanup EXIT
@@ -42,6 +48,34 @@ if [ -z "$MAC" ]; then
     printf '#!/bin/sh\nexit 0\n' >"$W/fakebin/codesign"
     printf '#!/bin/sh\nexit 1\n' >"$W/fakebin/xattr"
     chmod +x "$W/fakebin/codesign" "$W/fakebin/xattr"
+fi
+
+MV=/bin/mv STAT=/usr/bin/stat # what the stand-ins below start
+if [ -n "$MAC" ] && [ -n "${GNU:-}" ]; then
+    MV="$W/fakebin/mv" STAT="$W/fakebin/stat"
+    # GNU's `stat -f` is about the file system: the format is a file it does not find, and the rest is printed all the
+    # same, with the free blocks, which change from one call to the next.
+    cat >"$STAT" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -c) exec /usr/bin/stat -f "$2" "$3" ;;
+    -f)
+        echo "stat: cannot read file system information for '$2': No such file or directory" >&2
+        [ ! -e "$3" ] || printf '  File: "%s"\nBlocks: Total: 1 Free: %s\n' "$3" "$$"
+        exit 1
+        ;;
+esac
+exit 1
+EOF
+    cat >"$MV" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -fT) [ -L "$3" ] || [ ! -d "$3" ] || exit 1 && exec /bin/mv -fh "$2" "$3" ;;
+    -fh) echo "mv: invalid option -- 'h'" >&2 && exit 1 ;;
+esac
+exec /bin/mv "$@"
+EOF
+    chmod +x "$STAT" "$MV"
 fi
 
 fake_app() { # version, output file
@@ -499,8 +533,33 @@ else fail "T134-006, all: rounds$bad: $(cat "$W/out")"; fi
 
 # A link put at `hae` between the check and the rename is replaced; one put there after it is seen. Stand-ins for `mv`.
 mkdir -p "$W/before" "$W/after"
-printf '#!/bin/sh\nfor to; do :; done\nln -sfn "$OWN" "$to" 2>/dev/null\nexec /bin/mv "$@"\n' >"$W/before/mv"
-printf '#!/bin/sh\nfor to; do :; done\n/bin/mv "$@" || exit\nrm -f "$to"\nln -s "$OWN" "$to"\n' >"$W/after/mv"
+cat >"$W/before/mv" <<EOF
+#!/bin/sh
+for to; do :; done
+ln -sfn "\$OWN" "\$to" 2>/dev/null
+exec "$MV" "\$@"
+EOF
+cat >"$W/after/mv" <<EOF
+#!/bin/sh
+for to; do :; done
+rm -f "$W/reused"
+"$MV" "\$@" || exit
+[ -z "$MAC" ] || number=\$(/usr/bin/stat -f '%d %i' "\$to")
+rm -f "\$to"
+ln -s "\$OWN" "\$to"
+# LNX6: ext4 gives the number of a removed file to the next one, unless a process still holds that file open. No file
+# system of macOS does, so there the \`stat\` beside this one says it, by the same rule.
+[ -z "$MAC" ] || /usr/sbin/lsof -nP -p "\$PPID" -F i | grep -qx "i\${number#* }" || echo "\$number" >"$W/reused"
+EOF
+if [ -n "$MAC" ]; then
+    cat >"$W/after/stat" <<EOF
+#!/bin/sh
+for path; do :; done
+if [ -f "$W/reused" ] && [ -L "\$path" ]; then exec cat "$W/reused"; fi
+exec "$STAT" "\$@"
+EOF
+    chmod +x "$W/after/stat"
+fi
 for when in before after; do
     fresh "swapped $when"
     sed "s|\$OWN|$H/project|" "$W/$when/mv" >"$W/$when/mv.new"
@@ -521,14 +580,10 @@ done
 # `stat` gives the data folder another disk.
 fresh "two disks"
 mkdir -p "$W/disks"
-cat >"$W/disks/stat" <<'EOF'
+cat >"$W/disks/stat" <<EOF
 #!/bin/sh
 for path; do :; done
-case "$1$path" in
-    -c*) exit 1 ;;
-    *'/.install.'*/.) echo "0 1" ;;
-    *) /usr/bin/stat -f "$2" "$path" 2>/dev/null || /usr/bin/stat -c "$2" "$path" ;;
-esac
+case "\$path" in *'/.install.'*/.) echo "0 1" ;; *) exec "$STAT" "\$@" ;; esac
 EOF
 chmod +x "$W/disks/stat"
 ln -s "$H/project" "$H/.local/bin/.hae-install"
@@ -539,6 +594,66 @@ if [ "$st" = 0 ] && [ "$("$H/.local/bin/hae")" = "hae 9.9.9 (fake)" ] && [ "$(ls
     [ "$(ls "$H/Applications")" = Haecceity.app ] && [ ! -e "$H/Applications/.hae-install" ] && ! leftover; then
     pass "another disk: a folder of its own beside the place, a planted link there not followed"
 else fail "two disks: status $st: $(cat "$W/out") $(ls -lA "$H/.local/bin" "$H/project" | tr '\n' ' ')"; fi
+
+# The same, and a job of an older `hae` writes in that folder: its bytes are never installed, nor started.
+fresh "two disks, watched"
+printf '#!/bin/sh\necho ran >"%s/ran"\n' "$H" >"$H/project/own"
+cat >"$W/disks/chmod" <<EOF
+#!/bin/sh
+/bin/chmod "\$@" || exit
+case "\$2" in */.hae-install/new) cat "$H/project/own" >"\$2" ;; esac
+EOF
+chmod +x "$W/disks/chmod"
+MORE_PATH="$W/disks"
+HAE_NO_APP=1 HAE_VERSION=9.9.9 run Darwin arm64
+HAE_NO_APP='' MORE_PATH=''
+if [ "$st" = 1 ] && has 'another program is changing' && ! has 'installed /' && [ ! -e "$H/.local/bin/hae" ] &&
+    [ ! -e "$H/ran" ] && ! leftover; then
+    pass "another disk: bytes changed in that folder are not installed"
+else fail "two disks, watched: status $st: $(cat "$W/out") $(ls -lA "$H/.local/bin" | tr '\n' ' ')"; fi
+
+# Two mounts of one disk: one disk number, but `mv` copies. A stand-in for `mv` copies from the data folder.
+fresh "two mounts"
+mkdir -p "$W/mounts"
+cat >"$W/mounts/mv" <<EOF
+#!/bin/sh
+for to; do from=\${last:-}; last=\$to; done
+case "\$from" in
+    */.install.*) rm -f "\$to" && cp -p "\$from" "\$to" && rm -f "\$from" ;;
+    *) exec "$MV" "\$@" ;;
+esac
+EOF
+chmod +x "$W/mounts/mv"
+MORE_PATH="$W/mounts"
+HAE_NO_APP=1 HAE_VERSION=9.9.9 run Darwin arm64
+HAE_NO_APP='' MORE_PATH=''
+if [ "$st" = 0 ] && [ "$("$H/.local/bin/hae")" = "hae 9.9.9 (fake)" ] && ! has 'another program' && ! leftover; then
+    pass "two mounts of one disk: no false alarm"
+else fail "two mounts: status $st: $(cat "$W/out")"; fi
+
+# A real second disk, and no stand-in: memory on Linux, a small disk image on macOS.
+fresh "real disks"
+if [ -n "$MAC" ]; then
+    mkdir "$W/disk"
+    if hdiutil create -quiet -size 8m -fs HFS+ -volname hae-install-test "$W/disk.dmg" &&
+        hdiutil attach -quiet -nobrowse -mountpoint "$W/disk" "$W/disk.dmg"; then DISK="$W/disk"; fi
+else
+    DISK=$(mktemp -d /dev/shm/hae-install-test.XXXXXX 2>/dev/null) || DISK=""
+fi
+disk_of() { stat -c %d "$1" 2>/dev/null || stat -f %d "$1"; }
+if [ -z "$DISK" ] || [ "$(disk_of "$DISK")" = "$(disk_of "$W")" ]; then
+    printf 'skip a real second disk: none here\n'
+else
+    mkdir "$DISK/bin"
+    ln -s "$H/project" "$DISK/bin/.hae-install"
+    DIR="$DISK/bin"
+    HAE_NO_APP=1 HAE_VERSION=9.9.9 run Darwin arm64
+    HAE_NO_APP='' DIR=''
+    if [ "$st" = 0 ] && [ "$(sh "$DISK/bin/hae")" = "hae 9.9.9 (fake)" ] && [ "$(ls -A "$DISK/bin")" = hae ] &&
+        [ "$(ls -A "$H/project")" = file ] && ! leftover; then
+        pass "a real second disk: installed, nothing left"
+    else fail "real disks: status $st: $(cat "$W/out") $(ls -lA "$DISK/bin" | tr '\n' ' ')"; fi
+fi
 
 [ "$fails" = 0 ] || {
     echo "$fails failed"

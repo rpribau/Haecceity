@@ -178,7 +178,8 @@ The limits of 0.3.1 still hold, but for those marked there as fixed or changed i
   Documents, Desktop or Downloads. Linux has no app yet.
 - The window saves no files: use `hae team export` for the board. Opened with `hae app`, it may show a plain icon in the Dock. Moved out of
   `~/Applications`, it is no longer updated or removed by the script.
-- Its memory, speed and CPU were not judged on a quiet machine yet.
+- Judged on a quiet machine: start, memory and CPU at rest are within budget, but while a long answer streams very fast it uses more CPU than
+  planned (about 49 % of a core, against 40 %).
 
 **Terminals in the page**
 
@@ -465,8 +466,16 @@ a security round is fixed by the entry that names its number.
   streams, and size. It judges only on a quiet machine with the screen unlocked, and says so otherwise.
 - A smoke test of the whole app (window, page, engine, a scripted model), and a CI job that runs it on macOS and, on a virtual
   screen, on Linux. The Linux jobs also install `screen`, for the isolation's tests.
-- Known limits: the times, memory and CPU of the app have not been judged on a quiet machine yet, and the cost while an answer streams is not
-  measured. The app adds a little more than the planned 2 MB to the download.
+- Known limits: on a quiet machine (`docs/design/notes/measure-app.md`) start, memory and CPU at rest and the download are within budget; while
+  an answer streams, CPU is over it.
+
+#### Fixed (perf-STREAM, the desktop app while an answer streams)
+
+- The app's memory while a long answer streams falls from about 760 to 400 MB (budget 500): WebKit made new drawing surfaces for every line.
+  What scrolls grows in whole tiles while the page follows the text, and the open answer has no layer of its own.
+- The sidebar and the editor are no longer drawn again for every word, and the page no longer measures the whole chat for its height.
+- Known limits: at 1,300 characters a second CPU is still over its budget (49 % of a core for 40, the page's process 30 for 25). At about 100
+  tokens a second it is within it (`docs/design/notes/perf-STREAM.md`).
 
 #### Added (CB1, what fills the window, and taking back an "always")
 
@@ -1325,6 +1334,13 @@ a security round is fixed by the entry that names its number.
   list. Open in 0.3.1 too.
 
 ### Detail: security
+
+#### Security (fix-LNX6: the install line on Linux)
+
+- On Linux the install line could say "installed" when another program had put a link at `~/.local/bin/hae` just after it. It
+  sees that now, and fails (T134-006).
+- A data folder and an install folder on two mounts of one disk no longer stop it with "another program is changing". On two disks,
+  the installed bytes are checked against the private copy, and a program is started once from there only.
 
 #### Security (fix-T134a: three findings of the retest)
 
