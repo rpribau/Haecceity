@@ -110,6 +110,91 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, usize>) {
     }
 }
 
+/// The paths the public export leaves out: `NOT_PUBLIC` in scripts/public-tree.sh, the one list.
+fn left_out_paths(root: &Path) -> Vec<String> {
+    let script = std::fs::read_to_string(root.join("scripts/public-tree.sh"))
+        .expect("scripts/public-tree.sh");
+    let body = script
+        .split("NOT_PUBLIC=\"")
+        .nth(1)
+        .expect("NOT_PUBLIC=\" in scripts/public-tree.sh");
+    body.split('"')
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a KNOWN entry is required. A file under a path the export leaves out is required only when that path
+/// is in the tree (`present`); the other files are always required. None of the left-out paths is nested.
+fn required(file: &str, left_out: &[String], present: &dyn Fn(&str) -> bool) -> bool {
+    match left_out
+        .iter()
+        .find(|p| file == p.as_str() || file.starts_with(&format!("{p}/")))
+    {
+        Some(p) => present(p),
+        None => true,
+    }
+}
+
+/// The required entries whose file is not found.
+fn gone<'a>(
+    known: &'a BTreeMap<String, usize>,
+    found: &BTreeMap<String, usize>,
+    left_out: &[String],
+    present: &dyn Fn(&str) -> bool,
+) -> Vec<&'a String> {
+    known
+        .keys()
+        .filter(|f| !found.contains_key(*f) && required(f, left_out, present))
+        .collect()
+}
+
+#[test]
+fn a_file_under_a_path_the_export_leaves_out_is_required_only_when_that_path_is_in_the_tree() {
+    let left_out = ["bench", "CLAUDE.md"].map(str::to_owned);
+    let none = |_: &str| false;
+    let bench_in = |p: &str| p == "bench";
+    let claude_in = |p: &str| p == "CLAUDE.md";
+    assert!(!required("bench/hae_harbor/agent.py", &left_out, &none));
+    assert!(required("bench/hae_harbor/agent.py", &left_out, &bench_in));
+    assert!(!required(
+        "bench/hae_harbor/agent.py",
+        &left_out,
+        &claude_in
+    ));
+    assert!(
+        required("benchmarks/run.rs", &left_out, &none),
+        "a folder is a whole path component"
+    );
+    assert!(required("crates/hae/tests/t1.rs", &left_out, &none));
+    assert!(!required("CLAUDE.md", &left_out, &none));
+    assert!(required("CLAUDE.md", &left_out, &claude_in));
+}
+
+#[test]
+fn a_known_file_that_is_gone_fails_unless_the_export_leaves_its_folder_out() {
+    let left_out = ["bench"].map(str::to_owned);
+    let known = BTreeMap::from([("bench/a.py".to_owned(), 1), ("crates/x.rs".to_owned(), 1)]);
+    let found = BTreeMap::new();
+    let none = |_: &str| false;
+    assert_eq!(gone(&known, &found, &left_out, &none), vec!["crates/x.rs"]);
+    let bench_in = |p: &str| p == "bench";
+    assert_eq!(
+        gone(&known, &found, &left_out, &bench_in),
+        vec!["bench/a.py", "crates/x.rs"]
+    );
+}
+
+#[test]
+fn the_left_out_paths_are_read_from_the_export_script() {
+    let paths = left_out_paths(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    for p in ["bench", "docs/design", "CLAUDE.md"] {
+        assert!(paths.iter().any(|l| l == p), "{p} in {paths:?}");
+    }
+}
+
 #[test]
 fn every_place_that_clears_the_environment_is_known() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -125,12 +210,13 @@ fn every_place_that_clears_the_environment_is_known() {
         .filter(|(file, n)| known.get(*file) != Some(n))
         .map(|(file, n)| format!("    (\"{file}\", {n}),"))
         .collect();
-    let gone: Vec<&String> = known.keys().filter(|f| !found.contains_key(*f)).collect();
+    let present = |p: &str| root.join(p).exists();
+    let missing = gone(&known, &found, &left_out_paths(&root), &present);
     assert!(
-        changed.is_empty() && gone.is_empty(),
+        changed.is_empty() && missing.is_empty(),
         "A place that starts a program with a cleared or rebuilt environment is new or gone. Check \
          that it gives a temporary HOME, never the person's, and that no release `hae` is started \
-         there; then update KNOWN.\nNow:\n{}\nGone: {gone:?}",
+         there; then update KNOWN.\nNow:\n{}\nGone: {missing:?}",
         changed.join("\n")
     );
 }

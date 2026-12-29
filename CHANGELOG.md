@@ -147,7 +147,8 @@ What you will notice:
 - Two processes no longer damage each other's web index, and two crawlers no longer ask for the same page twice. A search says when a site's
   own delay let it read one page only.
 - The set-up takes any model a provider offers.
-- The public export scan is clean (fix-PUB2): a team test's fake time is near 1 700 000 000, the chat reader's test frames are a copy in the crate's own fixtures, and the docs of the eval, sandbox and web sources no longer name private files.
+- The public export scan is clean (fix-PUB2): a team test's fake time is near 1 700 000 000, the chat reader's test frames are a copy in the crate's own fixture
+- The public tree's test of the places that clear the environment (T117-003) no longer names `bench/` files the export leaves out (fix-PUB3); a file under a left-out folder is required only when the folder is in the trees, and the docs of the eval, sandbox and web sources no longer name private files.
 
 ### Security
 
@@ -932,6 +933,14 @@ a security round is fixed by the entry that names its number.
   what was typed.
 
 ### Detail: changed
+
+#### Changed (dev-ICON, the desktop app's icon)
+
+- **The icon is the whole mark**, both portraits, on a body with the system's own shape and margin. Before, it was a square cut out
+  of the logo, which cut the hair, the shoulders and the red figure at the edge. The mark is drawn sharp at 1024 pixels, with a
+  simpler face at 32.
+- macOS 26 no longer puts it on a grey tray at 16 and 32 pixels, as in a Finder list on a screen that is not Retina.
+- The icon weighs 0.16 MB of the download, from 0.35 MB. On Linux it has a smaller margin and no shadow.
 
 #### Changed (DA4, long streamed answers in the page)
 

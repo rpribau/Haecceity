@@ -109,7 +109,8 @@ that Apple has not checked. Everybody uses the install line.
 - The bundle identifier, `app.haecceity.desktop`, is in `Info.plist` and in `install.sh` (`APP_ID`), which knows its own
   app by it. Change both together, and only before the first release that has the app: afterwards the script would take
   the installed app for the person's own and leave it there.
-- The icon is drawn from the mark: `swift packaging/icon.swift docs/assets/logo.png packaging`.
+- The icons are drawn from the mark: `swift -O packaging/icon.swift docs/assets/logo.png packaging`. Do not pack the `.icns` with
+  `iconutil`: it makes the file more than twice as heavy, and its 16 and 32 at 1x get a grey tray on macOS 26.
 - Linux archives have no desktop app until its window passes its smoke test there. To add it, give the two Linux lines of
   the matrix in `release.yml` the `app` value that the comment above them names. `install.sh` then writes the menu entry.
 
