@@ -3,10 +3,12 @@
 //! [`crate::MemStore`] (KC0b; the test double every package uses) and [`crate::SqliteStore`] (KC1;
 //! the store of record). The engine holds an `Arc<dyn Store>`.
 
+use crate::folder::FolderFacts;
 use crate::map::MapFacts;
 use crate::query::{Answer, Overview, Query, Seeds};
 use crate::types::{Applied, Batch, Edge, FileSeen, Forgotten, KnowledgeError, Made, Node, Stats};
 use std::path::Path;
+use std::time::Instant;
 
 pub type Result<T> = std::result::Result<T, KnowledgeError>;
 
@@ -142,6 +144,21 @@ pub trait Store: Send + Sync {
     fn mark_session_form(&self, session: &str, form: i8) -> Result<()> {
         let _ = (session, form);
         Ok(())
+    }
+
+    // ---- A folder a person attaches (ATTACH-STEER-IMAGES.md §6, `[A22]`; AT3b). Read-only, on
+    // the reader connection, so neither waits behind a build. The default has no file. ----
+
+    /// The live files below `dir` (project-relative, no `/` at its end; `""`: the project), by
+    /// path, with their size.
+    fn files_under(&self, dir: &str) -> Result<Vec<(String, u64)>> {
+        let _ = dir;
+        Ok(Vec::new())
+    }
+    /// What the map says of the folder `dir`; `None` when `deadline` passed first.
+    fn folder_facts(&self, dir: &str, deadline: Instant) -> Result<Option<FolderFacts>> {
+        let _ = (dir, deadline);
+        Ok(Some(FolderFacts::default()))
     }
 }
 

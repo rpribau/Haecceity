@@ -390,7 +390,15 @@ fn main() -> ExitCode {
         .build()
     {
         Ok(runtime) => {
-            let run = std::panic::AssertUnwindSafe(|| runtime.block_on(start()));
+            let run = std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(async {
+                    #[cfg(unix)]
+                    let code = until_signal(start()).await;
+                    #[cfg(not(unix))]
+                    let code = start().await;
+                    code
+                })
+            });
             std::panic::catch_unwind(run).unwrap_or_else(|panic| match closed_pipe(&*panic) {
                 // what a shell reports for a program its closed pipe stopped (128 + SIGPIPE)
                 true => ExitCode::from(141),
@@ -402,6 +410,42 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// T114: no command outlives `hae`. A signal that would end it stops them first (they have sessions
+/// of their own, so the terminal's signal does not reach them). `serve` ends on Ctrl+C by itself.
+#[cfg(unix)]
+async fn until_signal(work: impl Future<Output = ExitCode>) -> ExitCode {
+    use tokio::signal::unix::{SignalKind, signal};
+    let serve = matches!(
+        Cli::try_parse().map(|c| c.command),
+        Ok(Some(Command::Serve { stdio: false, .. }))
+    );
+    let stop = || async {
+        let _ = tokio::task::spawn_blocking(hae_config::tree::stop_all).await;
+    };
+    let (Ok(mut term), Ok(mut hangup)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::hangup()),
+    ) else {
+        return work.await;
+    };
+    let mut interrupt = (!serve)
+        .then(|| signal(SignalKind::interrupt()).ok())
+        .flatten();
+    let number = tokio::select! {
+        code = work => {
+            stop().await;
+            return code;
+        }
+        _ = term.recv() => SignalKind::terminate(),
+        _ = hangup.recv() => SignalKind::hangup(),
+        Some(_) = async { interrupt.as_mut()?.recv().await } => SignalKind::interrupt(),
+    };
+    // `work` is dropped: the front end says nothing about what the stop does to the turn.
+    stop().await;
+    // Not a return: the runtime would wait for whatever blocks on the terminal or a pipe.
+    std::process::exit(128 + number.as_raw_value())
 }
 
 /// Whether a panic is `print!` or `eprint!` finding its pipe closed.

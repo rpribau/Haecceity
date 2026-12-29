@@ -19,6 +19,11 @@ address?: string | null,
  */
 elsewhere?: string | null, 
 /**
+ * The host the sign-in's code goes to and the token comes from, when it is neither that of
+ * `open` nor the server's (T92-001).
+ */
+receiver?: string | null, 
+/**
  * A device flow's code the person types there.
  */
 code?: string | null, expires_ms: number, };

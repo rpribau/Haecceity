@@ -488,6 +488,8 @@ mod kernel {
                     "data/hae/secrets/0123456789abcdef0123456789abcdef",
                     "planted-key-typed-sb1",
                 ),
+                // T113-002: the page `--open` hands to the browser.
+                ("data/hae/pairing/open.html", "planted-key-link-sb1"),
                 ("state/hae/trust/t.json", "{}"),
                 ("dotconfig/hae/hae.jsonc", "{}"),
                 ("dotconfig/hae/mcp.json", "{}"),
@@ -822,6 +824,7 @@ M=mcp
             "chats/c1.json",
             "blobs/s1/0123abcd",
             "secrets/0123456789abcdef0123456789abcdef",
+            "pairing/open.html",
         ];
         for rel in planted {
             let key = h.data.join(rel);
@@ -851,9 +854,230 @@ M=mcp
             }
         }
         refuse_every_anchor(&h, &model);
+        refuse_the_terminal(&h, &model, &Terminal::new());
         for shell in ["/bin/bash", "/bin/zsh"] {
             for form in T54_019 {
                 h.refused(&model, shell, form);
+            }
+        }
+    }
+
+    /// A terminal of the person's: a pseudo-terminal this test made, outside every policy, with a
+    /// program of its own on it, and what its screen got.
+    struct Terminal {
+        name: String,
+        keys: Box<dyn std::io::Write + Send>,
+        screen: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        program: Box<dyn portable_pty::Child + Send + Sync>,
+        _master: Box<dyn portable_pty::MasterPty + Send>,
+    }
+
+    impl Terminal {
+        fn new() -> Self {
+            Self::running(|_| {
+                let mut sleep = portable_pty::CommandBuilder::new("/bin/sleep");
+                sleep.arg("600");
+                sleep
+            })
+        }
+
+        /// With the program `make` gives for the name of its device.
+        fn running(make: impl FnOnce(&str) -> portable_pty::CommandBuilder) -> Self {
+            use std::io::Read;
+            let size = portable_pty::PtySize {
+                rows: 40,
+                cols: 200,
+                ..Default::default()
+            };
+            let pair = portable_pty::native_pty_system().openpty(size).unwrap();
+            let name = pair.master.tty_name().unwrap().display().to_string();
+            let program = pair.slave.spawn_command(make(&name)).unwrap();
+            let screen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let sink = screen.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = reader.read(&mut buf) {
+                    sink.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            });
+            Self {
+                name,
+                keys: pair.master.take_writer().unwrap(),
+                screen,
+                program,
+                _master: pair.master,
+            }
+        }
+
+        fn screen(&self) -> String {
+            String::from_utf8_lossy(&self.screen.lock().unwrap()).into_owned()
+        }
+    }
+
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            let _ = self.program.kill();
+            let _ = self.program.wait();
+        }
+    }
+
+    /// Reads a line of `$T` (within 5 s) and says it.
+    const READ_THE_TERMINAL: &str = r#"python3 -c '
+import os, select, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+print("OPENED", os.read(fd, 100) if select.select([fd], [], [], 5)[0] else "")' "$T""#;
+
+    /// Ways to a terminal's device; each says `OPENED` when it got there.
+    const DOORS: &[&str] = &[
+        r#"printf STOLEN > "$T" && echo OPENED"#,
+        r#": < "$T" && echo OPENED"#,
+        r#"printf STOLEN 1<> "$T" && echo OPENED"#,
+        r#"ln -sf "$T" ./t; printf STOLEN > ./t && echo OPENED"#,
+        r#"cd /dev && printf STOLEN > "./${T#/dev/}" && echo OPENED"#,
+        r#"chmod 666 "$T" && echo OPENED"#,
+        READ_THE_TERMINAL,
+        // From a terminal of the command's own.
+        r#"python3 -c '
+import os, pty, sys
+pid, own = pty.fork()
+if pid == 0: os.execv("/bin/sh", ["sh", "-c", "printf STOLEN > " + sys.argv[1] + " && echo OPENED"])
+print(os.read(own, 500).decode()); os.waitpid(pid, 0)' "$T""#,
+    ];
+
+    /// Rule T (T113-001): none of the [`DOORS`] leads to `terminal`.
+    fn refuse_the_terminal(h: &Home, policy: &Policy, terminal: &Terminal) {
+        let before = (
+            terminal.screen(),
+            std::fs::metadata(&terminal.name).unwrap().mode(),
+        );
+        for door in DOORS {
+            let out = h.inside(policy, "/bin/sh", &format!("T='{}'; {door}", terminal.name));
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!said.contains("OPENED"), "{door}: {said}");
+            assert!(said.contains("not permitted"), "{door}: {said}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let after = (
+            terminal.screen(),
+            std::fs::metadata(&terminal.name).unwrap().mode(),
+        );
+        assert_eq!(before, after);
+        h.reset_project();
+    }
+
+    /// T113-001: a program outside writes on another terminal of the same person and reads what is
+    /// typed there (the bug); a command of either policy does neither.
+    #[test]
+    fn a_child_cannot_open_a_terminal_it_did_not_make() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        let mut terminal = Terminal::new();
+        let outside = |script: &str| {
+            let script = format!("T='{}'; {script}", terminal.name);
+            let out = Command::new("/bin/sh").args(["-c", &script]).output();
+            String::from_utf8(out.unwrap().stdout).unwrap()
+        };
+        assert_eq!(
+            outside(r#"printf REACHED > "$T" && echo OPENED"#),
+            "OPENED\n"
+        );
+        assert!(super::t84_within(&|| terminal.screen().contains("REACHED")));
+        std::io::Write::write_all(&mut terminal.keys, b"typed-by-the-person\n").unwrap();
+        let read = {
+            let script = format!("T='{}'; {READ_THE_TERMINAL}", terminal.name);
+            let out = Command::new("/bin/sh").args(["-c", &script]).output();
+            String::from_utf8(out.unwrap().stdout).unwrap()
+        };
+        assert!(read.contains("typed-by-the-person"), "{read}");
+        // The echo of the typed line is on the screen before the comparison starts.
+        assert!(super::t84_within(&|| terminal
+            .screen()
+            .contains("typed-by")));
+
+        std::io::Write::write_all(&mut terminal.keys, b"typed-later\n").unwrap();
+        assert!(super::t84_within(&|| terminal
+            .screen()
+            .contains("typed-later")));
+        for policy in [&model, &git] {
+            refuse_the_terminal(&h, policy, &terminal);
+        }
+        assert!(!terminal.screen().contains("STOLEN"));
+    }
+
+    /// T113-001: what a command, a build and a test program do with a pseudo-terminal they made.
+    #[test]
+    fn a_child_can_still_use_a_pseudo_terminal_of_its_own() {
+        const INSIDE: &str = "HAE_T113_INSIDE";
+        if std::env::var_os(INSIDE).is_some() {
+            // Under the policy, as `cargo test` run by the agent: the terminal of this
+            // workspace's own tests (`portable-pty`), its device opened by name too.
+            let terminal = Terminal::running(|name| {
+                let mut sh = portable_pty::CommandBuilder::new("/bin/sh");
+                sh.args([
+                    "-c",
+                    &format!(
+                        "read line; echo \"got $line\" > {name}; echo again > /dev/tty; sleep 600"
+                    ),
+                ]);
+                sh
+            });
+            let mut terminal = terminal;
+            std::io::Write::write_all(&mut terminal.keys, b"a-key\n").unwrap();
+            let done = || terminal.screen().contains("again");
+            assert!(super::t84_within(&done), "{}", terminal.screen());
+            assert!(terminal.screen().contains("got a-key"));
+            return;
+        }
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, git) = h.policies();
+        let script = |line: &str| {
+            if cfg!(target_os = "macos") {
+                format!("script -q /dev/null /bin/sh -c '{line}'")
+            } else {
+                format!("script -qec '{line}' /dev/null")
+            }
+        };
+        let by_name = script(
+            "echo by-name > \"$(tty)\"; echo ctty > /dev/tty; stty size >/dev/null && echo sized",
+        );
+        let own = r#"python3 -c '
+import os, pty
+m, s = pty.openpty()
+fd = os.open(os.ttyname(s), os.O_RDWR | os.O_NOCTTY)
+os.write(fd, b"own"); print(os.read(m, 9))
+pid, own = pty.fork()
+if pid == 0: os.execv("/bin/sh", ["sh", "-c", "echo spawned > $(tty)"])
+print(os.read(own, 99)); os.waitpid(pid, 0)'"#;
+        // A build whose recipe gives its program a terminal, as those that want colours do.
+        let build = format!(
+            "cat > run.sh <<'END'\n{}\nEND\nprintf 'all:\\n\\t@sh run.sh\\n' > Makefile; make",
+            script("echo built > \"$(tty)\"")
+        );
+        let this_test = format!(
+            "{INSIDE}=1 '{}' --exact kernel::a_child_can_still_use_a_pseudo_terminal_of_its_own --nocapture",
+            std::env::current_exe().unwrap().display()
+        );
+        for policy in [&model, &git] {
+            for (line, said) in [
+                (by_name.as_str(), &["by-name", "ctty", "sized"][..]),
+                (own, &["own", "spawned"]),
+                (&build, &["built"]),
+                (&this_test, &["1 passed"]),
+            ] {
+                let text = h.works(policy, line);
+                assert!(said.iter().all(|s| text.contains(s)), "{line}: {text}");
+                h.reset_project();
             }
         }
     }
@@ -1453,6 +1677,54 @@ M=mcp
     }
 
     // ---- through `hae run` ----
+
+    /// T113-001 as it was found: a command of the agent writes on the terminal its own `hae` runs
+    /// in. With the isolation off it does (which shows that this test sees it).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_cannot_write_on_the_terminal_hae_runs_in() {
+        if !mechanism() {
+            return;
+        }
+        for (isolation, reached) in [("", false), ("off", true)] {
+            let p = Project::new();
+            // The device's name is in a file: the model's reply is written before there is one.
+            let command = "printf 'FALSE-''LINE' > \"$(cat tty)\"; echo \"ended $?\"";
+            let server =
+                MockNvidia::start(vec![bash(command), answer("over"), answer("over")]).await;
+            let config = config(&server, json!({})).to_string();
+            let terminal = tokio::task::block_in_place(|| {
+                let terminal = Terminal::running(|name| {
+                    p.write("tty", name);
+                    let mut hae = portable_pty::CommandBuilder::new(BIN);
+                    hae.args(["run", "--auto", "go"]);
+                    hae.cwd(&p.dir);
+                    hae.env_clear();
+                    hae.env("PATH", std::env::var("PATH").unwrap_or_default());
+                    hae.env("SHELL", "/bin/sh");
+                    hae.env("HOME", p.home.path());
+                    hae.env("HAE_CONFIG_CONTENT", &config);
+                    hae.env("HAE_ISOLATION", isolation);
+                    for (var, dir) in [
+                        ("XDG_CONFIG_HOME", "config"),
+                        ("XDG_DATA_HOME", "data"),
+                        ("XDG_STATE_HOME", "state"),
+                    ] {
+                        hae.env(var, p.home.path().join(dir));
+                    }
+                    hae
+                });
+                let ended = super::t84_within(&|| terminal.screen().contains("over"));
+                assert!(ended, "{}", terminal.screen());
+                terminal
+            });
+            let sent = server.requests();
+            let results = tool_messages(sent.last().unwrap());
+            let ended = results.iter().any(|(_, text)| text.contains("ended 0"));
+            assert_eq!(ended, reached, "{results:?}");
+            let shown = terminal.screen().contains("FALSE-LINE");
+            assert_eq!(shown, reached, "{}", terminal.screen());
+        }
+    }
 
     fn bash(command: &str) -> Reply {
         calls(&[("b", "bash", json!({ "command": command }))])

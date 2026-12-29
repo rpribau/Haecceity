@@ -147,7 +147,16 @@ fn check(server: &Server, request: &Request) -> Option<Response> {
         _ => {}
     }
     if let Some(site) = header_str(headers, "sec-fetch-site") {
-        let allowed = site == "same-origin" || (!guarded && site == "none");
+        // T113-002: the page `--open` hands to the browser is a local file, whose way here is
+        // cross-site. A person's tab going to the bare page is all that passes: it gets the
+        // static page, and what follows `#` is not sent.
+        let to_the_page = site == "cross-site"
+            && header_str(headers, "sec-fetch-mode") == Some("navigate")
+            && header_str(headers, "sec-fetch-dest") == Some("document")
+            && request.method() == Method::GET
+            && path == "/"
+            && request.uri().query().is_none();
+        let allowed = site == "same-origin" || (!guarded && site == "none") || to_the_page;
         if !allowed {
             return Some(plain(StatusCode::FORBIDDEN, "cross-site request refused\n"));
         }

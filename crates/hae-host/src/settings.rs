@@ -236,7 +236,7 @@ fn bad_value(path: &[String], why: &str) -> RpcError {
     e
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+pub(crate) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     // serde's message can quote what was sent; a fixed sentence instead (R5).
     serde_json::from_value(params).map_err(|_| RpcError {
         code: codes::INVALID_PARAMS,
@@ -245,7 +245,7 @@ fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     })
 }
 
-fn to_value<T: Serialize>(value: T) -> Result<Value, RpcError> {
+pub(crate) fn to_value<T: Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|_| RpcError {
         code: codes::INTERNAL_ERROR,
         message: "internal error".into(),
@@ -465,10 +465,9 @@ fn list_error(path: &[String], e: &mcp_write::McpFileError) -> RpcError {
 }
 
 /// T81-008: whether a local server would run a file of whatever folder Haecceity is in: a
-/// program (or a `./` argument) by a relative path with no full folder, or a relative folder. Its
-/// approval holds in every project.
+/// program (or a `./` argument) by a relative path with no full folder, or a relative folder.
 // T85-003: an argument with no `./` (`node server.js`) is not refused here: it is not told from a
-// word, so `TrustContext::user_mcp` binds such an approval to the project it was given in.
+// word, so `TrustContext::user_mcp` binds every server with no folder of its own to the project.
 fn from_any_folder(entry: &Value) -> bool {
     let full = |s: &str| Path::new(s).is_absolute();
     if let Some(cwd) = entry["cwd"].as_str() {
@@ -2053,7 +2052,7 @@ fn view_hash(plan: &Plan, rev: &str, undoes: Option<u64>) -> String {
         .collect()
 }
 
-fn random_id() -> Result<String, RpcError> {
+pub(crate) fn random_id() -> Result<String, RpcError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| RpcError {
         code: codes::INTERNAL_ERROR,

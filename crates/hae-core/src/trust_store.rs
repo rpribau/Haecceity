@@ -605,15 +605,19 @@ impl TrustContext {
     }
 
     /// T54B: server `name` of the person's `mcp.json` (`source`): [`Self::mcp`] with no project
-    /// in it, so one approval holds in every project. Files its command names are bound wherever
-    /// they are; it runs where it always did (no `cwd_resolved`); `env_reads` are the `{env:}`
+    /// in it, so the approval of a server with a folder of its own holds in every project. Files its command names are bound wherever
+    /// they are; `env_reads` are the `{env:}`
     /// names it reads (what the ask shows: a header that carries a model key says so).
     ///
-    /// T85-003: but a program with no folder that [`reads_open_folder`] is bound to this project:
-    /// its files are looked for in the root, it starts there, and another project asks.
+    /// T89-011: a local server is bound to this project unless it has a folder of its own
+    /// ([`TrustContext::own_folder`]), whatever its words are: words cannot tell whether a program
+    /// reads the folder it starts in. A bound one is hashed with the root, and another project asks.
     pub fn user_mcp(&self, name: &str, server: &McpServerConfig, source: &Path) -> TrustItem {
-        let bound = matches!(server, McpServerConfig::Local { cwd: None, command, environment, .. }
-            if reads_open_folder(command, environment));
+        let cwd = match server {
+            McpServerConfig::Local { cwd, .. } => cwd.as_deref(),
+            McpServerConfig::Remote { .. } => None,
+        };
+        let bound = matches!(server, McpServerConfig::Local { .. }) && !self.own_folder(cwd);
         let anywhere = TrustContext {
             root: if bound {
                 self.root.clone()
@@ -623,8 +627,12 @@ impl TrustContext {
             ..TrustContext::default()
         };
         let mut item = anywhere.mcp(name, server);
-        if !bound && matches!(server, McpServerConfig::Local { cwd: None, .. }) {
-            item.cwd_resolved = None;
+        // A full folder inside a project says nothing of the open one: the root goes in the hash.
+        if bound
+            && cwd.is_some_and(Path::is_absolute)
+            && let Some(dir) = &mut item.cwd_resolved
+        {
+            *dir = format!("{dir} (approved for the project {})", self.root.display());
         }
         item.sources = vec![source.display().to_string()];
         item.env_reads = (self.written.entries.get(&format!("mcp.{name}")).into_iter())
@@ -637,6 +645,35 @@ impl TrustContext {
             .into_iter()
             .collect();
         item
+    }
+
+    /// T89-011: `cwd` is a full path to a folder that is there, outside the open project and in no
+    /// repository: what the server reads is the same whichever project is open.
+    fn own_folder(&self, cwd: Option<&Path>) -> bool {
+        let root = self
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.root.clone());
+        cwd.filter(|c| c.is_absolute())
+            .and_then(|c| c.canonicalize().ok())
+            .is_some_and(|c| {
+                !c.starts_with(root) && !c.ancestors().any(|a| a.join(".git").exists())
+            })
+    }
+
+    /// A server of the person's `mcp.json` as it must start: a bound one in the folder
+    /// [`Self::user_mcp`] hashed (the root, or its `cwd` under the root), never in hae's own.
+    pub(crate) fn user_runs(&self, server: &McpServerConfig) -> McpServerConfig {
+        let mut server = server.clone();
+        if let McpServerConfig::Local { cwd, .. } = &mut server
+            && !self.own_folder(cwd.as_deref())
+        {
+            *cwd = Some(match cwd.take() {
+                Some(c) => self.root.join(c),
+                None => self.root.clone(),
+            });
+        }
+        server
     }
 
     /// Project hook `id`; its files as the hook runner binds them (`$HAE_PROJECT_DIR`,
@@ -1033,43 +1070,6 @@ impl StoredApproval {
     pub fn holds(&self, hash: &str) -> bool {
         self.hash == hash || self.elsewhere.iter().any(|h| h == hash)
     }
-}
-
-/// T85-003: whether a program started with no folder could read a file of the open project.
-/// A file cannot be told from a word, so every word after the program counts, unless it is a
-/// flag, a number, a full path or an address. A word with blanks (a shell's script) and an
-/// environment value count only where they look like a path. No list of interpreters.
-fn reads_open_folder(command: &[String], environment: &BTreeMap<String, String>) -> bool {
-    // A full path or an address is the same in every folder.
-    let fixed = |w: &str| Path::new(w).is_absolute() || w.contains("://");
-    let path_shaped = |w: &str| {
-        let w = w.trim_matches(['"', '\'', ';', '(', ')']);
-        let w = w.split_once('=').map_or(w, |(_, v)| v);
-        !fixed(w)
-            && (w.contains('/')
-                || w.starts_with('.')
-                || w.rsplit_once('.').is_some_and(|(stem, ext)| {
-                    !stem.is_empty()
-                        && (1..=5).contains(&ext.len())
-                        && ext.chars().all(|c| c.is_ascii_alphabetic())
-                }))
-    };
-    let Some((program, args)) = command.split_first() else {
-        return false;
-    };
-    (program.contains('/') && !Path::new(program).is_absolute())
-        || args.iter().any(|w| {
-            if w.contains(char::is_whitespace) {
-                return w.split_whitespace().any(path_shaped);
-            }
-            let w = match w.split_once('=') {
-                Some((_, value)) => value,
-                None if w.starts_with('-') => return path_shaped(w),
-                None => w,
-            };
-            !(w.is_empty() || fixed(w) || w.chars().all(|c| c.is_ascii_digit()))
-        })
-        || environment.values().any(|v| path_shaped(v))
 }
 
 impl StoredApproval {

@@ -118,6 +118,108 @@ async fn row_sec_fetch_site_when_present() {
     }
 }
 
+/// T113-002: `--open` hands the browser a local file, from which the page's address is cross-site.
+/// Of every cross-site request only a tab's own visit to the bare page is answered, with what
+/// anybody on this machine gets.
+#[tokio::test]
+async fn a_cross_site_navigation_gets_the_page_only_at_the_bare_root() {
+    let s = start().await;
+    let page = s.get("/", "").await;
+    let mut served = 0;
+    for site in ["cross-site", "same-site", "weird"] {
+        for method in ["GET", "HEAD", "POST"] {
+            for path in [
+                "/",
+                "/?",
+                "/?session=x",
+                "/index.html",
+                "/licenses.txt",
+                "/pair",
+                "/ws",
+            ] {
+                for mode in ["navigate", "no-cors", "cors", "websocket", ""] {
+                    for dest in ["document", "iframe", "empty", "script", ""] {
+                        let line = |name: &str, value: &str| match value {
+                            "" => String::new(),
+                            _ => format!("Sec-Fetch-{name}: {value}\r\n"),
+                        };
+                        let what = format!("{method} {path} {site} {mode:?} {dest:?}");
+                        let r = s
+                            .send(&format!(
+                                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}{}{}\
+                                 Connection: close\r\n\r\n",
+                                s.host(),
+                                line("Site", site),
+                                line("Mode", mode),
+                                line("Dest", dest),
+                            ))
+                            .await;
+                        let the_one = (site, method, path, mode, dest)
+                            == ("cross-site", "GET", "/", "navigate", "document");
+                        assert_eq!(r.status, if the_one { 200 } else { 403 }, "{what}");
+                        if the_one {
+                            assert_eq!(r.body, page.body);
+                            assert_eq!(r.header("x-frame-options"), Some("DENY"));
+                            assert_eq!(r.header("cross-origin-opener-policy"), Some("same-origin"));
+                            served += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(served, 1);
+    // The other checks come first, whatever it says of itself.
+    let visit =
+        "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+    for origin in ["http://evil.example", "null"] {
+        let r = s.get("/", &format!("{visit}Origin: {origin}\r\n")).await;
+        assert_eq!(r.status, 403, "{origin}");
+    }
+    let r = s
+        .send(&format!(
+            "GET / HTTP/1.1\r\nHost: evil.example:{}\r\n{visit}Connection: close\r\n\r\n",
+            s.port
+        ))
+        .await;
+    assert_eq!(r.status, 421);
+}
+
+/// T113-002: the new case is not theirs, also with everything else right: the live secret, the
+/// exact origin, a navigation's headers.
+#[tokio::test]
+async fn pair_and_ws_still_refuse_cross_site() {
+    let s = start().await;
+    let link = s.server.new_link();
+    let secret = link.split("#pair=").nth(1).unwrap();
+    let body = serde_json::json!({ "secret": secret }).to_string();
+    let visit = "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+    for site in ["cross-site", "same-site", "none"] {
+        let r = s
+            .send(&format!(
+                "POST /pair HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nSec-Fetch-Site: {site}\r\n{visit}\
+                 Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                s.host(),
+                s.origin(),
+                body.len()
+            ))
+            .await;
+        assert_eq!(r.status, 403, "/pair with {site}");
+        let r = s
+            .send(&format!(
+                "GET /ws HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nSec-Fetch-Site: {site}\r\n{visit}\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                s.host(),
+                s.origin()
+            ))
+            .await;
+        assert_eq!(r.status, 403, "/ws with {site}");
+    }
+    // None of them used the secret up.
+    assert_eq!(s.pair(secret).await.status, 200);
+}
+
 #[tokio::test]
 async fn row_cors_never_sent_and_options_is_405() {
     let s = start().await;

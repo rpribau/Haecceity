@@ -2,7 +2,7 @@
 //! client that gets [`State::snapshot`] and then the notices after its `seq` draws what a client
 //! that saw every notice draws.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use hae_protocol::wire::{PromptEcho, SeqEvent, Settings, Snapshot, UsageSnapshot};
 use hae_protocol::{
@@ -38,6 +38,9 @@ pub(crate) struct State {
     pub(crate) verdict: Option<Verdict>,
     /// Prompts accepted since the last idle point: the running one (`started`) and the queued.
     pub(crate) prompts: Vec<(PromptEcho, bool)>,
+    /// `seq` of the steers sent while a turn ran and not taken yet: the engine runs them before the
+    /// queued prompts, in this turn (`Steered`) or as the next (`TurnStarted`).
+    steers: VecDeque<u64>,
 }
 
 impl State {
@@ -60,6 +63,7 @@ impl State {
             usage: None,
             verdict: None,
             prompts: Vec::new(),
+            steers: VecDeque::new(),
         }
     }
 
@@ -67,7 +71,12 @@ impl State {
     pub(crate) fn apply(&mut self, notice: &Notice, reload: Reload<'_>) {
         self.seq = notice.seq();
         let (seq, event) = match notice {
-            Notice::Prompt { seq, text, .. } => {
+            Notice::Prompt {
+                seq, text, steer, ..
+            } => {
+                if *steer && self.busy {
+                    self.steers.push_back(*seq);
+                }
                 self.prompts.push((
                     PromptEcho {
                         seq: *seq,
@@ -112,9 +121,12 @@ impl State {
             AgentEvent::ModeChanged { mode } => self.mode = *mode,
             AgentEvent::TurnStarted => {
                 self.busy = true;
-                if let Some((_, started)) = self.prompts.iter_mut().find(|(_, s)| !*s) {
-                    *started = true;
-                }
+                self.start_prompt();
+            }
+            // The cut step's asks are gone with it; one of a subagent's too.
+            AgentEvent::Steered { .. } => {
+                self.drop_asks();
+                self.start_prompt();
             }
             AgentEvent::PermissionRequested { request } => self.pending.push(request.clone()),
             AgentEvent::PermissionResolved { request_id, reply } => {
@@ -159,9 +171,7 @@ impl State {
         match event {
             AgentEvent::TurnFinished { .. } => {
                 self.busy = false;
-                for request in self.pending.drain(..) {
-                    self.resolved.entry(request.id).or_insert(None);
-                }
+                self.drop_asks();
                 self.prompts.retain(|(_, started)| !*started);
                 self.idle(seq, reload);
             }
@@ -185,6 +195,25 @@ impl State {
             // the snapshot at seq 1 has an empty `turn`).
             AgentEvent::SessionStarted { .. } => {}
             _ => self.push_turn(seq, event),
+        }
+    }
+
+    /// The prompt the engine takes now: the oldest steer it still holds, else the oldest queued.
+    fn start_prompt(&mut self) {
+        let steer = self.steers.pop_front();
+        let next = |(p, started): &&mut (PromptEcho, bool)| match steer {
+            Some(seq) => p.seq == seq,
+            None => !*started,
+        };
+        if let Some((_, started)) = self.prompts.iter_mut().find(next) {
+            *started = true;
+        }
+    }
+
+    /// Every open ask ended with no answer.
+    fn drop_asks(&mut self) {
+        for request in self.pending.drain(..) {
+            self.resolved.entry(request.id).or_insert(None);
         }
     }
 
@@ -368,6 +397,47 @@ mod tests {
         assert_eq!(turn, [(2, "a", "xy"), (3, "b", "z"), (4, "a", "w")]);
     }
 
+    /// `[A16]`: the engine takes a steer before the queued prompts: `Steered` in this turn, or
+    /// `TurnStarted` where it came too late.
+    #[test]
+    fn a_steer_starts_before_the_queued_prompts_and_closes_the_asks() {
+        let reload = |_: &str| None;
+        for steered in [true, false] {
+            let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
+            let prompt = |seq, text: &str, steer| Notice::Prompt {
+                seq,
+                text: text.into(),
+                queued: false,
+                steer,
+                attachments: Vec::new(),
+            };
+            let finished = AgentEvent::TurnFinished {
+                reason: hae_protocol::TurnEnd::Completed,
+            };
+            let request = request("p1");
+            s.apply(&prompt(1, "one", false), &reload);
+            s.apply(&ev(2, AgentEvent::TurnStarted), &reload);
+            s.apply(&ev(3, AgentEvent::PermissionRequested { request }), &reload);
+            s.apply(&prompt(4, "queued", false), &reload);
+            s.apply(&prompt(5, "steer", true), &reload);
+            if steered {
+                let event = AgentEvent::Steered {
+                    text: "steer".into(),
+                    cancelled: 1,
+                };
+                s.apply(&ev(6, event), &reload);
+                assert!(s.busy && s.pending.is_empty());
+                assert_eq!(s.resolved.get("p1"), Some(&None));
+            } else {
+                s.apply(&ev(6, finished.clone()), &reload);
+                s.apply(&ev(7, AgentEvent::TurnStarted), &reload);
+            }
+            s.apply(&ev(8, finished), &reload);
+            let left: Vec<&str> = s.prompts.iter().map(|(p, _)| p.text.as_str()).collect();
+            assert_eq!(left, ["queued"], "steered: {steered}");
+        }
+    }
+
     #[test]
     fn prompts_run_in_order_and_leave_at_the_idle_point() {
         let reload = |_: &str| None;
@@ -376,6 +446,8 @@ mod tests {
             seq,
             text: text.into(),
             queued: false,
+            steer: false,
+            attachments: Vec::new(),
         };
         s.apply(&prompt(1, "one"), &reload);
         s.apply(&ev(2, AgentEvent::TurnStarted), &reload);

@@ -907,6 +907,269 @@ details[open] > summary > .chev {
   white-space: nowrap;
 }
 
+/* ── Attached (0.3.2, the approved mock ui-mock-3/attach.css): under the request, the same words without a box ── */
+.att-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-2nd {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.att-sent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  color: var(--ink-3);
+  font-size: var(--t-ui);
+  list-style: none;
+}
+
+.att-sent li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.att-sent li > :first-child {
+  color: var(--ink-2);
+}
+
+.att-sent-no {
+  margin: var(--space-1-5) 0 0;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  overflow-wrap: anywhere;
+}
+
+.att-was {
+  margin: 0 0 var(--space-1);
+  font-size: var(--t-ui);
+}
+
+.att-fetching {
+  margin-top: var(--space-4);
+}
+
+/* ── Pictures: under a row or a folded run, always in view. The frame has the picture's own shape before it comes
+   (`--w`, `--shape`: Picture.tsx), so nothing moves; none is drawn larger than it is ── */
+.att-pics {
+  --tall: 320px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1-5) 0 var(--space-2-5) 22px;
+}
+
+.att-pics[data-at="many"] {
+  --tall: 148px;
+}
+
+.att-pics[data-at="said"] {
+  --tall: 160px;
+  padding: var(--space-2) 0 0;
+}
+
+.att-pic {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  width: min(var(--w), calc(var(--tall) * var(--shape)));
+  min-width: 24px;
+  max-width: 100%;
+  min-height: 24px;
+  aspect-ratio: var(--shape);
+  padding: 0;
+  border-radius: var(--r-m);
+  background: var(--sunk);
+}
+
+.att-pic::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+button.att-pic:hover::after {
+  box-shadow: inset 0 0 0 1px var(--edge-strong);
+}
+
+.att-pic img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* no picture will come: a plain box with room for its words */
+.att-pic.att-plain {
+  width: auto;
+  aspect-ratio: auto;
+}
+
+.att-box {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  padding: var(--space-2);
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+  text-align: left;
+}
+
+.att-box.att-words {
+  position: static;
+  padding: var(--space-3) var(--space-4);
+}
+
+.att-box .att-name {
+  color: var(--ink-2);
+}
+
+.att-box > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-pic-cap {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.att-more {
+  display: grid;
+  place-items: center;
+  height: var(--tall);
+  padding: 0 var(--space-4);
+  border-radius: var(--r-m);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.att-more:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* ── Steered: the person's words inside the turn, at the weight of a request, no rule and no new turn ── */
+.turn > .att-steer {
+  margin-top: var(--space-4);
+  font-size: var(--t-body);
+  line-height: 1.55;
+}
+
+.att-steer > p:first-child {
+  margin: 0;
+  font-weight: var(--weight-medium);
+}
+
+.att-lead {
+  margin-right: var(--space-2);
+  color: var(--ink-3);
+  font-weight: var(--weight-regular);
+}
+
+.tool-cut > details > summary .tool-state {
+  color: var(--ink-2);
+}
+
+/* ── The viewer: the picture and nothing else; its facts in the header the chat has ── */
+.att-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+.att-viewer:focus {
+  outline: none;
+}
+
+.att-viewer .band {
+  gap: var(--space-3);
+  padding-right: var(--space-3);
+}
+
+.att-viewer .band > .btn {
+  flex: none;
+}
+
+.att-viewer .att-name {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.att-viewer .att-facts {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-viewer .icon-btn:disabled {
+  opacity: 0.3;
+}
+
+/* the set has one arrow for the two ways */
+.att-next .icon {
+  transform: scaleX(-1);
+}
+
+.att-look {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  padding: var(--space-2) var(--space-6) var(--space-6);
+  overflow: auto;
+}
+
+.att-look img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100vh - 88px);
+  border-radius: var(--r-s);
+  box-shadow: 0 0 0 1px var(--line-2);
+}
+
+.att-look.att-real {
+  place-items: start;
+}
+
+.att-look.att-real img {
+  max-width: none;
+  max-height: none;
+}
+
 /* Narrow (UI-DESIGN-2 §7): work lines wrap, the result goes under the object; Copy sits under the text */
 @media (max-width: 860px) {
   .msg-actions {
@@ -936,5 +1199,21 @@ details[open] > summary > .chev {
     flex-basis: 100%;
     margin-left: 0;
     padding-left: 22px;
+  }
+
+  .att-pics {
+    padding-left: 0;
+  }
+
+  .att-pics[data-at="many"] {
+    --tall: 116px;
+  }
+
+  .att-viewer .att-facts {
+    display: none;
+  }
+
+  .att-look {
+    padding: 0 var(--space-3) var(--space-4);
   }
 }

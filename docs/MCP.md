@@ -34,7 +34,10 @@ already defined anywhere is refused: remove it first.
 **Approval (T54B).** A server of `mcp.json` starts only once you approved its definition, as a project server: the
 trust screen (the terminal's, or the page's) asks at the start that first sees it, showing its program or address,
 the header names and the `{env:}` variables it receives. The approval is yours, not a project's
-(`<state_dir>/trust/user/`): one per server, in every project; changing the entry asks again. The catalog's add on
+(`<state_dir>/trust/user/`). A remote server, or a program whose `cwd` is a full path to a folder outside the open
+project and outside every repository, is approved once for every project. Any other program (no `cwd`, a relative one,
+a folder in a repository: `npx` servers among them) is asked once in each project, and starts in that project's root
+(or its `cwd` under it); an approval is kept for up to 32 projects. Changing the entry asks again. The catalog's add on
 the page records it as it writes. Without a person (scripts, CI), a rule in a layer you control approves it, as for
 project servers: `"permission": {"mcp_project_server": {"<name>": "allow"}}` in `HAE_CONFIG_CONTENT` or your
 `hae.jsonc`. Servers of your `hae.jsonc` start as before.
@@ -270,3 +273,16 @@ characters, every string in the schema at 1 024 characters, and the whole schema
 an empty object schema that says so). A cut text ends in `[cut by hae: N more characters]`; control, bidi and
 invisible characters are escaped (`\u{1b}`), newlines and tabs kept. A cut is logged with the server's name.
 
+## Pictures in a tool's result
+
+When a tool answers with pictures (a browser's screenshot, for example), the first one is kept with the chat, as a picture
+the agent reads is, and is sent to a model that reads pictures. It must be a PNG, JPEG, GIF or WebP of at most 3 750 000
+bytes and 8000 pixels a side; what it is, its content decides, not what the server says. The result's first lines say what
+was kept and what was not:
+
+```
+[picture: 1280x720, image/png, 421888 bytes]
+[2 more pictures were not kept]
+```
+
+A picture inside an embedded resource, a link to one, and the pictures of a call that failed are not kept.

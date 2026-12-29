@@ -2388,7 +2388,7 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
     })
     .unwrap();
     assert!(only.starts_with(KNOWLEDGE_PART), "{only}");
-    for absent in ["## session_search", "## web", "## team"] {
+    for absent in ["## session_search", "## web", "## team", "## snippet"] {
         assert!(!only.contains(absent), "{only}");
     }
     // The languages are `knowledge.languages`' code languages, as the extractors have them now.
@@ -2403,6 +2403,7 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
         session_search: true,
         web: true,
         team: true,
+        snippet: true,
     })
     .unwrap();
     let at = |part: &str| all.find(part).unwrap_or_else(|| panic!("{part}: {all}"));
@@ -2410,6 +2411,7 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
         at("## knowledge\n") < at("## session_search\n")
             && at("## session_search\n") < at("## web\n")
             && at("## web\n") < at("## team\n")
+            && at("## team\n") < at("## snippet\n")
     );
     assert!(
         all.contains("`knowledge` with `recent` is shorter"),

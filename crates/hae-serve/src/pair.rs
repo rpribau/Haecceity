@@ -1,7 +1,8 @@
 //! Pairing (UI.md §3.2, audit A1/A3): one live secret at a time, printed once in a link's
 //! fragment, exchanged once with `POST /pair` for a bearer token. Secrets and tokens live in
-//! process memory only: never written to a file, a log or a trace, and all void when the server
-//! stops. Comparisons are constant time.
+//! process memory only: never written to a log or a trace, nor to a file but the one `--open`
+//! keeps for ten seconds (`run.rs`, T113-002), and all void when the server stops. Comparisons
+//! are constant time.
 
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ pub struct Pairing {
 }
 
 /// 32 bytes from the OS random source, base64url without padding (43 characters).
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 32];
     // Fail closed: without randomness there is no secret worth printing.
     getrandom::fill(&mut bytes).expect("the OS random source failed");

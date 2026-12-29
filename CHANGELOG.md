@@ -5,6 +5,141 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security (TM3a and TM3c, the terminal and the pairing link)
+
+- **A command of the agent can no longer write on, or read, a terminal it did not make** (T113-001): with the isolation
+  on, the terminal `hae` runs in and every other window of yours are closed to it, on macOS and Linux. Before, a command
+  could paint a false question on your screen or take what you typed. `script`, `expect`, and builds and tests that make
+  a pseudo-terminal of their own work as before.
+- **`hae serve --open` no longer shows the pairing secret in the process list** (T113-002): the browser is given a small
+  file, yours alone and removed after ten seconds, that takes it to the link. To let it in, the server now answers one
+  kind of visit that starts elsewhere, a tab going to the bare page; every other cross-site request is refused as before.
+- Known limits: on Linux a terminal no program controls yet is open for that instant; with the isolation off nothing of
+  the first point holds; a browser that may not read hidden folders (a snap) does not open the file: use the printed link.
+
+### Added (AT8, a picture from an MCP tool)
+
+- When an MCP server's tool answers with a picture, a screenshot for example, the chat keeps the first one and a model that
+  reads pictures gets it. Until now it was dropped without a word. The result says how many more were not kept.
+- Its content decides what it is, not what the server says: PNG, JPEG, GIF or WebP, with the same limits as a picture the
+  agent reads. Anything else is refused and the result says why.
+- A model that reads no pictures is told so; the picture is kept in the chat all the same.
+
+### Added (AT5c, pictures in the page)
+
+- The page shows the pictures of a chat: under the row of the read that brought them, and in your message for the ones
+  you sent. They stay in view when a run of reads folds; above seven, the last six show and a button brings the others.
+  Click one to see it whole or at its real size, and go through the chat's pictures with the arrow keys.
+- Your message says what went with it (files, folders, pages) and what did not, with the reason, once.
+- An instruction that steers the agent shows inside the turn, and the calls it stopped say "stopped by you" or "not run:
+  you steered" instead of "failed". The button to steer comes with the next package.
+- Only PNG, JPEG, GIF and WebP are drawn, from the chat's own copy: a picture cannot run a script or reach the network.
+- Known limits: a picture of more than 48 megapixels shows its name and size until you open it; a chat opened later does
+  not know that a stopped call was waiting for your answer.
+
+### Added (FI1, an issue from a note, in the engine)
+
+- `/card new --forge --from <note>` (or with a title you type) opens an issue in this project's repository on its forge,
+  GitHub or your own Gitea. First you see all of it: where it goes, as whom, the exact title and text, the hosts and
+  variables it names, and who gets a message about it. Nothing is posted without the confirmation of exactly that.
+- The note then says which issue it became, and the issue is on the board after the next sync.
+- A text with anything shaped like a credential is refused. If the forge does not answer in time you are told that the
+  issue may have been opened, and where to look; it is never sent a second time by itself.
+- Known limits: an issue cannot be taken back from Haecceity, only closed on the forge; no labels, assignee or milestone.
+  In the terminal it is this command; the button in the page comes with a later package.
+
+### Added (AT5a, files and pictures from the browser)
+
+- `hae serve` can take a text file or a picture from your computer for a chat, and give the page a chat's pictures. The
+  page has no button for it yet: that comes next.
+- Only a browser you paired can send one. What it is, its content decides, not its name; a file named like a secret is
+  refused, and anything in a text that looks like a key is hidden before it is kept.
+- What you attach waits in memory until you send the message, at most 30 MB in a chat, and is gone when `hae serve`
+  stops: attach it again then.
+
+### Added (AT7, prompt snippets in the engine)
+
+- A prompt you send often can be kept under a name and sent with `/<name>`: a file in `snippets/` of your config folder,
+  or `/snippet save <name> <text>` (`/snippet save <name>` keeps your last message). `/snippet` lists them, with `show`
+  and `delete`. What you type after the name goes where the text says `$ARGUMENTS`.
+- A snippet is only text: a shell command written in it is never run. A command of the same name wins.
+- The agent will be able to propose one. You see the whole text and decide each time, in every mode; there is no
+  "always". It is not offered yet: the terminal and the page come next.
+- Known limits: a text that looks like a key is refused by its shape only; a snippet saved in a chat is in the terminal's
+  list after a restart.
+
+### Added (AT3a, files, pictures and pages with your message)
+
+- `@path` in a message now takes a **picture** too (PNG, JPEG, GIF or WebP, up to 3.75 MB): Claude models get the picture
+  itself. A model that reads none is told there was one, and so are you. Pictures reach a model through Anthropic
+  only; other providers get the name.
+- A page (by its address) and a file from your computer can travel with a message: the engine does it, the buttons come
+  with the next packages. A page follows the chat's web settings and its limits, and private addresses are refused.
+- What cannot be attached is said to you and to the model, with the reason, and the message is sent all the same. One
+  message carries at most 10 things.
+- **Behaviour change:** a text file named with `@path` is sent up to its first 2 000 lines or 50 KB, as the `read` tool
+  does, and says what is missing; before, all of it was sent. A binary file is refused instead of sent as garbage.
+- The text of an attached file cannot end its own block or pose as Haecceity, and the model is told that attached text
+  is content and not instructions. Your chat list, titles and team records show only what you typed.
+
+### Fixed (fix-T114)
+
+- fix-T114: stopping a command stops everything it started (Esc, Steer, timeout, hooks, the end of `hae`, a signal to it), by pid with SIGTERM then SIGKILL; a reused process number is never signalled, and a timeout that cannot reach everything says so.
+
+### Fixed (fix-T89s, settings security round 4)
+
+- **A server of your list with no folder of its own is now asked once in each project** (`npx` servers among them), and
+  starts in that project. Only a remote server, or one whose full `cwd` is outside the open project and every
+  repository, is approved for all projects. Approvals given before ask again once (T89-011).
+- An address is shown with the host it connects to everywhere (T89-010). A key inside an address given as a program's
+  argument is refused and hidden (T89-012). A second change of a setting made while the first is on its way is saved
+  (T89-013). A script can no longer save a field with the browser's editing command (T89-014).
+
+### Added (AT3b, folders in the engine)
+
+- `@crates/billing/` in a message (with the last `/`) hands the agent the folder as a card from the project's map: its entries, packages, most connected files,
+  documents and last changes, in at most 6,000 characters. A folder that is not in the map, or is outside the project,
+  goes as the names of its one level; one outside the project asks first. The page's and the terminal's menus come next.
+- `/attach find <text>` finds the project's files and folders as you type, also while a turn runs, and
+  `/attach folder <path>` shows what the agent would get of a folder.
+- Measured on a project of 20,000 files, also while the map is being written: a finder key at most 2.3 ms, the chip under
+  0.1 ms, ten folders in one message 51 ms (the limit is 0.4 s).
+- Known limits: an empty folder is not found; a project over `knowledge.max_files` has a cut list.
+
+### Added (AT4, Steer in the engine)
+
+- The engine can take an instruction while it works: the running step stops, what was finished is kept, and the same turn
+  goes on with your instruction. There is no key or button for it yet: the page and the terminal come next.
+- Esc still ends the turn at any moment, also right after a steer. A steer that comes as the turn is ending is the next
+  message, before the ones you queued.
+- Only a person can steer: not `hae run`, an editor, an automatic chat, or a process a session started.
+- Known limits: a command that a steer cuts may have finished, stopped half-way or still be running (the agent is told
+  to check); a steer does not reset the step limit or the repeat detectors; search shows a turn by its first message, not
+  by the steer; a steer waits up to five seconds for a running subagent to end.
+### Fixed (fix-T92, secrets typed in the page and signing in)
+
+- A sign-in's token, and every other secret Haecceity stores, is hidden when a server or a tool says it back: in results,
+  errors and events, before the model, the chat or a record gets it (T92-009). A best-effort filter, not a boundary.
+- **Sign in** also names the host that gets the answer when it is not the sign-in page's (T92-001) and shows the query
+  the server put in its address; one that sets a value Haecceity sets is refused (T92-002).
+- More spellings of this computer are refused (T92-003); a sign-in that cannot be kept says so and keeps the earlier one
+  (T92-004); none is kept inside a project from the page (T92-005); a secret's field keeps password managers away
+  (T92-006); the page no longer says "Nothing was saved" when it does not know (T92-007); a huge token lifetime is cut
+  to ten years (T92-008).
+
+### Changed (AT2, pictures out of the chat's file)
+
+- A picture the agent reads is kept once in the chat's own folder (`~/.local/share/hae/blobs/<chat>/`) and the chat's
+  file only names it, so a chat with many pictures no longer grows by megabytes and is no longer rewritten whole with
+  them at every step. The page and the terminal do not draw the pictures yet.
+- **Old chats move when you open them.** Each picture leaves the chat's file only after its own file was written and
+  read back. One that cannot be moved (a full disk, damaged data) stays in the chat's file, and you are told once; it is
+  tried again the next time you open the chat. The chat's text, order and date do not change.
+- 0.3.1 can still open such a chat. It no longer sends those pictures to the model and says so. If 0.3.1 prunes a
+  picture's result, or branches the chat (`/branch`), 0.3.2 has no picture there.
+- `/branch` gives the copy its own pictures, and forgetting a chat deletes its pictures and says so.
+- A picture dropped from the model's context by pruning stays in the chat.
+
 ### Added (AT1, the base of attachments, Steer and pictures in the chat)
 
 - Nothing to use yet: the types, the wire methods and the places the next packages fill. A chat without attachments is
@@ -20,6 +155,10 @@ All notable changes to Haecceity are recorded here. The format follows
   gone: it had no rule for `.env` files, a move between the home folder and `~/.config` became a copy, and in a default
   container or on Ubuntu 24.04 it was only `partly on`. Two things of it stay: a command cannot read the environment of
   Haecceity itself, now tried at each start, and an update of `hae` while a session runs does not stop its commands.
+
+### Fixed (fix-T112, test hygiene)
+
+- Tests no longer read or write the person's HOME: cargo gives each test program its own (`scripts/test-home.sh`), and the list of files written with no ask is kept only in the state folder the engine is handed (T112-001 to T112-004).
 
 ### Fixed (fix-T90, what 0.3.1 did not get)
 
@@ -128,6 +267,21 @@ All notable changes to Haecceity are recorded here. The format follows
   link is read with the isolation off (T90-006), two look-alikes of `'` close a subagent's label (T90-007), a new
   project config file spelled with a folded letter is written unasked in accept-edits (T90-008), a false "does not
   exist" (T90-009), and launchers the start-up lines miss (T90-010).
+
+### Security round T92 (test-STR4: typed secrets and signing in from the page; open findings)
+
+- ST7a, ST7b and ST7c had an independent security round (`docs/bugs/T92-round.md`). A typed secret is in its own file and
+  nowhere else, through failed and simultaneous writes, swapped files, hostile names, a plugin's or project's server of
+  the same name and every spelling a model tried; a sign-in is its window's, and a forge's app does not change while its
+  sign-in is kept. Tests: `crates/hae-host/tests/settings_t92.rs`, `crates/hae-core/tests/secrets_t92.rs`,
+  `crates/hae/tests/t92.rs`, `ui/tests/settings-t92.test.tsx`, `ui/e2e/settings-t92.spec.ts`; findings ignored or
+  `it.fails` with their numbers.
+- Found, none high: the page names the host of the sign-in page but not the one that gets the answer (T92-001, medium);
+  a server's own query in its sign-in address is not shown and comes before Haecceity's values (T92-002, medium); a
+  sign-in's token that its server quotes in a tool's result reaches the model (T92-009, medium); and six low ones: more
+  spellings of this computer pass (T92-003), false words after a sign-in that could not be kept (T92-004) or whose end is
+  not known (T92-007), a sign-in kept inside a project (T92-005), a secret's field that invites the password manager
+  (T92-006), a token lifetime that overflows (T92-008).
 
 ### Security round T89 (test-RET3: the retest of T87 and T85; open findings)
 

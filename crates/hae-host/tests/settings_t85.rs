@@ -870,7 +870,8 @@ async fn an_approval_that_could_run_a_projects_file_is_kept_per_project() {
         &w,
         &[(
             json!(["mcp", "b"]),
-            server(&["/usr/bin/true", "--stdio", "-n=3"]),
+            // T89-011: a folder of its own, outside every project, is what holds everywhere.
+            Some(json!({"type": "local", "command": ["/usr/bin/true", "--stdio", "-n=3"], "cwd": "/usr"})),
         )],
     )
     .await

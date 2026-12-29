@@ -14,7 +14,7 @@ import { pages } from "../state/dialogs";
 import { emptyChat, type Block } from "../state/slot";
 import { useStore } from "../state/store";
 import { CardQuestion } from "../dialogs/Cards";
-import type { CardProposed } from "../state/slot";
+import type { CardProposed, Echo } from "../state/slot";
 import { AskSlot } from "./places";
 
 export const WINDOW = 200;
@@ -25,6 +25,8 @@ export interface TranscriptProps {
   pending?: PermissionRequest[];
   /** The slot's todo list: the last turn's Steps line. */
   todos?: Todo[];
+  /** Steers the engine has not taken yet (`SlotState.steering`): under the last turn. */
+  steering?: Echo[];
   /** The connection is down: the asks' buttons wait. */
   offline?: boolean;
   /** TKL: the proposer's open card question (`SlotState.card`), at the live end while no turn runs. */
@@ -34,7 +36,7 @@ export interface TranscriptProps {
   notes?: boolean;
 }
 
-export function Transcript({ blocks, pending = [], todos = [], offline = false, card = null, empty, notes = false }: TranscriptProps) {
+export function Transcript({ blocks, pending = [], todos = [], steering, offline = false, card = null, empty, notes = false }: TranscriptProps) {
   const numbers = useMemo(() => (notes ? turnNumbers(blocks) : new Map<string, number>()), [blocks, notes]);
   const [sel, setSel] = useState<{ text: string; turn: number } | null>(null);
   useEffect(() => {
@@ -73,7 +75,7 @@ export function Transcript({ blocks, pending = [], todos = [], offline = false, 
   useLayoutEffect(() => {
     const el = main.current;
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [blocks]);
+  }, [blocks, steering]);
 
   // Blocks are drawn at a 48 px placeholder height first (`content-visibility`), so a turn that lands in one frame
   // grows after the layout effect above: keep following while the reader is at the bottom (UI7v found bug 1).
@@ -108,7 +110,7 @@ export function Transcript({ blocks, pending = [], todos = [], offline = false, 
         )}
         <AsksContext.Provider value={asks}>
           <TurnNumbers.Provider value={numbers}>
-            <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} />
+            <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} steering={steering} />
           </TurnNumbers.Provider>
         </AsksContext.Provider>
         {loose.map((r) => (

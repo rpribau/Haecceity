@@ -193,6 +193,96 @@ async fn a_prompt_reaches_every_subscriber_and_the_snapshot() {
     );
 }
 
+fn steer(text: &str) -> Op {
+    Op::Steer {
+        text: text.into(),
+        attachments: vec![hae_protocol::AttachRef::Url {
+            url: "https://me:pw@example.org/x?token=SECRET".into(),
+        }],
+    }
+}
+
+/// 0.3.2 AT4 (§9.4, `[A16]`): the echo says the intent to every tab; `Steered` says it steered, takes
+/// it off the waiting ones and leaves the queued prompt.
+#[tokio::test]
+async fn every_tab_hears_a_steer() {
+    let stalled = Reply {
+        events: vec![hae_provider::ProviderEvent::TextDelta("thinking".into())],
+        stall: true,
+        gate: None,
+    };
+    let env = env(vec![stalled, text(&["the parser"]), text(&["queued"])]);
+    let a = connect(&env.slots, browser());
+    let b = connect(&env.slots, browser());
+    let (open, mut a_rx) = open(&env.slots, &a, new_session()).await;
+    let (_, mut b_rx) = env.slots.attach(&b.id, &open.slot, None).unwrap();
+    let op = |op: Op| env.slots.op(&a.id, &open.slot, op);
+    op(input("everything")).await.unwrap();
+    until(&mut a_rx, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
+    op(input("queued")).await.unwrap();
+    op(steer("only the parser")).await.unwrap();
+    for rx in [&mut a_rx, &mut b_rx] {
+        let mut notices = until_finished(rx).await;
+        let at = (notices.iter())
+            .position(|n| matches!(n, Notice::Prompt { steer: true, .. }))
+            .expect("the echo");
+        let echo = notices.remove(at).notification(&open.slot).params;
+        assert_eq!(echo["text"], "only the parser");
+        assert_eq!(echo["steer"], true);
+        assert!(echo.get("queued").is_none(), "{echo}");
+        assert_eq!(echo["attachments"][0]["name"], "example.org");
+        assert!(!echo.to_string().contains("SECRET"), "{echo}");
+        let steered = |n: &Notice| {
+            matches!(n, Notice::Event { event: AgentEvent::Steered { text, .. }, .. }
+                if text == "only the parser")
+        };
+        assert_eq!(notices.iter().filter(|n| steered(n)).count(), 1);
+    }
+    // The next idle point: the turn's two messages are gone from the list with it.
+    until_finished(&mut b_rx).await;
+    let snapshot = env.slots.snapshot(&b.id, &open.slot).unwrap();
+    assert!(snapshot.prompts.is_empty(), "{:?}", snapshot.prompts);
+}
+
+/// R10 (§9.6): nothing is echoed and nothing is cut for a connection that is no person's.
+#[tokio::test]
+async fn a_steer_from_an_auto_slot_or_an_auto_responder_is_refused() {
+    let env = env(vec![text(&["done"])]);
+    let auto = ConnectionInfo {
+        auto_respond: true,
+        ..browser()
+    };
+    let stdio = ConnectionInfo {
+        paired: false,
+        ..browser()
+    };
+    // Each in a slot it opened itself: an auto slot, and an editor's.
+    for info in [auto.clone(), stdio] {
+        let c = connect(&env.slots, info);
+        let (open, mut rx) = open(&env.slots, &c, new_session()).await;
+        let refused = env.slots.op(&c.id, &open.slot, steer("x")).await;
+        assert_eq!(refused.unwrap_err().code, codes::OP_NOT_ALLOWED);
+        while let Ok(notice) = rx.try_recv() {
+            assert!(!matches!(notice, Notice::Prompt { .. }), "{notice:?}");
+        }
+        env.slots.close(&c.id, &open.slot).await.unwrap();
+    }
+    // An auto-responder and a watcher in a person's slot.
+    let a = connect(&env.slots, browser());
+    let (open, _rx) = open(&env.slots, &a, new_session()).await;
+    let watcher = ConnectionInfo {
+        interactive: false,
+        ..browser()
+    };
+    for info in [auto, watcher] {
+        let c = connect(&env.slots, info);
+        let _rx = env.slots.attach(&c.id, &open.slot, None).unwrap();
+        let refused = env.slots.op(&c.id, &open.slot, steer("x")).await;
+        assert_eq!(refused.unwrap_err().code, codes::OP_NOT_ALLOWED);
+    }
+    assert!(env.slots.op(&a.id, &open.slot, steer("x")).await.is_ok());
+}
+
 /// A permission ask is answered once: the second answer, from another tab, gets -32014 with
 /// the reply that won; a non-interactive or auto-responding connection may not answer.
 #[tokio::test]

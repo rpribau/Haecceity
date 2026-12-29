@@ -191,6 +191,38 @@ impl Server {
         }
     }
 
+    /// Rule T (T113-001): whether `stat` is a terminal of somebody else: a process outside this
+    /// supervisor has it as its controlling terminal (the one hae runs in, any other of the
+    /// person). Any device can be one (a serial console too), so only those that never are, or are
+    /// always the caller's own, are let through unasked.
+    // shortcut: the check and the open are not one step, and a terminal nobody controls yet is
+    // open; asking who holds its master (`tty-index` in `fdinfo`), when that matters.
+    pub fn anothers_terminal(&self, stat: &libc::stat) -> bool {
+        if stat.st_mode & libc::S_IFMT != libc::S_IFCHR {
+            return false;
+        }
+        let device = (libc::major(stat.st_rdev), libc::minor(stat.st_rdev));
+        match device {
+            // `/dev/null` and its like; `/dev/tty`, the caller's own; `/dev/ptmx`, a new one.
+            (1, _) | (5, 0 | 2) => return false,
+            // `/dev/tty0` and `/dev/console`: whichever console is in front, under another number.
+            (4, 0) | (5, 1) => return true,
+            _ => {}
+        }
+        let anothers = |pid: i32| {
+            let tty = fields(pid).and_then(|f| f.get(4).copied()).unwrap_or(0);
+            let tty = u64::from(tty as u32);
+            (libc::major(tty), libc::minor(tty)) == device && !self.is_ours(pid)
+        };
+        let Ok(processes) = std::fs::read_dir("/proc") else {
+            return true;
+        };
+        // Asked twice: a process of ours that ends in between looks like a stranger once.
+        (processes.flatten())
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .any(|pid| anothers(pid) && anothers(pid))
+    }
+
     /// What the caller's own descriptor `folder` (or `AT_FDCWD`, the folder it is in) is open on.
     fn start(&self, caller: Caller, folder: i32) -> Res<OwnedFd> {
         let name = if folder == libc::AT_FDCWD {

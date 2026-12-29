@@ -302,7 +302,7 @@ async fn t89_a_backslash_address_is_confirmed_as_the_host_it_connects_to() {
     // …and the hand parser of every other display reads another host.
     assert_eq!(
         hae_protocol::text::safe_url(url),
-        "https://good.example/mcp",
+        "https://evil.example/@good.example/mcp",
         "safe_url changed: re-read T89-010"
     );
 }
@@ -317,7 +317,6 @@ async fn t89_a_backslash_address_is_confirmed_as_the_host_it_connects_to() {
 /// plain words (`sh -c "npm start"` runs the project's `start` script), `PYTHONPATH=src`. Expected: none of them is
 /// approved in another project.
 #[tokio::test(start_paused = true)]
-#[ignore = "T89-011"]
 async fn t89_a_server_that_reads_the_open_project_is_not_approved_for_every_project() {
     let mut open = Vec::new();
     let servers: Vec<(&str, Value)> = vec![
@@ -447,7 +446,6 @@ async fn t89_a_bound_approval_serves_no_other_project_and_no_project_file_forges
 /// address given as a word: `?api_key=…`, or user info. Both are taken by the page's add and said again in the log,
 /// Recent changes and the terminal. Expected: refused, as the same address is as a remote server's `url`.
 #[tokio::test(start_paused = true)]
-#[ignore = "T89-012"]
 async fn t89_a_token_in_an_address_given_as_a_word_is_refused() {
     let mut open = Vec::new();
     for address in [

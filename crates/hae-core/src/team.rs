@@ -727,7 +727,7 @@ static CHANGED: std::sync::LazyLock<tokio::sync::broadcast::Sender<(PathBuf, usi
     std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
 
 pub struct TeamCore {
-    team: Arc<dyn TeamStore>,
+    pub(crate) team: Arc<dyn TeamStore>,
     /// The `knowledge` tool's reading of the team store.
     reader: Arc<crate::team_read::TeamRead>,
     opts: TeamOptions,
@@ -2495,7 +2495,7 @@ impl ForgeWrite {
 
 /// Where a board write goes, the one place (T48-011): the card's repository
 /// (`repo:<host>/<owner>/<name>`) as a slug, and the adapter of that slug's own host.
-fn write_target(
+pub(crate) fn write_target(
     team: &dyn TeamStore,
     repo: &str,
 ) -> Result<(hae_forge::RepoSlug, Option<Arc<dyn hae_forge::Forge>>), String> {

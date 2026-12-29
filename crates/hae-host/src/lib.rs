@@ -326,6 +326,20 @@ impl Host {
         })
     }
 
+    /// [`Catalogs::commands`] with the prompt snippets as their files are now: one saved or deleted
+    /// in a chat shows in the next list.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        let mut commands = self.catalogs.commands.clone();
+        commands.retain(|c| !c.snippet);
+        let now = slash_commands(&self.current(), &self.front_end, false);
+        for c in now.into_iter().filter(|c| c.snippet) {
+            if !commands.iter().any(|known| known.name == c.name) {
+                commands.push(c);
+            }
+        }
+        commands
+    }
+
     /// What `settings/get` served each connection (`[A7]`).
     pub fn settings(&self) -> &settings::Memory {
         &self.settings
@@ -512,10 +526,16 @@ impl Host {
         })
     }
 
-    /// The transcript of `resume`, shown before the first prompt (T29-002); empty for none.
+    /// The transcript of `resume`, shown before the first prompt (T29-002); empty for none. A
+    /// chat written before 0.3.2 gives references to its pictures, never their bytes (AT2, the
+    /// engine that opens it does the same, says what failed and saves it).
     pub fn history(&self, resume: Option<&str>) -> Result<Vec<Message>> {
         Ok(match resume {
-            Some(id) => self.store.load(id)?.messages,
+            Some(id) => {
+                let mut messages = self.store.load(id)?.messages;
+                self.store.move_pictures(id, &mut messages);
+                messages
+            }
             None => Vec::new(),
         })
     }
@@ -786,8 +806,10 @@ pub fn slash_commands(
         .config
         .command
         .iter()
-        .map(|(name, command)| {
-            row(
+        .filter(|(name, command)| !command.snippet || cmd::shadowed(&builtins, name).is_none())
+        .map(|(name, command)| CommandInfo {
+            snippet: command.snippet,
+            ..row(
                 name,
                 command
                     .description

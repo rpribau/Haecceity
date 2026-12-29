@@ -88,8 +88,9 @@ pub fn prune(messages: &mut [Message]) -> u64 {
         } = &mut messages[i]
         {
             *content = PRUNED_TOOL_OUTPUT.to_owned();
-            if let Some(m) = metadata.as_object_mut() {
-                m.remove("image");
+            // The chat still shows the picture; the model no longer gets it (AT2, §10.2).
+            if let Some(image) = metadata.get_mut("image").and_then(|i| i.as_object_mut()) {
+                image.insert("unsent".into(), true.into());
             }
         }
     }

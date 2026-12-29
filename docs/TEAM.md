@@ -64,8 +64,9 @@ chat. No setting, lead or program can make one for you. Paths matching `team.red
 
 **Also leaves**, when you act: a pin or a link you make on the board (a signed line in your own file), a concept you
 propose, a team card you write with `/card new` (from typed text or from one of your notes, shown as the exact file
-before it is signed, and refused while it holds anything shaped like a credential; this needs no chat setting), a
-piece of a chat you share (below), and, if you are a lead, the directives, vocabulary and roster you write. A `/card close` or `/card comment`
+before it is signed, and refused while it holds anything shaped like a credential; this needs no chat setting), an
+issue you open with `/card new --forge` (shown whole first, refused the same way, sent once to this project's own forge
+repository), a piece of a chat you share (below), and, if you are a lead, the directives, vocabulary and roster you write. A `/card close` or `/card comment`
 goes to the forge, as you typed it: only to the forge and repository the card belongs to (a card of a project on
 `gitlab.com` is never written through your GitHub sign-in); a host Haecceity has no adapter for answers "unsupported"
 and nothing is queued.

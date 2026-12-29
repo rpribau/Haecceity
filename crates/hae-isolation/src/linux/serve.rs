@@ -227,6 +227,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
             // What is not there is the kernel's to say.
             if let Ok(node) = node {
                 allowed(server.judge.change(&node.path))?;
+                allowed(!server.anothers_terminal(&node.stat))?;
             }
             Ok(Answer::GoOn)
         }
@@ -336,6 +337,7 @@ fn open_node(
     if has(libc::O_DIRECTORY) && what != libc::S_IFDIR {
         return Err(libc::ENOTDIR);
     }
+    allowed(!server.anothers_terminal(&node.stat))?;
     let mode = flags & libc::O_ACCMODE;
     let kind = kind(&node.stat);
     // A pipe, a socket and the like have no path: the caller holds them already.

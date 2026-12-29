@@ -962,6 +962,10 @@ impl KnowledgeCore {
     }
 
     fn build_now(&self, store: &dyn Store, clear: Option<bool>) -> bool {
+        // AT3b (`[A22]`): the finder's paths first, so that they are there while the files are read.
+        let paths = crate::attach_folder::Paths::of(&self.extract.root);
+        paths.set_reading(true);
+        paths.take(&self.extract);
         // FR3: a standalone build of this project (the set-up's) finishes first; this one then
         // finds its files known and reads nothing.
         let _one = crate::run::lock(&self.progress.one);
@@ -988,6 +992,7 @@ impl KnowledgeCore {
             Ok(batch) => changed |= self.apply_bounded(store, batch, now).is_some(),
             Err(e) => tracing::warn!(error = %e, "knowledge build: walk failed"),
         }
+        paths.set_reading(false);
         progress.phase(ReadingPhase::Memory, 0, 0);
         changed |= self.memory_now(store, now);
         changed |= self.backfill(store, now);
@@ -2478,12 +2483,17 @@ fn user_turns(session: &Session) -> u32 {
 /// `session.messages` of the user messages that start a turn. The engine also stores user
 /// messages that are not turns: its reminders and a turn-end hook's text (each starts with
 /// `<system-reminder>`) and the fixed text after an automatic compaction. Counting those made
-/// the backfill's turn numbers drift from the trace's. A chat with a journal (CH2) reads its
+/// the backfill's turn numbers drift from the trace's. A steer (0.3.2) goes on with its turn: it
+/// has a mark, and it starts with a reminder for a reader that does not know the mark. A chat with a journal (CH2) reads its
 /// `turn` lines instead.
 pub fn turn_starts(session: &Session) -> Vec<usize> {
     (session.messages.iter().enumerate())
         .filter_map(|(i, m)| match m {
-            hae_protocol::Message::User { content, .. } if starts_a_turn(content) => Some(i),
+            hae_protocol::Message::User { content, steer, .. }
+                if !steer && starts_a_turn(content) =>
+            {
+                Some(i)
+            }
             _ => None,
         })
         .collect()

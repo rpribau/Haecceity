@@ -42,6 +42,11 @@ impl Blobs {
         }
     }
 
+    /// `<data_dir>`, whose places no reader reads for a model.
+    pub(crate) fn data_dir(&self) -> Option<&Path> {
+        self.root.parent()
+    }
+
     /// Keeps `bytes`, a picture by its content, for `session`; the same picture twice is one file.
     /// The reference to store, without the bytes.
     pub fn put(&self, session: &str, bytes: &[u8]) -> io::Result<Picture> {
@@ -124,8 +129,9 @@ impl Blobs {
     /// `messages` is the copy of the history one request gets: the base64 of the newest pictures
     /// is put into it, those of tool results and of the person's messages alike, within
     /// [`MAX_SENT`] and [`MAX_SENT_BASE64`]. The line of a person's picture that is not sent says
-    /// so; a tool result's keeps its reference with no `data`, which the dialect says. A pruned
-    /// picture (`unsent`) leaves the copy as if its result had none.
+    /// so, and that of an MCP tool's (AT8), which then leaves the copy; a `read`'s keeps its
+    /// reference with no `data`, which the dialect says. A pruned picture (`unsent`) leaves the
+    /// copy as if its result had none.
     pub fn fill(&self, session: &str, messages: &mut [Message], reads_images: bool) {
         let mut left = MAX_SENT;
         let mut room = MAX_SENT_BASE64;
@@ -158,7 +164,9 @@ impl Blobs {
         };
         for message in messages.iter_mut().rev() {
             match message {
-                Message::Tool { metadata, .. } => {
+                Message::Tool {
+                    metadata, content, ..
+                } => {
                     let Some(fields) = metadata.as_object_mut() else {
                         continue;
                     };
@@ -171,10 +179,24 @@ impl Blobs {
                     if picture.unsent {
                         continue;
                     }
+                    let line = hae_mcp::picture_line(&picture);
                     if reads_images {
                         send(&mut picture);
                     } else {
                         picture.data = None;
+                    }
+                    // The dialect's words ("read the file again") are a `read`'s.
+                    if picture.data.is_none()
+                        && let Some(rest) = content.strip_prefix(&line)
+                        && (rest.is_empty() || rest.starts_with('\n'))
+                    {
+                        let why = if reads_images {
+                            "no longer sent"
+                        } else {
+                            NOT_READ
+                        };
+                        *content = format!("[picture: {}, {why}]{rest}", pixels(&picture));
+                        continue;
                     }
                     fields.insert("image".into(), serde_json::json!(picture));
                 }
@@ -216,7 +238,7 @@ impl Blobs {
     }
 }
 
-const NOT_READ: &str = "not sent: this model does not read pictures";
+pub(crate) const NOT_READ: &str = "not sent: this model does not read pictures";
 const IN_THE_WAY: &str = "something that is not a picture's own file is in its place";
 
 /// The line of a person's message that stands for its `n`th picture (from 1), as it is stored:

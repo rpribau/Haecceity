@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use common::Fixture;
 use hae_protocol::keys;
 use hae_tools::ToolError;
-use hae_tools::builtin::ReadTool;
+use hae_tools::builtin::{NotRead, PersonFile, ReadTool, open_for_person};
 use serde_json::json;
 
 #[tokio::test]
@@ -248,4 +248,45 @@ async fn an_oversized_image_is_refused_with_the_limit() {
         assert!(message(err).contains(limit));
     }
     assert_eq!(fx.gate.asks(), []);
+}
+
+/// 0.3.2 AT3a (`[A1]`): a person's path is decided as `read` decides, read up to the cap from what
+/// was opened, and what cannot be given is said before anyone is asked.
+#[tokio::test]
+async fn a_persons_path_is_opened_once_capped_and_asked_as_read_asks() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "0123456789");
+    fx.write("b.bin", [0, 1, 2, 255]);
+    fx.write("dir/x", "");
+    let open = |rel: &str| {
+        let (ctx, path) = (fx.ctx.clone(), fx.path(rel));
+        async move { open_for_person(&ctx, &path, 4).await }
+    };
+    let file = open("a.txt").await.unwrap().unwrap();
+    assert_eq!((file.path.as_str(), file.size), ("a.txt", 10));
+    assert!(matches!(&file.what, PersonFile::Text(t) if t == b"01234"));
+    assert_eq!(fx.gate.permissions(), [keys::READ]);
+    let folder = open("dir").await.unwrap().unwrap();
+    assert!(matches!(&folder.what, PersonFile::Folder(e) if e.len() == 1 && !e[0].1));
+    assert_eq!(fx.gate.asks().len(), 2);
+    let binary = open("b.bin").await.unwrap().unwrap();
+    assert!(matches!(binary.what, PersonFile::Refused(NotRead::Binary)));
+    assert!(open("nothing").await.unwrap().is_none());
+    assert_eq!(fx.gate.asks().len(), 2, "nobody is asked for nothing");
+
+    // The model reads no pictures: the person's picture is given all the same.
+    let picture = png(32, 16);
+    let outside = fx.tmp.path().join("shot");
+    std::fs::write(&outside, &picture).unwrap();
+    let file = open_for_person(&fx.ctx, &outside, 64)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&file.what, PersonFile::Picture(p) if *p == picture));
+    assert_eq!(fx.gate.permissions()[2], keys::EXTERNAL_DIRECTORY);
+    fx.gate.reject.lock().unwrap().push(keys::READ.into());
+    assert!(matches!(
+        open("a.txt").await,
+        Err(ToolError::Rejected { .. })
+    ));
 }

@@ -38,6 +38,8 @@ async fn every_route_is_served() {
                 ));
         } else if path.ends_with("/comments") || path.ends_with("/issues/3") {
             request = request.body(r#"{"body":"hi","state":"closed"}"#);
+        } else if path.ends_with("/issues") {
+            request = request.body(r#"{"title":"hi"}"#);
         }
         let response = request.send().await.unwrap();
         let status = response.status().as_u16();

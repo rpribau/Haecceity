@@ -65,7 +65,7 @@ describe("T85-004 by another shape: a second change of one row", () => {
   // fix-T85's known limit: "A second change of the same row made before the first is answered is dropped, without
   // words." A person who picks Dark, then Light before the first answer arrives, ends with Dark and a note that says
   // Dark was saved; nothing says Light was not.
-  it.fails("T89-013: a second change made while the first is on its way is saved, or the page says it was not", async () => {
+  it("T89-013: a second change made while the first is on its way is saved, or the page says it was not", async () => {
     await open("permissions");
     const row = hostRow("tui.theme");
     let second = "";

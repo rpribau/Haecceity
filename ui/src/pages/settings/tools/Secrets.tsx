@@ -2,12 +2,15 @@
 // headers (an address) or variables (a program), each Set or Not set. A value is typed once, in a password field React
 // never holds, sent in one call and cleared before the answer; nothing here can show one. A name the server does not
 // have yet is confirmed by the host first (`[A16]`).
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import "./tools.css";
 import type { SettingRow } from "../../../gen";
 import { useStore } from "../../../state/store";
 import { visible } from "../../../text/visible";
 import { changeSecret, notes } from "../save";
+
+const NO_MANAGER = { "data-1p-ignore": "", "data-lpignore": "true", "data-bwignore": "" };
+const HIDDEN_MS = 60_000;
 
 export function Secrets({ row, server, blocked }: { row: SettingRow; server: string; blocked: string | null }) {
   const names = Array.isArray(row.value) ? row.value.filter((n): n is string => typeof n === "string") : [];
@@ -25,15 +28,24 @@ export function Secrets({ row, server, blocked }: { row: SettingRow; server: str
     if (typing !== null) (typing ? value : first).current?.focus();
     else opener.current?.focus();
   }, [typing]);
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") hiddenAt = Date.now();
+      else if (hiddenAt && Date.now() - hiddenAt > HIDDEN_MS) setTyping(null);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
   const open = (n: string, from: HTMLElement) => {
     opener.current = from;
     setName("");
     setProblem(null);
     setTyping(n);
   };
-  // The button's own click (a person's, or the one a browser makes for Enter in a field), not the form's submit event,
-  // which a script's `requestSubmit()` makes as trusted as a person's.
-  const save = (e: MouseEvent) => {
+  // The person's own click or key. As the provider key's field (R11): no form, nothing a password manager takes for a
+  // sign-in, and gone when the tab was hidden for a minute.
+  const save = (e: { preventDefault(): void; nativeEvent: MouseEvent["nativeEvent"] | KeyboardEvent["nativeEvent"] }) => {
     e.preventDefault();
     const field = value.current!;
     const n = typing || name.trim();
@@ -44,6 +56,8 @@ export function Secrets({ row, server, blocked }: { row: SettingRow; server: str
     setTyping(null);
     void changeSecret(row, n, secret, e.nativeEvent, "connections");
   };
+  // Enter in a field saves. A held key repeats, and one press must not both open the field and save it.
+  const enter = (e: KeyboardEvent) => e.key === "Enter" && !e.repeat && !blocked && save(e);
   return (
     <div className="st-list st-secrets">
       {names.length > 0 && (
@@ -66,16 +80,16 @@ export function Secrets({ row, server, blocked }: { row: SettingRow; server: str
         </ul>
       )}
       {typing !== null ? (
-        <form className="st-secret" onSubmit={(e) => e.preventDefault()} noValidate>
+        <div className="st-secret">
           {!typing && (
             <label className="st-field">
               <span>The {word}&apos;s name</span>
-              <input ref={first} className="field mono st-text" value={name} spellCheck={false} autoComplete="off" placeholder={header ? "for example: Authorization" : "for example: API_TOKEN"} onChange={(e) => setName(e.target.value)} />
+              <input ref={first} className="field mono st-text" value={name} spellCheck={false} autoComplete="off" {...NO_MANAGER} onKeyDown={enter} placeholder={header ? "for example: Authorization" : "for example: API_TOKEN"} onChange={(e) => setName(e.target.value)} />
             </label>
           )}
           <label className="st-field">
             <span>{typing ? `The value of ${visible(typing)}` : "Its value"}</span>
-            <input ref={value} className="field mono st-text" type="password" autoComplete="off" spellCheck={false} aria-describedby="st-secret-why" />
+            <input ref={value} className="field mono st-text" type="password" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} {...NO_MANAGER} onKeyDown={enter} aria-describedby="st-secret-why" />
           </label>
           <p className="fine2" id="st-secret-why">
             Kept as a secret on this computer and {header ? "sent only to" : "given only to"} this server. It is never shown again, here or anywhere.
@@ -89,11 +103,11 @@ export function Secrets({ row, server, blocked }: { row: SettingRow; server: str
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTyping(null)}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={!!blocked} onClick={save}>
+            <button type="button" className="btn btn-primary btn-sm" disabled={!!blocked} onClick={save}>
               Save as a secret
             </button>
           </div>
-        </form>
+        </div>
       ) : (
         <button type="button" className="btn btn-secondary btn-sm st-self" disabled={!!blocked} title={blocked ?? undefined} onClick={(e) => open("", e.currentTarget)}>
           Add a {word}

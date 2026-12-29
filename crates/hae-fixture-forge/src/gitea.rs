@@ -17,7 +17,8 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::{
-    Code, Gitea, Grant, Seen, Shared, State, Team, encode, form, git_http, header, message, reply,
+    Code, Gitea, Grant, Seen, Shared, State, Team, encode, form, git_http, header, message,
+    open_issue, reply,
 };
 
 /// The client id of the one OAuth application the fake knows (a public client, registered with
@@ -913,6 +914,14 @@ fn api(
                 Some(p) => reply(200, p.clone()),
                 None => not_found(),
             }
+        }
+        ("POST", ["repos", o, r, "issues"]) => {
+            let repo = format!("{o}/{r}");
+            if visible(s, &repo, &who).is_none() {
+                return not_found();
+            }
+            let root = s.gitea.root_url.clone();
+            open_issue(s, &repo, &who, &root, body)
         }
         ("PATCH", ["repos", o, r, "issues", n]) => {
             let repo = format!("{o}/{r}");

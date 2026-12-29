@@ -474,9 +474,11 @@ fn proxy_host(env: &BTreeMap<String, String>) -> Option<String> {
     let raw = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
         .iter()
         .find_map(|n| env.get(*n).filter(|v| !v.trim().is_empty()))?;
-    let rest = raw.trim().split_once("://").map_or(raw.trim(), |(_, r)| r);
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let raw = hae_protocol::text::as_connected(raw.trim());
+    let rest = raw.split_once("://").map_or(&*raw, |(_, r)| r);
+    // The path goes first: an `@` in it names no host (T89-010).
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     (!host.is_empty()).then(|| visible(host))
 }
 

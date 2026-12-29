@@ -19,6 +19,8 @@ tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread",
 tracing.workspace = true
 # 0.3.2 ST2: the settings verbs (a confirmation's hash and its random id; a forge's stored sign-in)
 sha2.workspace = true
+# 0.3.2 AT5a: the bytes of an upload and of a picture on the wire
+base64 = "0.22"
 getrandom = "0.3"
 chrono.workspace = true
 serde.workspace = true
@@ -37,7 +39,6 @@ tempfile.workspace = true
 # 0.3.1 B0 (FR2): a provider that answers 401
 wiremock.workspace = true
 # ST7b: the mock authorization server (`hae-mcp`'s) and the scripted browser
-base64 = "0.22"
 reqwest.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "test-util"] }

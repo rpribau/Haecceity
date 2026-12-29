@@ -4,6 +4,7 @@
 //! `MemStore` (the reference), the §5.3 ranking in [`rank`] and `map_facts` per `crate::map`.
 
 mod chat;
+mod folder;
 mod forget;
 mod rank;
 
@@ -1833,6 +1834,18 @@ impl Store for SqliteStore {
 
     fn node_by_id(&self, id: i64) -> Result<Option<Node>> {
         self.read(|c| node_by_id(c, id))
+    }
+
+    fn files_under(&self, dir: &str) -> Result<Vec<(String, u64)>> {
+        self.read(|c| folder::files_under(c, dir))
+    }
+
+    fn folder_facts(
+        &self,
+        dir: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Option<crate::folder::FolderFacts>> {
+        self.read(|c| folder::folder_facts(c, dir, deadline))
     }
 
     fn labelled(&self, label: &str, limit: usize) -> Result<Vec<Node>> {

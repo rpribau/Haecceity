@@ -21,6 +21,7 @@ interface Flow {
   open?: string | null;
   address?: string | null;
   elsewhere?: string | null;
+  receiver?: string | null;
   code?: string | null;
   message?: string | null;
 }
@@ -54,8 +55,8 @@ export async function startSignIn(what: SignInWhat, id: string, gesture: { isTru
     // What is shown is what is opened.
     const usable = !!got.open && !!got.address && /^https?:\/\//.test(got.address) && got.open.startsWith(got.address);
     if (got.open && !usable) void signInCancel(c, { flow: got.flow }).catch(() => {});
-    const { flow, open, address, elsewhere, code } = got;
-    if (usable) step(at, { flow, open, address, elsewhere, code, phase: "open" });
+    const { flow, open, address, elsewhere, receiver, code } = got;
+    if (usable) step(at, { flow, open, address, elsewhere, receiver, code, phase: "open" });
     else if (got.open) return step(at, { phase: "failed", message: "Haecceity answered an address that cannot be opened. Nothing was saved." });
     else step(at, { flow });
     await follow({ ...at, flow });
@@ -69,18 +70,24 @@ async function follow(of: Flow): Promise<void> {
   const mine = () => signIn.getState().flow?.flow === of.flow && running(signIn.getState().flow);
   while (mine()) {
     const c = controller?.client;
-    if (!c) return step(of, { phase: "failed", message: "This page lost its connection, so the sign-in ended. Start it again." });
+    if (!c) return unknown(of);
     try {
       const s = await signInStatus(c, { flow: of.flow! });
       if (!mine()) return;
       if (s.state === "done") return done(of);
       if (s.state === "cancelled") return step(of, { phase: "cancelled" });
       if (s.state === "failed") return step(of, { phase: "failed", message: s.message });
-    } catch (e) {
-      return step(of, { phase: "failed", message: words(e) });
+    } catch {
+      return unknown(of);
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
+}
+
+/** The host did not say how it ended: it may have kept the sign-in, so what is held is read again. */
+function unknown(of: Flow): void {
+  step(of, { phase: "failed", message: "This page does not know how the sign-in ended. It may have been saved." });
+  if (controller) void reloadHost(controller);
 }
 
 function done(of: Flow): void {
@@ -154,6 +161,11 @@ export function SignIn({ what, id, onDone }: { what: SignInWhat; id: string; onD
             This page is not on {visible(id)}’s own address: it is on <b>{visible(f.elsewhere)}</b>. Go on only if you expect that.
           </p>
         )}
+        {f.receiver && (
+          <p className="swarn st-0">
+            After you sign in there, the proof that it was you is sent to <b>{visible(f.receiver)}</b>. That is neither this page nor {visible(id)}’s own address. Go on only if you expect that.
+          </p>
+        )}
         {f.code && (
           <p className="st-0">
             Type this code there: <code className="si-code">{visible(f.code)}</code>
@@ -188,6 +200,7 @@ export function SignIn({ what, id, onDone }: { what: SignInWhat; id: string; onD
       <>
         {phase === "cancelled" && <p className="st-q st-0">Signing in was cancelled. Nothing changed.</p>}
         {phase === "failed" && <p className="swarn st-0">{visible(f?.message ?? "The sign-in did not end well. Nothing was saved.")}</p>}
+        {phase === "failed" && held === "signed_in" && <p className="st-q st-0">A sign-in is kept on this computer now.</p>}
         {!f && held === "again" && <p className="st-q st-0">Your sign-in is not accepted any more.</p>}
         {target?.why && phase !== "failed" && <p className="st-q st-0">{visible(target.why)}</p>}
         <div className="si-acts">

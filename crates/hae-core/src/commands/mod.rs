@@ -331,6 +331,8 @@ pub(crate) fn beside(name: &str, args: &str) -> bool {
     let mut words = args.split_whitespace();
     match name {
         "card" | "directive" => true,
+        // AT3b: a folder's card asks the store and the disk; `find` only the engine's memory.
+        "attach" => words.next() == Some("folder"),
         "ontology" => words.next().is_some(),
         "team" => match words.next() {
             Some("triage") => words.next().is_some(),
@@ -655,6 +657,17 @@ pub(crate) fn drop_reserved(
             )
         });
     }
+    // 0.3.2: a built-in's name wins over a snippet's, whoever wrote the file.
+    loaded.config.command.retain(|name, command| {
+        let hidden = cmd::shadowed(builtins, name).filter(|_| command.snippet);
+        warnings.extend(hidden.map(|d| {
+            format!(
+                "snippet {name} is hidden: /{} is a command, and the command wins",
+                d.name
+            )
+        }));
+        hidden.is_none()
+    });
     // SUBAGENTS `[B19]`: the person's own `task` command takes `/task`; said once at start.
     if loaded.config.command.contains_key(task::NAME) {
         warnings.push(

@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, usize, &str)] = &[
     // hae-config
     (
+        "crates/hae-config/src/tree.rs",
+        1,
+        "`/proc/<pid>/stat`, the kernel's own record of a process (T114); no project or config file",
+    ),
+    (
         "crates/hae-config/src/child.rs",
         5,
         "a worktree's `gitdir` (names a folder, no content sent), the first bytes of an outside program (a decision, nothing sent), the engine's own git-attributes file in its state folder (compared, never sent) and the person's own global git attributes (`core.attributesFile` of the person's config, read with `GIT_DIR=/nonexistent`, so no project's; handed to git children as attributes, never to a model)",
@@ -176,6 +181,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "crates/hae-host/src/catalog.rs",
         3,
         "the engine's catalog provenance file",
+    ),
+    (
+        "crates/hae-serve/src/run.rs",
+        2,
+        "no read: the page `hae serve --open` hands to the browser, written new (0600) in the pairing folder, a credential row (T113-002; `OpenOptions` counts twice, with its `OpenOptionsExt`)",
     ),
     (
         "crates/hae-knowledge/src/extract/git.rs",
@@ -395,6 +405,33 @@ fn every_file_read_outside_the_door_is_in_the_reviewed_table() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ATTACH-STEER-IMAGES.md R1: what a person attaches is opened by `hae_tools`' `open_for_person`
+/// alone, so the engine's attachment code opens, reads and lists nothing itself.
+#[test]
+fn the_attachment_code_touches_no_file() {
+    let src = workspace().join("crates/hae-core/src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|f| {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy();
+        rel.starts_with("attach")
+    });
+    assert!(!files.is_empty(), "hae-core has no attach*.rs");
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(calls(&text), 0, "{}", file.display());
+        let own: Vec<&str> = (text.lines())
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .filter(|l| {
+                ["fs::", "read_dir", " File::"]
+                    .iter()
+                    .any(|c| l.contains(c))
+            })
+            .collect();
+        assert!(own.is_empty(), "{}: {own:?}", file.display());
+    }
 }
 
 #[test]

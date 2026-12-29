@@ -5950,6 +5950,13 @@
           ],
           "description": "The host of `open`, when it is not the server's or the forge's own."
         },
+        "receiver": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The host the sign-in's code goes to and the token comes from, when it is neither that of\n`open` nor the server's (T92-001)."
+        },
         "code": {
           "type": [
             "string",

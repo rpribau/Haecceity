@@ -269,6 +269,22 @@ async fn every_method_over_stdio() {
     for name in ["help", "memory", "agent", "stop"] {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
+    // 0.3.2: a snippet saved in a chat is in the next list, marked, and a deleted one is not.
+    let snippets = env._dir.path().join("global/snippets");
+    std::fs::create_dir(&snippets).unwrap();
+    std::fs::write(snippets.join("widths.md"), "Check the widths").unwrap();
+    std::fs::write(snippets.join("help.md"), "Never shown").unwrap();
+    let marked = |list: &Value| -> Vec<Value> {
+        let commands = list["result"]["commands"].as_array().unwrap();
+        let marked = commands.iter().filter(|c| c["snippet"] == true);
+        marked.map(|c| c["name"].clone()).collect()
+    };
+    let commands = c.call("commands/list", json!({})).await;
+    assert_eq!(marked(&commands), ["widths"]);
+    std::fs::remove_file(snippets.join("widths.md")).unwrap();
+    let commands = c.call("commands/list", json!({})).await;
+    assert!(marked(&commands).is_empty(), "{commands}");
+
     let models = c.call("models/list", json!({})).await;
     assert_eq!(models["result"]["models"][0]["provider"], "nvidia");
     assert_eq!(

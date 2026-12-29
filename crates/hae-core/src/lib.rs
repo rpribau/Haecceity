@@ -6,6 +6,9 @@
 
 mod agent;
 pub mod attach;
+// AT3b: beside `attach.rs`, which is AT3a's to write.
+#[path = "attach/folder.rs"]
+pub mod attach_folder;
 pub mod blobs;
 mod command;
 pub mod commands;
@@ -38,9 +41,11 @@ mod session_search;
 mod skill;
 mod snippets;
 mod staging;
+mod steer;
 mod task;
 pub mod team;
 pub mod team_forge;
+mod team_issue;
 pub mod team_links;
 mod team_names;
 pub mod team_read;

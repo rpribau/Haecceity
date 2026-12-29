@@ -1452,6 +1452,28 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         config.tui.motion = None;
     }
     clamp_subagents(&mut config.subagents, &mut warnings);
+    // 0.3.2 (ATTACH-STEER-IMAGES.md §8.1): last and beside the layers, so no layer or plugin gives
+    // one, nothing is substituted in it, and a command of the same name wins.
+    for s in global_dir
+        .iter()
+        .flat_map(|dir| crate::snippets::list(dir, &mut warnings))
+        .collect::<Vec<_>>()
+    {
+        if config.command.contains_key(&s.name) {
+            warnings.push(format!(
+                "snippet {0} is hidden: /{0} is also a command, and the command wins",
+                s.name
+            ));
+            continue;
+        }
+        let command = crate::CommandConfig {
+            template: s.text,
+            description: Some(s.description),
+            snippet: true,
+            ..Default::default()
+        };
+        config.command.insert(s.name, command);
+    }
     tool_mcp_servers
         .retain(|name| config.mcp.contains_key(name) && !project_mcp_servers.contains(name));
     Ok(LoadedConfig {

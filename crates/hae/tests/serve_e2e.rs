@@ -1635,3 +1635,171 @@ async fn compact_over_the_wire_works_on_a_claude_model_that_always_thinks() {
     assert_eq!(sent.len(), 2, "{sent:#?}");
     assert!(is_compaction(&sent[1]), "{sent:#?}");
 }
+
+/// AT5a (`docs/design/ATTACH-STEER-IMAGES.md` §13): a picture sent as bytes by a paired page is
+/// staged, taken by its message, and its bytes are an image block of the request; `blob/get`
+/// gives the page the same bytes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_put_through_the_socket_reaches_the_provider_request() {
+    // base64 of the head of a 2x3 PNG: all that is ever read of one.
+    const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAD";
+    let p = Project::new();
+    let server = claude_api(|_| claude_answer("A picture.", None, 5)).await;
+    let cfg = claude_config(&server, "anthropic/claude-sonnet-5-6");
+    let mut child = serve(&p, &cfg, &["--port", "0"], &[]);
+    let (port, secret, _) = pairing_link(&mut child).await;
+    let token = pair(port, &secret).await;
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut id = 0;
+    // The answer to one request, or the first event of the type `end`.
+    let mut ask = async |method: &str, params: Value, end: &str| {
+        id += 1;
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        ws.send(Message::text(line.to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("no {method} {end} within 30 s"))
+                .unwrap()
+                .unwrap();
+            let Message::Text(t) = frame else { continue };
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            assert!(v["error"].is_null(), "{v}");
+            if match end {
+                "" => v["id"] == json!(id),
+                _ => event_type(&v) == end,
+            } {
+                return v;
+            }
+        }
+    };
+    let init = ask(
+        "initialize",
+        json!({"wire": 1, "token": token, "client": {"name": "e2e", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}),
+        "",
+    )
+    .await;
+    assert_eq!(init["result"]["attach"]["max_attachments"], 10, "{init}");
+    let slot = ask("session/open", json!({}), "").await["result"]["slot"].clone();
+    let put = ask(
+        "attach/put",
+        json!({"slot": slot, "name": "shot.png", "data": PICTURE}),
+        "",
+    )
+    .await;
+    let upload = put["result"]["id"].as_str().expect("taken").to_owned();
+    let attached = ask(
+        "session/op",
+        json!({"slot": slot, "op": {"type": "user_input", "text": "what is this?", "attachments": [{"from": "upload", "id": upload}]}}),
+        "attached",
+    )
+    .await;
+    let sha256 = &attached["params"]["event"]["attachments"][0]["picture"]["sha256"];
+    let blob = ask("blob/get", json!({"slot": slot, "sha256": sha256}), "").await;
+    assert_eq!(
+        blob["result"],
+        json!({"media_type": "image/png", "data": PICTURE})
+    );
+    let sent = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(body) = bodies(&server).await.into_iter().next() {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a request within 30 s");
+    let sources: Vec<&Value> = (sent["messages"].as_array().unwrap().iter())
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .map(|block| &block["source"])
+        .collect();
+    assert_eq!(
+        sources,
+        [&json!({"type": "base64", "media_type": "image/png", "data": PICTURE})]
+    );
+    child.kill().await.unwrap();
+}
+
+/// T113-002: the program `--open` starts is given a file and not the link, which the process list
+/// would show to every user of the machine. The file is this account's alone, takes a browser to
+/// the link, and is gone after ten seconds, or with the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_never_puts_the_secret_in_an_argument() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let within = |what: &dyn Fn() -> bool, limit: u64| {
+        let start = std::time::Instant::now();
+        while !what() && start.elapsed() < Duration::from_secs(limit) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        what()
+    };
+    for stopped in [false, true] {
+        let p = Project::new();
+        let server = MockNvidia::start(vec![]).await;
+        let opener = p.home.path().join("opener");
+        let args = p.dir.join("args");
+        std::fs::write(
+            &opener,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.new'; mv '{0}.new' '{0}'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // macOS checks a new program at its first run, for over ten seconds on a busy machine: longer
+        // than the file lives. So the first run is here.
+        assert!(
+            tokio::process::Command::new(&opener)
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        std::fs::remove_file(&args).unwrap();
+        let mut child = serve(
+            &p,
+            &config(&server, json!({})),
+            &["--port", "0", "--open"],
+            &[("HAE_TEST_OPENER", opener.to_str().unwrap())],
+        );
+        let (port, secret, _) = pairing_link(&mut child).await;
+        tokio::task::block_in_place(|| {
+            assert!(within(&|| args.exists(), 30), "the opener never ran");
+            let given = std::fs::read_to_string(&args).unwrap();
+            assert!(
+                !given.contains(&secret) && !given.contains("pair="),
+                "{given}"
+            );
+            let page = std::path::Path::new(given.trim_end_matches('\n'));
+            let folder = p.home.path().join("data/hae/pairing");
+            assert_eq!(page.parent(), Some(folder.as_path()), "{given}");
+            assert_eq!((mode(&folder), mode(page)), (0o700, 0o600));
+            let text = std::fs::read_to_string(page).unwrap();
+            let link = format!("url=http://127.0.0.1:{port}/#pair={secret}\"");
+            assert!(text.contains(&link), "{text}");
+            if stopped {
+                let pid = nix::unistd::Pid::from_raw(child.id().unwrap() as i32);
+                nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+                assert!(
+                    within(&|| !page.exists(), 8),
+                    "the file outlived the server"
+                );
+            } else {
+                assert!(within(&|| !page.exists(), 20), "the file is still there");
+            }
+        });
+    }
+}

@@ -487,3 +487,32 @@ async fn a_refused_form_of_thinking_is_named_and_dropped() {
     assert!(!req.without_param("thinking.type.disabled"));
     assert_eq!(req.reasoning.on, Some(true));
 }
+
+/// 0.3.2 AT3a: a person's picture is an image block after the text of its message, in the shape a
+/// tool result's has; one the engine gave no bytes for (an older one, another model) is only named.
+#[tokio::test]
+async fn a_user_picture_is_an_image_block_after_the_text() {
+    let picture = |data: Option<&str>| {
+        let picture = json!({"kind": "image", "name": "a.png", "picture": {
+            "media_type": "image/png", "width": 1, "height": 1, "bytes": 3,
+            "sha256": "00", "data": data }});
+        serde_json::from_value(picture).unwrap()
+    };
+    let server = server_with("text.sse").await;
+    let mut request = user("");
+    request.messages = vec![Message::User {
+        content: "look\n\n[picture 1: \"a.png\"]\n\n[picture 2: \"a.png\"]".into(),
+        attachments: vec![picture(Some("AAAA")), picture(None)],
+        steer: false,
+    }];
+    ok(collect(&provider(&server), request).await);
+    let body = &bodies(&server).await[0];
+    let content = body["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{content:?}");
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(
+        content[1]["source"],
+        json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
+    );
+}

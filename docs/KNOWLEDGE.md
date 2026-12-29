@@ -292,10 +292,11 @@ Each project's past chats are on its map, on by default, kept on your machine on
   Conversations page show the same.
 - `/note <text>` keeps an idea of the chat against its last turn (`/note turn <n> <text>` another turn); `/note`
   lists the notes and the model's suggestions, which are kept only when you say so (`/note keep <key>`). A note is
-  never put into a prompt. `/card new --from <note>` puts it on the team board.
+  never put into a prompt. `/card new --from <note>` puts it on the team board; `/card new --forge --from <note>`
+  opens it as an issue in this project's repository, after showing the exact text.
 - `/knowledge show turn:<chat>/<n>` prints a turn in full at a terminal (never a tool's output or the reasoning).
 - `/knowledge forget <chat>` asks once, saying what goes and what it cannot reach, then deletes the chat everywhere
-  this machine keeps it (the session file, its trace, its saved outputs, its rows and search terms here, the lines
+  this machine keeps it (the session file, its pictures, its trace, its saved outputs, its rows and search terms here, the lines
   that name it in the logs) and withdraws what of it was shared. It cannot reach the team repository's history, the
   provider, your backups, or a damaged copy of the map that Haecceity set aside (`core.sqlite.corrupt-<time>`): it
   names those. Only a person can forget, at a terminal or on a paired page.

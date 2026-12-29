@@ -262,8 +262,10 @@ fn wait_until(what: impl Fn() -> bool, timeout: Duration) -> bool {
 async fn t54b_the_trust_screen_approves_an_mcp_json_server_for_every_project() {
     let mut p = Project::new();
     let marker = p.home.path().join("ran");
+    // T89-011: only a server with a folder of its own, outside every project, is approved everywhere.
+    let own = tempfile::tempdir().unwrap();
     let server = |marker: &Path| {
-        json!({"mcp": {"helper": {"type": "local",
+        json!({"mcp": {"helper": {"type": "local", "cwd": own.path(),
             "command": ["sh", "-c", format!("touch '{}'", marker.display())]}}})
     };
     std::fs::create_dir_all(mcp_json(&p).parent().unwrap()).unwrap();

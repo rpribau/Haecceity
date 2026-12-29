@@ -3,7 +3,7 @@
 // agent, a list. A kind the page does not edit yet (a map, names with secret values, a program, rules, a nested value)
 // shows its value in words; its own sheet comes with the section's package. Each control reports a change with the
 // event that caused it; `save.ts` checks that the event is a person's. Every value from the host is shown as text.
-import { useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentInfo, JsonValue, ModelChoice, SettingKind, SettingRow } from "../../../gen";
 import { findModel, modelName, nameOf, providerName } from "../../../state/models";
 import { visible } from "../../../text/visible";
@@ -45,8 +45,25 @@ function arrows(e: KeyboardEvent<HTMLButtonElement>) {
  * trusted event). Leaving for the row's own Reset saves nothing: Reset writes. */
 function useLeave(restore: () => void, onRefuse: (text: string) => void) {
   const typed = useRef(false);
+  // T89-014: a script's `execCommand` makes a trusted `input` too. A person's edit has a trusted `beforeinput`
+  // (typing, paste, drop, dictation), or comes while their key or pointer is down (a number's arrows do not).
+  const hand = useRef(false);
+  const watch = useCallback((el: HTMLInputElement | null) => {
+    if (!el) return;
+    const lift = () => (hand.current = false);
+    const down = (e: Event) => {
+      if (!e.isTrusted) return;
+      hand.current = true;
+      if (e.type === "pointerdown") window.addEventListener("pointerup", lift, { once: true, capture: true });
+      else setTimeout(lift, 0);
+    };
+    const types = ["beforeinput", "keydown", "pointerdown"];
+    for (const t of types) el.addEventListener(t, down);
+    return () => types.forEach((t) => el.removeEventListener(t, down));
+  }, []);
   return {
-    changed: (e: { nativeEvent: { isTrusted: boolean } }) => (typed.current = e.nativeEvent.isTrusted),
+    watch,
+    changed: (e: { nativeEvent: { isTrusted: boolean } }) => (typed.current = e.nativeEvent.isTrusted && hand.current),
     leave(e: FocusEvent<HTMLElement>, unchanged: boolean, commit: (e: { isTrusted: boolean }) => void) {
       if (unchanged) return;
       const to = e.relatedTarget as HTMLElement | null;
@@ -133,9 +150,10 @@ function NumberControl({ row, def, blocked, onChange, onRefuse }: ControlProps) 
     }
     onChange(int ? Math.round(x * scale) : x, e);
   };
-  const { changed, leave } = useLeave(() => setText(shown), onRefuse);
+  const { watch, changed, leave } = useLeave(() => setText(shown), onRefuse);
   const field = (
     <input
+      ref={watch}
       className="field st-num"
       type="number"
       inputMode={int ? "numeric" : "decimal"}
@@ -185,7 +203,7 @@ function TextControl({ row, def, blocked, onChange, onRefuse }: ControlProps) {
     const v = long ? text : text.trim();
     if (v !== shown) onChange(v === "" ? undefined : v, e);
   };
-  const { changed, leave } = useLeave(() => setText(shown), onRefuse);
+  const { watch, changed, leave } = useLeave(() => setText(shown), onRefuse);
   if (long) {
     return (
       <div className="st-stack">
@@ -198,6 +216,7 @@ function TextControl({ row, def, blocked, onChange, onRefuse }: ControlProps) {
   }
   return (
     <input
+      ref={watch}
       className="field st-text"
       value={text}
       maxLength={max}

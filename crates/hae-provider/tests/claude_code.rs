@@ -1170,3 +1170,33 @@ async fn the_window_and_the_overflow_claude_code_reports() {
         "{error:?}"
     );
 }
+
+/// 0.3.2 AT3a: the subscription path carries a person's picture in the frame it gives the CLI, and
+/// the diagnostic of the request says only how long it is.
+#[tokio::test]
+async fn the_frames_carry_the_picture_and_the_shape_log_does_not() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut fake = Fake::new();
+    let shape = fake.home.join("shape.jsonl");
+    fake.env
+        .insert("HAE_CLAUDE_SHAPE".into(), shape.display().to_string());
+    let server = upstream(ok(text_reply("Hello"))).await;
+    let data = "UElDVFVSRS1CWVRFUw==";
+    let picture = json!({"kind": "image", "name": "a.png", "picture": {
+        "media_type": "image/png", "width": 1, "height": 1, "bytes": 13,
+        "sha256": "00", "data": data }});
+    let message = Message::User {
+        content: "look\n\n[picture 1: \"a.png\"]".into(),
+        attachments: vec![serde_json::from_value(picture).unwrap()],
+        steer: false,
+    };
+    collect(&fake.provider(settings(&server)), request(vec![message]))
+        .await
+        .unwrap();
+    let frames = fake.log()[0]["frames"].to_string();
+    assert!(frames.contains(data), "{frames}");
+    assert!(frames.contains("\"type\":\"image\""), "{frames}");
+    let shape = std::fs::read_to_string(shape).unwrap();
+    assert!(shape.contains("\"image\""), "{shape}");
+    assert!(!shape.contains(data), "{shape}");
+}

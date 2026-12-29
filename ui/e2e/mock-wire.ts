@@ -51,6 +51,8 @@ export interface MockWireOptions {
   /** Delay between scripted events and between the steps of an echoed turn (ms). */
   pace?: number;
   sessions?: MockSession[];
+  /** AT5c: what `blob/get` answers, by hash; any other hash is a picture this chat does not have. */
+  blobs?: Record<string, { media_type: string; data: string }>;
   commands?: CommandInfo[];
   models?: ModelChoice[];
   /** Starred model ids when there is no settings fixture (UIB1). */
@@ -837,6 +839,10 @@ export function createMockWire(options: MockWireOptions = {}) {
           const result = op(slot, p.op as Op, conn);
           if (result.error) return error(m.id, ...result.error);
           return respond(m.id, { accepted: true });
+        }
+        case "blob/get": {
+          const blob = o.blobs?.[String(p.sha256)];
+          return blob ? respond(m.id, blob) : error(m.id, -32602, "no such picture in this chat", { field: "sha256" });
         }
         case "trust/list": {
           const slot = slots.get(String(p.slot));

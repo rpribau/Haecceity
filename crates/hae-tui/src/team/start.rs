@@ -42,12 +42,18 @@ fn strs(v: &Value) -> Vec<String> {
 }
 /// `github.com/acme/x` or `https://github.com/acme/x` → `acme/x`.
 fn slug(repository: &str) -> String {
-    let bare = repository.split_once("://").map_or(repository, |(_, r)| r);
+    let repository = hae_protocol::text::safe_url(repository);
+    let bare = repository
+        .split_once("://")
+        .map_or(&*repository, |(_, r)| r);
     let rest = bare.split_once('/').map_or("", |(_, r)| r);
     rest.trim_end_matches(".git").to_owned()
 }
 fn host(repository: &str) -> String {
-    let bare = repository.split_once("://").map_or(repository, |(_, r)| r);
+    let repository = hae_protocol::text::safe_url(repository);
+    let bare = repository
+        .split_once("://")
+        .map_or(&*repository, |(_, r)| r);
     bare.split('/').next().unwrap_or_default().to_owned()
 }
 fn last_part(slug: &str) -> String {

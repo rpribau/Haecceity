@@ -176,6 +176,10 @@ fn watch(server: &Arc<Server>, program: i32, children: &OwnedFd, tell: OwnedFd) 
             }
         }
         if fds[2].revents & libc::POLLERR != 0 && tell.take().is_some() {
+            // T114: the program and what it started (this process adopts their orphans).
+            for pid in hae_config::tree::descendants(sys::pid()) {
+                sys::kill(pid, libc::SIGKILL);
+            }
             sys::kill(program, libc::SIGKILL);
         }
         if fds[0].revents & libc::POLLHUP != 0 && tell.is_none() {

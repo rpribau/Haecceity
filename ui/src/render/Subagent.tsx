@@ -253,7 +253,7 @@ export function ChildLine({ c, ask }: { c: Child; ask?: PermissionRequest }) {
         ) : (
           // Each call on its own row, as the mock draws them (no folding: this list is what the child did); the
           // child's ask is drawn once, at the task row, and its text is the report above.
-          tools.map((t) => <ToolRow key={t.id} block={t} />)
+          tools.map((t) => <ToolRow key={t.id} block={t} child />)
         )}
       </div>
     </details>

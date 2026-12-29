@@ -43,6 +43,8 @@ const REFUSED: &str =
     "The sign-in was refused, or the answer was not for this sign-in. Nothing was saved.";
 const EXPIRED: &str = "Nobody finished signing in in time. Nothing was saved.";
 const CHANGED: &str = "Its settings changed while you were signing in. Nothing was saved.";
+const BAD_PLACE: &str = "A sign-in is not kept here: the folder for it is inside a project, where it could be \
+     shared by mistake, or other people on this computer can change it. Nothing was saved.";
 const NOT_KEPT: &str = "The sign-in could not be kept on this computer. Nothing was saved.";
 const GONE: &str = "This sign-in is no longer running. Start it again.";
 
@@ -218,6 +220,7 @@ fn server_target(ctx: &Ctx, own: Option<&LoadedConfig>, name: &str) -> Result<Ta
             oauth: options.oauth.clone(),
             auth: server_store(ctx, name),
             open: Box::new(|_| {}),
+            may_keep: Box::new(|| true),
             paste: None,
             timeout: mcp_auth::LOGIN_TIMEOUT,
         }),
@@ -308,6 +311,7 @@ struct Shown {
     open: String,
     address: String,
     elsewhere: Option<String>,
+    receiver: Option<String>,
     code: Option<String>,
     wait: Duration,
 }
@@ -320,7 +324,8 @@ fn authority(url: &url::Url) -> Option<String> {
     })
 }
 
-fn this_computer(url: &url::Url) -> bool {
+/// Who may be opened over plain HTTP.
+fn loopback(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => d == "localhost",
         Some(url::Host::Ipv4(a)) => a.is_loopback(),
@@ -334,10 +339,10 @@ fn this_computer(url: &url::Url) -> bool {
 fn shown(open: &str, own: &str) -> Option<Shown> {
     let url = url::Url::parse(open).ok()?;
     let own = url::Url::parse(own).ok()?;
-    let safe = url.scheme() == "https" || (url.scheme() == "http" && this_computer(&url));
+    let safe = url.scheme() == "https" || (url.scheme() == "http" && loopback(&url));
     let no_user = url.username().is_empty() && url.password().is_none();
     // A server elsewhere does not send a person's browser to a program of this computer.
-    let away = this_computer(&url) && !this_computer(&own);
+    let away = mcp_auth::this_computer(&url) && !mcp_auth::this_computer(&own);
     if !safe || !no_user || away || url.as_str().len() > MAX_OPEN {
         return None;
     }
@@ -346,6 +351,7 @@ fn shown(open: &str, own: &str) -> Option<Shown> {
         address: format!("{}://{host}{}", url.scheme(), url.path()),
         elsewhere: (authority(&own)? != host).then_some(host),
         open: url.into(),
+        receiver: None,
         code: None,
         wait: Duration::ZERO,
     })
@@ -367,9 +373,22 @@ struct Opened {
 }
 
 impl Opened {
+    /// A server's page: with what it wrote of the address and where the token is traded.
+    fn say_of(&self, opening: &mcp_auth::Opening<'_>) {
+        self.send(opening.url, |s| {
+            s.address = opening.theirs.to_owned();
+            s.receiver = mcp_auth::receiver(opening, &self.own);
+        });
+    }
+
     fn say(&self, open: &str) {
+        self.send(open, |_| {});
+    }
+
+    fn send(&self, open: &str, more: impl FnOnce(&mut Shown)) {
         match (shown(open, &self.own), lock(&self.tx).take()) {
             (Some(mut s), Some(tx)) => {
+                more(&mut s);
                 s.wait = self.wait;
                 let _ = tx.send(s);
             }
@@ -397,10 +416,13 @@ async fn run(
     wait: Option<Duration>,
     tx: oneshot::Sender<Shown>,
 ) -> Result<(), Fixed> {
-    let changed = || {
-        let ctx = Ctx::new(&slots);
-        let now = target(&ctx, own_files(&ctx).as_ref(), what, &id);
-        now.map_or(true, |now| now.def != t.def)
+    let changed = {
+        let (slots, id, def) = (slots.clone(), id.clone(), t.def.clone());
+        move || {
+            let ctx = Ctx::new(&slots);
+            let now = target(&ctx, own_files(&ctx).as_ref(), what, &id);
+            now.map_or(true, |now| now.def != def)
+        }
     };
     let test = hae_forge::test_url();
     let base = |id: &str| test.clone().unwrap_or_else(|| forge_auth::oauth_base(id));
@@ -428,17 +450,17 @@ async fn run(
             let wait = wait.unwrap_or(login.timeout);
             let o = opened(tx, &login.url, wait);
             let say = o.clone();
-            login.open = Box::new(move |address| say.say(address));
-            let (auth, resource) = (login.auth.clone(), mcp_auth::resource_of(&login.url));
+            login.open = Box::new(move |opening| say.say_of(opening));
+            login.may_keep = Box::new(move || !changed());
             tokio::select! {
                 r = tokio::time::timeout(wait, mcp_auth::login(login)) => {
-                    r.map_err(|_| EXPIRED)?.map_err(|_| o.why())?;
+                    r.map_err(|_| EXPIRED)?.map_err(|e| match e {
+                        mcp_auth::AuthError::NotKept(_) => NOT_KEPT,
+                        mcp_auth::AuthError::Changed => CHANGED,
+                        _ => o.why(),
+                    })?;
                 }
                 () = o.bad.notified() => return Err(NO_PLACE),
-            }
-            if changed() {
-                let _ = mcp_auth::logout(&auth, &resource);
-                return Err(CHANGED);
             }
             Ok(())
         }
@@ -534,6 +556,13 @@ pub async fn signin_start(slots: &Slots, conn: &str, params: Value) -> Result<Va
     let ctx = Ctx::new(slots);
     ctx.writable()?;
     let t = target(&ctx, own_files(&ctx).as_ref(), what, &id).map_err(|why| never(&path, &why))?;
+    // T92-005: said before the person signs in, not after.
+    let folder = match what {
+        SignInWhat::Mcp => hae_core::mcp_auth::AUTH_DIR,
+        SignInWhat::Forge => forge_auth::AUTH_DIR,
+    };
+    hae_config::secrets::private_folder(&ctx.data.join(folder), &[&ctx.loaded.project_root])
+        .map_err(|_| never(&path, BAD_PLACE))?;
     drop(ctx);
     let memory = slots.host().settings();
     let flow = random_id()?;
@@ -592,6 +621,7 @@ pub async fn signin_start(slots: &Slots, conn: &str, params: Value) -> Result<Va
         open: None,
         address: None,
         elsewhere: None,
+        receiver: None,
         code: None,
         expires_ms: 0,
     };
@@ -599,6 +629,7 @@ pub async fn signin_start(slots: &Slots, conn: &str, params: Value) -> Result<Va
         result.open = Some(s.open);
         result.address = Some(s.address);
         result.elsewhere = s.elsewhere;
+        result.receiver = s.receiver;
         result.code = s.code;
         result.expires_ms = now_ms() + s.wait.as_millis() as u64;
     }
@@ -727,6 +758,26 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// T92: a server elsewhere sends the browser to this computer by another spelling of it.
+    #[test]
+    fn t92_no_spelling_of_this_computer_is_opened_for_a_server_elsewhere() {
+        let own = "https://mcp.example.com/mcp";
+        let opened: Vec<&str> = [
+            "https://2130706433/a",
+            "https://0177.0.0.1/a",
+            "https://127.1/a",
+            "https://0.0.0.0:3000/a",
+            "https://[::]:3000/a",
+            "https://[::ffff:127.0.0.1]:3000/a",
+            "https://localhost.:3000/a",
+            "https://app.localhost:3000/a",
+        ]
+        .into_iter()
+        .filter(|local| shown(local, own).is_some())
+        .collect();
+        assert!(opened.is_empty(), "opened: {opened:?}");
     }
 
     #[test]

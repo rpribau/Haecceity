@@ -2,10 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use hae_protocol::{Message, Todo, Usage};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use hae_protocol::{Message, Picture, Todo, Usage};
 use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
+use crate::blobs::Blobs;
 
 /// Version of the session file format, stored as the top-level `format_version` key. A file
 /// without the key is version 1 (written before the key existed; same shape). Bump this when a
@@ -102,6 +105,53 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
 }
 
+/// `f` on every picture the messages hold: a tool result's `metadata.image` and the person's.
+fn each_picture(messages: &mut [Message], mut f: impl FnMut(&mut Picture)) {
+    for message in messages {
+        match message {
+            Message::Tool { metadata, .. } => {
+                let Some(image) = metadata.get_mut("image") else {
+                    continue;
+                };
+                // Not a picture as we write them: left as it is.
+                let Ok(mut picture) = Picture::deserialize(&*image) else {
+                    continue;
+                };
+                let before = picture.clone();
+                f(&mut picture);
+                if picture != before {
+                    *image = serde_json::json!(picture);
+                }
+            }
+            Message::User { attachments, .. } => attachments
+                .iter_mut()
+                .filter_map(|a| a.picture.as_mut())
+                .for_each(&mut f),
+            _ => {}
+        }
+    }
+}
+
+/// The inline `picture` written to the blob folder of `session`: its reference, once the file
+/// reads back as the same bytes, since the caller then drops the inline ones.
+pub(crate) fn picture_out(
+    blobs: &Blobs,
+    session: &str,
+    picture: &Picture,
+) -> Result<Picture, String> {
+    let bytes = STANDARD
+        .decode(picture.data.as_deref().unwrap_or_default())
+        .map_err(|e| format!("not base64: {e}"))?;
+    let mut reference = blobs.put(session, &bytes).map_err(|e| e.to_string())?;
+    match blobs.open(session, &reference.sha256) {
+        Ok((_, kept)) if kept == bytes => {}
+        Ok(_) => return Err("its file holds something else".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+    reference.unsent = picture.unsent;
+    Ok(reference)
+}
+
 /// One JSON file per session under `dir` (`<data_dir>/sessions`), written atomically
 /// (temp file + rename) after every step. shortcut: whole-file rewrite; switch to SQLite or
 /// an append log when sessions get large.
@@ -142,7 +192,7 @@ impl SessionStore {
         let path = self.path(id)?;
         let tmp = self.dir.join(format!(".{id}.json.tmp"));
         let _ = std::fs::remove_file(&tmp);
-        crate::blobs::Blobs::beside(self)
+        Blobs::beside(self)
             .remove_session(id)
             .map_err(|source| CoreError::Io {
                 path: path.clone(),
@@ -153,6 +203,47 @@ impl SessionStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(source) => Err(CoreError::Io { path, source }),
         }
+    }
+
+    /// AT2 (ATTACH-STEER-IMAGES.md §10.2, `[A20]`): every picture inline in `messages`, as 0.3.1
+    /// wrote them, goes to the blob folder of `session` and leaves its reference. One that fails
+    /// any step stays inline as it was; the reasons. Nothing is saved here: until the next save
+    /// the old file is whole, and doing this again finds the same files by their hash.
+    pub fn move_pictures(&self, session: &str, messages: &mut [Message]) -> Vec<String> {
+        let blobs = Blobs::beside(self);
+        let mut stayed = Vec::new();
+        each_picture(messages, |picture| {
+            if picture.data.is_some() {
+                match picture_out(&blobs, session, picture) {
+                    Ok(reference) => *picture = reference,
+                    Err(e) => stayed.push(e),
+                }
+            }
+        });
+        stayed
+    }
+
+    /// The pictures `copy` (a branch: a new id over the messages of the chat `from`) refers to,
+    /// copied to its own folder, since a chat's pictures go with it. One whose file cannot be
+    /// read is already lost to `from` too and does not stop the branch.
+    pub(crate) fn copy_pictures(&self, from: &str, copy: &mut Session) -> std::io::Result<()> {
+        let blobs = Blobs::beside(self);
+        let mut result = Ok(());
+        each_picture(&mut copy.messages, |picture| {
+            if picture.data.is_some() || result.is_err() {
+                return;
+            }
+            match blobs.open(from, &picture.sha256) {
+                Ok((_, bytes)) => result = blobs.put(&copy.id, &bytes).map(drop),
+                Err(e) => {
+                    tracing::warn!(picture = %picture.sha256, error = %e, "a picture is not copied")
+                }
+            }
+        });
+        if result.is_err() {
+            let _ = blobs.remove_session(&copy.id);
+        }
+        result
     }
 
     pub fn load(&self, id: &str) -> Result<Session, CoreError> {

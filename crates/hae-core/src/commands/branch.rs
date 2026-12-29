@@ -32,6 +32,10 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     copy.id = new_session_id();
     copy.title = Some(title.clone());
     copy.created_at = copy.updated_at;
+    // AT2: a chat's pictures are deleted with it, so the copy has its own.
+    store
+        .copy_pictures(&from, &mut copy)
+        .map_err(|e| format!("/branch: the chat's pictures were not copied: {e}"))?;
     store.save(&copy).map_err(|e| format!("/branch: {e}"))?;
     Ok(
         Reply::plain(format!("branched {from} into {} ({title})", copy.id))

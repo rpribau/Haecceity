@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use futures::future::BoxFuture;
@@ -87,7 +88,7 @@ impl Tool for ReadTool {
                 && !is_dir
                 && let Ok(bytes) = opened.read(MAX_IMAGE_BYTES as u64 + 1)
             {
-                image_or_text(&path, &bytes, reads_images)?;
+                image_or_text(&path, &bytes, reads_images).map_err(|why| why.of(&path))?;
             }
             super::check_external(&ctx, real, is_dir).await?;
             // Asked also for what cannot be opened: whether a path is a fifo or a file nobody may
@@ -130,7 +131,7 @@ impl Tool for ReadTool {
                 let bytes = opened
                     .read(u64::MAX)
                     .map_err(|e| super::io_error(&path, e))?;
-                match image_or_text(&path, &bytes, reads_images)? {
+                match image_or_text(&path, &bytes, reads_images).map_err(|why| why.of(&path))? {
                     Some(image) => {
                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
                         metadata["image"] = json!({ "media_type": image.media_type, "data": data });
@@ -182,6 +183,100 @@ pub async fn read_judged(ctx: &ToolContext, path: &Path) -> Result<Option<Vec<u8
         .read(u64::MAX)
         .map(Some)
         .map_err(|e| super::io_error(path, e))
+}
+
+/// What a person's path names ([`open_for_person`]).
+#[derive(Debug)]
+pub struct ForPerson {
+    /// As the tools name it: relative to the project, absolute outside it.
+    pub path: String,
+    /// Where the kernel says the opened object is.
+    pub real: PathBuf,
+    /// The file's size, however much of it was read.
+    pub size: u64,
+    pub what: PersonFile,
+}
+
+#[derive(Debug)]
+pub enum PersonFile {
+    /// The first `cap + 1` bytes of a text: longer than `cap` means there is more.
+    Text(Vec<u8>),
+    /// One of the four pictures, within the limits.
+    Picture(Vec<u8>),
+    /// The names in the folder and whether each is a folder itself, read from what was opened. The
+    /// caller drops what `hae_config::opened::name_below` does not let through.
+    Folder(Vec<(OsString, bool)>),
+    /// Neither a text nor a picture a model can get. Nobody was asked.
+    Refused(NotRead),
+    /// A place no reader reads for a model, in the judge's words. Nobody was asked (R2).
+    Never(String),
+}
+
+/// 0.3.2 (docs/design/ATTACH-STEER-IMAGES.md R1, `[A1]`): a path the person attached, decided as
+/// [`ReadTool`] decides: opened once, a no-read place refused, the opened object judged (the
+/// outside ask, then the `read` ask), and only what was opened then given: a text up to `cap`, a
+/// picture whatever the session's model reads, or a folder's names. `None` when nothing is there.
+/// An error's words hold no path.
+pub async fn open_for_person(
+    ctx: &ToolContext,
+    path: &Path,
+    cap: u64,
+) -> Result<Option<ForPerson>, ToolError> {
+    let failed = |e: &std::io::Error| ToolError::Failed(why_not_opened(e));
+    let path = &super::normalize(path);
+    let opened = match super::opened::Opened::open_object(path).await? {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(failed(&e)),
+    };
+    let real = opened.real.clone();
+    let meta = opened.handle().map(std::fs::File::metadata).transpose();
+    let meta = meta.map_err(|e| failed(&e))?;
+    let found = |what| ForPerson {
+        path: super::relative(ctx, path),
+        real: real.clone(),
+        size: meta.as_ref().map_or(0, std::fs::Metadata::len),
+        what,
+    };
+    let judged = match &meta {
+        Some(meta) => hae_config::opened::judge(&real, meta),
+        None => hae_config::opened::judge_folder(None, path, &real),
+    };
+    if let Err(e) = judged {
+        return Ok(Some(found(PersonFile::Never(e.to_string()))));
+    }
+    let is_dir = opened.is_dir();
+    let mut what = PersonFile::Folder(Vec::new());
+    if !is_dir {
+        let mut bytes = opened.read(cap + 1).map_err(|e| failed(&e))?;
+        if is_binary(path, &bytes) && sniff_image(&bytes).is_some() {
+            bytes = opened
+                .read(MAX_IMAGE_BYTES as u64 + 1)
+                .map_err(|e| failed(&e))?;
+        }
+        what = match image_or_text(path, &bytes, true) {
+            Ok(None) => PersonFile::Text(bytes),
+            Ok(Some(_)) => PersonFile::Picture(bytes),
+            // T76-001: what cannot be given is said before anyone is asked.
+            Err(why) => return Ok(Some(found(PersonFile::Refused(why)))),
+        };
+    }
+    super::check_external(ctx, &real, is_dir).await?;
+    super::ask(
+        ctx,
+        keys::READ,
+        super::opened_patterns(ctx, path, &real),
+        vec!["*".into()],
+        opened.ask_metadata(),
+    )
+    .await?;
+    if is_dir {
+        let entries = tokio::task::spawn_blocking(move || opened.entries())
+            .await
+            .map_err(super::join_error)?;
+        what = PersonFile::Folder(entries.map_err(|e| failed(&e))?);
+    }
+    Ok(Some(found(what)))
 }
 
 fn read_file(path: &Path, text: &str, offset: usize, limit: usize) -> Result<String, ToolError> {
@@ -242,14 +337,21 @@ fn read_file(path: &Path, text: &str, offset: usize, limit: usize) -> Result<Str
 
 /// What `read` says of a path it could not open as a file or a folder (T89-001).
 fn not_opened(path: &Path, e: &std::io::Error) -> ToolError {
-    let why = if e.raw_os_error() == Some(nix::errno::Errno::EACCES as i32) {
+    ToolError::Failed(format!(
+        "Cannot read {}: {}",
+        path.display(),
+        why_not_opened(e)
+    ))
+}
+
+fn why_not_opened(e: &std::io::Error) -> String {
+    if e.raw_os_error() == Some(nix::errno::Errno::EACCES as i32) {
         "it may not be opened (its permissions)".to_owned()
     } else if e.to_string() == super::opened::NOT_REGULAR {
         "it is not a regular file or a folder (a pipe, socket or device is not read)".to_owned()
     } else {
         e.to_string()
-    };
-    ToolError::Failed(format!("Cannot read {}: {why}", path.display()))
+    }
 }
 
 fn read_dir(
@@ -298,43 +400,59 @@ struct Image {
     height: u32,
 }
 
+/// Why a file is neither a text nor a picture a model can get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotRead {
+    /// Not a text, and not one of the four pictures.
+    #[error("")]
+    Binary,
+    #[error(" (an image, and this session's model cannot read images)")]
+    NoImages,
+    #[error(" (the image is larger than the limit of {MAX_IMAGE_BYTES} bytes)")]
+    TooLarge,
+    #[error(" (the image's header cannot be read)")]
+    BadHeader,
+    #[error(" (the image is {0}x{1}; the limit is {MAX_IMAGE_SIDE} px a side)")]
+    TooWide(u32, u32),
+}
+
+impl NotRead {
+    fn of(self, path: &Path) -> ToolError {
+        ToolError::Failed(format!("Cannot read binary file: {}{self}", path.display()))
+    }
+}
+
 /// `Ok(None)`: read it as text. `Ok(Some)`: an image to attach. `Err`: it cannot be read.
-fn image_or_text(
-    path: &Path,
-    bytes: &[u8],
-    reads_images: bool,
-) -> Result<Option<Image>, ToolError> {
+fn image_or_text(path: &Path, bytes: &[u8], reads_images: bool) -> Result<Option<Image>, NotRead> {
     if !is_binary(path, bytes) {
         return Ok(None);
     }
-    let refused =
-        |why: &str| ToolError::Failed(format!("Cannot read binary file: {}{why}", path.display()));
     let Some((media_type, size)) = sniff_image(bytes) else {
-        return Err(refused(""));
+        return Err(NotRead::Binary);
     };
     if !reads_images {
-        return Err(refused(
-            " (an image, and this session's model cannot read images)",
-        ));
+        return Err(NotRead::NoImages);
     }
     if bytes.len() > MAX_IMAGE_BYTES {
-        return Err(refused(&format!(
-            " (the image is larger than the limit of {MAX_IMAGE_BYTES} bytes)"
-        )));
+        return Err(NotRead::TooLarge);
     }
     let Some((width, height)) = size else {
-        return Err(refused(" (the image's header cannot be read)"));
+        return Err(NotRead::BadHeader);
     };
     if width.max(height) > MAX_IMAGE_SIDE {
-        return Err(refused(&format!(
-            " (the image is {width}x{height}; the limit is {MAX_IMAGE_SIDE} px a side)"
-        )));
+        return Err(NotRead::TooWide(width, height));
     }
     Ok(Some(Image {
         media_type,
         width,
         height,
     }))
+}
+
+/// Whether `bytes` are one of the four pictures within the limits (`true`) or a text (`false`), by
+/// the `read` tool's rules. For bytes that have no path (a person's upload), so by content alone.
+pub fn is_picture(bytes: &[u8]) -> Result<bool, NotRead> {
+    image_or_text(Path::new(""), bytes, true).map(|image| image.is_some())
 }
 
 /// PNG, JPEG, GIF or WebP by their first bytes, with width and height when the header has them.

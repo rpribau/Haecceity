@@ -1171,6 +1171,71 @@ impl Store for MemStore {
         None
     }
 
+    fn files_under(&self, dir: &str) -> Result<Vec<(String, u64)>> {
+        Ok((self.lock().files.values())
+            .filter(|f| crate::folder::below(&f.path, dir))
+            .map(|f| (f.path.clone(), f.bytes))
+            .collect())
+    }
+
+    fn folder_facts(
+        &self,
+        dir: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Option<crate::folder::FolderFacts>> {
+        use crate::folder::{Collected, below, is_heading_of, pick_documents};
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        let s = self.lock();
+        let mut live: Vec<&Node> = s.nodes.values().filter(|n| n.live()).collect();
+        live.sort_by(|a, b| a.key.cmp(&b.key));
+        let of = |kind: NodeKind, prefix: &'static str| {
+            (live.iter().copied()).filter(move |n| {
+                n.kind == kind && n.key.strip_prefix(prefix).is_some_and(|p| below(p, dir))
+            })
+        };
+        let mut got = Collected::default();
+        for n in of(NodeKind::File, "file:") {
+            let edges = s.edges_of(n.id);
+            got.file(n.id, edges.len() as u64);
+            for e in edges {
+                if e.dst == n.id && e.relation == Relation::Touches {
+                    let chat = e.evidence.session.is_some();
+                    let changed = e.extra.get(CHANGE_KEY).is_some();
+                    got.touched(e.src, e.valid_from, chat, changed);
+                }
+            }
+        }
+        let documents = pick_documents(
+            of(NodeKind::Document, "doc:")
+                .filter_map(|n| Some((n.evidence.path.clone()?, n.label.clone())))
+                .collect(),
+        );
+        let mut headings = Vec::new();
+        for (path, title) in documents {
+            let mut of_doc: Vec<&Node> = (live.iter().copied())
+                .filter(|n| is_heading_of(n, &path, &title))
+                .collect();
+            of_doc.sort_by_key(|n| n.evidence.start);
+            headings.extend(
+                of_doc
+                    .into_iter()
+                    .take(crate::folder::PER_DOCUMENT)
+                    .cloned(),
+            );
+        }
+        headings.truncate(crate::folder::HEADINGS);
+        let node = |id: i64| Ok(s.nodes.get(&id).filter(|n| n.live()).cloned());
+        let packages = (live.iter())
+            .filter(|n| n.kind == NodeKind::Package)
+            .filter(|n| (n.key.strip_prefix("pkg:")).is_some_and(|p| p == dir || below(p, dir)))
+            .take(crate::folder::PACKAGES)
+            .map(|n| (*n).clone())
+            .collect();
+        got.facts(packages, headings, node).map(Some)
+    }
+
     fn stats(&self) -> Result<Stats> {
         let s = self.lock();
         let live: Vec<&Node> = s.nodes.values().filter(|n| n.live()).collect();

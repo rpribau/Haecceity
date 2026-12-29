@@ -27,7 +27,7 @@ mod markdown;
 mod memory;
 mod swiftpm;
 mod walk;
-pub use walk::home_or_above;
+pub use walk::{Walked, home_or_above};
 
 use crate::types::{
     Batch, Derive, Evidence, FileSeen, KnowledgeError, NewEdge, NewNode, NodeKind, Origin,
@@ -180,6 +180,15 @@ pub fn extract_project_with(
         git::commits(cfg, &walked, &mut batch);
     }
     Ok(finish(batch))
+}
+
+/// The project's files as the walk of a build finds them, sorted by path, whatever their size (a
+/// picture or a log is not in the map and can be attached): names, sizes and times, nothing read.
+pub fn project_files(cfg: &ExtractConfig) -> Vec<Walked> {
+    walk::walk(&ExtractConfig {
+        max_file_bytes: u64::MAX,
+        ..cfg.clone()
+    })
 }
 
 /// The git history only, as [`extract_project`] reads it: a work record names the commits made

@@ -149,52 +149,16 @@ pub fn literal_secret_values(entry: &Value) -> Vec<(String, String)> {
         }
     }
     if let [url] = target.as_slice() {
-        // T81-005: as the parser that connects reads it (`https:/u:p@h` has user info), and an
-        // address it cannot read with an `@` in it (a password with `/` or `#`).
-        let user_info = match url::Url::parse(url) {
-            Ok(u) => u.has_host() && (!u.username().is_empty() || u.password().is_some()),
-            Err(_) => remote && url.contains('@'),
-        };
-        let after = url.find("://").map_or(url.as_str(), |i| &url[i + 3..]);
-        let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-        if (user_info || (url.contains("://") && authority.contains('@'))) && !is_ref(authority) {
-            let mut values: Vec<String> = match url::Url::parse(url) {
-                Ok(u) => [
-                    Some(u.username().to_owned()),
-                    u.password().map(str::to_owned),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-                Err(_) => Vec::new(),
-            };
-            // As written too: the user info whole and each of its parts (`user:password`).
-            if let Some((info, _)) = authority.rsplit_once('@') {
-                values.push(info.to_owned());
-                if let Some((user, password)) = info.split_once(':') {
-                    values.extend([user.to_owned(), password.to_owned()]);
-                }
-            }
-            values.retain(|v| !v.is_empty());
-            for value in values {
-                found.push(("the URL's user info".to_owned(), value));
-            }
-        }
-        if url.contains("://")
-            && let Some(query) = url.split_once('?').map(|(_, q)| q)
-        {
-            for part in query.split(['&', '#']) {
-                let (k, v) = part.split_once('=').unwrap_or((part, ""));
-                if secretish(k) && !is_ref(v) {
-                    found.push((format!("URL parameter {k}"), v.to_owned()));
-                }
-            }
-        }
+        found.extend(address_secrets(url, remote));
         return found;
     }
     let words: Vec<&str> = target.iter().map(String::as_str).collect();
-    found.extend(secret_words(&words).into_iter().map(|(at, name, shown)| {
+    for (at, name, shown) in secret_words(&words) {
         let word = words[at];
+        if name == ADDRESS {
+            found.extend(addresses(word).flat_map(|a| address_secrets(a, false)));
+            continue;
+        }
         // The value is what the word has where its shown form has the mark.
         let prefix = shown
             .strip_suffix(crate::settings_log::HIDDEN)
@@ -203,8 +167,68 @@ pub fn literal_secret_values(entry: &Value) -> Vec<(String, String)> {
             Some(value) => value,
             None => word.split_once(':').map_or(word, |(_, v)| v),
         };
-        (format!("argument {name}"), value.trim().to_owned())
-    }));
+        found.push((format!("argument {name}"), value.trim().to_owned()));
+    }
+    found
+}
+
+/// What [`secret_words`] calls a word with a key in an address.
+const ADDRESS: &str = "address";
+
+/// The `http(s)` addresses inside `word` (a word can be a shell's whole line, or `--url=…`).
+fn addresses(word: &str) -> impl Iterator<Item = &str> {
+    word.split(|c: char| c.is_whitespace() || "\"'`<>;".contains(c))
+        .filter_map(|part| {
+            let lower = part.to_ascii_lowercase();
+            let at = [lower.find("http://"), lower.find("https://")];
+            at.into_iter().flatten().min().map(|i| &part[i..])
+        })
+}
+
+/// The secrets an address carries: its user info and its secret-named query parameters.
+fn address_secrets(url: &str, remote: bool) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    // T81-005: as the parser that connects reads it (`https:/u:p@h` has user info), and an
+    // address it cannot read with an `@` in it (a password with `/` or `#`).
+    let user_info = match url::Url::parse(url) {
+        Ok(u) => u.has_host() && (!u.username().is_empty() || u.password().is_some()),
+        Err(_) => remote && url.contains('@'),
+    };
+    let after = url.find("://").map_or(url, |i| &url[i + 3..]);
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    if (user_info || (url.contains("://") && authority.contains('@'))) && !is_ref(authority) {
+        let mut values: Vec<String> = match url::Url::parse(url) {
+            Ok(u) => [
+                Some(u.username().to_owned()),
+                u.password().map(str::to_owned),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            Err(_) => Vec::new(),
+        };
+        // As written too: the user info whole and each of its parts (`user:password`).
+        if let Some((info, _)) = authority.rsplit_once('@') {
+            values.push(info.to_owned());
+            if let Some((user, password)) = info.split_once(':') {
+                values.extend([user.to_owned(), password.to_owned()]);
+            }
+        }
+        values.retain(|v| !v.is_empty());
+        for value in values {
+            found.push(("the URL's user info".to_owned(), value));
+        }
+    }
+    if url.contains("://")
+        && let Some(query) = url.split_once('?').map(|(_, q)| q)
+    {
+        for part in query.split(['&', '#']) {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            if secretish(k) && !is_ref(v) {
+                found.push((format!("URL parameter {k}"), v.to_owned()));
+            }
+        }
+    }
     found
 }
 
@@ -237,6 +261,17 @@ pub(crate) fn secret_words(words: &[&str]) -> Vec<(usize, String, String)> {
     let is_header_flag = |f: &str| f == "header" || f == "H";
     let mut found = Vec::new();
     for (i, word) in words.iter().enumerate() {
+        // T89-012: an address inside a word is read as a server's `url` is.
+        let keyed: Vec<&str> = (addresses(word))
+            .filter(|a| !address_secrets(a, false).is_empty())
+            .collect();
+        if !keyed.is_empty() {
+            let shown = keyed.iter().fold((*word).to_owned(), |w, a| {
+                w.replace(a, &crate::settings_log::url_shown(a))
+            });
+            found.push((i, ADDRESS.to_owned(), shown));
+            continue;
+        }
         let Some(flag) = word.strip_prefix('-').map(|f| f.trim_start_matches('-')) else {
             if let Some(name) = pair(word) {
                 found.push((i, name.clone(), format!("{name}={HIDDEN}")));

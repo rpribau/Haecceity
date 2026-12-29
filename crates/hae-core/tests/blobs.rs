@@ -1,8 +1,10 @@
 //! 0.3.2 AT1 (ATTACH-STEER-IMAGES.md D4, §10.2, R9): the pictures of a chat beside its session
-//! file, what a request gets of them, and the engine's seams for attachments and Steer.
+//! file, what a request gets of them, and the engine's seam for attachments.
 
 mod common;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::*;
 use hae_core::blobs::{Blobs, picture_line};
 use hae_core::{Session, SessionStore};
@@ -73,7 +75,7 @@ fn data(message: &Message) -> Vec<Option<String>> {
 
 fn content(message: &Message) -> &str {
     match message {
-        Message::User { content, .. } => content,
+        Message::User { content, .. } | Message::Tool { content, .. } => content,
         other => panic!("{other:?}"),
     }
 }
@@ -207,6 +209,42 @@ fn a_model_that_reads_no_pictures_is_told_so() {
     );
 }
 
+/// AT8: an MCP tool's picture that a request does not carry is said in its own line, which the
+/// stored message keeps neutral; the dialect's words, which name a file, are not added.
+#[test]
+fn a_tools_picture_that_is_not_sent_is_said_in_its_line() {
+    let (_dir, _, blobs) = store();
+    let picture = blobs.put("ses_1", PNG).unwrap();
+    let line = hae_mcp::picture_line(&picture);
+    let result = |text: String| {
+        let mut message = tool(json!(picture));
+        if let Message::Tool { content, .. } = &mut message {
+            *content = text;
+        }
+        message
+    };
+    let fill = |mut copy: Vec<Message>, reads| {
+        blobs.fill("ses_1", &mut copy, reads);
+        copy.swap_remove(0)
+    };
+    let stored = result(format!("{line}\n\ntext {line}"));
+    let sent = fill(vec![stored.clone()], true);
+    assert_eq!(content(&sent), content(&stored));
+    assert_eq!(data(&sent), [Some(STANDARD.encode(PNG))]);
+
+    let blind = fill(vec![stored.clone()], false);
+    assert_eq!(
+        content(&blind),
+        format!("[picture: 2x1, not sent: this model does not read pictures]\n\ntext {line}")
+    );
+    let newer = vec![picture.clone(); 20];
+    let old = fill(vec![stored, user(&newer)], true);
+    assert!(content(&old).starts_with("[picture: 2x1, no longer sent]\n\ntext"));
+    for m in [&blind, &old] {
+        assert!(matches!(m, Message::Tool { metadata, .. } if metadata.get("image").is_none()));
+    }
+}
+
 /// The picture of a chat written before 0.3.2 is inline and is sent as it is; one pruned or whose
 /// file is gone is not sent.
 #[test]
@@ -272,7 +310,7 @@ async fn the_engine_fills_the_request_and_not_the_session() {
 
 /// AT1's seam: every reference is refused in words, the turn runs, and the message says it.
 #[tokio::test]
-async fn a_reference_is_refused_and_said_until_at3a() {
+async fn what_became_of_a_reference_is_said_after_the_turn_starts_and_stored() {
     let mut h = Harness::start(vec![text("ok")], fake_tools(), json!({})).await;
     h.send(Op::UserInput {
         text: "look".into(),
@@ -302,45 +340,4 @@ async fn a_reference_is_refused_and_said_until_at3a() {
         _ => None,
     });
     assert_eq!(kept, Some(shown));
-}
-
-/// AT1's seam (AT4 cuts the turn): idle, a steer is a message; while a turn runs it is refused and
-/// said, and the turn goes on.
-#[tokio::test]
-async fn a_steer_is_a_message_when_idle_and_refused_while_a_turn_runs() {
-    let steer = |text: &str| Op::Steer {
-        text: text.into(),
-        attachments: Vec::new(),
-    };
-    let mut h = Harness::start(
-        vec![
-            text("idle"),
-            calls(&[("a", "ask", r#"{"pattern":"x"}"#)]),
-            text("done"),
-        ],
-        fake_tools(),
-        json!({"permission": {"ask": "ask"}}),
-    )
-    .await;
-    h.send(steer("hello")).await;
-    let events = h.collect(&mut |_| Vec::new()).await;
-    assert_eq!(finish_reason(&events), hae_protocol::TurnEnd::Completed);
-    assert_eq!(h.provider.requests().len(), 1);
-
-    let mut said = Vec::new();
-    let events = h
-        .turn_with("go", |e| match e {
-            AgentEvent::PermissionRequested { .. } => vec![steer("not that")],
-            AgentEvent::Error { message } => {
-                said.push(message.clone());
-                vec![Op::Interrupt]
-            }
-            _ => Vec::new(),
-        })
-        .await;
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("steer is not available"), "{said:?}");
-    assert_eq!(finish_reason(&events), hae_protocol::TurnEnd::Interrupted);
-    let sent = serde_json::to_string(&h.provider.requests().last().unwrap().messages).unwrap();
-    assert!(!sent.contains("not that"), "{sent}");
 }

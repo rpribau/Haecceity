@@ -404,6 +404,9 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     for server in c.lsp.servers.values() {
         out.extend(server.env.values().cloned());
     }
+    for forge in c.forge.values() {
+        out.extend(hae_forge::auth::pat(Some(forge)));
+    }
     out.retain(|s| s.trim().len() >= MIN_SECRET);
     out.sort_by_key(|s| std::cmp::Reverse(s.len()));
     out.dedup();

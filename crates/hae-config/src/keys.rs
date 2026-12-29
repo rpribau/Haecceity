@@ -317,7 +317,10 @@ pub fn load(data_dir: &Path, project: &[&Path]) -> (BTreeMap<String, Stored>, Ve
         Ok(_) => {}
     }
     match read(&file) {
-        Ok(keys) => (keys, Vec::new()),
+        Ok(keys) => {
+            (keys.values()).for_each(|s| hae_protocol::text::hold(s.key.expose()));
+            (keys, Vec::new())
+        }
         Err(why) => (BTreeMap::new(), warn(why)),
     }
 }
@@ -354,6 +357,7 @@ pub fn save_observed(
     if !valid_id(provider) {
         return Err(KeyFileError::BadProvider);
     }
+    hae_protocol::text::hold(key.expose());
     change(data_dir, project, observe, |keys| {
         keys.insert(
             provider.to_owned(),

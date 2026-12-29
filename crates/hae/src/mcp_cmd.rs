@@ -225,12 +225,15 @@ async fn login(
     let paste: std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> =
         Box::pin(async move { rx.await.ok().flatten() });
     let open_name = shown.clone();
+    let server = url.to_owned();
     let signed = mcp_auth::login(mcp_auth::Login {
         server: name.to_owned(),
         url: url.to_owned(),
         oauth,
         auth: mcp_auth::Auth::user(Some(&data_dir)),
-        open: Box::new(move |address: &str| {
+        may_keep: Box::new(|| true),
+        open: Box::new(move |opening: &mcp_auth::Opening<'_>| {
+            let address = opening.url;
             let opened = !no_browser && mcp_auth::open_browser(address);
             let how = if opened {
                 "Your browser opens"
@@ -241,6 +244,13 @@ async fn login(
                 "hae mcp: signing in to {open_name}. {how}:\n\n  {}\n",
                 visible(address)
             );
+            if let Some(host) = mcp_auth::receiver(opening, &server) {
+                eprintln!(
+                    "After you sign in there, the proof that it was you is sent to {}. Go on only \
+                     if you expect that.\n",
+                    visible(&host)
+                );
+            }
             eprintln!(
                 "When the browser cannot reach this machine, paste the address it ends on here and \
                  press Enter."

@@ -6,6 +6,7 @@
 //! `GET /repos/{o}/{r}/issues?state=all&limit=50&page=N&since=` (both kinds, newest created
 //! first, times with offsets, C5, C8); `GET /repos/{o}/{r}/pulls/{n}` for the head branch and the
 //! closing references; `PATCH …/issues/{n}` (answers 201) and `POST …/issues/{n}/comments`;
+//! `POST /repos/{o}/{r}/issues` (0.3.2 FI1);
 //! `GET /orgs/{org}/repos`, else `GET /users/{u}/repos`.
 //!
 //! Every request carries `Authorization: Bearer <token>`; there is no anonymous request at all
@@ -189,6 +190,21 @@ fn own_role(repo: &Value) -> ForgeRole {
     }
 }
 
+/// The account of a `/user` answer.
+fn account(v: &Value) -> Result<Account, ForgeError> {
+    Ok(Account {
+        login: v["login"]
+            .as_str()
+            .ok_or_else(|| ForgeError::Failed("/user has no login".into()))?
+            .to_owned(),
+        id: v["id"].as_u64().map(|id| id.to_string()),
+        display: v["full_name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned),
+    })
+}
+
 #[async_trait::async_trait]
 impl Forge for Gitea {
     fn kind(&self) -> ForgeKind {
@@ -206,17 +222,10 @@ impl Forge for Gitea {
             .get(&self.url("/user"), WHOAMI_TTL, false)
             .await?
             .body;
-        Ok(Account {
-            login: v["login"]
-                .as_str()
-                .ok_or_else(|| ForgeError::Failed("/user has no login".into()))?
-                .to_owned(),
-            id: v["id"].as_u64().map(|id| id.to_string()),
-            display: v["full_name"]
-                .as_str()
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned),
-        })
+        account(&v)
+    }
+    async fn whoami_now(&self) -> Result<Account, ForgeError> {
+        account(&(self.rest.uncached(&self.url("/user"), auth::BODY_MAX)).await?)
     }
     async fn repository(&self, slug: &RepoSlug) -> Result<RepoInfo, ForgeError> {
         let v = self
@@ -366,6 +375,15 @@ impl Forge for Gitea {
         self.rest
             .write(reqwest::Method::POST, &url, json!({"body": text}))
             .await
+    }
+    async fn create_item(
+        &self,
+        slug: &RepoSlug,
+        title: &str,
+        body: &str,
+    ) -> Result<crate::CreatedItem, ForgeError> {
+        let url = self.url(&format!("{}/issues", self.rest.repo_path(slug)?));
+        self.rest.create_issue(&url, title, body).await
     }
     fn limits(&self) -> RateLimit {
         RateLimit::default()

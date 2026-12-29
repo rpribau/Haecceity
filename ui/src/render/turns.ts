@@ -2,8 +2,9 @@
 // are unit-tested: consecutive read-only calls fold into one line, and a call that failed, was refused, asked, or is
 // still running never folds (a group must never hide a failure).
 import type { Todo } from "../gen";
-import type { Block, ToolBlock } from "../state/slot";
+import { CUT, NOT_RUN, UNANSWERED, type Block, type ToolBlock } from "../state/slot";
 import { batchItems, isTask } from "./batch";
+import { pictureOf } from "./Picture";
 
 export { isTask };
 
@@ -36,6 +37,8 @@ const LOOKS: Record<string, [one: string, many: (n: number) => string]> = {
   session_search: ["searched past chats once", (n) => `searched past chats ${times(n)}`],
 };
 
+const PICTURES: (typeof LOOKS)[string] = ["read 1 picture", (n) => `read ${n} pictures`];
+
 const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 
 /** A call folds only when it looked, finished well, and nobody was asked about it. */
@@ -47,11 +50,15 @@ export function foldable(t: ToolBlock): boolean {
 export function groupWords(tools: ToolBlock[]): string {
   const counts = new Map<string, number>();
   for (const t of tools) {
-    // grep and glob are both "searched"
-    const kind = t.name === "glob" ? "grep" : t.name;
+    // grep and glob are both "searched"; a read of a picture says so, for the pictures stay in view
+    const kind = t.name === "glob" ? "grep" : t.name === "read" && pictureOf(t) ? "picture" : t.name;
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
-  const words = [...counts].map(([name, n]) => (n === 1 ? LOOKS[name]![0] : LOOKS[name]![1](n))).join(", ");
+  // "read 2 files, 2 pictures"
+  const words = [...counts].map(([name, n]) => {
+    const [one, many] = name === "picture" ? PICTURES : LOOKS[name]!;
+    return n === 1 ? one : many(n);
+  }).join(", ").replace(/(read \d+ \w+, )read /, "$1");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
@@ -78,7 +85,7 @@ const VERBS: Record<string, [string, string, string]> = {
 /** The verb of a work line, and whether the tool's own name must follow it (a tool the table does not know). */
 export function verb(t: ToolBlock): { word: string; named: boolean } {
   const known = VERBS[isTask(t.name) ? "task" : t.name];
-  const i = refused(t) ? 2 : t.status === "running" ? 1 : 0;
+  const i = refused(t) || notRun(t) || blindRead(t) ? 2 : t.status === "running" ? 1 : 0;
   if (known) return { word: known[i]!, named: false };
   return { word: ["Used", "Using", "Did not use"][i]!, named: true };
 }
@@ -87,6 +94,23 @@ export function verb(t: ToolBlock): { word: string; named: boolean } {
 export function refused(t: ToolBlock): boolean {
   return t.decision?.startsWith("rejected") ?? false;
 }
+
+/** The call never ran: the person steered before it started, or its ask closed with no answer. */
+const notRun = (t: ToolBlock): boolean => t.status === "error" && (t.output === NOT_RUN || (t.decision?.startsWith(UNANSWERED) ?? false));
+
+/** A `read` of a picture by a model that takes none (`hae-tools/src/builtin/read.rs`, `NotRead::NoImages`). */
+const blindRead = (t: ToolBlock): boolean => t.name === "read" && t.status === "error" && (t.output?.includes("(an image, and this session's model cannot read images)") ?? false);
+
+/** How a call the person's Steer or Stop ended says so (none of these failed): its word, and what its row opens to. In
+ * a subagent the cut may be the subagent's own limit, so the row does not say who. */
+export function cutWords(t: ToolBlock, child = false): { word: string; ran: boolean } | null {
+  if (notRun(t)) return { word: t.output === NOT_RUN ? "not run: you steered" : t.decision!, ran: false };
+  if (t.status !== "error" || t.output !== CUT) return null;
+  return { word: child ? "stopped" : "stopped by you", ran: true };
+}
+
+/** What a failed row says instead of "failed". */
+export const failedWord = (t: ToolBlock): string => (blindRead(t) ? "this model cannot see pictures" : "failed");
 
 /** "Who decided", from the reply the slot recorded (`replyWords`). `byYou`: this window sent the reply; otherwise the
  * line says what was decided without claiming who (another window, or a reply not in this tab's memory). */

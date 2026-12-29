@@ -181,6 +181,12 @@ pub(crate) mod macos {
         // T60-005: the disk daemon acts for its caller outside every path rule: through it a
         // command could unmount the volume of a protected folder and mount it elsewhere.
         p += "(deny mach-lookup (global-name \"com.apple.DiskArbitration.diskarbitrationd\"))\n";
+        // Rule T (T113-001): a terminal is open only to a program that made it itself (`script`,
+        // `openpty`), to which the kernel gives this extension until the terminal closes
+        // (measured). The second name is that of the old BSD terminals.
+        p += "(deny file-read* file-write* (require-all \
+              (require-any (regex #\"^/dev/ttys[0-9]+$\") (regex #\"^/dev/tty[p-w][0-9a-f]$\")) \
+              (require-not (extension \"com.apple.sandbox.pty\"))))\n";
         // `ps` is setuid, which no sandboxed process may exec (M10); it can only list processes.
         p += "(allow process-exec (literal \"/bin/ps\") (with no-sandbox))\n";
         (p, params)

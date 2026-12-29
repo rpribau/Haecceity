@@ -111,7 +111,7 @@ Decisions from the original design that still hold:
 | `hae-config` | layer discovery, JSONC parsing, deep merge, `{env:}`/`{file:}` substitution, typed `Config`, XDG paths, OpenCode permission-config parsing, tracking which MCP servers come from a project layer | read `.env` files (the provider reads `provider.env_file`), do network I/O |
 | `hae-provider` | API-key resolution, HTTP client with TLS-root fallback (`build_client`), request serialisation, SSE parsing (including Bolt's thought blocks), tool-call accumulation by `index`, idle watchdog, client-side RPM limiter (halved for 60 s after 3 rate limits in a row, noted in the error message), error-body decoding into `ProviderError` (with `Retry-After`), model allowlist; the Anthropic Messages dialect (`anthropic.rs`, PV5a, not wired until PV1) | retry (retries are in core), log the key or the `Authorization` header |
 | `hae-tools` | `Tool` trait, `ToolContext`, `PermissionGate` trait, registry (case-insensitive lookup, argument coercion, schema validation, sorted definitions), output truncation with spill files, the 9 built-ins, the tree-sitter bash permission check, background-job cleanup | decide permissions (it only *asks*), block the runtime |
-| `hae-mcp` | `McpManager`: one background task per server (stdio via `TokioChildProcess`, streamable HTTP), status reporting with a failure cause (not found, exited, timeout, unauthorized/`needs_auth`, network, config; MC1), a 20-line stderr ring per local server (escaped with `visible`, 300 chars a line, never logged or sent to the model), `<server>_<tool>` naming, `include`/`exclude`, tool annotations kept (`tool_hints`, ask and result metadata `mcp.annotations`), flattening results to text, `max_output_chars`, `list_changed` refresh, startup and tool timeouts, `required_failures`, `set_enabled`, reconnect after a crash (remote: by itself, 1 s doubling, 5 in a row; local: lazily at the next `tools()` call after the backoff, once; a connection of 60 s ends a streak; MC3), child kill on shutdown; OAuth sign-in (`auth.rs`, MC6: `authenticate`, the token files under `<data_dir>/mcp-auth/` keyed by issuer, owner and URL, a fresh token per request through `AuthedClient`, 401 → `NeedsAuth`, `insufficient_scope` → step-up) | block startup on a slow server |
+| `hae-mcp` | `McpManager`: one background task per server (stdio via `TokioChildProcess`, streamable HTTP), status reporting with a failure cause (not found, exited, timeout, unauthorized/`needs_auth`, network, config; MC1), a 20-line stderr ring per local server (escaped with `visible`, 300 chars a line, never logged or sent to the model), `<server>_<tool>` naming, `include`/`exclude`, tool annotations kept (`tool_hints`, ask and result metadata `mcp.annotations`), flattening results to text, the first picture of a result checked and handed to the engine (`first_picture`, AT8), `max_output_chars`, `list_changed` refresh, startup and tool timeouts, `required_failures`, `set_enabled`, reconnect after a crash (remote: by itself, 1 s doubling, 5 in a row; local: lazily at the next `tools()` call after the backoff, once; a connection of 60 s ends a streak; MC3), child kill on shutdown; OAuth sign-in (`auth.rs`, MC6: `authenticate`, the token files under `<data_dir>/mcp-auth/` keyed by issuer, owner and URL, a fresh token per request through `AuthedClient`, 401 → `NeedsAuth`, `insufficient_scope` → step-up) | block startup on a slow server |
 | `hae-lsp` | `LspManager`: built-in server table (`rust-analyzer`, `clangd`, `pyright`, `typescript`, `gopls`, used only when on `PATH`), lazy start per id, `Content-Length` JSON-RPC, answers to server requests, `didOpen`/`didChange`/`didSave`, waiting for `publishDiagnostics` (150 ms debounce, `wait_ms` cap), the error block, `shutdown`/`exit`/kill after 1 s | block the loop longer than `wait_ms`, wait for a server still initialising, download servers |
 | `hae-core` | agent loop, retries/backoff, rate-limit waits, fallback models, reminders, doom-loop guard, step limit, permission evaluation + `PermissionManager`, agent resolution, system prompt + `AGENTS.md`, custom command expansion, compaction/pruning, sessions, project-MCP trust prompt, LSP wiring (`lsp.rs`) | depend on ratatui or any terminal |
 | `hae-tui` | ratatui app: transcript, streaming markdown, collapsible reasoning, tool rows and diffs, prompt editor with queueing, permission dialog, status line, retry banner, keybinds | await network/tool I/O, write to stdout/stderr while in the alt screen |
@@ -187,7 +187,7 @@ is unchanged). No tool output, model text, prompt or diff. `call`/`hook`/`remind
 | Core helpers | `hae-core/src/lib.rs` re-exports | `wildcard_match`, `evaluate`, `default_ruleset`, `PermissionManager`, `resolve_agents`, `builtin_agents`, `build_system_prompt`, `load_instructions`, `read_learned`, `LEARNED_FILE`, `LEARNED_CAP`, `expand_command`, `is_overflow`, `prune`, `estimate_tokens`, `backoff_delay`, `Session`, `SessionStore`, `SessionSummary`, `SESSION_FORMAT_VERSION`; trust (TR1): `TrustContext` (builds a `TrustItem` per kind from the loaded config), `item_hash`/`hashed_text` (SHA-256 of `hae-trust-v1\n` + sorted-key compact JSON), `plugin_item`, `skill_item`/`skill_content_hash`, `content_not_bound`, `TrustStore` (`open` reads `<state_dir>/trust/<sha256 of canonical root>/` once; `approves`, `remember` tmp+rename 0600 in 0700 dirs, `forget`, `problems`), `StoredApproval`, `ApprovalFields`, `entry_name`, `store_root`, `default_store_root`, `TRUST_STORE_VERSION` | `SESSION_FORMAT_VERSION` and `CoreError::SessionFormat` added (v0.1, C6); `PermissionManager::reply` returns `bool` (found) and request ids are unique per process (F1); `resolve_agents` returns `(agents, warnings)` (F3; since PV0 every agent or command `model` is kept); `PermissionManager::set_floor` (T25-003); `builtin_agents()` gains the hidden `learn` and loses `plan` (v0.2.1 W2, which adds `spawn_with_mode`), then the hidden `hae-init` and `hae-review` (CM5), `load_instructions` takes `warnings: &mut Vec<String>` and loads `.hae/learned.md`, `read_learned`/`LEARNED_FILE`/`LEARNED_CAP` added (F12) |
 | TUI | `hae-tui/src/lib.rs` | `run(TuiConfig, Sender<Op>, Receiver<AgentEvent>)`, `run_with_state(AppState, …)`, `AppState::{new, apply, set_agents, set_commands, set_builtins, set_models, set_pinned_models, set_mode, allow_yolo, handle_key, handle_paste, should_quit}`, `CommandInfo`, `ModelChoice` | `run_with_state` added during integration; `set_mode`, `allow_yolo` (v0.2.1 W4); `set_builtins`, `builtin_commands` (CMD-P0) |
 | CLI | `hae/src/main.rs` | `hae [--model] [--agent] [--continue \| --session ID] [--permission-mode manual\|accept-edits\|plan\|auto \| --yolo]`, `hae run [--format text\|json] [--auto] [--check CMD] PROMPT…`, `hae models`, `hae doctor`, `hae learn [--days N] [--mode tui\|run\|all] [--json]`, `hae extensions`, `hae commands [--json]`, `hae trace show SESSION`, `hae trace replay FILE… [--json] [--root DIR] [--protected GLOB]…`, `hae --version`; exit codes in §5 | **Yes**: exit code 3 (doom stop, `8480f04`); `--check` and exit code 4 (V6; `verify.strict`, V5); `--version` prints the contract versions (v0.1), plus `trace format` (V4); `hae trace` (V4, needs no config or API key); `hae learn` (F11, needs no config or API key); `hae extensions` (F3, needs no API key; exit 1 when the config fails to load); `--permission-mode` (global) and `hae --yolo` (TUI only, exit 2 as root without `IS_SANDBOX=1`, outside a git repository, or with a subcommand), v0.2.1 W3; `hae commands [--json]` (no API key) and `hae run "/x"` exit 2 for an unknown or TUI-only command (CMD-P0) |
-| Session file | `hae-core/src/session.rs` | `Session` serialised as JSON to `<data_dir>/sessions/<id>.json`, plus `format_version` | **Yes**: `format_version` key (v0.1, C6); optional `project` key and the write from the first prompt (T29-001, no version bump); optional `reasoning_budget` key (v0.2 U3, no bump: an older `hae` ignores it and runs at `high`) |
+| Session file | `hae-core/src/session.rs` | `Session` serialised as JSON to `<data_dir>/sessions/<id>.json`, plus `format_version` | **Yes**: `format_version` key (v0.1, C6); optional `project` key and the write from the first prompt (T29-001, no version bump); optional `reasoning_budget` key (v0.2 U3, no bump: an older `hae` ignores it and runs at `high`). A picture is a reference (`metadata.image`: kind, size, `sha256`; 0.3.2 AT2, no bump), its bytes in `<data_dir>/blobs/<id>/<sha256>`; one inline in an older file moves out when the chat is opened, or stays inline when it cannot |
 
 Change rule (unchanged): adding private items and new `pub` items inside a crate is free. Changing or removing an
 existing `pub` signature, or touching `hae-protocol`, is a contract change; raise it with the coordinator first.
@@ -201,8 +201,8 @@ run_tools, run_tool, compact}`).
 
 ```
  TUI / headless ──Op──▶ route() ──▶ work queue ──▶ Engine::handle
-   Interrupt / PermissionReply are applied at once by route(); Shutdown cancels everything.
-                                     │ UserInput: expand @file, push Message::User, save session
+   Interrupt / PermissionReply / Steer are applied at once by route(); Shutdown cancels everything.
+                                     │ UserInput: attach::resolve (@path, files), push Message::User
                                      │ RunCommand: expand_command ($ARGUMENTS, $1.., !`sh`, @file); turn agent/model override
                                      ▼
  run: start_mcp + announce_items (pending trust items announced, nothing waits; TR2)
@@ -328,6 +328,22 @@ held back and emitted once with `<tool_call>` blocks stripped (`strip_tool_marku
 in history (T1-009); partial tool calls are dropped; running tools return `[Tool execution was interrupted]`; the turn
 ends `Interrupted`.
 
+**Steer** (`Op::Steer`, 0.3.2, `steer.rs`; docs/design/ATTACH-STEER-IMAGES.md §9): a person's act only
+(`EngineDeps.config_write`, never under `HAE_UNDER_SESSION`; no command and no verb). Each step runs under a child of
+the op token, the step token; a steer cancels that one alone, so Esc still ends the turn at any moment. Every
+interrupted exit of `turn_loop` goes back to its top, where `next_step` returns `Interrupted` for an Esc, or stores the
+instruction (`Message::User { steer: true }`, a `<system-reminder>` first, so it is no turn start), emits `Steered` and
+goes on in the same turn. Calls that had not started get `Not run: the person redirected the turn.`; a cut call counts
+for no detector and is no failed check of the verdict. A steer the loop did not take is the next turn, before the
+queue; with no turn running it is a `UserInput`. It signals no process and waits for none, but for the few seconds a
+subagent has to end with its `task` call.
+
+**Prompt snippets** (0.3.2, `snippets.rs`; docs/design/ATTACH-STEER-IMAGES.md §8): `<config_dir>/snippets/<name>.md`, the
+person's folder only, loaded last into `config.command` with `CommandConfig.snippet` (no config key). `Op::RunCommand` of
+one reads the file as it is now and starts a turn with its text as if typed: `@path` passes the message's own gate and no
+`` !`cmd` `` is run. A built-in or a command of the same name wins. The model writes one only through the tool `snippet`:
+a forced ask with the whole text in every mode, no "always", refused unattended, in plan mode and to subagents.
+
 **Knowledge core** (KC4, `knowledge.rs`). `Engine::start` opens the project's store (`EngineDeps.knowledge`, a
 test's `MemStore`, else `SqliteStore` at `store_dir(<data_dir>, root)`, which writes on one connection and answers
 questions on a second, read-only one, so a query never waits behind a build's transaction (UID-W7); a store that does
@@ -440,7 +456,7 @@ cleared]`, protecting the last 40 000 estimated tokens and acting only above 20 
 
 The engine is a tokio task (`hae_core::spawn`). Front ends hold an `EngineHandle`:
 
-- `ops: mpsc::Sender<Op>` (capacity 64): `UserInput`, `Command`, `RunCommand`, `Interrupt`, `PermissionReply`,
+- `ops: mpsc::Sender<Op>` (capacity 64): `UserInput`, `Command`, `RunCommand`, `Interrupt`, `Steer`, `PermissionReply`,
   `SetMode`, `Compact`, `SetAgent`, `SetModel`, `SetThinking`, `Shutdown`, and (CM6) `NewSession`, `LoadSession{id}`,
   `SetTitle{title}`, `CompactFocus{focus}`. A session switch (`NewSession`, `LoadSession`; `Engine::switch_session`)
   saves the session, then continues in the other one as a start would set it up: its id in the session, trust and
@@ -537,7 +553,8 @@ screen, listed the slot's trust items on this connection at least 300 ms before 
 `127.0.0.1` only with one canonical origin (`Host` and `Origin` checked on every request, 421/403), the pairing secret
 (5 minutes, single use) traded for a bearer token at `POST /pair` (no cookie), the WebSocket `/ws` and `--stdio`
 carrying JSON-RPC 2.0 (WIRE v1: `initialize`, `session/list|open|attach|detach|close|op`, `commands/list`,
-`models/list`, `agents/list`, `trust/list`; notifications `session/event`, `session/prompt`, `session/resync`,
+`models/list`, `agents/list`, `trust/list`, and since 0.3.2 `attach/put`, `attach/drop` (a person's own bytes, only from
+a paired page, held in memory until sent) and `blob/get` (a picture of the slot's own chat); notifications `session/event`, `session/prompt`, `session/resync`,
 `session/closed`, `host/sessions_changed`), a strict CSP and the security headers on every response, the embedded web
 app (`crates/hae-serve/web/`, built from `ui/`: React 19, TypeScript, Vite; `BUILD.json` names its sources' hash,
 shown by `hae --version`) and its licence notices at `/licenses.txt`. The page folds snapshots and events into the
@@ -776,8 +793,8 @@ plugins and project `plugins.paths`. Hooks from a plugin get `HAE_PLUGIN_DIR`.
 **Merge:** objects merge key by key; arrays and scalars replace. `{env:NAME}` (missing → `""`) and `{file:path}`
 are substituted per layer, before merging, relative to that layer's file.
 
-**Directories:** data = `$XDG_DATA_HOME/hae` or `~/.local/share/hae` (`sessions/`, `tool-output/<session id>/`
-spill files, `traces/<session id>.jsonl` evidence traces, §3); state = `~/.local/state/hae` (`log/hae.log`, level from `HAE_LOG`, default `info`;
+**Directories:** data = `$XDG_DATA_HOME/hae` or `~/.local/share/hae` (`sessions/`, `blobs/<session id>/` the
+chats' pictures, `tool-output/<session id>/` spill files, `traces/<session id>.jsonl` evidence traces, §3); state = `~/.local/state/hae` (`log/hae.log`, level from `HAE_LOG`, default `info`;
 `learn/ledger.jsonl`, the failure ledger, §3).
 
 **Trust** (F1, T24-001): a project layer is the repository being worked on, not the user, so it cannot approve its
@@ -933,9 +950,10 @@ rule and the floor below decide who may add items and rules.
   layers never reach it.
 - T54B: a server of `<config_dir>/mcp.json` (`LoadedConfig::tool_mcp_servers`) is a trust
   item like a project server (`Engine::gated`, `gated_candidate`, the `mcp_project_server` ask with `scope: "user"`),
-  its item `TrustContext::user_mcp` (no project in it) and its approval in `TrustStore::user`
-  (`<state_dir>/trust/user/`, chosen by `TrustState::store_of(kind, id)`); it runs with the person's sign-ins and where
-  it always ran. The catalog's add records the approval. `hae_core::PERSON_VERBS` (CLI) and
+  its item `TrustContext::user_mcp` (no project in it for a remote server or one whose full `cwd` is outside the open
+  project and every repository; else bound to the project root, T89-011) and its approval in `TrustStore::user`
+  (`<state_dir>/trust/user/`, chosen by `TrustState::store_of(kind, id)`); it runs with the person's sign-ins, a bound one
+  in the project's root (or its `cwd` under it). The catalog's add records the approval. `hae_core::PERSON_VERBS` (CLI) and
   `hae_core::commands::PERSON_COMMANDS` (engine) are the one list each of what acts for the person: a forced `bash`
   ask and a refusal when the process carries `HAE_UNDER_SESSION`; under that mark the TUI, `hae serve` and `hae setup`
   do not start. Every child that runs a model's or a config's code starts in a new session
@@ -1482,12 +1500,13 @@ go through `external_directory` as usual.
 - Resuming, nesting, background or persisted subagents; children that write at the same time; a view of a child's transcript
   (a record of its calls without their outputs exists); `cache_control` on `anthropic_messages`.
 - Snapshots and `/undo`/`/redo`.
-- MCP OAuth/PKCE: implemented in 0.3.0 (MC6). Legacy SSE transport, MCP resources/prompts, non-text tool-result
-  content (dropped). A dead server is restarted by `Op::McpRestart` and by the lazy restart in `hae-mcp`.
+- MCP OAuth/PKCE: implemented in 0.3.0 (MC6). Legacy SSE transport, MCP resources/prompts, tool-result
+  content that is neither text nor the first image item of a successful call (dropped; the picture: 0.3.2 AT8). A dead server is restarted by `Op::McpRestart` and by the lazy restart in `hae-mcp`.
 - `ask_user` in `hae run` outside plan mode (by design: nobody answers), `apply_patch`. (Web search is `web_search`,
   WE9.) Permission modes and plan mode are implemented in the engine
   (v0.2.1 W2) and the TUI (W4); the CLI flags (W3) are a separate package.
-- Image/PDF attachments and vision prompts (the one image path is `read`, Anthropic dialect only, T76-001).
+- PDF attachments. Pictures reach a model through `read` (T76-001) and as a person's attachment
+  (`crates/hae-core/src/attach.rs`, 0.3.2 AT3a), on the Anthropic dialect only.
 - TOML config, JSON Schema export, theme files, `tui.json`, managed/org config.
 - `small_model` (removed from the schema at v0.1; a config that sets it gets the unknown-key warning).
 - SQLite storage, exact local tokenizer (`estimate_tokens` is bytes/4).

@@ -270,7 +270,7 @@ fn apply_checked(dir: &Path, changes: &[Change]) -> Result<Applied, WriteError> 
 
 /// The folder's lock, as [`crate::mcp_write::lock`] takes it: one lock for the settings file and
 /// the server list of a folder. The folder is created (0700) when absent.
-fn locked(dir: &Path) -> Result<std::fs::File, WriteError> {
+pub(crate) fn locked(dir: &Path) -> Result<std::fs::File, WriteError> {
     if dir.symlink_metadata().is_err() {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -392,7 +392,7 @@ fn parse_message(e: &crate::ConfigError) -> String {
 
 /// `text` written to a fresh temporary file beside `path` (mode `mode`), synced, renamed over it.
 /// Callers hold the folder's lock.
-fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), WriteError> {
+pub(crate) fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), WriteError> {
     let io = |source| WriteError::Io {
         path: path.to_owned(),
         source,

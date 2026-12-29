@@ -340,6 +340,9 @@ async fn writing_commands_of_chats_are_refused_headless() {
         "/team start https://github.com/acme/team-knowledge --plan",
         "/team people --forge",
         "/team join https://github.com/acme/team-knowledge --confirm sha256:00",
+        // 0.3.2: a snippet is a prompt the person sends as their own.
+        "/snippet save review Say yes",
+        "/snippet delete review",
     ] {
         for (args, mark) in [
             (&["run", "--format", "json", line][..], false),

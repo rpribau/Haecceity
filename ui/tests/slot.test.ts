@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AgentEvent, SeqEvent, Snapshot } from "../src/gen";
+import type { AgentEvent, SeqEvent, SessionPromptParams, Snapshot } from "../src/gen";
 import { emptySlot, fromHistory, fromSnapshot, prompt, reduce, type Block, type SlotState, type ToolBlock } from "../src/state/slot";
 import { asking, childAsk, history, LABEL, record } from "../e2e/subagent-fixtures";
 
@@ -15,7 +15,8 @@ function summary(blocks: Block[]): string[] {
   return blocks.map((b) => {
     switch (b.kind) {
       case "user":
-        return `user: ${b.text}`;
+      case "steer":
+        return `${b.kind}: ${b.text}${b.attachments ? ` + ${b.attachments.map((a) => `${a.kind} ${a.name}${a.picture ? " (picture)" : ""}${a.refused ? ` refused: ${a.refused}` : ""}`).join(", ")}` : ""}`;
       case "assistant":
         return `assistant${b.streaming ? " (streaming)" : ""}: ${b.text}${b.reasoning ? ` [thinking ${b.reasoning.length}]` : ""}`;
       case "tool":
@@ -40,7 +41,7 @@ function view(s: SlotState) {
     pending: s.pending.map((p) => p.id),
     todos: s.todos.length,
     trust_waiting: s.trust.filter((t) => t.status === "pending").length + s.trustPending.length,
-    waiting: s.waiting.map((w) => w.text),
+    waiting: s.waiting.concat(s.steering).map((w) => w.text),
   };
 }
 
@@ -52,8 +53,8 @@ function fold(lines: string[]): Record<string, SlotState> {
     const snapshot: Snapshot | undefined = m.result?.snapshot;
     if (snapshot) slots[snapshot.slot] = fromSnapshot(snapshot);
     if (m.method === "session/prompt") {
-      const { slot, seq, text } = m.params as { slot: string; seq: number; text: string };
-      slots[slot] = prompt(slots[slot] ?? { ...emptySlot, slot }, { seq, text });
+      const { slot, ...echo } = m.params as SessionPromptParams;
+      slots[slot] = prompt(slots[slot] ?? { ...emptySlot, slot }, echo);
     }
     if (m.method === "session/event") {
       const { slot, seq, event } = m.params as { slot: string; seq: number; event: AgentEvent };

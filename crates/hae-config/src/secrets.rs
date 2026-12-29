@@ -128,15 +128,8 @@ pub fn save(
         return Err(SecretError::Io);
     }
     let dir = data_dir.join(DIR);
-    if keys::refused_place(&dir, project) {
-        return Err(SecretError::InProject);
-    }
-    keys::folder(&dir).map_err(|e| match e {
-        KeyFileError::FolderIsLink => SecretError::FolderIsLink,
-        KeyFileError::FolderWritable => SecretError::FolderWritable,
-        KeyFileError::NotOwned => SecretError::NotOwned,
-        _ => SecretError::Io,
-    })?;
+    private_folder(&dir, project)?;
+    hae_protocol::text::hold(secret.expose());
     let path = dir.join(id);
     let mut file = OpenOptions::new()
         .write(true)
@@ -157,13 +150,29 @@ pub fn save(
     Ok(())
 }
 
+/// `dir` may hold a secret: not in a project or a git work tree, a real folder of this user that no
+/// one else writes; made 0700 when missing. The sign-in folders' rule too (T92-005).
+pub fn private_folder(dir: &Path, project: &[&Path]) -> Result<(), SecretError> {
+    if keys::refused_place(dir, project) {
+        return Err(SecretError::InProject);
+    }
+    keys::folder(dir).map_err(|e| match e {
+        KeyFileError::FolderIsLink => SecretError::FolderIsLink,
+        KeyFileError::FolderWritable => SecretError::FolderWritable,
+        KeyFileError::NotOwned => SecretError::NotOwned,
+        _ => SecretError::Io,
+    })
+}
+
 /// The secret at `path`, or why it is not used (a fixed reason): only a private regular file of
 /// this account, and not for a `hae` that a session started (T56-010's rule for the model keys).
 pub(crate) fn read(path: &Path) -> Result<String, &'static str> {
     if keys::under_session() {
         return Err("a session started this Haecceity");
     }
-    String::from_utf8(keys::read_private(path)?).map_err(|_| "it is not text")
+    let value = String::from_utf8(keys::read_private(path)?).map_err(|_| "it is not text")?;
+    hae_protocol::text::hold(&value);
+    Ok(value)
 }
 
 /// Deletes the secrets `before` (what the person's files held) refers to and those files, in

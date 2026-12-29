@@ -15,7 +15,7 @@ const ALWAYS_SKIPPED: [&str; 3] = ["target", "node_modules", ".git"];
 
 /// One file the walk accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Walked {
+pub struct Walked {
     pub path: String,
     pub bytes: u64,
     pub mtime: u64,

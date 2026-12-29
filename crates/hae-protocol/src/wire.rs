@@ -1555,6 +1555,10 @@ pub struct SignInStartResult {
     /// The host of `open`, when it is not the server's or the forge's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elsewhere: Option<String>,
+    /// The host the sign-in's code goes to and the token comes from, when it is neither that of
+    /// `open` nor the server's (T92-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
     /// A device flow's code the person types there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,

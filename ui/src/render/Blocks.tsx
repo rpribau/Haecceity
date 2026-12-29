@@ -1,9 +1,9 @@
 // The transcript's turns (UI-DESIGN-2 §6.2): the request as the heading, the work log behind a hairline, prose at full
 // measure, the outcome at the end. Each block is memoised on its identity (only what changed re-renders while
 // streaming). The ask sits at its waiting work line (`AskSlot`, W3 fills it).
-import { createContext, memo, useContext, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, type ReactNode } from "react";
 import type { Todo } from "../gen";
-import type { Block, ToolBlock } from "../state/slot";
+import type { Block, Echo, ToolBlock } from "../state/slot";
 import { TurnError } from "../dialogs/FirstRun";
 import { Icon } from "../icons/Icon";
 import { visible, visibleLines } from "../text/visible";
@@ -13,6 +13,7 @@ import { CommandReply } from "./CommandReply";
 import { Markdown } from "./Markdown";
 import { TurnOutcome } from "../pages/knowledge/links";
 import { Outcome } from "./Outcome";
+import { chatPictures, OlderPictures, olderPictures, PIC, Pictures, SentWith } from "./Picture";
 import { Reasoning } from "./Reasoning";
 import { Todos } from "./Todos";
 import { AsksContext, ToolRow } from "./ToolRow";
@@ -35,7 +36,7 @@ function textBefore(turn: Turn, id: string): string {
   return text;
 }
 
-/** A call, and its ask in place when one waits on it. */
+/** A call, the picture it read, and its ask in place when one waits on it. */
 function Call({ tool, open, turn }: { tool: ToolBlock; open: boolean; turn: Turn }) {
   const { pending, offline } = useContext(AsksContext);
   // By call id, not `waiting`: a subagent's ask arrives at the top level and is drawn at its visible `task` row
@@ -45,6 +46,7 @@ function Call({ tool, open, turn }: { tool: ToolBlock; open: boolean; turn: Turn
   return (
     <>
       <ToolRow block={tool} open={open} queued={q === undefined ? undefined : q ? "first" : "next"} person={byPerson(turn, tool)} />
+      <Pictures list={chatPictures([tool])} how="one" />
       {asks.map((at) => (
         <AskSlot key={pending[at]!.id} request={pending[at]!} index={at} total={pending.length} before={textBefore(turn, tool.id)} offline={offline} />
       ))}
@@ -52,19 +54,24 @@ function Call({ tool, open, turn }: { tool: ToolBlock; open: boolean; turn: Turn
   );
 }
 
+/** The rows fold; the pictures they read do not (AT0's P2, approved). */
 const Group = memo(function Group({ tools }: { tools: ToolBlock[] }) {
+  const pictures = chatPictures(tools);
   return (
-    <details className="work-group">
-      <summary className="act">
-        <Icon name="chevron-right" className="icon-sm chev" />
-        <span className="verb">{groupWords(tools)}</span>
-      </summary>
-      <div className="sub">
-        {tools.map((t) => (
-          <ToolRow key={t.id} block={t} />
-        ))}
-      </div>
-    </details>
+    <>
+      <details className="work-group">
+        <summary className="act">
+          <Icon name="chevron-right" className="icon-sm chev" />
+          <span className="verb">{groupWords(tools)}</span>
+        </summary>
+        <div className="sub">
+          {tools.map((t) => (
+            <ToolRow key={t.id} block={t} />
+          ))}
+        </div>
+      </details>
+      <Pictures list={pictures} how={pictures.length === 1 ? "one" : "many"} />
+    </>
   );
 });
 
@@ -110,6 +117,8 @@ export const BlockView = memo(function BlockView({ block }: { block: Block }) {
       );
     case "command":
       return <CommandReply name={block.name} format={block.format} text={block.text} isError={block.isError} />;
+    case "steer":
+      return <Steer text={block.text} lead="Steered" sent={<SentWith attachments={block.attachments} resolving={block.resolving} />} />;
     case "verdict":
       // Outside a turn (no calls to link): the outcome alone. Inside one, ItemView renders TurnOutcome.
       return <Outcome verdict={block.verdict} inMap={[]} learned={[]} />;
@@ -134,13 +143,28 @@ function ItemView({ item, turn }: { item: Item; turn: Turn }) {
   }
 }
 
+/** The person's words inside the turn they redirected, at a request's weight: no rule and no new turn. */
+function Steer({ text, lead, sent }: { text: string; lead: string; sent?: ReactNode }) {
+  return (
+    <>
+      <p>
+        <span className="att-lead">{lead}</span>
+        <span className="plain">{visibleLines(text)}</span>
+      </p>
+      {sent}
+    </>
+  );
+}
+
 const Request = memo(function Request({ block }: { block: Extract<Block, { kind: "user" }> }) {
   return (
     <div className="block request-wrap">
+      {block.late && <p className="quiet att-was">{PIC.late}</p>}
       <h2 className="request">
         <span className="visually-hidden">You: </span>
         <span className="plain">{visibleLines(block.text)}</span>
       </h2>
+      <SentWith attachments={block.attachments} resolving={block.resolving} />
       <div className="msg-actions">
         <CopyButton text={block.text} label="Copy your message" />
         <SaveNote id={block.id} />
@@ -161,7 +185,7 @@ function SaveNote({ id }: { id: string }) {
 }
 
 /** One turn: consecutive work items share one hairline (`.work`); everything else stands at full measure. */
-function TurnView({ turn, steps }: { turn: Turn; steps?: Todo[] }) {
+function TurnView({ turn, steps, steering = [] }: { turn: Turn; steps?: Todo[]; steering?: Echo[] }) {
   const out: ReactNode[] = [];
   let work: ReactNode[] = [];
   const close = () => {
@@ -170,7 +194,7 @@ function TurnView({ turn, steps }: { turn: Turn; steps?: Todo[] }) {
   };
   for (const item of turn.items) {
     const node = (
-      <div key={item.key} className="block">
+      <div key={item.key} className={item.kind === "block" && item.block.kind === "steer" ? "block att-steer" : "block"}>
         <ItemView item={item} turn={turn} />
       </div>
     );
@@ -190,18 +214,27 @@ function TurnView({ turn, steps }: { turn: Turn; steps?: Todo[] }) {
         </div>
       )}
       {out}
+      {steering.map((s) => (
+        // Sent, and not taken yet: the engine's own event turns it into the row above (`[A16]`).
+        <div key={s.seq} className="block att-steer">
+          <Steer text={s.text} lead="Steering…" />
+        </div>
+      ))}
     </article>
   );
 }
 
-/** The blocks as turns; `steps` (the slot's todos) is the last turn's Steps line. */
-export function Blocks({ blocks, steps }: { blocks: Block[]; steps?: Todo[] }) {
+/** The blocks as turns; `steps` (the slot's todos) is the last turn's Steps line, `steering` its steers on their way. */
+export function Blocks({ blocks, steps, steering }: { blocks: Block[]; steps?: Todo[]; steering?: Echo[] }) {
   const all = turns(blocks);
+  const old = olderPictures(blocks);
+  // The same set until it changes: a streamed word redraws no picture.
+  const older = useMemo(() => new Set(old), [old.length, old[0], old.at(-1)]);
   return (
-    <>
+    <OlderPictures.Provider value={older}>
       {all.map((t, i) => (
-        <TurnView key={t.key} turn={t} steps={i === all.length - 1 ? steps : undefined} />
+        <TurnView key={t.key} turn={t} steps={i === all.length - 1 ? steps : undefined} steering={i === all.length - 1 ? steering : undefined} />
       ))}
-    </>
+    </OlderPictures.Provider>
   );
 }

@@ -23,7 +23,7 @@ async function retries(page: Page) {
 }
 const mine = (mock: Awaited<ReturnType<typeof open>>) => mock.settingsHost!.rows.find((x) => x.key === "provider.max_retries")!.mine ?? "none";
 
-test.fail("T89-014: a value a script inserts with the editing command is not saved when the script leaves the field", async ({ page }) => {
+test("T89-014: a value a script inserts with the editing command is not saved when the script leaves the field", async ({ page }) => {
   const mock = await open(page);
   const field = (await retries(page)).getByRole("spinbutton");
   await field.click();

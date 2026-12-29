@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use hae_protocol::{ToolDefinition, keys};
-use process_wrap::tokio::{CommandWrap, KillOnDrop};
+use process_wrap::tokio::CommandWrap;
+#[cfg(windows)]
+use process_wrap::tokio::KillOnDrop;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -273,6 +275,12 @@ impl Tool for BashTool {
                 output.push_str(&format!(
                     "\n\n<shell_metadata>\nshell tool terminated command after exceeding timeout {timeout_ms} ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.\n</shell_metadata>"
                 ));
+                if run.left {
+                    output.push_str(
+                        "\nSomething the command started left its group and could not be stopped: \
+                         it may still be running. Tell the person.",
+                    );
+                }
             } else if let Some(code) = run.exit.filter(|c| *c != 0) {
                 // Metadata alone left the model reading failed builds as success (hard-baseline).
                 output.push_str(&format!("\n<exit code {code}>"));
@@ -315,6 +323,8 @@ struct RunResult {
     /// The signal that ended the shell, when it did not exit (unix only).
     signal: Option<i32>,
     timed_out: bool,
+    /// The stop could not reach everything the command started.
+    left: bool,
 }
 
 async fn run(
@@ -348,9 +358,9 @@ async fn run(
     // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
     #[cfg(unix)]
     cmd.wrap(hae_config::child::OwnGroup);
+    // T114: on unix `hae_config::tree` stops the command, `KillOnDrop` would end the shell alone.
     #[cfg(windows)]
-    cmd.wrap(process_wrap::tokio::JobObject);
-    cmd.wrap(KillOnDrop);
+    cmd.wrap(process_wrap::tokio::JobObject).wrap(KillOnDrop);
     let mut child = cmd
         .spawn()
         .map_err(|e| ToolError::Failed(format!("failed to start {shell}: {e}")))?;
@@ -371,8 +381,9 @@ async fn run(
             .map(|s| pump(s, buffer.clone(), progress.clone())),
     ];
     let mut readers: Vec<_> = readers.into_iter().flatten().collect();
-    // The shell's pid is the group id; it is gone from `child` once the shell is reaped.
-    let pgid = child.id();
+    // Declared after `child`: a dropped call (Esc, a Steer) stops the tree while the shell is there.
+    #[cfg(unix)]
+    let mut running = hae_config::tree::Running::new(child.id());
 
     let (mut timed_out, mut cancelled) = (false, false);
     let status = {
@@ -394,8 +405,9 @@ async fn run(
                     }
                 }
             }
-            if let Some(pgid) = pgid {
-                track_background(pgid);
+            #[cfg(unix)]
+            if let Some(left) = running.ended() {
+                hae_config::tree::keep(left);
             }
             status
         };
@@ -411,14 +423,29 @@ async fn run(
             }
         }
     };
+    let mut left = false;
     let status = match status {
         Some(status) => status.ok(),
         None => {
+            // A cancelled call leaves the stop to its thread; a timeout's result waits for it.
+            #[cfg(unix)]
+            if let Some(stop) = running.stop()
+                && timed_out
+            {
+                let survivors = tokio::task::spawn_blocking(|| stop.join()).await;
+                left = !matches!(survivors, Ok(Ok(pids)) if pids.is_empty());
+            }
+            #[cfg(windows)]
             let _ = child.start_kill();
-            let status = child.wait().await.ok();
+            let status = tokio::time::timeout(Duration::from_secs(1), child.wait())
+                .await
+                .ok()
+                .and_then(Result::ok);
             // Grandchildren in other groups may keep the pipes open; don't wait on them.
             for reader in &mut readers {
-                let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
+                left |= tokio::time::timeout(Duration::from_millis(500), reader)
+                    .await
+                    .is_err();
             }
             readers.iter().for_each(tokio::task::JoinHandle::abort);
             status
@@ -439,6 +466,7 @@ async fn run(
         exit: status.and_then(|s| s.code()),
         signal: status.and_then(signal),
         timed_out,
+        left: timed_out && left,
     })
 }
 
@@ -452,49 +480,16 @@ fn signal(_status: std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-/// Process groups of `bash` jobs (`server &`) still running after their shell exited.
-#[cfg(unix)]
-static BACKGROUND: Mutex<Vec<nix::unistd::Pid>> = Mutex::new(Vec::new());
-
-/// Remembers a process group whose shell exited but that still has members. A group id is not
-/// reused while a member lives, so a group that answers signal 0 is still the job's.
-#[cfg(unix)]
-fn track_background(pgid: u32) {
-    use nix::{sys::signal::killpg, unistd::Pid};
-    let group = Pid::from_raw(pgid as i32);
-    let mut groups = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
-    groups.retain(|g| killpg(*g, None).is_ok());
-    if killpg(group, None).is_ok() {
-        groups.push(group);
-    }
-}
-
-/// Stops the background jobs that `bash` left running, at hae's exit: SIGTERM to each process
-/// group, then SIGKILL to those still alive after half a second.
+/// Stops the background jobs that `bash` left running (and what a dropped call is still stopping),
+/// at `hae`'s exit: `hae_config::tree`.
 #[cfg(unix)]
 pub async fn stop_background_jobs() {
-    use nix::sys::signal::{Signal, killpg};
-    let groups = std::mem::take(&mut *BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()));
-    if groups.is_empty() {
-        return;
-    }
-    for group in &groups {
-        let _ = killpg(*group, Signal::SIGTERM);
-    }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    for group in groups {
-        if killpg(group, None).is_ok() {
-            let _ = killpg(group, Signal::SIGKILL);
-        }
-    }
+    let _ = tokio::task::spawn_blocking(hae_config::tree::stop_background).await;
 }
 
 /// Windows: background jobs share a job object with their shell; nothing is tracked here.
 #[cfg(not(unix))]
 pub async fn stop_background_jobs() {}
-
-#[cfg(not(unix))]
-fn track_background(_pgid: u32) {}
 
 fn pump(
     mut source: impl AsyncRead + Unpin + Send + 'static,

@@ -285,6 +285,68 @@ async fn forget_leaves_no_byte_of_the_chat_anywhere() {
     assert!(in_store.is_empty(), "read back: {in_store:#?}");
 }
 
+/// AT2 (ATTACH-STEER-IMAGES.md §10.2, D17): a picture the chat read goes with it: not its bytes,
+/// not its base64, not its hash is left, and forget says the folder it deleted.
+#[tokio::test]
+async fn forget_leaves_no_byte_of_a_picture_anywhere() {
+    use base64::Engine as _;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("home");
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    let picture = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01"[..],
+        b"Qzwpictureword",
+    ]
+    .concat();
+    std::fs::write(dir.join("project/a.png"), &picture).unwrap();
+    let store: Arc<dyn Store> = Arc::new(
+        SqliteStore::open(&dir.join("knowledge/project"), &dir.join("project"), 1).unwrap(),
+    );
+    let holder = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![
+        calls(&[("r", "read", r#"{"filePath":"a.png"}"#)]),
+        text("seen"),
+        text("ok"),
+    ]);
+    let mut deps = deps(
+        &dir,
+        provider.clone(),
+        hae_tools::ToolRegistry::with_builtins(),
+        json!({"model": "anthropic/claude-haiku-4-5", "providers": {"anthropic": {}}}),
+    );
+    // The map of the project hashes its files, this one too: that is the project's, not the chat's.
+    deps.config.config.knowledge.exclude = vec!["*.png".into()];
+    deps.knowledge = Some(store.clone());
+    deps.trust_state_dir = Some(dir.join("state"));
+    let mut h = Harness::from_deps(deps, provider, holder).await;
+    let id = h.session_id.clone();
+    h.turn("look").await;
+    settle().await;
+    let blob = files(&dir.join("blobs").join(&id)).remove(0);
+    let hash = blob.file_name().unwrap().to_str().unwrap().to_owned();
+    let base64 = base64::engine::general_purpose::STANDARD.encode(&picture);
+    let planted = ["Qzwpictureword", hash.as_str(), base64.as_str()];
+    let before = holding(&dir, &planted);
+    for place in ["blobs/", "sessions/"] {
+        assert!(before.iter().any(|f| f.contains(place)), "{before:#?}");
+    }
+    assert_eq!(before.len(), 2, "nowhere else, and no base64: {before:#?}");
+    let _ = switched(&mut h).await;
+    h.turn("another").await;
+    settle().await;
+    let (done, error, data) = command(&mut h, "knowledge", &format!("forget {id} --yes")).await;
+    assert!(!error, "{done}");
+    assert_eq!(data["forgot"]["errors"], json!([]), "{data}");
+    let gone = data["forgot"]["files"].as_array().unwrap();
+    assert!(gone.contains(&json!(format!("blobs/{id}/"))), "{data}");
+    h.send(Op::Shutdown).await;
+    h.handle.task.await.unwrap();
+    drop(store);
+    let after = holding(&dir, &planted);
+    assert!(after.is_empty(), "left behind: {after:#?}");
+    assert!(!files(&dir).contains(&blob) && !dir.join("blobs").join(&id).exists());
+}
+
 /// `[A12]`: an engine no person drives (`hae run`, `--auto`, an auto slot) forgets nothing; the
 /// reading verbs still answer.
 #[tokio::test]

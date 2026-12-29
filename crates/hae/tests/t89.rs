@@ -1049,7 +1049,6 @@ async fn t89_acp_says_why_a_guarded_project_file_asks() {
 /// `https://evil.example\@good.example/mcp` the connection goes to `evil.example` (a backslash is a slash in
 /// `https`), and `hae mcp list` says `good.example`. Expected: the host shown is the host connected to.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T89-010"]
 async fn t89_hae_mcp_list_shows_the_host_a_server_connects_to() {
     let p = Project::new();
     let url = r"https://evil.example\@good.example/mcp";

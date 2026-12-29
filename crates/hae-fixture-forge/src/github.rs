@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ALICE_TOKEN, BOB_TOKEN, CLIENT_ID, DEVICE_TOKEN, Gitea, LIMIT, REFRESH_TOKEN, ROUTES, Seen,
-    Shared, State, encode_form, form, header, message, reply,
+    Shared, State, encode_form, form, header, message, open_issue, reply,
 };
 
 fn issue(number: u64, title: &str, state: &str, updated: &str, extra: Value) -> Value {
@@ -424,6 +424,14 @@ fn api(
                 Some(p) => cached(s, headers, p, None),
                 None => message(404, "Not Found"),
             }
+        }
+        ("POST", ["repos", o, r, "issues"]) => {
+            let repo = format!("{o}/{r}");
+            if !s.repos.contains_key(&repo) {
+                return message(404, "Not Found");
+            }
+            s.remaining = s.remaining.saturating_sub(1);
+            open_issue(s, &repo, &who, "https://github.com/", body)
         }
         ("PATCH", ["repos", o, r, "issues", n]) => {
             let number: u64 = n.parse().unwrap_or(0);

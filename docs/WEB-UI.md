@@ -545,7 +545,12 @@ Everything else is changed in the page or in the settings file.
 - **Trust needs your own click** on a page you opened (a real pointer or key, after reading to the end): no script,
   `--stdio` client, editor or URL can approve project code.
 
-Known limits: a program running as your user can read the printed link (or the `--open` command line) and pair
+`--open` gives your browser a small file with the link in it, not the link itself, because every user of the computer can
+list the arguments of a program. The file is in `pairing/` of the data folder, readable by you alone, closed to the
+agent's commands, and removed after ten seconds. If the browser comes later than that, or may not read hidden folders (a
+browser installed as a snap), open the printed link.
+
+Known limits: a program running as your user can read the printed link (or the file of `--open`) and pair
 first; the "paired a browser" line is the signal. The token lives in the page's storage, so the page allows no inline
 or remote script (CSP). No TLS: loopback only, by design.
 

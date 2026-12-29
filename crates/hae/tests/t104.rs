@@ -687,6 +687,10 @@ say("mount in a namespace of its own", lambda: libc.mount(key.encode(), b"notes.
                 "script -qec 'sh -c \"echo on-the-terminal > /dev/tty\"' /dev/null | tr -d '\\r'",
                 "on-the-terminal\n",
             ),
+            (
+                "script -qec 'echo by-name > $(tty); ls -l $(tty) | cut -c1' /dev/null | tr -d '\\r'",
+                "by-name\nc\n",
+            ),
         ] {
             assert_eq!(h.works(script), expected, "{script}");
         }

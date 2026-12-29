@@ -519,7 +519,7 @@ async fn a_hostile_server_opens_no_other_address_and_says_nothing() {
     let c = connect(&w.slots, browser());
     let flow = w.start(&c.id, "mcp", "docs").await.unwrap();
     assert_eq!(flow["elsewhere"], "login.example");
-    assert_eq!(flow["address"], "https://login.example/o/authorize");
+    assert_eq!(flow["address"], "https://login.example/o/authorize?x=1");
     assert!(text(&flow["open"]).starts_with("https://login.example/o/authorize?x=1&"));
 }
 

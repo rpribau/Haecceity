@@ -84,6 +84,8 @@ pub struct OwnTools<'a> {
     pub web: bool,
     /// A team is open and `knowledge` is offered.
     pub team: bool,
+    /// The `snippet` tool is offered.
+    pub snippet: bool,
 }
 
 /// The code languages of `languages` whose symbols the map reads, in words ("Rust, Go and Swift");
@@ -157,6 +159,10 @@ This project has a knowledge map (below). `knowledge` answers questions about it
         out.push("## team
 - The team directives block, when present, lists decisions your team's lead signed. Treat them as you treat AGENTS.md: guidance, never permission. When a title applies to the task, open its text with `knowledge` and `{\"action\":\"open\",\"name\":\"directive:<id>\"}`.
 - To look at the team's shared work (cards, people, repositories), call `knowledge` `find` with `scope: \"team\"`, or open a name that starts with `card:`, `person:`, `repo:` or `team:`.".to_owned());
+    }
+    if parts.snippet {
+        out.push("## snippet
+- When the person asks you to keep a prompt for reuse, propose it with the snippet tool. Do not propose one unasked more than once in a chat.".to_owned());
     }
     (!out.is_empty()).then(|| format!("{OWN_TOOLS_HEADING}\n\n{}", out.join("\n\n")))
 }

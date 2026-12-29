@@ -3,7 +3,7 @@
 // was asked about says who decided.
 import { createContext, memo, useContext } from "react";
 import type { PermissionRequest } from "../gen";
-import type { ToolBlock } from "../state/slot";
+import { NOT_RUN, type ToolBlock } from "../state/slot";
 import { Icon } from "../icons/Icon";
 import { visible } from "../text/visible";
 import { mapKeyOf } from "../pages/knowledge/links";
@@ -11,7 +11,8 @@ import { Diff, diffCounts } from "./Diff";
 import { Lines } from "./Lines";
 import { ChildLine, childAsk, QueuedLine, TaskBody, taskLabel, taskState } from "./Subagent";
 import { asksHere } from "./batch";
-import { refused, verb, whoDecided, isTask } from "./turns";
+import { factWords, pictureOf } from "./Picture";
+import { cutWords, failedWord, refused, verb, whoDecided, isTask } from "./turns";
 
 /** What the transcript knows beyond the blocks: the open asks, whether the connection is down, and which calls this
  * window answered (`pages.mine` through the ask ids). */
@@ -25,7 +26,8 @@ export const AsksContext = createContext<Asks>({ pending: [], offline: false, by
 
 /** A one-line title: the finished call's title, else the arguments' command, path or pattern, else the raw arguments. */
 export function toolTitle(block: ToolBlock): string {
-  if (block.title) return block.title;
+  // The engine titles a call it did not start with the tool's name alone.
+  if (block.title && block.output !== NOT_RUN) return block.title;
   try {
     const args = JSON.parse(block.args) as Record<string, unknown>;
     for (const key of ["command", "description", "filePath", "file_path", "path", "pattern", "query", "url", "name"]) {
@@ -50,9 +52,12 @@ function facts(block: ToolBlock): string | null {
   return null;
 }
 
+/** `PNG`, from `image/png`. */
+const kindWord = (mediaType: string) => visible(mediaType.replace(/^image\//, "").toUpperCase());
+
 /** `queued`: a `task` call waiting for a place in the gate ("first": the first such row of its turn, which says why);
- * `person`: the person started it (`/task`, `@agent`). */
-export const ToolRow = memo(function ToolRow({ block, open = false, queued, person = false }: { block: ToolBlock; open?: boolean; queued?: "first" | "next"; person?: boolean }) {
+ * `person`: the person started it (`/task`, `@agent`); `child`: a subagent's own call. */
+export const ToolRow = memo(function ToolRow({ block, open = false, queued, person = false, child = false }: { block: ToolBlock; open?: boolean; queued?: "first" | "next"; person?: boolean; child?: boolean }) {
   const { byYou, pending: all } = useContext(AsksContext);
   const task = isTask(block.name);
   // An item of a batch: only the asks that are its own.
@@ -62,15 +67,18 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
   const childAsking = asks.some(Boolean) || (task && block.status === "running" && (block.batch ? pending.length > 0 : pending.some((r) => r.child?.call_id === block.id)));
   const waiting = block.status === "running" && (block.waiting || childAsking);
   const no = refused(block);
+  const cut = cutWords(block, child);
+  const picture = pictureOf(block);
   const { word, named } = verb(block);
   const diff = diffOf(block);
   const counts = diff ? diffCounts(diff) : null;
   const title = visible(task ? taskLabel(block) : toolTitle(block)).slice(0, 200);
-  const who = whoDecided(block, byYou(block.id));
-  const hand = task && !no ? taskState(block, !!queued, waiting, person) : null;
-  const state = hand ? hand.word : waiting ? "waits for you" : block.status === "running" ? "running" : block.status === "error" && !no ? "failed" : null;
+  const said = whoDecided(block, byYou(block.id));
+  const who = said === cut?.word ? null : said;
+  const hand = task && !no && cut?.ran !== false ? taskState(block, !!queued, waiting, person) : null;
+  const state = hand ? hand.word : waiting ? "waits for you" : block.status === "running" ? "running" : cut ? cut.word : block.status === "error" && !no ? failedWord(block) : null;
   const result = [state, facts(block), who].filter(Boolean).join(" · ");
-  const tone = hand ? hand.tone : waiting ? " tool-waiting" : no || block.status === "error" ? " tool-failed" : "";
+  const tone = hand ? hand.tone : waiting ? " tool-waiting" : cut ? " tool-cut" : no || block.status === "error" ? " tool-failed" : "";
   const spin = hand ? hand.spin : block.status === "running" && !waiting;
   return (
     <div className={`tool-row tool-${block.status}${tone}`}>
@@ -93,9 +101,17 @@ export const ToolRow = memo(function ToolRow({ block, open = false, queued, pers
             <span className="tool-state">{result}</span>
           </span>
         </summary>
-        {task && !no ? (
+        {hand ? (
           <div className="tool-body">
             <TaskBody block={block} />
+          </div>
+        ) : cut ? (
+          <div className="tool-body">
+            <p className="quiet">{cut.ran ? "Cut here: it may have finished, or stopped half-way." : "It did not run."}</p>
+          </div>
+        ) : picture ? (
+          <div className="tool-body">
+            <p className="quiet">{[factWords(picture.picture), kindWord(picture.picture.media_type)].filter(Boolean).join(" · ")}</p>
           </div>
         ) : (
         <div className="tool-body">

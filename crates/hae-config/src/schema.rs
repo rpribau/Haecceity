@@ -390,6 +390,10 @@ pub struct CommandConfig {
     /// Run with this agent instead of the current one.
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// 0.3.2: a prompt snippet of the person (`snippets/<name>.md`): text only, its `` !`shell` ``
+    /// stays text. Set by the loader, no config key (`[A8]` of ATTACH-STEER-IMAGES.md).
+    #[serde(skip)]
+    pub snippet: bool,
 }
 
 /// MCP server definition (JSON `mcp.<name>`), discriminated by `type`.

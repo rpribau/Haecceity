@@ -112,7 +112,8 @@ impl Env {
             url: self.mcp.clone(),
             oauth,
             auth: self.auth(),
-            open: Box::new(browser),
+            open: Box::new(|o| browser(o.url)),
+            may_keep: Box::new(|| true),
             paste: None,
             timeout: Duration::from_secs(20),
         }
@@ -462,8 +463,8 @@ async fn paste_back() {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx = Mutex::new(Some(tx));
     let mut login = env.login(McpOAuthConfig::default());
-    login.open = Box::new(move |url: &str| {
-        let url = url.to_owned();
+    login.open = Box::new(move |o| {
+        let url = o.url.to_owned();
         let tx = tx.lock().unwrap().take().unwrap();
         tokio::spawn(async move {
             // The browser elsewhere cannot reach the listener: its final address is pasted.

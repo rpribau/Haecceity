@@ -122,8 +122,24 @@ export function applyWords(before: SettingRow, after: SettingRow | undefined, wo
   return { text: `${back}Saved. New chats use it.${keeps ? ` This chat keeps ${worder(row, row.this_chat ?? undefined)}.` : ""}${also}`, newChat: keeps };
 }
 
-/** The rows with a write on its way: they take no second one (T85-004, a double click). */
-const sending = new Set<string>();
+/** The rows with a write on its way, by what it writes; and the latest change waiting for each. */
+const sending = new Map<string, { what: string; done: Promise<void> }>();
+const waiting = new Map<string, string>();
+
+/** A row takes one write at a time. The same one again is dropped (T85-004, a double click); another is sent when the
+ * first is answered, the latest winning (T89-013). Null: nothing to send. Else: call it when answered. */
+async function turn(key: string, what: string): Promise<(() => void) | null> {
+  for (let busy = sending.get(key); busy; busy = sending.get(key)) {
+    if (busy.what === what) return void waiting.delete(key), null;
+    waiting.set(key, what);
+    await busy.done;
+    if (waiting.get(key) !== what) return null;
+  }
+  waiting.delete(key);
+  let done!: () => void;
+  sending.set(key, { what, done: new Promise<void>((r) => (done = r)) });
+  return () => (sending.delete(key), done());
+}
 
 /** One change set: refused with nothing sent unless `gesture` is a person's own pointer or key (P4). A confirmed one
  * opens the sheet and resolves "confirm"; the row's note says the rest. */
@@ -133,8 +149,12 @@ export async function change(changes: Change[], gesture: { isTrusted: boolean },
   if (!trustedOk(gesture)) return refuse("Not saved: only a click or a key of yours changes a setting.");
   const c = controller?.client;
   if (!c) return refuse("Not saved: this page is not connected to Haecceity.");
-  if (changes.some((x) => sending.has(x.row.key))) return "refused"; // the first one's answer says what happened
-  for (const x of changes) sending.add(x.row.key);
+  const release = await turn(key, JSON.stringify(changes.map((x) => [x.row.key, x.value])));
+  if (!release) return "refused"; // the answer of the write that replaced it says what happened
+  // After a wait: against the rows as they are now, and a sheet for the older choice is closed.
+  const rows = settingsData.getState().host?.rows ?? [];
+  changes = changes.map((x) => ({ ...x, row: rows.find((r) => r.key === x.row.key) ?? x.row }));
+  if (pending.getState().current?.rows.some((r) => r.key === key)) setPending(null);
   try {
     const res = await settingsSet(c, { changes: changes.map((x) => ({ path: x.row.path, h: x.row.h, ...(x.value === undefined ? {} : { value: x.value }) })) });
     return settled(res, changes.map((x) => x.row), { ...ctx, changes });
@@ -143,7 +163,7 @@ export async function change(changes: Change[], gesture: { isTrusted: boolean },
     if (r.reason === "stale" || r.reason === "get_required" || r.reason === "changed") void (controller && reloadHost(controller));
     return refuse(refusalWords(r.reason, ctx.label(changes[0]!.row), r));
   } finally {
-    for (const x of changes) sending.delete(x.row.key);
+    release();
   }
 }
 
@@ -221,8 +241,8 @@ export async function changeSecret(row: SettingRow, name: string, value: string 
   if (!trustedOk(gesture)) return refuse("Not saved: only a click or a key of yours changes a setting.");
   const c = controller?.client;
   if (!c) return refuse("Not saved: this page is not connected to Haecceity.");
-  if (sending.has(row.key)) return;
-  sending.add(row.key);
+  const release = await turn(row.key, JSON.stringify([name, value]));
+  if (!release) return;
   try {
     const at = { path: row.path, name };
     const res = value === undefined ? await secretRemove(c, at) : await secretSet(c, { ...at, secret: value });
@@ -234,7 +254,7 @@ export async function changeSecret(row: SettingRow, name: string, value: string 
     // The host's own sentence: it is about the secret folder or the server list, not the settings file.
     refuse(r.reason === "file_refused" ? `Nothing was saved: ${visible((r.message ?? "").replace(/^settings: /, ""))}.` : refusalWords(r.reason, "This server", r));
   } finally {
-    sending.delete(row.key);
+    release();
   }
 }
 

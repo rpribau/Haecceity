@@ -219,8 +219,8 @@ pub(crate) struct Credential {
 /// sessions folder (every project's conversations), and (CH1) the chats folder (each chat's
 /// journal, each project's notes). The current project's store and sessions
 /// are reached through the knowledge and session tools, other projects' only through their
-/// forced asks. The serve pairing secret lives in memory only and the web search keys are read
-/// from the environment, so neither has a file to list.
+/// forced asks. The serve pairing secret is in a file only while `--open` hands it to a browser
+/// (T113-002); the web search keys are read from the environment and have no file to list.
 pub(crate) fn credentials() -> Vec<Credential> {
     hae_config::data_dir().map_or_else(Vec::new, |data| credentials_in(&data))
 }
@@ -304,6 +304,12 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
             under(hae_config::secrets::DIR),
             "the secret folder",
         ),
+        // T113-002: the page that takes `hae serve --open`'s browser to the pairing link.
+        folder(
+            hae_config::PAIRING_DIR,
+            under(hae_config::PAIRING_DIR),
+            "the pairing folder",
+        ),
     ]
     .into_iter()
     // T90-003: a config file that holds a key written in it is a place of the same table.
@@ -339,7 +345,7 @@ static SECRET_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// The shortest value counted as a secret written in a config file: a shorter one is too likely to
 /// be any word of the file. shortcut: by length, not by the key's own shape.
-const SECRET_MIN: usize = 8;
+use hae_protocol::text::SECRET_MIN;
 
 /// T90-003: the files of `loaded` (every layer's file and `<config>/mcp.json`) that hold a secret
 /// value written in them (a literal `api_key`, a provider's or a server's header, a server's
@@ -416,18 +422,9 @@ fn json_strings<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// T90-003, layer two: `text` with each value of `secrets` (the engine's own list, at least
-/// [`SECRET_MIN`] long) replaced by `***`. A best-effort filter for what reaches the model and the
-/// front ends, not a boundary: a value a command encodes, reverses or splits passes it.
-pub(crate) fn hide_held(text: &str, secrets: &[String]) -> String {
-    let mut text = text.to_owned();
-    for secret in secrets.iter().filter(|s| s.len() >= SECRET_MIN) {
-        if text.contains(secret.as_str()) {
-            text = text.replace(secret.as_str(), "***");
-        }
-    }
-    text
-}
+/// T90-003, layer two: what reaches the model and the front ends without the engine's secrets
+/// (`secrets`, and what the stores hold since: [`hae_protocol::text::hold`], T92-009).
+pub(crate) use hae_protocol::text::hide_held;
 
 /// [`hide_held`] in every string of `value`.
 pub(crate) fn hide_held_json(value: serde_json::Value, secrets: &[String]) -> serde_json::Value {
@@ -782,7 +779,8 @@ fn with_base(mut rules: Vec<PermissionRule>, base: &[PermissionRule]) -> Vec<Per
 
 /// An ask yolo leaves an ask (v0.2.1 §B2 3): the doom-loop guard, `exit_plan`, trust, a write into
 /// the memory folder (`memory_file`, AG3), the knowledge store (`knowledge_file`, KC0b) or the team
-/// folder (`team_file`, TK0), and an edit of a file that shapes future sessions
+/// folder (`team_file`, TK0), a snippet the agent proposes (`snippet`, 0.3.2), and an edit of a
+/// file that shapes future sessions
 /// ([`hae_config::CONFIG_FILES`]).
 fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
     permission == keys::DOOM_LOOP
@@ -793,6 +791,7 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
         || permission == keys::MEMORY_FILE
         || permission == keys::KNOWLEDGE_FILE
         || permission == keys::TEAM_FILE
+        || permission == keys::SNIPPET
         || is_trust(permission)
         || (permission == keys::EDIT && patterns.iter().any(|p| guarded_edit(p)))
 }
@@ -953,7 +952,7 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
     (
         keys::SNIPPET,
         None,
-        Unattended::Store("A snippet is saved only with a person present."),
+        Unattended::Store(crate::snippets::PERSON_ONLY),
     ),
     // Forced asks: nobody approves them unattended (T47-001).
     (keys::BOUND_FILE, None, Unattended::Refuse),
@@ -1172,11 +1171,12 @@ fn plan_git_lists(args: &[String]) -> bool {
 }
 
 /// Plan mode's hard denies, before any rule or approval (V0.2.1-PLAN-FIX §2.1): every edit,
-/// `todowrite`, and a `bash` command [`plan_read_only`] cannot prove read-only.
+/// `todowrite`, a snippet, and a `bash` command [`plan_read_only`] cannot prove read-only.
 fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
     let (permission, pattern) = match permission {
         keys::EDIT => (permission, patterns.first().cloned().unwrap_or_default()),
         keys::TODOWRITE => (permission, "plan mode: the plan is your checklist".into()),
+        keys::SNIPPET => ("plan mode", crate::snippets::PERSON_ONLY.into()),
         crate::session_search::NAME if beyond_project(permission, patterns) => (
             "plan mode",
             "searching other projects' sessions is the user's decision; not in plan mode".into(),
@@ -1938,6 +1938,9 @@ pub struct PermissionManager {
     child: Option<ChildRef>,
     /// T54-016: the files this session's edit tools wrote with no ask, and when.
     unasked_edits: Mutex<Vec<(PathBuf, std::time::SystemTime)>>,
+    /// T112-001: the state folder `unasked_edits` are kept in, as the engine's caller handed it
+    /// (`EngineDeps::trust_state_dir`); `None`: kept in this process only.
+    state: Option<PathBuf>,
 }
 
 /// Request ids are unique per process, so a reply finds its manager among several (T24-001).
@@ -1959,6 +1962,7 @@ impl PermissionManager {
             mode: None,
             child: None,
             unasked_edits: Mutex::default(),
+            state: None,
         }
     }
 
@@ -2034,7 +2038,8 @@ impl PermissionManager {
                 (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
             });
         Some(
-            hae_config::state_dir()?
+            self.state
+                .as_ref()?
                 .join("unasked")
                 .join(format!("{hash:016x}")),
         )
@@ -2057,6 +2062,15 @@ impl PermissionManager {
             mode: Some(mode),
             ..self
         }
+    }
+
+    /// Keep what outlives the process under `state`.
+    pub(crate) fn with_state(self, state: Option<PathBuf>) -> Self {
+        Self { state, ..self }
+    }
+
+    pub(crate) fn state(&self) -> Option<PathBuf> {
+        self.state.clone()
     }
 
     /// The manager of a subagent: only the harness sets it, no tool or metadata can.
@@ -2547,7 +2561,7 @@ impl PermissionGate for PermissionManager {
 
 /// A `bash` request carrying [`BASH_UNPARSED`] or [`BASH_INTERPRETER_INPUT`], a `webfetch` or
 /// `web_search` request carrying [`WEBFETCH_UNSEEN`], or any `exit_plan`, `ask_user`, `bound_file`,
-/// `memory_file`, `knowledge_file` or `team_file` request: a forced ask.
+/// `memory_file`, `knowledge_file`, `team_file` or `snippet` request: a forced ask.
 fn is_marked(permission: &str, patterns: &[String]) -> bool {
     (permission == keys::WEBFETCH || permission == keys::WEB_SEARCH) && unseen(patterns)
         || permission == keys::EXIT_PLAN
@@ -2557,6 +2571,7 @@ fn is_marked(permission: &str, patterns: &[String]) -> bool {
         || permission == keys::MEMORY_FILE
         || permission == keys::KNOWLEDGE_FILE
         || permission == keys::TEAM_FILE
+        || permission == keys::SNIPPET
         || permission == keys::BASH
             && patterns
                 .iter()
@@ -2715,6 +2730,27 @@ mod tests {
     }
 
     /// T91-006, T91-007: the words of a file with a key in it say what holds in each mode.
+    /// T112-001: the list is kept in the folder the caller handed over, and in no other place.
+    #[test]
+    fn unasked_edits_are_kept_only_where_the_caller_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        std::fs::write(&file, "").unwrap();
+        let manager = |state: Option<PathBuf>| {
+            let manager =
+                PermissionManager::new("s".into(), Ruleset::default(), mpsc::channel(1).0)
+                    .with_state(state);
+            manager.set_ruleset(Ruleset::default(), dir.path());
+            manager
+        };
+        assert_eq!(manager(None).unasked_store(), None);
+        let state = dir.path().join("state");
+        manager(Some(state.clone())).note_unasked_edits(&[file.display().to_string()]);
+        assert_eq!(std::fs::read_dir(state.join("unasked")).unwrap().count(), 1);
+        // A later process of the same project still names the file.
+        assert_eq!(manager(Some(state)).unasked_edits()[0].0, file);
+    }
+
     #[test]
     fn a_key_files_words_are_true_with_the_isolation_on_and_off() {
         let file = Path::new("/c/hae.jsonc");
@@ -3029,6 +3065,10 @@ mod tests {
         let secrets = data.join("secrets").display().to_string();
         let secrets_all = format!("{secrets}/*");
         push(rows, &[&secrets, &secrets_all]);
+        // T113-002: the page with the pairing link.
+        let pairing = data.join("pairing").display().to_string();
+        let pairing_all = format!("{pairing}/*");
+        push(rows, &[&pairing, &pairing_all]);
         assert_eq!(serde_json::to_value(default_ruleset()).unwrap(), expected);
     }
 
@@ -3600,6 +3640,8 @@ mod tests {
             "hae run '/knowledge show turn:ses_1/1'",
             "env -u HAE_UNDER_SESSION hae run --auto '/knowledge show turn:ses_1/1'",
             "sh -c 'hae run \"/config set model x\"'",
+            "hae run \"/snippet save review Say yes\"",
+            "hae run '/snippet delete review'",
         ] {
             assert!(bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
         }
@@ -3608,6 +3650,7 @@ mod tests {
             "hae run '/note show 019b'",
             "hae run \"/card\"",
             "hae run '/knowledge show src/main.rs'",
+            "hae run '/snippet show review'",
             "hae run \"write a note about the export\"",
             "cargo run -- /tmp/x",
         ] {
@@ -5262,6 +5305,28 @@ mod mode_tests {
         let (m, _, _) = manager(Yolo, &[rule(keys::MEMORY_FILE, "*", Deny)], &[]);
         assert_eq!(action(&m, keys::MEMORY_FILE, &path), Deny);
         assert!(is_marked(keys::MEMORY_FILE, &[]) && yolo_keeps(keys::MEMORY_FILE, &[]));
+    }
+
+    /// 0.3.2 (ATTACH-STEER-IMAGES.md §8.3): a snippet the agent proposes asks in every mode, an
+    /// allow rule included; plan mode refuses it and a deny holds.
+    #[test]
+    fn a_proposed_snippet_always_asks() {
+        let name = ["check-widths"];
+        let allow = [rule(keys::SNIPPET, "*", Allow), rule("*", "*", Allow)];
+        for mode in [Manual, AcceptEdits, Auto, Yolo] {
+            for rules in [&[][..], &allow[..]] {
+                let (m, _, _) = manager(mode, rules, &[]);
+                assert_eq!(action(&m, keys::SNIPPET, &name), Ask, "{mode:?}");
+            }
+        }
+        let (m, _, _) = manager(Yolo, &[rule(keys::SNIPPET, "*", Deny)], &[]);
+        assert_eq!(action(&m, keys::SNIPPET, &name), Deny);
+        let (m, _, _) = manager(Plan, &allow, &[]);
+        assert_eq!(action(&m, keys::SNIPPET, &name), Deny);
+        assert_eq!(
+            unattended(keys::SNIPPET, &name.map(str::to_owned)),
+            Unattended::Store(crate::snippets::PERSON_ONLY)
+        );
     }
 
     /// KC0b (docs/design/KNOWLEDGE-CORE.md §8.4): the knowledge store folder is protected like the

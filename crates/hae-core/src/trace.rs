@@ -824,7 +824,7 @@ fn believably_read_only(annotations: &serde_json::Value) -> bool {
 }
 
 /// A tool of Haecceity itself (`hae-tools` built-ins, `task`, `exit_plan`, `ask_user`,
-/// `skill`, `memory`, `web_search`, `webfetch`): its effect is in the trace or nowhere. Replay uses it to tell a failed MCP call,
+/// `skill`, `memory`, `snippet`, `web_search`, `webfetch`): its effect is in the trace or nowhere. Replay uses it to tell a failed MCP call,
 /// which carries no metadata, from a failed built-in.
 pub(crate) fn hae_tool(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -835,6 +835,7 @@ pub(crate) fn hae_tool(name: &str) -> bool {
             hae_protocol::keys::ASK_USER,
             hae_protocol::keys::SKILL,
             crate::memory::TOOL,
+            hae_protocol::keys::SNIPPET,
             crate::session_search::NAME,
             crate::knowledge::NAME,
             // WE9: no longer in `builtin::all()` (they need the engine); still Haecceity's own.

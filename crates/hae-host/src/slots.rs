@@ -6,7 +6,7 @@
 //! Locks: one `std` mutex for the slot table and one per slot, never held across an `await`; the
 //! reader task only `try_send`s, so a stalled client cannot delay an engine.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +16,10 @@ use hae_protocol::wire::{
     SessionEventParams, SessionListParams, SessionListResult, SessionOpenParams, SessionOpenResult,
     SessionPromptParams, Snapshot, TrustListResult, codes,
 };
-use hae_protocol::{AgentEvent, Op, PermissionMode, TrustDecision, TrustKind, keys, visible};
+use hae_protocol::{
+    AgentEvent, AttachKind, AttachRef, Attached, Op, PermissionMode, TrustDecision, TrustKind,
+    keys, visible,
+};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -38,6 +41,10 @@ pub enum Notice {
         seq: u64,
         text: String,
         queued: bool,
+        /// Sent as a steer: the intent. `AgentEvent::Steered` says that it steered (`[A16]`).
+        steer: bool,
+        /// Kind and name only.
+        attachments: Vec<Attached>,
     },
 }
 
@@ -59,15 +66,21 @@ impl Notice {
                     event: event.clone(),
                 }),
             ),
-            Self::Prompt { seq, text, queued } => (
+            Self::Prompt {
+                seq,
+                text,
+                queued,
+                steer,
+                attachments,
+            } => (
                 "session/prompt",
                 serde_json::to_value(SessionPromptParams {
                     slot: slot.to_owned(),
                     seq: *seq,
                     text: text.clone(),
                     queued: *queued,
-                    attachments: Vec::new(),
-                    steer: false,
+                    attachments: attachments.clone(),
+                    steer: *steer,
                 }),
             ),
         };
@@ -82,7 +95,9 @@ impl Notice {
     pub(crate) fn size(&self) -> usize {
         match self {
             Self::Event { event, .. } => serde_json::to_string(event).map_or(0, |s| s.len()),
-            Self::Prompt { text, .. } => text.len() + 64,
+            Self::Prompt {
+                text, attachments, ..
+            } => text.len() + 64 + attachments.iter().map(|a| a.name.len() + 64).sum::<usize>(),
         }
     }
 }
@@ -151,6 +166,8 @@ struct Conn {
     listings: HashMap<String, Listing>,
     /// MC3: what `catalog/get` served on this connection, `(name, version)` → hash and time.
     catalog: HashMap<(String, String), Served>,
+    /// R13: when its uploads of the last minute came.
+    uploads: VecDeque<Instant>,
 }
 
 /// Records of `catalog/get` a connection keeps; the oldest goes first.
@@ -182,6 +199,8 @@ struct Slot {
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The `auto_respond` connection that opened it, if any.
     auto_owner: Option<String>,
+    /// A person drives its engine (`SpawnOptions::person`).
+    person: bool,
     /// 0.3.2: the person's uploads to this chat not sent yet, shared with its engine.
     uploads: hae_core::attach::Uploads,
     live: Mutex<Live>,
@@ -224,6 +243,39 @@ fn error(code: i64, message: impl Into<String>, data: Option<serde_json::Value>)
         code,
         message: message.into(),
         data,
+    }
+}
+
+/// What a tab shows of an attachment until the engine says what became of it (`Attached`): a kind
+/// and a name. An address is its host alone (its query may hold a secret); an upload is what it was
+/// judged to be, never its id. One that waits no longer has no name.
+fn echo_of(r: &AttachRef, uploads: &hae_core::attach::Uploads) -> Attached {
+    let upload;
+    let (kind, name) = match r {
+        AttachRef::Path { path } if path.ends_with('/') => (AttachKind::Folder, path.as_str()),
+        AttachRef::Path { path } => (AttachKind::File, path.as_str()),
+        AttachRef::Url { url } => {
+            let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+            let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+            (AttachKind::Url, host.rsplit('@').next().unwrap_or_default())
+        }
+        AttachRef::Upload { id } => match uploads.look(id) {
+            Some(a) => {
+                upload = a.name;
+                (a.kind, upload.as_str())
+            }
+            None => (AttachKind::File, ""),
+        },
+    };
+    Attached {
+        kind,
+        name: visible(name).chars().take(120).collect(),
+        path: None,
+        url: None,
+        bytes: 0,
+        picture: None,
+        refused: None,
+        note: None,
     }
 }
 
@@ -275,6 +327,7 @@ impl Slots {
                 control,
                 listings: HashMap::new(),
                 catalog: HashMap::new(),
+                uploads: VecDeque::new(),
             },
         );
         (id, rx)
@@ -387,6 +440,20 @@ impl Slots {
             session_id: live.state.session_id.clone(),
             uploads: slot.uploads.clone(),
         })
+    }
+
+    /// R13: counts one more upload of `conn` in this minute; `false`: it already sent `max`.
+    pub(crate) fn count_upload(&self, conn: &str, max: usize) -> bool {
+        let mut table = lock(&self.table);
+        let Some(c) = table.conns.get_mut(conn) else {
+            return false;
+        };
+        let now = Instant::now();
+        let fits = gate::settings_rate(&mut c.uploads, max, now);
+        if fits {
+            c.uploads.push_back(now);
+        }
+        fits
     }
 
     /// The live slot showing `session_id`, if any.
@@ -525,6 +592,8 @@ impl Slots {
             (loaded.config.tui.permission_mode).unwrap_or(PermissionMode::Manual)
         });
         let auto = info.auto_respond;
+        // T64-001: a person only where the person gate (T54B) says so, never stdio or ACP.
+        let person = gate::config_write(&info, auto);
         let uploads = hae_core::attach::Uploads::default();
         let handle = self.host.spawn_with(
             loaded,
@@ -534,8 +603,7 @@ impl Slots {
                 yolo: self.config.yolo_allowed,
                 // An auto slot approves nothing: no trust screen, the headless ledger mode.
                 headless: auto,
-                // T64-001: a person only where the person gate (T54B) says so, never stdio or ACP.
-                person: gate::config_write(&info, auto),
+                person,
                 questions: !auto,
                 snippet_ask: false,
                 uploads: uploads.clone(),
@@ -553,6 +621,7 @@ impl Slots {
             abort: handle.task.abort_handle(),
             reader: Mutex::new(None),
             auto_owner: auto.then(|| conn.to_owned()),
+            person,
             uploads,
             live: Mutex::new(Live {
                 state: State::new(resume.unwrap_or_default(), mode, history),
@@ -845,11 +914,16 @@ impl Slots {
                     None,
                 ));
             }
-            // AT4 takes it here behind `gate::may_steer`; until then the engine cuts nothing.
-            Op::Steer { .. } => {
+            // R10: a steer is a person's act. The engine says no too (its router); refusing here
+            // keeps a message nobody will take out of every tab's list.
+            Op::Steer { .. }
+                if !slot.person
+                    || !gate::may_steer(&info, slot.auto_owner.is_some())
+                    || std::env::var_os(hae_protocol::UNDER_SESSION).is_some() =>
+            {
                 return Err(error(
                     codes::OP_NOT_ALLOWED,
-                    "steer is not available yet",
+                    "steer is a person's act: not taken here",
                     None,
                 ));
             }
@@ -979,11 +1053,17 @@ impl Slots {
                     ));
                 }
             }
-            Op::UserInput { text, .. } => {
+            Op::UserInput { text, attachments } | Op::Steer { text, attachments } => {
                 // Every subscriber sees the prompt, numbered before the turn it starts.
                 let mut live = lock(&slot.live);
                 let seq = live.state.seq + 1;
-                let queued = live.state.busy || live.state.prompts.iter().any(|(_, s)| !*s);
+                let steer = matches!(op, Op::Steer { .. });
+                // A steer of a running turn waits for nothing.
+                let queued = if steer && live.state.busy {
+                    false
+                } else {
+                    live.state.busy || live.state.prompts.iter().any(|(_, s)| !*s)
+                };
                 self.publish(
                     &slot,
                     &mut live,
@@ -991,6 +1071,10 @@ impl Slots {
                         seq,
                         text: text.clone(),
                         queued,
+                        steer,
+                        attachments: (attachments.iter())
+                            .map(|a| echo_of(a, &slot.uploads))
+                            .collect(),
                     },
                 );
             }

@@ -32,7 +32,10 @@ pub use glob::{GlobArgs, GlobTool};
 pub use grep::{GrepArgs, GrepTool};
 pub use list::{ListArgs, ListTool};
 pub use opened::read_opened;
-pub use read::{ReadArgs, ReadTool, read_judged, sniff_image};
+pub use read::{
+    ForPerson, NotRead, PersonFile, ReadArgs, ReadTool, is_picture, open_for_person, read_judged,
+    sniff_image,
+};
 pub use todo::{TodoWriteArgs, TodoWriteTool};
 pub use web_search::{WebCategory, WebRecency, WebSearchArgs, WebSearchTool};
 pub use webfetch::{WebFetchArgs, WebFetchFormat, WebFetchTool};

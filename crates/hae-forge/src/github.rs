@@ -209,6 +209,18 @@ fn role_of(body: &Value) -> ForgeRole {
         .unwrap_or(ForgeRole::None)
 }
 
+/// The account of a `/user` answer.
+fn account(v: &Value) -> Result<Account, ForgeError> {
+    Ok(Account {
+        login: v["login"]
+            .as_str()
+            .ok_or_else(|| ForgeError::Failed("/user has no login".into()))?
+            .to_owned(),
+        id: v["id"].as_u64().map(|id| id.to_string()),
+        display: v["name"].as_str().map(str::to_owned),
+    })
+}
+
 #[async_trait::async_trait]
 impl Forge for GitHub {
     fn forget_keys(&self, login: &str) {
@@ -226,14 +238,10 @@ impl Forge for GitHub {
             .get(&self.url("/user"), WHOAMI_TTL, false)
             .await?
             .body;
-        Ok(Account {
-            login: v["login"]
-                .as_str()
-                .ok_or_else(|| ForgeError::Failed("/user has no login".into()))?
-                .to_owned(),
-            id: v["id"].as_u64().map(|id| id.to_string()),
-            display: v["name"].as_str().map(str::to_owned),
-        })
+        account(&v)
+    }
+    async fn whoami_now(&self) -> Result<Account, ForgeError> {
+        account(&(self.rest.uncached(&self.url("/user"), auth::BODY_MAX)).await?)
     }
     async fn repository(&self, slug: &RepoSlug) -> Result<RepoInfo, ForgeError> {
         let v = self
@@ -343,6 +351,15 @@ impl Forge for GitHub {
         self.rest
             .write(reqwest::Method::POST, &url, json!({"body": text}))
             .await
+    }
+    async fn create_item(
+        &self,
+        slug: &RepoSlug,
+        title: &str,
+        body: &str,
+    ) -> Result<crate::CreatedItem, ForgeError> {
+        let url = self.url(&format!("{}/issues", self.rest.repo_path(slug)?));
+        self.rest.create_issue(&url, title, body).await
     }
     fn limits(&self) -> RateLimit {
         self.rest.limits()

@@ -97,6 +97,12 @@ pub enum AuthError {
     NeedsLogin,
     #[error("{0}")]
     Failed(String),
+    /// The token was granted and could not be written here.
+    #[error("{0}")]
+    NotKept(String),
+    /// [`Login::may_keep`] said no.
+    #[error("the server's settings changed during the sign-in; nothing was saved")]
+    Changed,
 }
 
 fn failed(text: impl Into<String>) -> AuthError {
@@ -178,6 +184,11 @@ impl std::fmt::Debug for Record {
     }
 }
 
+/// T92-008: when a lifetime of the server's ends; at most ten years from now.
+fn ends(seconds: u64) -> u64 {
+    now().saturating_add(seconds.min(10 * 365 * 24 * 3600))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -230,6 +241,7 @@ pub fn load(auth: &Auth, resource: &str) -> Option<(PathBuf, Record)> {
             return None;
         }
         let record: Record = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        hold(&record);
         (record.owner == auth.owner && record.resource == resource).then_some((path, record))
     })
 }
@@ -244,8 +256,17 @@ fn loose(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// T92-009: a sign-in's secrets are hidden from results from the moment they are stored or read.
+fn hold(record: &Record) {
+    let secrets = [&record.refresh_token, &record.client_secret];
+    (secrets.into_iter().flatten())
+        .chain([&record.access_token])
+        .for_each(|s| hae_protocol::text::hold(s));
+}
+
 /// Writes `record` (0600, through a temporary file renamed over the old one).
 fn save(auth: &Auth, record: &Record) -> Result<PathBuf, AuthError> {
+    hold(record);
     let dir = auth
         .dir
         .as_ref()
@@ -347,11 +368,50 @@ fn loopback(url: &reqwest::Url) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Every spelling of this computer: [`loopback`], the unspecified address, an IPv4 address written
+/// as IPv6, `localhost.` and `x.localhost` (T92-003). For what is refused; plain HTTP stays with
+/// [`loopback`].
+// shortcut: a public name whose record is 127.0.0.1 passes; nothing here resolves names.
+pub fn this_computer(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let name = host.trim_end_matches('.');
+    let v4 = |a: std::net::Ipv4Addr| a.is_loopback() || a.is_unspecified();
+    name == "localhost"
+        || name.ends_with(".localhost")
+        || match host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+        {
+            Ok(std::net::IpAddr::V4(a)) => v4(a),
+            Ok(std::net::IpAddr::V6(a)) => {
+                a.is_loopback() || a.is_unspecified() || a.to_ipv4().is_some_and(v4)
+            }
+            Err(_) => false,
+        }
+}
+
+/// T92-001: `host[:port]` of the token endpoint, when it is neither the sign-in page's nor the
+/// server's: the person is told before the code goes there.
+pub fn receiver(opening: &Opening<'_>, server: &str) -> Option<String> {
+    let authority = |text: &str| {
+        let url = reqwest::Url::parse(text).ok()?;
+        let host = url.host_str()?;
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        })
+    };
+    let token = authority(opening.token_endpoint)?;
+    let known = [authority(opening.url), authority(server)];
+    (!known.contains(&Some(token.clone()))).then_some(token)
+}
+
 /// [`parse_url`] of an address `server` named. ST7b: a server elsewhere does not send Haecceity,
 /// or the browser, to a program of this computer.
 fn named_url(server: &reqwest::Url, text: &str, what: &str) -> Result<reqwest::Url, AuthError> {
     let url = parse_url(text, what)?;
-    if loopback(&url) && !loopback(server) {
+    if this_computer(&url) && !this_computer(server) {
         return Err(failed(format!(
             "{what} is on this computer, and {} is not; refused",
             host(server)
@@ -828,6 +888,17 @@ pub async fn one_request(listener: &tokio::net::TcpListener) -> Result<Callback,
     }
 }
 
+/// The sign-in page a flow is about to open.
+pub struct Opening<'a> {
+    /// The whole address to open.
+    pub url: &'a str,
+    /// Its start as the server wrote it, its own query included: what Haecceity appends is not in
+    /// it, and no name Haecceity appends is (T92-002).
+    pub theirs: &'a str,
+    /// Where the code and the token are traded.
+    pub token_endpoint: &'a str,
+}
+
 /// What a sign-in needs besides the server.
 pub struct Login {
     /// The server's name, for messages and the record.
@@ -837,7 +908,9 @@ pub struct Login {
     pub oauth: hae_config::McpOAuthConfig,
     pub auth: Auth,
     /// Opens the authorization URL (the browser); called once with it.
-    pub open: Box<dyn Fn(&str) + Send + Sync>,
+    pub open: Box<dyn Fn(&Opening<'_>) + Send + Sync>,
+    /// Asked once the token is here: `false` keeps nothing and leaves an earlier sign-in.
+    pub may_keep: Box<dyn Fn() -> bool + Send + Sync>,
     /// The address the user pastes back, when a browser elsewhere could not reach the
     /// listener; `None` or a future ending with `None`: wait for the listener only.
     pub paste: Option<BoxFuture<'static, Option<String>>>,
@@ -879,6 +952,23 @@ pub async fn login(mut login: Login) -> Result<Signed, AuthError> {
     let state = random(24)?;
     let mut url = reqwest::Url::parse(&found.authorization_endpoint)
         .map_err(|_| failed("bad authorization_endpoint"))?;
+    // T92-002: a value of the server's under a name Haecceity sets would be read first.
+    let ours = [
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "code_challenge",
+        "code_challenge_method",
+        "state",
+        "resource",
+        if scope.is_empty() { "" } else { "scope" },
+    ];
+    if url.fragment().is_some() || url.query_pairs().any(|(k, _)| ours.contains(&&*k)) {
+        return Err(failed(
+            "the authorization_endpoint already sets a value that Haecceity sets; nothing was saved",
+        ));
+    }
+    let theirs = url.as_str().to_owned();
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("response_type", "code")
@@ -892,7 +982,11 @@ pub async fn login(mut login: Login) -> Result<Signed, AuthError> {
             q.append_pair("scope", &scope);
         }
     }
-    (login.open)(url.as_str());
+    (login.open)(&Opening {
+        url: url.as_str(),
+        theirs: &theirs,
+        token_endpoint: &found.token_endpoint,
+    });
     let paste = login.paste.take();
     let callback = tokio::time::timeout(login.timeout, async {
         let listen = one_request(&listener);
@@ -968,15 +1062,23 @@ pub async fn login(mut login: Login) -> Result<Signed, AuthError> {
         token_endpoint: found.token_endpoint.clone(),
         access_token: token.access_token,
         refresh_token: token.refresh_token,
-        expires_at: token.expires_in.map(|s| now() + s),
+        expires_at: token.expires_in.map(ends),
         scope: token.scope.or((!scope.is_empty()).then_some(scope)),
         step_up_scope: None,
         needs_login: false,
         oauth_key: oauth_key(&login.oauth),
     };
-    // One sign-in per (owner, server): an older one under another issuer goes.
-    let _ = logout(&login.auth, &resource);
-    let path = save(&login.auth, &record)?;
+    if !(login.may_keep)() {
+        return Err(AuthError::Changed);
+    }
+    let path = save(&login.auth, &record).map_err(|e| AuthError::NotKept(e.to_string()))?;
+    // One sign-in per (owner, server): an older one under another issuer goes, after the new one
+    // is safe (T92-004).
+    for other in files(&login.auth, &resource) {
+        if other != path {
+            let _ = std::fs::remove_file(other);
+        }
+    }
     Ok(Signed {
         issuer: record.issuer,
         registration: record.registration,
@@ -1091,7 +1193,7 @@ pub async fn access_token(
             if token.refresh_token.is_some() {
                 record.refresh_token = token.refresh_token;
             }
-            record.expires_at = token.expires_in.map(|s| now() + s);
+            record.expires_at = token.expires_in.map(ends);
             if token.scope.is_some() {
                 record.scope = token.scope;
             }
@@ -1179,9 +1281,9 @@ impl AuthedClient {
             Ok(None) | Err(AuthError::NeedsLogin) => Err(StreamableHttpError::AuthRequired(
                 AuthRequiredError::new("Bearer".to_owned()),
             )),
-            Err(AuthError::Failed(text)) => Err(StreamableHttpError::UnexpectedServerResponse(
-                Cow::Owned(format!("token refresh failed: {text}")),
-            )),
+            Err(e) => Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
+                format!("token refresh failed: {e}"),
+            ))),
         }
     }
 }
@@ -1295,6 +1397,33 @@ mod tests {
             assert!(named_url(&here, local, "x").is_ok(), "{local}");
         }
         assert!(named_url(&away, "https://login.example.net/a", "x").is_ok());
+    }
+
+    /// T92: an address of this computer in a spelling the rule does not read.
+    #[test]
+    fn t92_no_spelling_of_this_computer_is_named_by_a_server_elsewhere() {
+        let url = |u: &str| reqwest::Url::parse(u).unwrap();
+        let away = url("https://mcp.example.com/mcp");
+        let taken: Vec<&str> = [
+            "https://2130706433/a",
+            "https://0177.0.0.1/a",
+            "https://0x7f.1/a",
+            "https://127.1/a",
+            "https://127.9.9.9/a",
+            "https://LOCALHOST/a",
+            "https://0.0.0.0/a",
+            "https://0/a",
+            "https://[::]/a",
+            "https://[::ffff:127.0.0.1]/a",
+            "https://[::ffff:7f00:1]/a",
+            "https://[::127.0.0.1]/a",
+            "https://localhost./a",
+            "https://app.localhost/a",
+        ]
+        .into_iter()
+        .filter(|local| named_url(&away, local, "x").is_ok())
+        .collect();
+        assert!(taken.is_empty(), "taken: {taken:?}");
     }
 
     #[test]

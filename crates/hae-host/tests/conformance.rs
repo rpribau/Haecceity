@@ -148,6 +148,8 @@ impl View {
                 seq: p.seq,
                 text: p.text.clone(),
                 queued: false,
+                steer: false,
+                attachments: Vec::new(),
             }))
             .collect();
         items.sort_by_key(Notice::seq);

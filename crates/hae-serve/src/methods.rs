@@ -155,7 +155,7 @@ pub(crate) async fn call(
                 .chain(host.front_end())
                 .map(CommandInfo::builtin)
                 .collect();
-            commands.extend(catalogs.commands.iter().cloned());
+            commands.extend(host.commands());
             to_value(CommandsListResult { commands })
         }
         "models/list" => {
@@ -215,7 +215,7 @@ pub(crate) async fn call(
         "signin/cancel" => hae_host::settings::signin_cancel(slots, &conn, params).await,
         "signin/out" => hae_host::settings::signin_out(slots, &conn, params).await,
         "skills/install" => hae_host::settings::skill_install(slots, &conn, params).await,
-        // 0.3.2 AT1: stubs until AT5a.
+        // 0.3.2 AT5a: uploads and pictures, with their gates.
         "attach/put" => hae_host::attach::put(slots, &conn, params).await,
         "attach/drop" => hae_host::attach::drop(slots, &conn, params).await,
         "blob/get" => hae_host::attach::blob_get(slots, &conn, params).await,

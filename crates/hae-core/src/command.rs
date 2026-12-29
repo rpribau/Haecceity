@@ -34,7 +34,11 @@ pub(crate) async fn expand_with(
     project_root: &Path,
     read: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<String, CoreError> {
-    let text = with_arguments(command, arguments);
+    let text = with_arguments(&command.template, arguments);
+    // A snippet is text and nothing else (D10): whatever path leads here, it runs no program.
+    if command.snippet {
+        return Ok(with_files(&text, read));
+    }
     let mut out = String::new();
     let mut rest = text.as_str();
     while let Some(start) = rest.find("!`") {
@@ -67,7 +71,7 @@ fn with_files(text: &str, read: &(dyn Fn(&str) -> Option<String> + Sync)) -> Str
 /// The `@path` references of the expanded template (and the arguments), each once.
 pub(crate) fn refs(command: &CommandConfig, arguments: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, _, path) in file_refs(&with_arguments(command, arguments)) {
+    for (_, _, path) in file_refs(&with_arguments(&command.template, arguments)) {
         if !out.contains(&path) {
             out.push(path);
         }
@@ -76,9 +80,9 @@ pub(crate) fn refs(command: &CommandConfig, arguments: &str) -> Vec<String> {
 }
 
 /// The template with `$ARGUMENTS` and `$1`..`$9` replaced.
-fn with_arguments(command: &CommandConfig, arguments: &str) -> String {
+pub(crate) fn with_arguments(template: &str, arguments: &str) -> String {
     let args: Vec<&str> = arguments.split_whitespace().collect();
-    let mut text = command.template.replace("$ARGUMENTS", arguments);
+    let mut text = template.replace("$ARGUMENTS", arguments);
     for i in 1..=9 {
         text = text.replace(&format!("${i}"), args.get(i - 1).copied().unwrap_or(""));
     }
@@ -88,7 +92,7 @@ fn with_arguments(command: &CommandConfig, arguments: &str) -> String {
 /// The `@path` references of the expanded template that resolve outside `root` (symlinks
 /// followed). A project command may read only project files (T25-002).
 pub(crate) fn outside_refs(command: &CommandConfig, arguments: &str, root: &Path) -> Vec<String> {
-    file_refs(&with_arguments(command, arguments))
+    file_refs(&with_arguments(&command.template, arguments))
         .into_iter()
         .map(|(_, _, path)| path)
         .filter(|path| !hae_config::within(root, &root.join(path)))
@@ -116,9 +120,16 @@ async fn run_shell(command: &str, dir: &Path) -> Result<String, CoreError> {
         path: dir.to_path_buf(),
         source,
     };
-    let output = Box::into_pin(wrap.spawn().map_err(io)?.wait_with_output())
-        .await
-        .map_err(io)?;
+    let child = wrap.spawn().map_err(io)?;
+    // T114: a cancelled expansion takes what it started with it.
+    #[cfg(unix)]
+    let mut running = hae_config::tree::Running::new(child.id());
+    let output = Box::into_pin(child.wait_with_output()).await.map_err(io)?;
+    // It ended by itself: what it left is left, as before, and ends with `hae`.
+    #[cfg(unix)]
+    if let Some(left) = running.ended() {
+        hae_config::tree::keep(left);
+    }
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim_end()
         .to_owned())
@@ -143,14 +154,4 @@ pub(crate) fn file_refs(text: &str) -> Vec<(usize, usize, String)> {
         prev_ws = c.is_whitespace();
     }
     refs
-}
-
-/// User prompt `@file` references: the text is kept and each file in `files` (read by the engine
-/// through the `read` decision, T90-001) is appended.
-pub(crate) fn expand_user_input(text: &str, files: &[(String, String)]) -> String {
-    let mut out = text.to_owned();
-    for (path, content) in files {
-        out.push_str(&format!("\n\n<file path=\"{path}\">\n{content}\n</file>"));
-    }
-    out
 }

@@ -1,9 +1,10 @@
 //! `hae serve` (UI.md §3.1): the slots on a host, then either the wire on stdin/stdout
 //! (`--stdio`) or the web UI and the WebSocket on `127.0.0.1` with the pairing link printed once,
-//! `p` + Enter for a new link (only when stdin is a terminal), `--open` to hand the link to the
+//! `p` + Enter for a new link (only when stdin is a terminal), `--open` to open the link in the
 //! default browser, and Ctrl+C to stop: every slot closes and its session is saved.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,9 +30,13 @@ pub struct RunOptions {
 /// How often idle slots are looked for.
 const IDLE_CHECK: Duration = Duration::from_secs(30);
 
+/// How long the page `--open` hands to the browser is there (T113-002).
+const FORWARD_FOR: Duration = Duration::from_secs(10);
+
 /// Runs the server; the exit code (2: the port could not be bound).
 pub async fn run(host: Host, opts: RunOptions) -> u8 {
     let root = host.project_root().to_path_buf();
+    let data = host.data_dir().to_path_buf();
     // ST3a (§6.5, Q6): a weakening since the last start, said once in the banner (web only: a
     // stdio client is a program, not the person).
     let weakenings = match host.state_dir() {
@@ -112,9 +117,12 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
     for line in &weakenings {
         eprintln!("{line}");
     }
-    if opts.open {
-        open_browser(&link);
-    }
+    let forward = (opts.open.then(|| open_browser(&data, &link)).flatten()).map(|forward| {
+        tokio::spawn(async move {
+            tokio::time::sleep(FORWARD_FOR).await;
+            drop(forward);
+        })
+    });
     if std::io::stdin().is_terminal() {
         let server = server.clone();
         tokio::spawn(async move {
@@ -136,35 +144,93 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         }
         _ = tokio::signal::ctrl_c() => 0,
     };
+    if let Some(forward) = forward {
+        // Its file goes with it.
+        forward.abort();
+        let _ = forward.await;
+    }
     eprintln!("Stopping: closing every session…");
     slots.shutdown().await;
     idle.abort();
     code
 }
 
-/// Hands `link` to the default browser. The link is on that command line for an instant: the
-/// trust design's limit 1 (UI.md §3.2).
+/// T113-002: a page that only takes the browser on to the pairing link, in a file for this account
+/// alone and in a folder no command of the agent reads (`hae_config::PAIRING_DIR`). The opener's
+/// arguments, which every user of the machine can list, hold this file's path and not the link.
+/// Removed when dropped.
+struct Forward(PathBuf);
+
+impl Forward {
+    fn write(data: &Path, link: &str) -> std::io::Result<Self> {
+        let folder = data.join(hae_config::PAIRING_DIR);
+        let mut make = std::fs::DirBuilder::new();
+        make.recursive(true);
+        let mut new = std::fs::OpenOptions::new();
+        new.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+            std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+        }
+        make.create(&folder)?;
+        let path = folder.join(format!("{}.html", crate::pair::random_token()));
+        let mut file = new.open(&path)?;
+        let page = Self(path);
+        // The link is an address of ours and base64url: nothing in it needs escaping.
+        write!(
+            file,
+            "<!doctype html><meta charset=\"utf-8\"><title>Haecceity</title>\
+             <meta http-equiv=\"refresh\" content=\"0;url={link}\">"
+        )?;
+        Ok(page)
+    }
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Opens `link` in the default browser by way of a [`Forward`], which must live until the browser
+/// has read it; `None`: nothing was opened, which was said.
+fn open_browser(data: &Path, link: &str) -> Option<Forward> {
+    let Some(mut opener) = opener() else {
+        eprintln!("hae: no xdg-open in /usr/bin or /bin; open the link above yourself");
+        return None;
+    };
+    let opened = Forward::write(data, link).and_then(|forward| {
+        opener
+            .arg(&forward.0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        Ok(forward)
+    });
+    opened
+        .inspect_err(|e| {
+            eprintln!("hae: could not open a browser ({e}); open the link above yourself");
+        })
+        .ok()
+}
+
 /// SB0 (SANDBOX-CHILDREN.md §4.4): outside the isolation, the opener by its fixed path only.
-fn open_browser(link: &str) {
+fn opener() -> Option<std::process::Command> {
     use hae_config::child::{Class, std_command_as};
-    let mut command = if cfg!(target_os = "macos") {
-        std_command_as("/usr/bin/open", Class::Outside)
+    // Debug builds only: no test opens the person's browser.
+    #[cfg(debug_assertions)]
+    if let Some(test) = std::env::var_os("HAE_TEST_OPENER") {
+        return Some(std_command_as(test, Class::Outside));
+    }
+    if cfg!(target_os = "macos") {
+        Some(std_command_as("/usr/bin/open", Class::Outside))
     } else if cfg!(target_os = "windows") {
         let mut c = std_command_as("cmd", Class::Outside);
         c.args(["/c", "start", ""]);
-        c
-    } else if let Some(opener) = hae_config::child::system_xdg_open() {
-        std_command_as(opener, Class::Outside)
+        Some(c)
     } else {
-        eprintln!("hae: no xdg-open in /usr/bin or /bin; open the link above yourself");
-        return;
-    };
-    command
-        .arg(link)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if let Err(e) = command.spawn() {
-        eprintln!("hae: could not open a browser ({e}); open the link above yourself");
+        hae_config::child::system_xdg_open().map(|opener| std_command_as(opener, Class::Outside))
     }
 }

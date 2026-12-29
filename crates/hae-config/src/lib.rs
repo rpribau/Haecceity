@@ -25,6 +25,9 @@ pub mod secrets;
 pub mod settings;
 pub mod settings_log;
 mod skills;
+pub mod snippets;
+#[cfg(unix)]
+pub mod tree;
 pub mod web;
 pub mod write;
 
@@ -35,7 +38,7 @@ pub use load::{
     display_path, escapes_root, fields_of, load, mcp_file, merge_values, parse_jsonc, substitute,
     within,
 };
-pub use paths::{config_dir, data_dir, state_dir};
+pub use paths::{PAIRING_DIR, config_dir, data_dir, expand_home, state_dir};
 pub use plugins::PluginInfo;
 pub use providers::{
     BUILTIN_PROVIDERS, BuiltinProvider, CLAUDE_LOGIN_ENV, CLAUDE_SUBSCRIPTION, DEFAULT_PROVIDER,

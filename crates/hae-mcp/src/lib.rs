@@ -16,9 +16,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use futures::future::BoxFuture;
 use hae_config::McpServerConfig;
-use hae_protocol::{McpFailure, McpStatus, ToolDefinition, visible};
+use hae_protocol::{McpFailure, McpStatus, Picture, ToolDefinition, visible};
+use hae_tools::builtin::{NotRead, is_picture, sniff_image};
 use hae_tools::{PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
@@ -317,10 +319,19 @@ impl McpManager {
             url: url.clone(),
             oauth: config.options().oauth.clone(),
             auth: inner.auth.clone(),
+            may_keep: Box::new(|| true),
             open: Box::new({
                 let tell = tell.clone();
                 let shown = shown.clone();
-                move |url: &str| {
+                let server = url.clone();
+                move |opening: &auth::Opening<'_>| {
+                    let url = opening.url;
+                    let to = auth::receiver(opening, &server).map_or_else(String::new, |host| {
+                        format!(
+                            " (what you sign in with is then sent to {})",
+                            visible(&host)
+                        )
+                    });
                     let opened = match &opener {
                         Some(open) => open(url),
                         None => auth::open_browser(url),
@@ -331,7 +342,7 @@ impl McpManager {
                         "open this address in a browser to sign in:"
                     };
                     // Whole (a cut address is useless), escaped: it holds no secret, only `state`.
-                    tell(format!("{shown}: {how} {}", visible(url)));
+                    tell(format!("{shown}: {how} {}{to}", visible(url)));
                 }
             }),
             paste: None,
@@ -549,8 +560,10 @@ impl Inner {
         // T109-001: a program that refuses its key may print it, bare: its own secrets go by
         // value, what only looks like one went in `clean`.
         let secrets = self.configs.get(name).map(secrets_of).unwrap_or_default();
+        // T92-009: and a sign-in's token, which is in no definition.
         let hide = |text: &str| {
-            (secrets.iter()).fold(text.to_owned(), |t, s| t.replace(s.as_str(), "***"))
+            let own = (secrets.iter()).fold(text.to_owned(), |t, s| t.replace(s.as_str(), "***"));
+            hae_protocol::text::hide_held(&own, &[])
         };
         failure.message = hide(&failure.message);
         tracing::warn!(server = name, error = %failure.message, "MCP server failed");
@@ -648,7 +661,7 @@ pub const MAX_TOOL_NAME_CHARS: usize = 64;
 /// Server text for the model (T42-010): controls, bidi and invisible characters escaped as
 /// [`visible`] shows them (newlines and tabs kept), then cut to `max` characters with a marker.
 fn for_model(text: &str, max: usize) -> String {
-    let escaped: String = text
+    let escaped: String = hae_protocol::text::hide_held(text, &[])
         .chars()
         .map(|c| match c {
             '\n' | '\t' | ' ' => c.to_string(),
@@ -1450,14 +1463,23 @@ impl Tool for McpTool {
                 Ok(Ok(CallToolResponse::Complete(result))) => {
                     let output = self.limit(flatten(&result), &ctx);
                     if result.is_error == Some(true) {
-                        Err(ToolError::Failed(output))
-                    } else {
-                        Ok(ToolOutput {
-                            title: name.clone(),
-                            output,
-                            metadata: self.metadata(),
-                        })
+                        return Err(ToolError::Failed(output));
                     }
+                    let mut metadata = self.metadata();
+                    let (picture, said) = first_picture(&result);
+                    if let Some(picture) = picture {
+                        metadata["image"] = serde_json::json!(picture);
+                    }
+                    Ok(ToolOutput {
+                        title: name.clone(),
+                        // First, so no cut of a long text drops it.
+                        output: [said, output]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n\n"),
+                        metadata,
+                    })
                 }
                 Ok(Ok(_)) => Err(ToolError::Failed(
                     "MCP server asked for interactive input, which is not supported".to_string(),
@@ -1468,7 +1490,71 @@ impl Tool for McpTool {
     }
 }
 
-/// Text content items joined with blank lines (OpenCode); other content kinds are dropped.
+/// The most base64 decoded for one picture: the `read` tool's limit of 3 750 000 bytes, encoded.
+const MAX_PICTURE_BASE64: usize = 5_000_000;
+
+/// AT8 (docs/design/ATTACH-STEER-IMAGES.md §10.1): the result's first image item, inline, for the
+/// engine to keep, and what the model is told of the result's pictures (empty without one). The
+/// server's bytes are hostile: the size is checked before they are decoded, the kind is the
+/// content's by the `read` tool's rules and never the declared one, and no pixel is decoded.
+fn first_picture(result: &CallToolResult) -> (Option<Picture>, String) {
+    let mut items = result.content.iter().filter_map(|c| c.as_image());
+    let Some(first) = items.next() else {
+        return (None, String::new());
+    };
+    let (picture, mut said) = match checked_picture(&first.data) {
+        Ok(picture) => {
+            let line = picture_line(&picture);
+            (Some(picture), line)
+        }
+        Err(why) => (None, format!("[a picture was not kept{why}]")),
+    };
+    match items.count() {
+        0 => {}
+        1 => said.push_str("\n[1 more picture was not kept]"),
+        n => said.push_str(&format!("\n[{n} more pictures were not kept]")),
+    }
+    (picture, said)
+}
+
+/// The picture in `data`, or why it is not one, in words that quote nothing of it.
+fn checked_picture(data: &str) -> Result<Picture, String> {
+    if data.len() > MAX_PICTURE_BASE64 {
+        return Err(NotRead::TooLarge.to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| " (its data is not base64)")?;
+    let sniffed = match is_picture(&bytes) {
+        Ok(true) => sniff_image(&bytes),
+        Ok(false) | Err(NotRead::Binary) => None,
+        Err(why) => return Err(why.to_string()),
+    };
+    let Some((media_type, Some((width, height)))) = sniffed else {
+        return Err(" (it is not a PNG, JPEG, GIF or WebP picture)".into());
+    };
+    Ok(Picture {
+        media_type: media_type.to_owned(),
+        width,
+        height,
+        bytes: bytes.len() as u64,
+        sha256: String::new(),
+        data: Some(data.to_owned()),
+        unsent: false,
+    })
+}
+
+/// The first line of a result that has a picture, as it is stored: neutral, since the model may
+/// change; the engine finds it by these words in a request the picture is not sent with.
+pub fn picture_line(picture: &Picture) -> String {
+    format!(
+        "[picture: {}x{}, {}, {} bytes]",
+        picture.width, picture.height, picture.media_type, picture.bytes
+    )
+}
+
+/// Text content items joined with blank lines (OpenCode); the first picture is
+/// [`first_picture`]'s, other content kinds are dropped.
 fn flatten(result: &CallToolResult) -> String {
     result
         .content

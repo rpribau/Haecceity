@@ -162,6 +162,9 @@ spelling of the folder):
   first start of a 0.3 `hae` would otherwise move in as yours), nor remove, replace or rename any folder above
   them, a link included (a config folder that is a link into a dotfiles folder stays that link), nor make one of
   them that does not exist yet;
+- **cannot open a terminal it did not make**: not the one `hae` runs in, nor any other window of yours, for writing
+  (a false question on your screen) or for reading (what you type). `script`, `expect`, a build or a test that makes a
+  pseudo-terminal of its own works as before;
 - **can** do everything else as before: read your whole home folder (`hae.jsonc` included), write the project and
   the rest of the home folder, use the network.
 
@@ -363,6 +366,9 @@ file made after the program started too.
   Docker, `ssh` to this machine, an editor's or a terminal's command server (tmux's and screen's sockets are closed;
   zellij, abduco, dtach, kitty's and WezTerm's remote control are not).
   It can also leave a file you run later (a shell profile, a git setting, a program on your `PATH`).
+- On Linux a terminal is known as yours by the program that controls it (your shell): one that nobody controls yet, for
+  the instant a window needs to start its shell, is open. A pseudo-terminal made by another command of the agent is
+  closed. On macOS `ls -l /dev` in a command says "Operation not permitted" for the terminals it did not make.
 - What a program listed in `isolation.outside` starts by name itself is not checked: the line of a server started as
   `sh -c "…"` or by a hook's `sh -c '…'`, the programs a script runs. (A hook's line whose program is named
   in a way Haecceity cannot judge, `~/x`, `$HOME/x`, in quotes or after a redirection, starts inside, with a start-up
