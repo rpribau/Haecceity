@@ -81,7 +81,7 @@ const LINKS: &str = r#"drive.run(async () => {
   // timers and `fetch` for 10 s, whatever `isActive` says: wait it out, then start a new task.
   for (const by = Date.now() + 11_000; Date.now() < by; ) {}
   // A title of our own after the block: behind a locked screen, without one the page's next word often never came.
-  document.title = 'painted {"k":"waited"}';
+  say({ k: 'waited' });
   await sleep(50);
   window.open('https://example.invalid/t131-opened-by-a-script');
   const a = document.createElement('a');

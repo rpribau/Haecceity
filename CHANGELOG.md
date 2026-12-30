@@ -212,6 +212,7 @@ What you will notice:
 
 ### Fixed
 
+- The Linux ARM app job no longer loses the first-paint mark (or a test's report): one queue writes the title the window reads (fix-LNX10).
 - Security (T148-001 to T148-003): an edit of a hidden file or folder of your home is asked every time with its change; more
   start files, wallets, messengers' sign-ins and tools' tokens are key places; a folder's name can no longer add lines to the
   system prompt.

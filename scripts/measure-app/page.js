@@ -9,18 +9,8 @@ const drive = (() => {
   const one = (selector) => document.querySelector(selector);
   const transcript = () => one("main.transcript")?.textContent ?? "";
 
-  const reports = [];
-  const report = async () => {
-    // One title at a time: two in one turn of the loop could arrive as one.
-    while (reports.length) {
-      document.title = "painted " + reports[0];
-      await sleep(40);
-      reports.shift();
-    }
-  };
-  const say = (what) => {
-    if (reports.push(JSON.stringify(what)) === 1) void report();
-  };
+  // Never `document.title` itself: the window's own script says the first paint there too (`window.rs`).
+  const say = (what) => void window.haeSay(JSON.stringify(what));
   const until = async (what, done, pause = 4) => {
     for (const by = now() + 60_000; now() < by; await sleep(pause)) {
       const found = done();

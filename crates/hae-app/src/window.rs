@@ -1015,11 +1015,24 @@ fn webview(window: &Window, id: u64, theme: Theme, common: &Common) -> Result<We
 /// The page's word that this window carries lines by place (`ui/src/wire/places.ts`).
 const PLACES: &str = "window.haePlaces = true;";
 
-/// Says the time of the first paint with something in it, in the title, which only we read.
-const PAINTED: &str = "new PerformanceObserver((list) => {
-  for (const e of list.getEntriesByName('first-contentful-paint'))
-    document.title = 'painted ' + Math.round(performance.timeOrigin + e.startTime);
-}).observe({ type: 'paint', buffered: true });";
+/// Says the time of the first paint with something in it, in the title, which only we read. `haeSay` is the
+/// one writer of that title, for a test's reports too: of two titles close together WebKitGTK may tell the
+/// window only the last.
+const PAINTED: &str = "{
+  const waiting = [];
+  window.haeSay = async (text) => {
+    if (waiting.push(text) > 1) return;
+    while (waiting.length) {
+      document.title = 'painted ' + waiting[0];
+      await new Promise((r) => setTimeout(r, 40));
+      waiting.shift();
+    }
+  };
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntriesByName('first-contentful-paint'))
+      window.haeSay(String(Math.round(performance.timeOrigin + e.startTime)));
+  }).observe({ type: 'paint', buffered: true });
+}";
 
 /// Debug builds only: behind a locked screen the webview draws no frame, and the page changes only on one,
 /// and its timers are seconds late; an answer of ours is not. With these a test can run there.

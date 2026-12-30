@@ -157,6 +157,8 @@ struct App {
     window: Window,
     lines: Receiver<Value>,
     painted: bool,
+    /// The reports read so far, in order, for a failure to say.
+    seen: Vec<String>,
     /// Keeps the page from being frozen behind a locked screen.
     wakes: bool,
     home: PathBuf,
@@ -231,6 +233,7 @@ impl App {
             window,
             lines,
             painted: false,
+            seen: Vec::new(),
             wakes: icon,
             home,
             _folder: folder,
@@ -244,7 +247,11 @@ impl App {
             let what = loop {
                 match self.lines.recv_timeout(Duration::from_secs(1)) {
                     Ok(what) => break what,
-                    Err(e) => assert!(start.elapsed() < Duration::from_secs(60), "{kind}: {e}"),
+                    Err(e) => assert!(
+                        start.elapsed() < Duration::from_secs(60),
+                        "{kind}: {e}; saw {:?}",
+                        self.seen
+                    ),
                 }
                 // Not in every test: WebKit takes it for a person's gesture.
                 if self.wakes {
@@ -254,6 +261,8 @@ impl App {
             assert_ne!(what["k"], "failed", "{what}");
             // The time of the first paint is a bare number.
             self.painted |= what.is_number();
+            let mark = what["k"].as_str().unwrap_or("first paint");
+            self.seen.push(mark.to_owned());
             if what["k"] == kind {
                 return what;
             }
@@ -289,7 +298,7 @@ fn the_app_opens_paints_streams_opens_a_chat_and_closes() {
         assert_eq!(theme, hae_app::settings::Theme::System, "{terminal}");
     }
     app.next("closed");
-    assert!(app.painted, "no first paint");
+    assert!(app.painted, "no first paint; saw {:?}", app.seen);
 
     // Quit: nothing runs, so nothing asks, and the engine has saved the chat when the app is gone.
     app.menu("quit");
