@@ -21,10 +21,13 @@ const STEPS: &str = r#"drive.run(async () => {
   await drive.start();
   await drive.send('Tell me about the tamarind');
   const lengths = new Set();
-  await until('the whole answer', () => {
+  // Every change the page makes, not what a late timer happens to find.
+  const watch = new MutationObserver(() => {
     if (transcript().includes('The walnut')) lengths.add(transcript().length);
-    return transcript().includes('the last hazel') && !drive.working();
   });
+  watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+  await until('the whole answer', () => transcript().includes('the last hazel') && !drive.working());
+  watch.disconnect();
   const code = one('main.transcript pre code')?.textContent.trim();
   say({ k: 'answer', pieces: lengths.size, code, cells: document.querySelectorAll('main.transcript td').length });
   one('button[aria-label="New chat in project"]').click();
@@ -65,7 +68,8 @@ const NAME: &str = r#"drive.run(async () => {
 const ANSWER: &str = "The walnut **falls** far from `the tree`.\n\n- one\n- two\n\n\
                       ```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAnd so ends the last hazel";
 
-/// The model: the same answer to every prompt, in pieces 60 ms apart.
+/// The model: the same answer to every prompt, in pieces 150 ms apart: a page draws once a frame, and a loaded
+/// runner that draws in software has frames far apart.
 fn model() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -109,7 +113,7 @@ fn reply(mut stream: TcpStream) -> std::io::Result<()> {
             json!({"content": String::from_utf8_lossy(piece)}),
             Value::Null,
         )?;
-        std::thread::sleep(Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(150));
     }
     send(json!({}), json!("stop"))?;
     stream.write_all(b"data: [DONE]\n\n")

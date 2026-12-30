@@ -137,7 +137,7 @@ jobs:
       - name: "The smoke test: opens, paints, streams a chat, opens it again, closes"
         # It starts the `hae` built above; without one it would only say so, beside the real failure.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: eval "$SCREEN" cargo test -p hae-app $FEATURES --locked --test smoke -- --ignored --nocapture
+        run: eval "$SCREEN" cargo test -p hae-app $FEATURES --locked --test smoke -- --ignored --nocapture --test-threads=1
       # The first numbers there are for Linux. Nothing is promised and nothing is judged.
       - name: What it costs on Linux (printed, no limit)
         if: ${{ !cancelled() && runner.os == 'Linux' }}

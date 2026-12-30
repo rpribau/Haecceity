@@ -171,6 +171,7 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
 }
 
 /// Stands for the engines of the test below: says how it starts, the shell's word and what a page calls a turn.
+/// It tells the script's hello from the real page's, which may be sent before the script takes over.
 const NAMED: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit
 case "$*" in *--no-project*) me=home ;; *) me=${PWD##*/} ;; esac
@@ -179,6 +180,7 @@ printf '!\tbusy\n'
 while IFS= read -r whole; do
   n=${whole%%	*} line=${whole#*	}
   case $line in
+  *'"id":"script"'*) printf '%s\t{"id":"script","result":{}}\n' "$n" ;;
   *initialize*) printf '%s\t{"id":1,"result":{}}\n' "$n" ;;
   *shell*) echo "header $me $line" >>"$LOG" ;;
   '') echo "left $me" >>"$LOG" ;;
@@ -201,7 +203,7 @@ const BUSY: &str = r#"(async () => {
   const go = (place) => {
     if (at.includes(place)) return;
     at.push(place);
-    say(`w${place}\t{"id":1,"method":"initialize"}`);
+    say(`w${place}\t{"id":"script","method":"initialize"}`);
     say('s' + JSON.stringify({ turns: 1, terminals: 0, waiting: false, places: at }));
     say('ochat-' + place);
   };
@@ -211,8 +213,10 @@ const BUSY: &str = r#"(async () => {
     const shell = answer.headers.get('x-hae-shell');
     for (const line of (await answer.text()).split('\n').filter(Boolean)) {
       const [from, text] = line.split('\t');
-      if (from !== '!') say(`w${from}\t` + JSON.stringify({ shell }));
-      else {
+      // The reply to the page's own hello is not counted: it comes or not by how fast the page starts.
+      if (from !== '!') {
+        if (text.includes('"script"')) say(`w${from}\t` + JSON.stringify({ shell }));
+      } else {
         const word = JSON.parse(text);
         say('w-\t' + JSON.stringify({ shell: 'word', word }));
         if (word.go) go(word.go);
